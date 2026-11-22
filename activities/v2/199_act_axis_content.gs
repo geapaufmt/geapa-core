@@ -38,7 +38,21 @@ function f4AxisContent_(){
   }
   return {changeType:structural?'STRUCTURAL':'EDITORIAL',details};
  }
- return {validate,publicItem,publish,classifyChange};
+ function evaluateOutcome(p,now){
+  if(p.state!=='OPEN')return p.state;
+  const n=p.electorate?.people?.length||0;
+  if(n===0)return 'INSUFFICIENT_MANIFESTATIONS';
+  const yes=p.votes.filter(v=>v.choice==='YES').length;
+  const no=p.votes.filter(v=>v.choice==='NO').length;
+  const required=Math.floor(n/2)+1;
+  if(yes>=required)return 'APPROVED';
+  if(no>n-required)return 'REJECTED';
+  if(now>=p.deadline){
+   return yes>=required?'APPROVED':'REJECTED';
+  }
+  return 'OPEN';
+ }
+ return {validate,publicItem,publish,classifyChange,evaluateOutcome};
 }
 function f4AxisContentRead_(options){
  const N=f4Core_().need,now=(options.clock||Date.now)();
@@ -51,6 +65,12 @@ function f4AxisContentRead_(options){
   let draft=null;
   if(rawDraft&&rawDraft.schemaVersion==='axis-content-draft-v1'){
    draft={...rawDraft,items:rawDraft.items.map(x=>({...x}))};
+  }
+  const rawProposal=get('canonicalEditorial/EIXOS_PROPOSAL_CURRENT');
+  let proposal=null;
+  if(rawProposal&&rawProposal.schemaVersion==='axis-proposal-v1'){
+   const effectiveState=f4AxisContent_().evaluateOutcome(rawProposal,now);
+   proposal={...rawProposal,effectiveState,votes:rawProposal.votes.map(x=>({...x})),electorate:{people:rawProposal.electorate?.people?.map(x=>({...x}))||[]}};
   }
   const history=[];
   for(let r=v.revision;r>=Math.max(1,v.revision-10);r--){
@@ -66,8 +86,9 @@ function f4AxisContentRead_(options){
    items,
    current:{id:v.id,revision:v.revision,contentHash:v.contentHash,documentedUpdatedAt:v.documentedUpdatedAt,items,sources:v.sources},
    draft,
+   proposal,
    history,
-   rights:{canManage:true,canPublish:true},
+   rights:{canManage:true,canPublish:true,canVote:true},
    sources:v.sources.map(s=>({title:s.title,modifiedTime:s.modifiedTime,textSha256:s.textSha256})),
    validUntil:Math.min(now+60000,options.identity.expiresAt)
   }};
@@ -147,6 +168,10 @@ function f4AxisContentCommands_(x){
    N(draft&&draft.schemaVersion==='axis-content-draft-v1'&&draft.expectedRevision===p.expectedRevision,'STALE_REVISION','DRAFT_REQUIRED');
    N(draft.contentHash===p.contentHash,'STALE_REVISION','DRAFT_HASH_MISMATCH');
    
+   const current=x.get('canonicalEditorial/'+pointer.contentId);
+   const change=f4AxisContent_().classifyChange(current?.items||[],draft.items);
+   N(change.changeType==='EDITORIAL','ELECTRONIC_FORMALIZATION_REQUIRED');
+   
    const newRevision=pointer.revision+1;
    const newId='EIXOS_'+newRevision;
    const fullContent={
@@ -215,6 +240,237 @@ function f4AxisContentCommands_(x){
    // 5. Clean draft
    x.set('canonicalEditorial/EIXOS_DRAFT',null);
    return {state:'PUBLISHED',revision:newRevision,contentHash:fullContent.contentHash};
+  },
+  AXIS_PROPOSAL_CREATE(){
+   N(p.action==='PROPOSE_STRUCTURAL_CHANGE','VALIDATION_ERROR');
+   const pointer=x.get('canonicalEditorial/EIXOS_CURRENT');
+   N(pointer?.schemaVersion==='axis-publication-v1','PROJECTION_NOT_READY');
+   N(pointer.revision===p.expectedRevision,'STALE_REVISION');
+   const current=x.get('canonicalEditorial/'+pointer.contentId);
+   N(current&&current.revision===p.expectedRevision,'STALE_REVISION');
+   N(Array.isArray(p.items)&&p.items.length>=1&&p.items.length<=64,'VALIDATION_ERROR');
+   N(typeof p.basis==='string'&&p.basis.trim().length>=10&&p.basis.trim().length<=2000,'VALIDATION_ERROR');
+   const days=Number.isSafeInteger(p.days)&&p.days>=1&&p.days<=30?p.days:7;
+   
+   const change=f4AxisContent_().classifyChange(current.items,p.items);
+   N(change.changeType==='STRUCTURAL','COMMAND_PAYLOAD_INVALID');
+   
+   let electorate=p.electorate;
+   if(!electorate||!Array.isArray(electorate.people)||electorate.people.length===0){
+    const actors=x.actor?.electorate?.people||[{personId:x.actor?.personRef?.id||x.actor?.personId||'DIRETORIA',name:x.actor?.name||'Diretoria'}];
+    electorate={people:actors};
+   }
+   
+   const propId='PROP_EIXOS_'+(pointer.revision+1)+'_'+now;
+   const proposedItems=p.items.map(item=>({
+    code:item.code,
+    order:item.order,
+    roman:item.roman,
+    name:item.name,
+    shortName:item.shortName,
+    formLabel:item.formLabel,
+    summary:item.summary,
+    active:item.active===true,
+    documentedUpdatedAt:item.documentedUpdatedAt||new Date(now).toISOString().slice(0,10),
+    examples:Array.isArray(item.examples)?item.examples:[],
+    keywords:Array.isArray(item.keywords)?item.keywords:[],
+    disciplines:Array.isArray(item.disciplines)?item.disciplines:[],
+    guide:{
+     scope:item.guide?.scope||'',
+     examples:Array.isArray(item.guide?.examples)?item.guide.examples:[],
+     keywords:Array.isArray(item.guide?.keywords)?item.guide.keywords:[],
+     disciplines:Array.isArray(item.guide?.disciplines)?item.guide.disciplines:[]
+    },
+    administrativeNotes:item.administrativeNotes||'',
+    reference:item.reference||{path:'presentationPolicyReferences/'+item.code,revision:pointer.revision+1}
+   }));
+   
+   const proposalContent={
+    schemaVersion:'axis-content-v1',
+    revision:pointer.revision+1,
+    items:proposedItems
+   };
+   const contentHash=C.hash(proposalContent);
+   const proposal={
+    schemaVersion:'axis-proposal-v1',
+    id:propId,
+    expectedRevision:pointer.revision,
+    targetRevision:pointer.revision+1,
+    proposer:x.actor?.personRef?.id||x.actor?.personId||'DIRETORIA',
+    proposerName:x.actor?.name||'Diretoria Proponente',
+    title:'Reorganização Estrutural de Eixos Temáticos · Revisão '+(pointer.revision+1),
+    basis:p.basis.trim(),
+    changeType:'STRUCTURAL',
+    details:change.details,
+    days,
+    createdAt:now,
+    openedAt:now,
+    deadline:now+days*86400000,
+    rule:'ABSOLUTE_MAJORITY',
+    state:'OPEN',
+    electorate,
+    votes:[],
+    proposedItems,
+    contentHash
+   };
+   x.set('canonicalEditorial/EIXOS_PROPOSAL_CURRENT',proposal);
+   x.set('canonicalEditorial/'+propId,proposal);
+   return {state:'OPEN',proposalId:propId,deadline:proposal.deadline,changeType:'STRUCTURAL',details:change.details};
+  },
+  AXIS_PROPOSAL_VOTE(){
+   N(p.action==='PROPOSAL_VOTE','VALIDATION_ERROR');
+   N(['YES','NO','ABSTAIN'].includes(p.choice),'COMMAND_PAYLOAD_INVALID');
+   const proposal=x.get('canonicalEditorial/EIXOS_PROPOSAL_CURRENT');
+   N(proposal&&proposal.schemaVersion==='axis-proposal-v1','PROPOSAL_NOT_FOUND');
+   N(proposal.id===p.proposalId,'PROPOSAL_NOT_FOUND');
+   N(proposal.state==='OPEN','VOTING_CLOSED');
+   N(now<proposal.deadline,'VOTING_CLOSED');
+   
+   const actorId=x.actor?.personRef?.id||x.actor?.personId||p.voterId;
+   N(actorId,'AUTHORIZATION_DENIED');
+   const elector=proposal.electorate.people.find(e=>e.personId===actorId);
+   N(elector,'NOT_ELECTOR');
+   
+   proposal.votes=proposal.votes.filter(v=>v.personId!==actorId);
+   proposal.votes.push({
+    personId:actorId,
+    name:elector.name||actorId,
+    choice:p.choice,
+    at:now,
+    reason:p.reason||''
+   });
+   
+   const outcome=f4AxisContent_().evaluateOutcome(proposal,now);
+   proposal.state=outcome;
+   if(['APPROVED','REJECTED'].includes(outcome)){
+    proposal.closedAt=now;
+   }
+   x.set('canonicalEditorial/EIXOS_PROPOSAL_CURRENT',proposal);
+   x.set('canonicalEditorial/'+proposal.id,proposal);
+   return {
+    state:proposal.state,
+    votesCount:proposal.votes.length,
+    yesCount:proposal.votes.filter(v=>v.choice==='YES').length,
+    noCount:proposal.votes.filter(v=>v.choice==='NO').length,
+    required:Math.floor(proposal.electorate.people.length/2)+1
+   };
+  },
+  AXIS_PROPOSAL_CLOSE(){
+   N(p.action==='PROPOSAL_CLOSE','VALIDATION_ERROR');
+   const proposal=x.get('canonicalEditorial/EIXOS_PROPOSAL_CURRENT');
+   N(proposal&&proposal.schemaVersion==='axis-proposal-v1','PROPOSAL_NOT_FOUND');
+   N(proposal.id===p.proposalId,'PROPOSAL_NOT_FOUND');
+   N(proposal.state==='OPEN','PROCEDURE_STATE_INVALID');
+   const outcome=f4AxisContent_().evaluateOutcome(proposal,now);
+   N(outcome!=='OPEN','VOTING_STILL_OPEN');
+   proposal.state=outcome;
+   proposal.closedAt=now;
+   x.set('canonicalEditorial/EIXOS_PROPOSAL_CURRENT',proposal);
+   x.set('canonicalEditorial/'+proposal.id,proposal);
+   return {state:proposal.state};
+  },
+  AXIS_PROPOSAL_ENACT(){
+   N(p.action==='PROPOSAL_ENACT','VALIDATION_ERROR');
+   const proposal=x.get('canonicalEditorial/EIXOS_PROPOSAL_CURRENT');
+   N(proposal&&proposal.schemaVersion==='axis-proposal-v1','PROPOSAL_NOT_FOUND');
+   N(proposal.id===p.proposalId,'PROPOSAL_NOT_FOUND');
+   N(proposal.state==='APPROVED','PROCEDURE_NOT_APPROVED');
+   
+   const pointer=x.get('canonicalEditorial/EIXOS_CURRENT');
+   N(pointer?.schemaVersion==='axis-publication-v1','PROJECTION_NOT_READY');
+   N(pointer.revision===proposal.expectedRevision,'STALE_REVISION');
+   
+   const newRevision=pointer.revision+1;
+   const newId='EIXOS_'+newRevision;
+   const fullContent={
+    schemaVersion:'axis-content-v1',
+    id:newId,
+    revision:newRevision,
+    nature:'ORIENTATIVE',
+    documentedUpdatedAt:new Date(now).toISOString(),
+    guideReference:'Guia Oficial de Eixos Temáticos GEAPA (2026). Deliberação colegiada aprovada pela Diretoria.',
+    sources:[{
+     title:'Deliberação de Eixos Temáticos · '+proposal.title,
+     modifiedTime:new Date(now).toISOString(),
+     textSha256:proposal.contentHash
+    }],
+    items:proposal.proposedItems.map(it=>({
+     ...it,
+     reference:{path:'presentationPolicyReferences/'+it.code,revision:newRevision}
+    }))
+   };
+   fullContent.contentHash=C.hash(fullContent);
+   f4AxisContent_().validate(fullContent);
+   
+   // 1. Save new historical content
+   x.set('canonicalEditorial/'+newId,fullContent);
+   x.set('canonicalEditorial/EIXOS_REV_'+newRevision,{
+    ...fullContent,
+    publishedAt:M.stamp(now),
+    publishedBy:x.actor?.personRef?.id||x.actor?.personId||'DIRETORIA',
+    reason:proposal.basis,
+    deliberationId:proposal.id
+   });
+   
+   // 2. Update EIXOS_CURRENT pointer
+   x.set('canonicalEditorial/EIXOS_CURRENT',{
+    schemaVersion:'axis-publication-v1',
+    contentId:newId,
+    contentHash:fullContent.contentHash,
+    revision:newRevision,
+    publishedAt:M.stamp(now),
+    publishedBy:x.actor?.personRef?.id||x.actor?.personId||'DIRETORIA',
+    reason:proposal.basis,
+    deliberationId:proposal.id
+   });
+   
+   // 3. Update presentationPolicyReferences for each axis
+   for(const it of fullContent.items){
+    const policyPath='presentationPolicyReferences/'+it.code;
+    const oldPolicy=x.get(policyPath);
+    x.set(policyPath,{
+     ...oldPolicy,
+     id:it.code,
+     code:it.code,
+     usage:'THEMATIC_AXIS',
+     approved:true,
+     active:it.active===true,
+     name:it.name,
+     label:it.formLabel||it.name,
+     description:it.summary,
+     order:it.order,
+     revision:newRevision,
+     updatedAt:M.stamp(now)
+    });
+   }
+   
+   // 4. Update public projections
+   const publishedPages=f4AxisContent_().publish(fullContent,{contentHash:fullContent.contentHash,revision:newRevision},new Date(now).toISOString());
+   x.set('publicPages/eixos-tematicos',publishedPages.index);
+   for(const pg of publishedPages.pages){
+    x.set('publicPages/'+pg.id,pg);
+   }
+   
+   // 5. Update proposal status to ENACTED and clean draft
+   proposal.state='ENACTED';
+   proposal.enactedAt=now;
+   proposal.enactedRevision=newRevision;
+   x.set('canonicalEditorial/EIXOS_PROPOSAL_CURRENT',proposal);
+   x.set('canonicalEditorial/'+proposal.id,proposal);
+   x.set('canonicalEditorial/EIXOS_DRAFT',null);
+   return {state:'ENACTED',revision:newRevision,contentHash:fullContent.contentHash};
+  },
+  AXIS_PROPOSAL_ARCHIVE(){
+   N(p.action==='PROPOSAL_ARCHIVE','VALIDATION_ERROR');
+   const proposal=x.get('canonicalEditorial/EIXOS_PROPOSAL_CURRENT');
+   N(proposal&&proposal.schemaVersion==='axis-proposal-v1','PROPOSAL_NOT_FOUND');
+   N(proposal.id===p.proposalId,'PROPOSAL_NOT_FOUND');
+   N(['REJECTED','INSUFFICIENT_MANIFESTATIONS'].includes(proposal.state),'PROCEDURE_STATE_INVALID');
+   proposal.state='ARCHIVED';
+   proposal.archivedAt=now;
+   x.set('canonicalEditorial/EIXOS_PROPOSAL_CURRENT',null);
+   x.set('canonicalEditorial/'+proposal.id,proposal);
+   return {state:'ARCHIVED'};
   }
  };
 }
@@ -229,7 +485,7 @@ function f4AxisContentCompat_(options){
   C.exact(input,['operationId','route','payload']);
   N(input.route==='/admin/eixos-tematicos/salvar','VALIDATION_ERROR');
   const p=input.payload;
-  N(['DRAFT_SAVE','PUBLISH','DISCARD_DRAFT'].includes(p.action),'VALIDATION_ERROR');
+  N(['DRAFT_SAVE','PUBLISH','DISCARD_DRAFT','PROPOSE_STRUCTURAL_CHANGE','PROPOSAL_VOTE','PROPOSAL_CLOSE','PROPOSAL_ENACT','PROPOSAL_ARCHIVE'].includes(p.action),'VALIDATION_ERROR');
   const auth=ports.readAuthority(['activityAttendanceRegistry/current'],false,'ACTIVITY_BOARD_READ');
   ports.recheckAuthority(auth);
   
@@ -269,6 +525,45 @@ function f4AxisContentCompat_(options){
    
    const commandType='ACT.AXIS_CONTENT_PUBLISH';
    return ports.prepare({operationId:input.operationId,commandType,payload:{action:'PUBLISH',basis:p.basis.trim(),expectedRevision:p.expectedRevision,contentHash:p.contentHash}});
+  }
+  
+  if(p.action==='PROPOSE_STRUCTURAL_CHANGE'){
+   C.exact(p,['action','items','basis','expectedRevision','days']);
+   N(Array.isArray(p.items)&&p.items.length>=1&&p.items.length<=64,'VALIDATION_ERROR');
+   N(typeof p.basis==='string'&&p.basis.trim().length>=10&&p.basis.length<=2000,'VALIDATION_ERROR');
+   N(Number.isSafeInteger(p.expectedRevision)&&p.expectedRevision>0,'VALIDATION_ERROR');
+   N(Number.isSafeInteger(p.days)&&p.days>=1&&p.days<=30,'VALIDATION_ERROR');
+   const commandType='ACT.AXIS_PROPOSAL_CREATE';
+   return ports.prepare({operationId:input.operationId,commandType,payload:{action:'PROPOSE_STRUCTURAL_CHANGE',items:p.items,basis:p.basis.trim(),expectedRevision:p.expectedRevision,days:p.days}});
+  }
+  
+  if(p.action==='PROPOSAL_VOTE'){
+   C.exact(p,['action','proposalId','choice']);
+   N(typeof p.proposalId==='string'&&p.proposalId.length>0,'VALIDATION_ERROR');
+   N(['YES','NO','ABSTAIN'].includes(p.choice),'VALIDATION_ERROR');
+   const commandType='ACT.AXIS_PROPOSAL_VOTE';
+   return ports.prepare({operationId:input.operationId,commandType,payload:{action:'PROPOSAL_VOTE',proposalId:p.proposalId,choice:p.choice}});
+  }
+  
+  if(p.action==='PROPOSAL_CLOSE'){
+   C.exact(p,['action','proposalId']);
+   N(typeof p.proposalId==='string'&&p.proposalId.length>0,'VALIDATION_ERROR');
+   const commandType='ACT.AXIS_PROPOSAL_CLOSE';
+   return ports.prepare({operationId:input.operationId,commandType,payload:{action:'PROPOSAL_CLOSE',proposalId:p.proposalId}});
+  }
+  
+  if(p.action==='PROPOSAL_ENACT'){
+   C.exact(p,['action','proposalId']);
+   N(typeof p.proposalId==='string'&&p.proposalId.length>0,'VALIDATION_ERROR');
+   const commandType='ACT.AXIS_PROPOSAL_ENACT';
+   return ports.prepare({operationId:input.operationId,commandType,payload:{action:'PROPOSAL_ENACT',proposalId:p.proposalId}});
+  }
+  
+  if(p.action==='PROPOSAL_ARCHIVE'){
+   C.exact(p,['action','proposalId']);
+   N(typeof p.proposalId==='string'&&p.proposalId.length>0,'VALIDATION_ERROR');
+   const commandType='ACT.AXIS_PROPOSAL_ARCHIVE';
+   return ports.prepare({operationId:input.operationId,commandType,payload:{action:'PROPOSAL_ARCHIVE',proposalId:p.proposalId}});
   }
   N(false,'VALIDATION_ERROR');
  }
