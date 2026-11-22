@@ -32,6 +32,8 @@ function f4AxisContent_(){
   for(const x of nextItems){
    const p=pMap.get(x.code);
    if(!p){structural=true;details.push('EIXO_NOVO_'+x.code);continue;}
+   if(p.name!==x.name){structural=true;details.push('NOME_ALTERADO_'+x.code);}
+   if(p.shortName!==x.shortName){structural=true;details.push('NOME_CURTO_ALTERADO_'+x.code);}
    if(p.active!==x.active){structural=true;details.push('STATUS_ALTERADO_'+x.code);}
    if(p.order!==x.order){structural=true;details.push('ORDEM_ALTERADA_'+x.code);}
    if(p.roman!==x.roman){structural=true;details.push('NUMERAL_ALTERADO_'+x.code);}

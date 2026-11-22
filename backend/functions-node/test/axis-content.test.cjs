@@ -16,7 +16,7 @@ for(const mode of ['authorized','denied','revoked','stale-reference','stale-poin
 test('classify change distinguishes editorial and structural adjustments',()=>{
  const {run}=setup(),v=fixture();
  const editorialPatch=JSON.parse(JSON.stringify(v.items));
- editorialPatch[0].name='Novo Nome Editorial';
+ editorialPatch[0].summary='Novo resumo editorial';
  editorialPatch[0].guide.scope='Novo escopo editorial';
  const r1=run('x=>f4AxisContent_().classifyChange(x.prior,x.next)',{prior:v.items,next:editorialPatch});
  a.equal(r1.changeType,'EDITORIAL');
@@ -36,4 +36,14 @@ test('classify change distinguishes editorial and structural adjustments',()=>{
  structuralNewAxis.push({...v.items[0],code:'EIXO_09',order:9,roman:'IX'});
  const r4=run('x=>f4AxisContent_().classifyChange(x.prior,x.next)',{prior:v.items,next:structuralNewAxis});
  a.equal(r4.changeType,'STRUCTURAL');
+ 
+ const structuralName=JSON.parse(JSON.stringify(v.items));
+ structuralName[0].name='Nova Denominação do Eixo';
+ const r5=run('x=>f4AxisContent_().classifyChange(x.prior,x.next)',{prior:v.items,next:structuralName});
+ a.equal(r5.changeType,'STRUCTURAL');
+ 
+ const structuralShortName=JSON.parse(JSON.stringify(v.items));
+ structuralShortName[0].shortName='Novo Curto';
+ const r6=run('x=>f4AxisContent_().classifyChange(x.prior,x.next)',{prior:v.items,next:structuralShortName});
+ a.equal(r6.changeType,'STRUCTURAL');
 });

@@ -60,7 +60,7 @@ test('draft save records valid draft with change classification and hash', ()=>{
  
  // 1. Editorial change
  const modifiedItems=JSON.parse(JSON.stringify(current.items));
- modifiedItems[0].name='Solo e Nutrição Avançada';
+ modifiedItems[0].summary='Resumo temático com foco em solo e nutrição avançada';
  const r1=run(fn,{current:signedCurrent,items:modifiedItems});
  a.equal(r1.res.state,'DRAFT_SAVED');
  a.equal(r1.res.changeType,'EDITORIAL');
@@ -78,6 +78,13 @@ test('draft save records valid draft with change classification and hash', ()=>{
  const r2=run(fn,{current:signedCurrent,items:items9});
  a.equal(r2.res.changeType,'STRUCTURAL');
  a.equal(r2.draft.items.length,9);
+ 
+ // 3. Structural change: alter name of axis 1
+ const itemsName=JSON.parse(JSON.stringify(current.items));
+ itemsName[0].name='Solo e Nutrição Avançada';
+ const r3=run(fn,{current:signedCurrent,items:itemsName});
+ a.equal(r3.res.changeType,'STRUCTURAL');
+ a(r3.draft.details.some(d=>d.includes('NOME_ALTERADO_EIXO_01')));
 });
 
 test('draft discard removes pending draft without affecting published content',()=>{
