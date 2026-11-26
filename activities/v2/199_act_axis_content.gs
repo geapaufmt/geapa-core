@@ -66,9 +66,12 @@ function f4AxisContentRead_(options){
    if(h)history.push({revision,contentId:h.contentId||h.id,publishedAt:h.publishedAt,publishedBy:h.publishedBy||'',reason:h.reason||'',minutesRef:h.minutesRef||'',itemCount:h.itemCount??h.items?.length});
    else if(revision===v.revision)history.push({revision,contentId:v.id,itemCount:v.items.length});
   }
-  check([proof]);
+  const proofs=[proof];
+  try{proofs.push(options.ports.readAuthority(['canonicalEditorial/EIXOS_CURRENT'],false,'PRESENTATION_PLAN_MANAGE','PRESENTATIONS_PLAN'));}
+  catch(error){if(!['AUTHORIZATION_DENIED','M13_AUTHZ_DENIED','ACCESS_REVOKED'].includes(error.code))throw error;}
+  check(proofs);
   return {ok:true,data:{schemaVersion:'axis-directory-v1',revision:v.revision,contentHash:v.contentHash,nature:v.nature,
-   items:v.items.map(item=>({...A.publicItem(item),administrativeNotes:item.administrativeNotes,reference:item.reference})),
+   rights:{canManage:proofs.length===2,canPublish:proofs.length===2},items:v.items.map(item=>({...A.publicItem(item),administrativeNotes:item.administrativeNotes,reference:item.reference})),
    draft:record?.schemaVersion==='axis-content-draft-v2'&&record.state==='OPEN'?record:null,draftRevision:record?.revision||0,history,sources:v.sources,
    validUntil:Math.min(now+60000,options.identity.expiresAt)}};
  });
@@ -85,6 +88,9 @@ function f4AxisContentCommands_(x){
  function updated(item,previous){
   C.exact(item,['code','order','roman','name','shortName','formLabel','summary','active','examples','keywords','disciplines','guide','administrativeNotes']);
   C.exact(item.guide,['scope','examples','keywords','disciplines']);
+  const inline=value=>typeof value==='string'&&value.trim()===value&&!/[<>\r\n]/.test(value);
+  N(['name','shortName','formLabel','roman'].every(key=>inline(item[key]))&&item.name.length<=240&&item.summary.length<=600&&item.roman.length+item.name.length+3<=240,'VALIDATION_ERROR','AXIS_DISPLAY_TEXT');
+  N([item,item.guide].every(group=>['examples','keywords','disciplines'].every(key=>Array.isArray(group[key])&&group[key].every(inline)&&group[key].join('\n').length<=8000)),'VALIDATION_ERROR','AXIS_LIST_TEXT');
   N(/^EIXO_[A-Z0-9_]{1,27}$/.test(item.code)&&!/_V\d+$/.test(item.code)&&typeof item.administrativeNotes==='string'&&item.administrativeNotes.length<=4000,'VALIDATION_ERROR');
   return {...item,documentedUpdatedAt:stamp().slice(0,10),reference:previous?.reference||{path:'presentationPolicyReferences/'+item.code,revision:1}};
  }

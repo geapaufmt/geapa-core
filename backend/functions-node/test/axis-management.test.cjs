@@ -71,7 +71,14 @@ test('Portal axis route through the shared executor, immutable cycle policies, C
  Object.assign(docs['projectionRecoveryControl/current'],{namespace:'',enabled:true,revision:1,...window,policyIds:['CF_DEV_ACT_POLICY'],readModelCommands:commands,browserEnabled:true,appCheck:{mode:'REQUIRED',appIds:['SYN_APP']},specializedReaders:{enabled:true,actorUids:['CF_ADMIN'],routes:['/admin/eixos-tematicos']}});
  docs['actFlowExecutorScopes/SYN_AXES']={id:'SYN_AXES',projectId:PROJECT,synthetic:true,revision:1,resourcePaths:[anchor]};
  for(const cmd of commands){const id='ACT_FLOW_'+cmd;docs['commandExecutorRoutes/'+id]={schemaVersion:'geapa-act-flow-route-v1',projectId:PROJECT,routeId:id,commandType:'ACT.'+cmd,scopeId:'SYN_AXES',syntheticOnly:true,executor:EXECUTOR,state:'ACTIVE',epoch:1,revision:1,actorUids:['CF_ADMIN'],operationIds:[],maxOperations:40,availabilityMode:'TIMEBOXED',...window};}
- const db=memoryDatabase(docs,DEMO);
+ let db;
+ if(process.env.GEAPA_AXIS_FIRESTORE_EMULATOR_TEST==='1'){
+  const {Firestore}=require('@google-cloud/firestore');
+  db=new Firestore({projectId:DEMO,databaseId:'axis-test-'+crypto.randomBytes(8).toString('hex')});
+  t.after(()=>db.terminate());
+  const batch=db.batch();for(const [path,doc] of Object.entries(docs))batch.set(db.doc(path),doc);
+  await batch.commit();
+ }else{db=memoryDatabase(docs,DEMO);}
  let uid='CF_ADMIN',validApp=true;
  const auth={verifyIdToken:async(_,revoked)=>{a(revoked);return {uid,sub:uid,aud:DEMO,iss:'https://securetoken.google.com/'+DEMO,iat:Math.floor(now/1000),auth_time:Math.floor(now/1000),exp:Math.floor(now/1000)+3600};}};
  const options={db,auth,appCheck:{verifyToken:async()=>{if(!validApp)throw Error('INVALID');return {appId:'SYN_APP'};}},token:'SYN_LOCAL',appCheckToken:'SYN_LOCAL',origin:'https://geapa-convergencia-dev.web.app'};
@@ -85,6 +92,10 @@ test('Portal axis route through the shared executor, immutable cycle policies, C
  const edit={action:'DRAFT_SAVE',expectedRevision:1,expectedDraftRevision:0,items:[{...first,active:false,guide:{...first.guide,scope:'Novo enquadramento sintético'}},newItem]};
  a.equal((await call('flowRoute',{route,payload:edit})).routeId,'ACT_FLOW_AXIS_CONTENT_SAVE');
  uid='CF_NONE';await a.rejects(prepare(edit));uid='CF_ADMIN';validApp=false;await a.rejects(prepare(edit));validApp=true;
+ const policyPath='memberAuthzPolicies/CF_DEV_ACT_POLICY';
+ await db.doc(policyPath).set({...policy,capabilities:['ACTIVITY_BOARD_READ'],fieldMasks:{ACTIVITY_BOARD_READ:[]}});
+ a.equal((await read()).rights.canManage,false);await a.rejects(prepare(edit));
+ await db.doc(policyPath).set(policy);a.equal((await read()).rights.canManage,true);
  const one=await prepare(edit),two=await prepare(edit);
  const results=await Promise.allSettled([call('execute',one),call('execute',two)]);
  const success=results.filter(r=>r.status==='fulfilled'&&r.value.result.state==='COMPLETED');a.equal(success.length,1,JSON.stringify(results));
@@ -92,6 +103,8 @@ test('Portal axis route through the shared executor, immutable cycle policies, C
  const publish={action:'PUBLISH',contentHash:draft.draft.contentHash,expectedRevision:1,expectedDraftRevision:1,basis:'Decisão sintética',minutesRef:'',materiality:'STRUCTURAL'};
  const missing=await call('execute',await prepare(publish));a.equal(missing.result.state,'FAILED');a.equal((await get(anchor)).revision,1);
  const q=await prepare({...publish,minutesRef:'ATA_PRIVADA_SINTETICA'});
+ await a.rejects(call('execute',q,{beforeCommit:()=>{throw Error('SYN_ABORT');}}),/SYN_ABORT/);
+ a.equal((await get(anchor)).revision,1);a.equal(await get('canonicalEditorial/EIXOS_2'),undefined);
  await a.rejects(call('execute',q,{afterCommit:()=>{throw Error('SYN_LOST_RESPONSE');}}),/SYN_LOST_RESPONSE/);
  const replay=await call('execute',q);a(['RECOVERED','COMPLETED'].includes(replay.result.state));a.equal((await get('commandReceipts/'+q.operationId)).state,'COMPLETED');
  const after=await read();a.equal(after.revision,2);a.equal(after.items.length,9);a.equal(after.draft,null);
@@ -100,6 +113,11 @@ test('Portal axis route through the shared executor, immutable cycle policies, C
  a.equal(after.history[0].minutesRef,'ATA_PRIVADA_SINTETICA');
  const oldPolicy=await get(v.items[0].reference.path);
  run('x=>{f4CycleParameters_().axes(x.cfg,x.ref,null,()=>x.policy);return true;}',{cfg:before[0].parameters,ref:axisRef,policy:oldPolicy});
+ const catalog=await get('canonicalEditorial/EIXOS_2');
+ const selection={catalog,oldPolicy,oldRef:axisRef};
+ const evaluateSelection='x=>{const get=p=>p==="canonicalEditorial/EIXOS_CURRENT"?{schemaVersion:"axis-publication-v1",contentId:x.catalog.id,revision:x.catalog.revision,contentHash:x.catalog.contentHash}:p==="canonicalEditorial/"+x.catalog.id?x.catalog:x.oldPolicy;f4CheckNewCycleAxes_(get,{axisRefs:[x.oldRef]},x.prior);return true;}';
+ a.throws(()=>run(evaluateSelection,selection),/CONFIG_CAPABILITY_DISABLED/);
+ a(run(evaluateSelection,{...selection,prior:before[0].parameters}));
  const index=await get('publicPages/eixos-tematicos'),pages=await Promise.all(index.sections.map(s=>get('publicPages/'+s.id)));
  a.equal(pages.length,9);a(pages.every(p=>p.sourceHash===index.sourceHash&&p.revision===2));
  a.doesNotMatch(JSON.stringify([index,...pages]),/ATA_PRIVADA|NOTA_INTERNA|publishedBy|minutesRef|administrativeNotes/);
@@ -108,5 +126,13 @@ test('Portal axis route through the shared executor, immutable cycle policies, C
  const correction=await read();a.equal(correction.draft.changeType,'EDITORIAL');
  await a.rejects(prepare({...publish,unexpected:true}));
  const done=await call('execute',await prepare({...publish,materiality:'EDITORIAL',expectedRevision:2,expectedDraftRevision:correction.draftRevision,contentHash:correction.draft.contentHash}));a.equal(done.result.state,'COMPLETED');
- a.equal((await read()).revision,3);
+ const latest=await read();a.equal(latest.revision,3);
+ const patch={...editorial,summary:'Redação esclarecida para revisão humana'};
+ const editAgain=await prepare({action:'DRAFT_SAVE',items:[patch],expectedRevision:3,expectedDraftRevision:latest.draftRevision});
+ a.equal((await call('execute',editAgain)).result.state,'COMPLETED');
+ const reviewed=await read();a.equal(reviewed.draft.changeType,'REVIEW_REQUIRED');
+ const discard=await prepare({action:'DISCARD_DRAFT',expectedRevision:3,expectedDraftRevision:reviewed.draftRevision});
+ a.equal((await call('execute',discard)).result.state,'COMPLETED');a.equal((await read()).draft,null);
+ a.equal((await get(anchor)).revision,3);
+ if(process.env.GEAPA_AXIS_PORTAL_ROOT)await t.test('built Portal DOM, authenticated client and public reader',()=>require('./fixtures/axis-portal.cjs')(process.env.GEAPA_AXIS_PORTAL_ROOT,{call,options,get,readAct}));
 });

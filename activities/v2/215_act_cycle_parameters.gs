@@ -151,7 +151,7 @@ function f4CycleParameters_(){
 // Approved cycles retain their original policy IDs. For a new selection use
 // the active version from the current directory, preserving cycle-local axes.
 function f4CycleAxisSelection_(get){
- if(!get('canonicalEditorial/EIXOS_CURRENT'))return ()=>true;
+ if(!get('canonicalEditorial/EIXOS_CURRENT'))return policy=>!policy.catalogContentId;
  const catalog=f4AxisContent_().current(get),items=new Map(catalog.items.map(item=>[item.code,item]));
  return policy=>{
   const item=items.get(policy.code)||items.get(policy.id);
