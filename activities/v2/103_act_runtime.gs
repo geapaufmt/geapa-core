@@ -82,7 +82,7 @@ function f4ActivitiesCreate_(options){
       authorityBasis={...authorityBasis,kind:'SUSPENDED_MATERIAL_SCOPE',restrictionProof:authority.suspension(get,human,now),presentationRef:p.presentationRef,realizationRef:pr.realizationRef,requirementRevision:rq.revision,operationType:cmd};
      }else{N((human.s.state==='MEMBRO_EFETIVO'||human.s.state==='MEMBRO_INGRESSANTE'&&['ATTENDANCE_JUSTIFICATION_REQUEST','ATTENDANCE_PROOF_UPLOAD_REQUEST'].includes(cmd))&&!human.s.blocked,'AUTHORIZATION_DENIED');const cap=ct.capabilities.find(c=>c.endsWith('_SELF'))||'PRESENTATION_SELF_READ';authority.ordinary(get,principal.uid,'SELF',cap,now);}
     }else{
-     const scope=f4AttendanceScope_(cmd)?'ACTIVITIES':cmd==='CYCLE_CREATE'?'PRESENTATIONS_PLAN':cycleRef?'PRESC_'+cycleRef.id:terminal?.authorityBasis?.scope;N(scope,'AUTHORIZATION_DENIED','SCOPE_UNRESOLVED');
+     const scope=f4AttendanceScope_(cmd)?'ACTIVITIES':(cmd==='CYCLE_CREATE'||f4AxisCommand_(cmd))?'PRESENTATIONS_PLAN':cycleRef?'PRESC_'+cycleRef.id:terminal?.authorityBasis?.scope;N(scope,'AUTHORIZATION_DENIED','SCOPE_UNRESOLVED');
      const cap=ct.capabilities.find(c=>!c.endsWith('_SELF'));N(cap,'AUTHORIZATION_DENIED','CAPABILITY');const proof=authority.ordinary(get,principal.uid,scope,cap,now);authorityBasis={...authorityBasis,scope,capability:cap,functionBasis:proof.g.entries?.[cap]||{}};
     }
    }else if(cycleRef)N(principal.scope==='PRESC_'+cycleRef.id,'AUTHORIZATION_DENIED','JOB_SCOPE');

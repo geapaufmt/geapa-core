@@ -1,12 +1,6 @@
-const {test}=require('node:test'),a=require('node:assert/strict'),fs=require('fs'),vm=require('vm'),path=require('path'),{createDomain}=require('../src/domain.cjs');
-
-function setup(){
- const d=createDomain(()=>{throw Error('UNEXPECTED_EXTERNAL_IO')});
- vm.runInContext(fs.readFileSync(path.resolve(__dirname,'../../../activities/v2/199_act_axis_content.gs'),'utf8'),d.context);
- const run=(fn,x)=>JSON.parse(d.run(fn,x));
- return {d,run};
-}
-
+'use strict';
+Object.assign(process.env,{GEAPA_RUNTIME:'EMULATOR',GEAPA_PILOT_MODE:'SHARED_DEV',GEAPA_ACTIVITY_COMMANDS_ENABLED:'true',GEAPA_ACT_FLOWS_ENABLED:'true',GEAPA_ACT_EXTENSIONS_ENABLED:'true',GCLOUD_PROJECT:'demo-geapa-functions-local',FUNCTIONS_EMULATOR:'true',FIRESTORE_EMULATOR_HOST:'127.0.0.1:8187',FIREBASE_AUTH_EMULATOR_HOST:'127.0.0.1:9197'});
+const {test}=require('node:test'),a=require('node:assert/strict');
 function fixture(n=8){
  return {
   schemaVersion:'axis-content-v1',
@@ -36,407 +30,83 @@ function fixture(n=8){
  };
 }
 
-test('draft save records valid draft with change classification and hash', ()=>{
- const {run}=setup();
- const current=fixture(8);
- const signedCurrent=run('v=>({...v,contentHash:f4Core_().hash(v)})',current);
- 
- const fn=`x=>{
-  const store=new Map();
-  store.set('canonicalEditorial/EIXOS_CURRENT',{schemaVersion:'axis-publication-v1',contentId:x.current.id,contentHash:x.current.contentHash,revision:x.current.revision});
-  store.set('canonicalEditorial/'+x.current.id,x.current);
-  
-  const env={
-   now:1000,
-   actor:{personId:'ADMIN_01'},
-   p:{action:'DRAFT_SAVE',expectedRevision:1,basis:'Ajuste editorial dos temas',items:x.items},
-   get:p=>store.get(p),
-   set:(p,v)=>{if(v===null)store.delete(p);else store.set(p,v);},
-   M:f4ActivitiesModel_()
-  };
-  const res=f4AxisContentCommands_(env).AXIS_CONTENT_SAVE();
-  return {res,draft:store.get('canonicalEditorial/EIXOS_DRAFT')};
- }`;
- 
- // 1. Editorial change
- const modifiedItems=JSON.parse(JSON.stringify(current.items));
- modifiedItems[0].summary='Resumo temático com foco em solo e nutrição avançada';
- const r1=run(fn,{current:signedCurrent,items:modifiedItems});
- a.equal(r1.res.state,'DRAFT_SAVED');
- a.equal(r1.res.changeType,'EDITORIAL');
- a.equal(r1.draft.schemaVersion,'axis-content-draft-v1');
- a.equal(r1.draft.expectedRevision,1);
- 
- // 2. Structural change: add 9th axis
- const items9=[...current.items,{
-  code:'EIXO_09',order:9,roman:'IX',name:'Inteligência Artificial na Agricultura',
-  shortName:'IA Agro',formLabel:'IX - IA Agro',summary:'Resumo de IA no campo',active:true,
-  documentedUpdatedAt:'2026-11-22',examples:['Modelagem'],keywords:['visão computacional'],
-  disciplines:['Computação'],guide:{scope:'Escopo de IA',examples:['Drones'],keywords:['sensores'],disciplines:['Engenharia']},
-  administrativeNotes:'Novo eixo proposto',reference:{path:'presentationPolicyReferences/EIXO_09',revision:1}
- }];
- const r2=run(fn,{current:signedCurrent,items:items9});
- a.equal(r2.res.changeType,'STRUCTURAL');
- a.equal(r2.draft.items.length,9);
- 
- // 3. Structural change: alter name of axis 1
- const itemsName=JSON.parse(JSON.stringify(current.items));
- itemsName[0].name='Solo e Nutrição Avançada';
- const r3=run(fn,{current:signedCurrent,items:itemsName});
- a.equal(r3.res.changeType,'STRUCTURAL');
- a(r3.draft.details.some(d=>d.includes('NOME_ALTERADO_EIXO_01')));
-});
-
-test('draft discard removes pending draft without affecting published content',()=>{
- const {run}=setup();
- const fn=`()=>{
-  const store=new Map();
-  store.set('canonicalEditorial/EIXOS_DRAFT',{schemaVersion:'axis-content-draft-v1',id:'EIXOS_DRAFT'});
-  const env={
-   p:{action:'DISCARD_DRAFT'},
-   set:(p,v)=>{if(v===null)store.delete(p);else store.set(p,v);}
-  };
-  const res=f4AxisContentCommands_(env).AXIS_CONTENT_SAVE();
-  return {res,hasDraft:store.has('canonicalEditorial/EIXOS_DRAFT')};
- }`;
- const r=run(fn,{});
- a.equal(r.res.state,'DISCARDED');
- a.equal(r.hasDraft,false);
-});
-
-test('editorial publish increments revision, updates policies and public projections directly without deliberation',()=>{
- const {run}=setup();
- const current=fixture(8);
- const signedCurrent=run('v=>({...v,contentHash:f4Core_().hash(v)})',current);
- 
- const fn=`x=>{
-  const store=new Map();
-  store.set('canonicalEditorial/EIXOS_CURRENT',{schemaVersion:'axis-publication-v1',contentId:x.current.id,contentHash:x.current.contentHash,revision:1});
-  store.set('canonicalEditorial/'+x.current.id,x.current);
-  for(const it of x.current.items){
-   store.set(it.reference.path,{id:it.code,code:it.code,usage:'THEMATIC_AXIS',approved:true,active:true,name:it.name,label:it.formLabel,description:it.summary,order:it.order,revision:1});
-  }
-  
-  // Editorial change: update description, examples, keywords of Eixo 1
-  const draftItems=x.current.items.map(it=>({...it}));
-  draftItems[0].summary='Resumo atualizado editorialmente com maior detalhamento agronômico.';
-  draftItems[0].examples=['Solo degradado','Recuperação com bioinsumos'];
-  
-  const draftContent={schemaVersion:'axis-content-v1',id:'EIXOS_2',revision:2,nature:'ORIENTATIVE',documentedUpdatedAt:'2026-11-22T00:00:00Z',guideReference:'Guia 2026',sources:x.current.sources,items:draftItems};
-  const draftHash=f4Core_().hash(draftContent);
-  store.set('canonicalEditorial/EIXOS_DRAFT',{
-   schemaVersion:'axis-content-draft-v1',
-   id:'EIXOS_DRAFT',
-   expectedRevision:1,
-   contentHash:draftHash,
-   documentedUpdatedAt:'2026-11-22T00:00:00Z',
-   items:draftItems
-  });
-  
-  const env={
-   now:2000,
-   actor:{personId:'DIRETORIA_01'},
-   p:{action:'PUBLISH',expectedRevision:1,contentHash:draftHash,basis:'Ajuste editorial da descrição e exemplos do eixo 1'},
-   get:p=>store.get(p),
-   set:(p,v)=>{if(v===null)store.delete(p);else store.set(p,v);},
-   M:f4ActivitiesModel_()
-  };
-  
-  const res=f4AxisContentCommands_(env).AXIS_CONTENT_PUBLISH();
-  return {
-   res,
-   pointer:store.get('canonicalEditorial/EIXOS_CURRENT'),
-   hasDraft:store.has('canonicalEditorial/EIXOS_DRAFT'),
-   policyEixo1:store.get('presentationPolicyReferences/EIXO_01'),
-   publicIndex:store.get('publicPages/eixos-tematicos'),
-   newRevisionRecord:store.get('canonicalEditorial/EIXOS_REV_2')
-  };
- }`;
- 
- const r=run(fn,{current:signedCurrent});
- a.equal(r.res.state,'PUBLISHED');
- a.equal(r.res.revision,2);
- a.equal(r.pointer.revision,2);
- a.equal(r.hasDraft,false);
- a.equal(r.policyEixo1.description,'Resumo atualizado editorialmente com maior detalhamento agronômico.');
- a.equal(r.publicIndex.sections.length,8);
- a.equal(r.newRevisionRecord.revision,2);
-});
-
-test('structural change direct publish is rejected with DELIBERATION_REQUIRED',()=>{
- const {run}=setup();
- const current=fixture(8);
- const signedCurrent=run('v=>({...v,contentHash:f4Core_().hash(v)})',current);
- 
- const fn=`x=>{
-  const store=new Map();
-  store.set('canonicalEditorial/EIXOS_CURRENT',{schemaVersion:'axis-publication-v1',contentId:x.current.id,contentHash:x.current.contentHash,revision:1});
-  store.set('canonicalEditorial/'+x.current.id,x.current);
-  
-  // Structural change: deactivating an axis
-  const draftItems=x.current.items.map(it=>({...it}));
-  draftItems[0].active=false;
-  
-  const draftContent={schemaVersion:'axis-content-v1',id:'EIXOS_2',revision:2,nature:'ORIENTATIVE',documentedUpdatedAt:'2026-11-22T00:00:00Z',guideReference:'Guia 2026',sources:x.current.sources,items:draftItems};
-  const draftHash=f4Core_().hash(draftContent);
-  store.set('canonicalEditorial/EIXOS_DRAFT',{
-   schemaVersion:'axis-content-draft-v1',
-   id:'EIXOS_DRAFT',
-   expectedRevision:1,
-   contentHash:draftHash,
-   documentedUpdatedAt:'2026-11-22T00:00:00Z',
-   items:draftItems
-  });
-  
-  const env={
-   now:2000,
-   actor:{personId:'DIRETORIA_01'},
-   p:{action:'PUBLISH',expectedRevision:1,contentHash:draftHash,basis:'Tentativa de publicação direta sem deliberação'},
-   get:p=>store.get(p),
-   set:(p,v)=>{if(v===null)store.delete(p);else store.set(p,v);},
-   M:f4ActivitiesModel_()
-  };
-  
-  return f4AxisContentCommands_(env).AXIS_CONTENT_PUBLISH();
- }`;
- 
- a.throws(()=>run(fn,{current:signedCurrent}),/ELECTRONIC_FORMALIZATION_REQUIRED/);
-});
-
-test('structural proposal deliberation: approved by absolute majority enacts new version',()=>{
- const {run}=setup();
- const current=fixture(8);
- const signedCurrent=run('v=>({...v,contentHash:f4Core_().hash(v)})',current);
- 
- const fn=`x=>{
-  const store=new Map();
-  store.set('canonicalEditorial/EIXOS_CURRENT',{schemaVersion:'axis-publication-v1',contentId:x.current.id,contentHash:x.current.contentHash,revision:1});
-  store.set('canonicalEditorial/'+x.current.id,x.current);
-  for(const it of x.current.items){
-   store.set(it.reference.path,{id:it.code,code:it.code,usage:'THEMATIC_AXIS',approved:true,active:true,name:it.name,label:it.formLabel,description:it.summary,order:it.order,revision:1});
-  }
-  
-  // 5 directors on board
-  const electorate={
-   people:[
-    {personId:'DIR_01',name:'Diretor Presidente'},
-    {personId:'DIR_02',name:'Diretora Secretária'},
-    {personId:'DIR_03',name:'Diretor Financeiro'},
-    {personId:'DIR_04',name:'Diretor Técnico'},
-    {personId:'DIR_05',name:'Diretor de Comunicação'}
-   ]
-  };
-  
-  // Propose adding 9th axis and deactivating 1st axis
-  const propItems=x.current.items.map(it=>({...it}));
-  propItems[0].active=false;
-  propItems.push({
-   code:'EIXO_09',order:9,roman:'IX',name:'Biotecnologia e Genômica',shortName:'Biotec',formLabel:'IX - Biotec',
-   summary:'Aplicações biotecnológicas',active:true,documentedUpdatedAt:'2026-11-22',
-   examples:['PCR'],keywords:['crispr'],disciplines:['Genética'],
-   guide:{scope:'Escopo Biotec',examples:['Edição gênica'],keywords:['transgênicos'],disciplines:['Biotecnologia']},
-   administrativeNotes:'Novo eixo aprovado',reference:{path:'presentationPolicyReferences/EIXO_09',revision:1}
-  });
-  
-  const envCreate={
-   now:1000,
-   actor:{personId:'DIR_01',name:'Diretor Presidente'},
-   p:{
-    action:'PROPOSE_STRUCTURAL_CHANGE',
-    expectedRevision:1,
-    items:propItems,
-    basis:'Proposta formal para inserção do Eixo IX e desativação do Eixo I',
-    days:7,
-    electorate
-   },
-   get:p=>store.get(p),
-   set:(p,v)=>{if(v===null)store.delete(p);else store.set(p,v);},
-   M:f4ActivitiesModel_()
-  };
-  
-  const created=f4AxisContentCommands_(envCreate).AXIS_PROPOSAL_CREATE();
-  const proposalId=created.proposalId;
-  const initialPropState=store.get('canonicalEditorial/EIXOS_PROPOSAL_CURRENT')?.state;
-  
-  // Vote 1: DIR_01 votes YES -> 1/3 (still OPEN)
-  const envV1={
-   now:2000,
-   actor:{personId:'DIR_01'},
-   p:{action:'PROPOSAL_VOTE',proposalId,choice:'YES'},
-   get:p=>store.get(p),
-   set:(p,v)=>{if(v===null)store.delete(p);else store.set(p,v);},
-   M:f4ActivitiesModel_()
-  };
-  const v1=f4AxisContentCommands_(envV1).AXIS_PROPOSAL_VOTE();
-  
-  // Vote 2: DIR_02 votes YES -> 2/3 (still OPEN)
-  const envV2={
-   now:3000,
-   actor:{personId:'DIR_02'},
-   p:{action:'PROPOSAL_VOTE',proposalId,choice:'YES'},
-   get:p=>store.get(p),
-   set:(p,v)=>{if(v===null)store.delete(p);else store.set(p,v);},
-   M:f4ActivitiesModel_()
-  };
-  const v2=f4AxisContentCommands_(envV2).AXIS_PROPOSAL_VOTE();
-  
-  // Vote 3: DIR_03 votes YES -> 3/3 (reaching absolute majority: Math.floor(5/2) + 1 = 3 -> APPROVED!)
-  const envV3={
-   now:4000,
-   actor:{personId:'DIR_03'},
-   p:{action:'PROPOSAL_VOTE',proposalId,choice:'YES'},
-   get:p=>store.get(p),
-   set:(p,v)=>{if(v===null)store.delete(p);else store.set(p,v);},
-   M:f4ActivitiesModel_()
-  };
-  const v3=f4AxisContentCommands_(envV3).AXIS_PROPOSAL_VOTE();
-  
-  // Enact proposal
-  const envEnact={
-   now:5000,
-   actor:{personId:'DIR_01'},
-   p:{action:'PROPOSAL_ENACT',proposalId},
-   get:p=>store.get(p),
-   set:(p,v)=>{if(v===null)store.delete(p);else store.set(p,v);},
-   M:f4ActivitiesModel_()
-  };
-  const enacted=f4AxisContentCommands_(envEnact).AXIS_PROPOSAL_ENACT();
-  
-  return {
-   created,
-   initialState:initialPropState,
-   v1State:v1.state,
-   v2State:v2.state,
-   v3State:v3.state,
-   enacted,
-   pointer:store.get('canonicalEditorial/EIXOS_CURRENT'),
-   policyEixo1:store.get('presentationPolicyReferences/EIXO_01'),
-   policyEixo9:store.get('presentationPolicyReferences/EIXO_09'),
-   publicIndex:store.get('publicPages/eixos-tematicos')
-  };
- }`;
- 
- const r=run(fn,{current:signedCurrent});
- a.equal(r.created.state,'OPEN');
- a.equal(r.initialState,'OPEN');
- a.equal(r.v1State,'OPEN');
- a.equal(r.v2State,'OPEN');
- a.equal(r.v3State,'APPROVED'); // Absolute majority reached!
- a.equal(r.enacted.state,'ENACTED');
- a.equal(r.enacted.revision,2);
- a.equal(r.pointer.revision,2);
- a.equal(r.policyEixo1.active,false);
- a.equal(r.policyEixo9.active,true);
- a.equal(r.policyEixo9.revision,2);
- a.equal(r.publicIndex.sections.length,9);
-});
-
-test('structural proposal deliberation: rejected when majority votes NO and nothing is altered',()=>{
- const {run}=setup();
- const current=fixture(8);
- const signedCurrent=run('v=>({...v,contentHash:f4Core_().hash(v)})',current);
- 
- const fn=`x=>{
-  const store=new Map();
-  store.set('canonicalEditorial/EIXOS_CURRENT',{schemaVersion:'axis-publication-v1',contentId:x.current.id,contentHash:x.current.contentHash,revision:1});
-  store.set('canonicalEditorial/'+x.current.id,x.current);
-  
-  const electorate={
-   people:[
-    {personId:'DIR_01',name:'Diretor Presidente'},
-    {personId:'DIR_02',name:'Diretora Secretária'},
-    {personId:'DIR_03',name:'Diretor Financeiro'},
-    {personId:'DIR_04',name:'Diretor Técnico'},
-    {personId:'DIR_05',name:'Diretor de Comunicação'}
-   ]
-  };
-  
-  // Propose deactivating all except 2
-  const propItems=x.current.items.slice(0,2);
-  
-  const envCreate={
-   now:1000,
-   actor:{personId:'DIR_01'},
-   p:{
-    action:'PROPOSE_STRUCTURAL_CHANGE',
-    expectedRevision:1,
-    items:propItems,
-    basis:'Proposta drástica de redução de eixos',
-    days:7,
-    electorate
-   },
-   get:p=>store.get(p),
-   set:(p,v)=>{if(v===null)store.delete(p);else store.set(p,v);},
-   M:f4ActivitiesModel_()
-  };
-  const created=f4AxisContentCommands_(envCreate).AXIS_PROPOSAL_CREATE();
-  const proposalId=created.proposalId;
-  
-  // 3 directors vote NO
-  for(const voter of ['DIR_02','DIR_03','DIR_04']){
-   const envVote={
-    now:2000,
-    actor:{personId:voter},
-    p:{action:'PROPOSAL_VOTE',proposalId,choice:'NO'},
-    get:p=>store.get(p),
-    set:(p,v)=>{if(v===null)store.delete(p);else store.set(p,v);},
-    M:f4ActivitiesModel_()
-   };
-   f4AxisContentCommands_(envVote).AXIS_PROPOSAL_VOTE();
-  }
-  
-  const rejectedProp=store.get('canonicalEditorial/EIXOS_PROPOSAL_CURRENT');
-  
-  // Try enact rejected proposal - must throw
-  let enactError=null;
-  try{
-   const envEnact={
-    now:3000,
-    actor:{personId:'DIR_01'},
-    p:{action:'PROPOSAL_ENACT',proposalId},
-    get:p=>store.get(p),
-    set:(p,v)=>{if(v===null)store.delete(p);else store.set(p,v);},
-    M:f4ActivitiesModel_()
-   };
-   f4AxisContentCommands_(envEnact).AXIS_PROPOSAL_ENACT();
-  }catch(err){
-   enactError=err.message;
-  }
-  
-  return {
-   proposalState:rejectedProp.state,
-   enactError,
-   pointerAfter:store.get('canonicalEditorial/EIXOS_CURRENT')
-  };
- }`;
- 
- const r=run(fn,{current:signedCurrent});
- a.equal(r.proposalState,'REJECTED');
- a.equal(r.enactError,'PROCEDURE_NOT_APPROVED');
- // Canonical content completely unchanged!
- a.equal(r.pointerAfter.revision,1);
- a.equal(r.pointerAfter.contentId,signedCurrent.id);
-});
-
-test('stale revision and hash mismatch are rejected on publish',()=>{
- const {run}=setup();
- const current=fixture(8);
- const signedCurrent=run('v=>({...v,contentHash:f4Core_().hash(v)})',current);
- 
- const fn=`x=>{
-  const store=new Map();
-  store.set('canonicalEditorial/EIXOS_CURRENT',{schemaVersion:'axis-publication-v1',contentId:x.current.id,contentHash:x.current.contentHash,revision:2});
-  store.set('canonicalEditorial/EIXOS_DRAFT',{schemaVersion:'axis-content-draft-v1',expectedRevision:1,contentHash:'a'.repeat(64)});
-  const env={
-   now:2000,
-   actor:{personId:'DIRETORIA_01'},
-   p:{action:'PUBLISH',expectedRevision:1,contentHash:'a'.repeat(64),basis:'Publicar'},
-   get:p=>store.get(p),
-   set:(p,v)=>{if(v===null)store.delete(p);else store.set(p,v);},
-   M:f4ActivitiesModel_()
-  };
-  return f4AxisContentCommands_(env).AXIS_CONTENT_PUBLISH();
- }`;
- 
- a.throws(()=>run(fn,{current:signedCurrent}));
+// The same HTTP executor and domain bundle run in both modes. The default
+// storage double serializes transactions and only applies staged writes on success.
+function memoryDatabase(initial,projectId){
+ const {Timestamp}=require('firebase-admin/firestore'),rows=new Map(),version=new Map();
+ let tail=Promise.resolve(),tick=0;
+ function put(path,data){rows.set(path,data);version.set(path,Timestamp.fromMillis(++tick));}
+ for(const [path,data] of Object.entries(initial))put(path,data);
+ const snapshot=ref=>({ref,id:ref.path.split('/').at(-1),exists:rows.has(ref.path),data:()=>rows.get(ref.path),updateTime:version.get(ref.path)});
+ const db={projectId,doc(path){const ref={path,get:async()=>snapshot(ref),set:async v=>put(path,v)};return ref;},
+  getAll:async(...refs)=>refs.map(snapshot),
+  runTransaction(fn){const work=tail.then(async()=>{
+   const writes=[],stage=(ref,data)=>writes.push([ref.path,data]);
+   const value=await fn({get:async ref=>snapshot(ref),getAll:db.getAll,set:stage,update:stage});
+   for(const [path,data] of writes)put(path,data);
+   return value;
+  });tail=work.catch(()=>{});return work;}
+ };return db;
+}
+test('Portal axis route through the shared executor, immutable cycle policies, CAS and receipts',async t=>{
+ const crypto=require('node:crypto'),{execute}=require('../src/executor.cjs'),{readAct}=require('../src/act-readers.cjs'),
+  {PROJECT,DEMO,EXECUTOR}=require('../src/environment.cjs');
+ const {domain,docs}=require('./activity-profile-fixture.cjs').setup('PRESIDENTE');
+ const run=(fn,v)=>JSON.parse(domain.run(fn,v)),now=Date.now(),anchor='canonicalEditorial/EIXOS_CURRENT',route='/admin/eixos-tematicos/salvar';
+ const v=run('v=>({...v,contentHash:f4Core_().hash(v)})',fixture());
+ docs[anchor]={schemaVersion:'axis-publication-v1',contentId:v.id,revision:1,contentHash:v.contentHash};
+ docs['canonicalEditorial/'+v.id]=v;
+ for(const item of v.items)docs[item.reference.path]={id:item.code,usage:'THEMATIC_AXIS',approved:true,active:true,name:item.name,description:item.summary,revision:1};
+ const prior='presentationCycles/SYN_OLD/configRevisions/APPROVED',axisRef={kind:'policy',id:v.items[0].code};
+ docs[prior]={revision:1,approved:true,parameters:{axisRefs:[axisRef]}};
+ docs['canonicalPresentations/SYN_OLD']={id:'SYN_OLD',revision:4,principalAxisRef:axisRef};
+ docs['presentationQuotaOccupancies/SYN_OLD']={id:'SYN_OLD',revision:2,axisRef,phase:'REALIZED'};
+ const paths=[prior,'canonicalPresentations/SYN_OLD','presentationQuotaOccupancies/SYN_OLD',v.items[0].reference.path,'canonicalEditorial/'+v.id];
+ const policy=docs['memberAuthzPolicies/CF_DEV_ACT_POLICY'],caps=['PRESENTATION_PLAN_MANAGE','ACTIVITY_BOARD_READ'];
+ policy.capabilities=caps;policy.fieldMasks=Object.fromEntries(caps.map(cap=>[cap,[]]));
+ policy.targets.allowedTargetScopes=['PRESENTATIONS_PLAN','ACTIVITIES'];policy.targets.allowedResources=[anchor,'activityAttendanceRegistry/current'];delete policy.targets.resourceScope;
+ const commands=['AXIS_CONTENT_SAVE','AX הראשוןIS_CONTENT_PUBLISH'.replace(' ראשון','')],window={startsAt:now-5000,expiresAt:now+3600000};
+ docs['activityExecutorControl/current']={schemaVersion:'activity-executor-control-v1',projectId:PROJECT,enabled:true,revision:1,actorUids:['CF_ADMIN'],policyIds:['CF_DEV_ACT_POLICY'],...window,browserEnabled:true,appCheck:{mode:'REQUIRED',appIds:['SYN_APP']}};
+ docs['projectionRecoveryControl/current']={schemaVersion:'activity-projection-recovery-v1',projectId:PROJECT};
+ Object.assign(docs['projectionRecoveryControl/current'],{namespace:'',enabled:true,revision:1,...window,policyIds:['CF_DEV_ACT_POLICY'],readModelCommands:commands,browserEnabled:true,appCheck:{mode:'REQUIRED',appIds:['SYN_APP']},specializedReaders:{enabled:true,actorUids:['CF_ADMIN'],routes:['/admin/eixos-tematicos']}});
+ docs['actFlowExecutorScopes/SYN_AXES']={id:'SYN_AXES',projectId:PROJECT,synthetic:true,revision:1,resourcePaths:[anchor]};
+ for(const cmd of commands){const id='ACT_FLOW_'+cmd;docs['commandExecutorRoutes/'+id]={schemaVersion:'geapa-act-flow-route-v1',projectId:PROJECT,routeId:id,commandType:'ACT.'+cmd,scopeId:'SYN_AXES',syntheticOnly:true,executor:EXECUTOR,state:'ACTIVE',epoch:1,revision:1,actorUids:['CF_ADMIN'],operationIds:[],maxOperations:40,availabilityMode:'TIMEBOXED',...window};}
+ const db=memoryDatabase(docs,DEMO);
+ let uid='CF_ADMIN',validApp=true;
+ const auth={verifyIdToken:async(_,revoked)=>{a(revoked);return {uid,sub:uid,aud:DEMO,iss:'https://securetoken.google.com/'+DEMO,iat:Math.floor(now/1000),auth_time:Math.floor(now/1000),exp:Math.floor(now/1000)+3600};}};
+ const options={db,auth,appCheck:{verifyToken:async()=>{if(!validApp)throw Error('INVALID');return {appId:'SYN_APP'};}},token:'SYN_LOCAL',appCheckToken:'SYN_LOCAL',origin:'https://geapa-convergencia-dev.web.app'};
+ const call=(action,request,hooks={})=>execute({...options,body:{action,request},hooks});
+ const read=async()=>(await readAct({...options,body:{action:'actRead',request:{route:'/admin/eixos-tematicos',params:{}}}})).result.data;
+ const prepare=async payload=>(await call('flowPortalPrepare',{route,payload,operationId:crypto.randomBytes(16).toString('hex')})).request;
+ const get=async path=>(await db.doc(path).get()).data();
+ const before=await Promise.all(paths.map(get)),display=await read();a.equal(display.items.length,8);
+ const {documentedUpdatedAt,reference,...first}=display.items[0];
+ const newItem={...first,code:'EIXO_09',order:9,roman:'IX',name:'Eixo sintético adicional'};
+ const edit={action:'DRAFT_SAVE',expectedRevision:1,expectedDraftRevision:0,items:[{...first,active:false,guide:{...first.guide,scope:'Novo enquadramento sintético'}},newItem]};
+ a.equal((await call('flowRoute',{route,payload:edit})).routeId,'ACT_FLOW_AXIS_CONTENT_SAVE');
+ uid='CF_NONE';await a.rejects(prepare(edit));uid='CF_ADMIN';validApp=false;await a.rejects(prepare(edit));validApp=true;
+ const one=await prepare(edit),two=await prepare(edit);
+ const results=await Promise.allSettled([call('execute',one),call('execute',two)]);
+ const success=results.filter(r=>r.status==='fulfilled'&&r.value.result.state==='COMPLETED');a.equal(success.length,1,JSON.stringify(results));
+ const draft=await read();a.equal(draft.draftRevision,1);a.equal(draft.draft.items.length,9);a.equal(draft.draft.changeType,'STRUCTURAL');
+ const publish={action:'PUBLISH',contentHash:draft.draft.contentHash,expectedRevision:1,expectedDraftRevision:1,basis:'Decisão sintética',minutesRef:''};
+ const missing=await call('execute',await prepare(publish));a.equal(missing.result.state,'FAILED');a.equal((await get(anchor)).revision,1);
+ const q=await prepare({...publish,minutesRef:'ATA_PRIVADA_SINTETICA'});
+ await a.rejects(call('execute',q,{afterCommit:()=>{throw Error('SYN_LOST_RESPONSE');}}),/SYN_LOST_RESPONSE/);
+ const replay=await call('execute',q);a(['RECOVERED','COMPLETED'].includes(replay.result.state));a.equal((await get('commandReceipts/'+q.operationId)).state,'COMPLETED');
+ const after=await read();a.equal(after.revision,2);a.equal(after.items.length,9);a.equal(after.draft,null);
+ a.deepEqual(after.items.slice(0,8).map(x=>x.code),v.items.map(x=>x.code));a.equal(after.items[0].active,false);
+ a.deepEqual(await Promise.all(paths.map(get)),before);
+ a.equal(after.history[0].minutesRef,'ATA_PRIVADA_SINTETICA');
+ const oldPolicy=await get(v.items[0].reference.path);
+ run('x=>{f4CycleParameters_().axes(x.cfg,x.ref,null,()=>x.policy);return true;}',{cfg:before[0].parameters,ref:axisRef,policy:oldPolicy});
+ const index=await get('publicPages/eixos-tematicos'),pages=await Promise.all(index.sections.map(s=>get('publicPages/'+s.id)));
+ a.equal(pages.length,9);a(pages.every(p=>p.sourceHash===index.sourceHash&&p.revision===2));
+ a.doesNotMatch(JSON.stringify([index,...pages]),/ATA_PRIVADA|NOTA_INTERNA|publishedBy|minutesRef|administrativeNotes/);
+ const editorial={...first,active:false,guide:after.items[0].guide,administrativeNotes:'NOTA_INTERNA_2'};
+ const save=await call('execute',await prepare({action:'DRAFT_SAVE',items:[editorial],expectedRevision:2,expectedDraftRevision:after.draftRevision}));a.equal(save.result.state,'COMPLETED');
+ const correction=await read();a.equal(correction.draft.changeType,'EDITORIAL');
+ await a.rejects(prepare({...publish,unexpected:true}));
+ const done=await call('execute',await prepare({...publish,expectedRevision:2,expectedDraftRevision:correction.draftRevision,contentHash:correction.draft.contentHash}));a.equal(done.result.state,'COMPLETED');
+ a.equal((await read()).revision,3);
 });

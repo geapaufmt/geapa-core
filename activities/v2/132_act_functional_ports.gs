@@ -60,6 +60,7 @@ function f4ActivitiesFunctionalPorts_(options){
   if(cmd==='ACTIVITY_PROMOTE_OPERATIONAL'){const activity=get(M.path(input.payload.activityRef)),source=activity?.provenanceHead&&get(M.path(activity.provenanceHead));N(source,'UNRESOLVED_DEPENDENCY');const sourceHash=C.hash(F.encode(source));N(!input.payload.sourceHash||input.payload.sourceHash===sourceHash,'STALE_REVISION','PROMOTION_SOURCE_CHANGED');input={...input,payload:{...input.payload,sourceHash}};}
   if(['PRESENTATION_CONTINUITY_CONNECT','HISTORICAL_PREAGENDA_RECOGNIZE'].includes(cmd)){const pr=get(M.path(input.payload.presentationRef)),source=pr?.provenanceHead&&get(M.path(pr.provenanceHead));N(source,'UNRESOLVED_DEPENDENCY');const sourceHash=C.hash(F.encode(source));N(!input.payload.sourceHash||input.payload.sourceHash===sourceHash,'STALE_REVISION');input={...input,payload:{...input.payload,sourceHash}};}
   const selected=refs(input.payload);
+  if(f4AxisCommand_(cmd)){const anchor=M.ref('axisDirectory','EIXOS_CURRENT');selected.set(M.path(anchor),anchor);}
   if(cmd==='DRAFT_SAVE'){const r=M.ref('draft',input.payload.draftId||M.hash({operationId:input.operationId,kind:'draft'}).slice(0,32));selected.set(M.path(r),r);}
   const expectedRefs=new Map(selected),originalCreation=cmd==='ACTIVITY_SAVE'&&!get(M.path(input.payload.activityRef))&&get(M.path(input.payload.typeRef))?.governance?.schemaVersion==='original-activity-model-v1';
   if(f4AttendanceScope_(cmd)&&cmd!=='ACTIVITY_ADMIN_REVIEW'){

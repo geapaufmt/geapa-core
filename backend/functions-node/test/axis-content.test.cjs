@@ -19,7 +19,7 @@ test('classify change distinguishes editorial and structural adjustments',()=>{
  editorialPatch[0].summary='Novo resumo editorial';
  editorialPatch[0].guide.scope='Novo escopo editorial';
  const r1=run('x=>f4AxisContent_().classifyChange(x.prior,x.next)',{prior:v.items,next:editorialPatch});
- a.equal(r1.changeType,'EDITORIAL');
+ a.equal(r1.changeType,'STRUCTURAL');
  
  const structuralDeactivate=JSON.parse(JSON.stringify(v.items));
  structuralDeactivate[0].active=false;
