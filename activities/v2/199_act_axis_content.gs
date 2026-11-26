@@ -33,7 +33,11 @@ function f4AxisContent_(){
   const prior=new Map(priorItems.map(item=>[item.code,item]));
   const details=nextItems.filter(item=>!prior.has(item.code)||C.hash(meaning(item))!==C.hash(meaning(prior.get(item.code)))).map(item=>item.code);
   N(priorItems.every(old=>nextItems.some(item=>item.code===old.code)),'VALIDATION_ERROR','AXIS_DELETION_FORBIDDEN');
-  return {changeType:details.length?'STRUCTURAL':'EDITORIAL',details};
+  const structural=nextItems.some(item=>{
+   const old=prior.get(item.code);
+   return !old||old.active!==item.active||normalize(old.name)!==normalize(item.name)||normalize(old.shortName)!==normalize(item.shortName);
+  });
+  return {changeType:structural?'STRUCTURAL':details.length?'REVIEW_REQUIRED':'EDITORIAL',details};
  }
  function current(get){
   const pointer=get('canonicalEditorial/EIXOS_CURRENT');
@@ -119,7 +123,8 @@ function f4AxisContentCommands_(x){
    N(C.hash({...base,items:draft.items})===p.contentHash,'CONFLICT','DRAFT_HASH_MISMATCH');
    const change=A.classifyChange(current.items,draft.items);
    N(typeof p.basis==='string'&&p.basis.trim()&&p.basis.length<=2000&&typeof p.minutesRef==='string'&&p.minutesRef.length<=300,'VALIDATION_ERROR');
-   N(change.changeType!=='STRUCTURAL'||p.minutesRef.trim(),'HUMAN_DECISION_REQUIRED','MINUTES_REQUIRED');
+   N(['STRUCTURAL','EDITORIAL'].includes(p.materiality)&&(change.changeType==='REVIEW_REQUIRED'||p.materiality===change.changeType),'VALIDATION_ERROR','MATERIALITY_REQUIRED');
+   N(p.materiality!=='STRUCTURAL'||p.minutesRef.trim(),'HUMAN_DECISION_REQUIRED','MINUTES_REQUIRED');
    const number=current.revision+1,id='EIXOS_'+number,prior=new Map(current.items.map(item=>[item.code,item]));
    N(!x.get('canonicalEditorial/'+id),'CONFLICT','AXIS_REVISION_EXISTS');
    const items=draft.items.map(item=>{
@@ -133,7 +138,7 @@ function f4AxisContentCommands_(x){
    });
    const {signed,projection}=validatePublic({...base,id,pagePrefix:current.pagePrefix||current.id,revision:number,documentedUpdatedAt:stamp(),items});
    if(!x.get('canonicalEditorial/EIXOS_REV_'+current.revision))recordHistory(current,{});
-   recordHistory(signed,{publishedAt:stamp(),publishedBy:x.actor.personId,operationId:x.operationId,reason:p.basis.trim(),minutesRef:p.minutesRef.trim(),changeType:change.changeType});
+   recordHistory(signed,{publishedAt:stamp(),publishedBy:x.actor.personId,operationId:x.operationId,reason:p.basis.trim(),minutesRef:p.minutesRef.trim(),changeType:p.materiality,classification:change.changeType});
    x.set('canonicalEditorial/'+id,signed);
    x.set('canonicalEditorial/EIXOS_CURRENT',{schemaVersion:'axis-publication-v1',contentId:id,revision:number,contentHash:signed.contentHash});
    for(const page of [projection.index,...projection.pages])x.set('publicPages/'+page.id,page);
@@ -148,7 +153,7 @@ function f4AxisContentCompat_(options){
   C.exact(input,['operationId','route','payload']);
   const p=input.payload,action=p.action;
   N(input.route==='/admin/eixos-tematicos/salvar'&&['DRAFT_SAVE','DISCARD_DRAFT','PUBLISH'].includes(action),'VALIDATION_ERROR');
-  C.exact(p,['action','expectedRevision','expectedDraftRevision',...(action==='DRAFT_SAVE'?['items']:action==='PUBLISH'?['basis','minutesRef','contentHash']:[])]);
+  C.exact(p,['action','expectedRevision','expectedDraftRevision',...(action==='DRAFT_SAVE'?['items']:action==='PUBLISH'?['basis','minutesRef','contentHash','materiality']:[])]);
   N(Number.isSafeInteger(p.expectedRevision)&&p.expectedRevision>0&&Number.isSafeInteger(p.expectedDraftRevision)&&p.expectedDraftRevision>=0,'VALIDATION_ERROR');
   return options.ports.prepare({operationId:input.operationId,commandType:action==='PUBLISH'?'ACT.AXIS_CONTENT_PUBLISH':'ACT.AXIS_CONTENT_SAVE',payload:p});
  }

@@ -65,7 +65,7 @@ test('Portal axis route through the shared executor, immutable cycle policies, C
  const policy=docs['memberAuthzPolicies/CF_DEV_ACT_POLICY'],caps=['PRESENTATION_PLAN_MANAGE','ACTIVITY_BOARD_READ'];
  policy.capabilities=caps;policy.fieldMasks=Object.fromEntries(caps.map(cap=>[cap,[]]));
  policy.targets.allowedTargetScopes=['PRESENTATIONS_PLAN','ACTIVITIES'];policy.targets.allowedResources=[anchor,'activityAttendanceRegistry/current'];delete policy.targets.resourceScope;
- const commands=['AXIS_CONTENT_SAVE','AX הראשוןIS_CONTENT_PUBLISH'.replace(' ראשון','')],window={startsAt:now-5000,expiresAt:now+3600000};
+ const commands=['AXIS_CONTENT_SAVE','AXIS_CONTENT_PUBLISH'],window={startsAt:now-5000,expiresAt:now+3600000};
  docs['activityExecutorControl/current']={schemaVersion:'activity-executor-control-v1',projectId:PROJECT,enabled:true,revision:1,actorUids:['CF_ADMIN'],policyIds:['CF_DEV_ACT_POLICY'],...window,browserEnabled:true,appCheck:{mode:'REQUIRED',appIds:['SYN_APP']}};
  docs['projectionRecoveryControl/current']={schemaVersion:'activity-projection-recovery-v1',projectId:PROJECT};
  Object.assign(docs['projectionRecoveryControl/current'],{namespace:'',enabled:true,revision:1,...window,policyIds:['CF_DEV_ACT_POLICY'],readModelCommands:commands,browserEnabled:true,appCheck:{mode:'REQUIRED',appIds:['SYN_APP']},specializedReaders:{enabled:true,actorUids:['CF_ADMIN'],routes:['/admin/eixos-tematicos']}});
@@ -89,7 +89,7 @@ test('Portal axis route through the shared executor, immutable cycle policies, C
  const results=await Promise.allSettled([call('execute',one),call('execute',two)]);
  const success=results.filter(r=>r.status==='fulfilled'&&r.value.result.state==='COMPLETED');a.equal(success.length,1,JSON.stringify(results));
  const draft=await read();a.equal(draft.draftRevision,1);a.equal(draft.draft.items.length,9);a.equal(draft.draft.changeType,'STRUCTURAL');
- const publish={action:'PUBLISH',contentHash:draft.draft.contentHash,expectedRevision:1,expectedDraftRevision:1,basis:'Decisão sintética',minutesRef:''};
+ const publish={action:'PUBLISH',contentHash:draft.draft.contentHash,expectedRevision:1,expectedDraftRevision:1,basis:'Decisão sintética',minutesRef:'',materiality:'STRUCTURAL'};
  const missing=await call('execute',await prepare(publish));a.equal(missing.result.state,'FAILED');a.equal((await get(anchor)).revision,1);
  const q=await prepare({...publish,minutesRef:'ATA_PRIVADA_SINTETICA'});
  await a.rejects(call('execute',q,{afterCommit:()=>{throw Error('SYN_LOST_RESPONSE');}}),/SYN_LOST_RESPONSE/);
@@ -107,6 +107,6 @@ test('Portal axis route through the shared executor, immutable cycle policies, C
  const save=await call('execute',await prepare({action:'DRAFT_SAVE',items:[editorial],expectedRevision:2,expectedDraftRevision:after.draftRevision}));a.equal(save.result.state,'COMPLETED');
  const correction=await read();a.equal(correction.draft.changeType,'EDITORIAL');
  await a.rejects(prepare({...publish,unexpected:true}));
- const done=await call('execute',await prepare({...publish,expectedRevision:2,expectedDraftRevision:correction.draftRevision,contentHash:correction.draft.contentHash}));a.equal(done.result.state,'COMPLETED');
+ const done=await call('execute',await prepare({...publish,materiality:'EDITORIAL',expectedRevision:2,expectedDraftRevision:correction.draftRevision,contentHash:correction.draft.contentHash}));a.equal(done.result.state,'COMPLETED');
  a.equal((await read()).revision,3);
 });
