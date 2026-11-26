@@ -1,12 +1,12 @@
 // Orientative content extends existing axis references; it never authorizes a theme.
 function f4AxisContent_(){
- const C=f4Core_(),N=C.need;
+ const C=f4Core_(),N=f4ActivitiesModel_().need;
  function validate(v){
   N(v&&(v.schemaVersion==='axis-content-v1'||v.schemaVersion==='axis-content-v2')&&v.nature==='ORIENTATIVE'&&v.revision>0&&/^[a-f0-9]{64}$/.test(v.contentHash)&&Array.isArray(v.items)&&v.items.length>=1&&v.items.length<=30,'SCHEMA_INVALID');
   const {contentHash,...content}=v;N(C.hash(content)===contentHash,'SCHEMA_INVALID');
   const seenCodes=new Set(),seenOrders=new Set();
   v.items.forEach((x)=>{
-   N(typeof x.code==='string'&&/^EIXO_[A-Z0-9_]{1,27}$/.test(x.code)&&Number.isSafeInteger(x.order)&&x.order>0&&typeof x.active==='boolean'&&(x.reference?.path==='presentationPolicyReferences/'+x.code||x.reference?.path==='presentationPolicyReferences/'+x.code+'_V'+x.reference.revision)&&x.reference.revision>0,'SCHEMA_INVALID');
+   N(typeof x.code==='string'&&/^EIXO_[A-Z0-9_]{1,27}$/.test(x.code)&&Number.isSafeInteger(x.order)&&x.order>0&&typeof x.active==='boolean'&&(x.reference?.path==='presentationPolicyReferences/'+x.code||x.reference?.path==='presentationPolicyReferences/'+x.code+'_V'+x.reference?.revision)&&Number.isSafeInteger(x.reference?.revision)&&x.reference.revision>0,'SCHEMA_INVALID');
    N(!seenCodes.has(x.code)&&!seenOrders.has(x.order),'SCHEMA_INVALID');
    seenCodes.add(x.code);seenOrders.add(x.order);
    for(const k of ['name','shortName','formLabel','summary','roman','documentedUpdatedAt'])N(typeof x[k]==='string'&&x[k].length>0&&x[k].length<=1000,'SCHEMA_INVALID');
@@ -55,7 +55,7 @@ function f4AxisContent_(){
 }
 function f4AxisCommand_(cmd){return cmd==='AXIS_CONTENT_SAVE'||cmd==='AXIS_CONTENT_PUBLISH';}
 function f4AxisContentRead_(options){
- const C=f4Core_(),A=f4AxisContent_(),now=(options.clock||Date.now)();
+ const A=f4AxisContent_(),now=(options.clock||Date.now)();
  return options.ports.readWithAuthoritySnapshot((check,get)=>{
   const proof=options.ports.readAuthority(['activityAttendanceRegistry/current'],false,'ACTIVITY_BOARD_READ');
   const v=A.current(get);
@@ -76,7 +76,7 @@ function f4AxisContentRead_(options){
  });
 }
 function f4AxisContentCommands_(x){
- const C=f4Core_(),N=C.need,A=f4AxisContent_(),p=x.p,draftPath='canonicalEditorial/EIXOS_DRAFT';
+ const C=f4Core_(),N=f4ActivitiesModel_().need,A=f4AxisContent_(),p=x.p,draftPath='canonicalEditorial/EIXOS_DRAFT';
  const stamp=()=>new Date(x.now).toISOString();
  function state(){
   const current=A.current(x.get),draft=x.get(draftPath);
@@ -153,7 +153,7 @@ function f4AxisContentCommands_(x){
  };
 }
 function f4AxisContentCompat_(options){
- const C=f4Core_(),N=C.need;
+ const C=f4Core_(),N=f4ActivitiesModel_().need;
  function prepare(input){
   C.exact(input,['operationId','route','payload']);
   const p=input.payload,action=p.action;

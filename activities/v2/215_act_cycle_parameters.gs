@@ -154,6 +154,7 @@ function f4CycleAxisSelection_(get){
  if(!get('canonicalEditorial/EIXOS_CURRENT'))return policy=>!policy.catalogContentId;
  const catalog=f4AxisContent_().current(get),items=new Map(catalog.items.map(item=>[item.code,item]));
  return policy=>{
+  if(policy.cycleRef)return true;
   const item=items.get(policy.code)||items.get(policy.id);
   return !item||item.active&&item.reference.path==='presentationPolicyReferences/'+policy.id;
  };
@@ -163,7 +164,7 @@ function f4CheckNewCycleAxes_(get,parameters,prior){
  const added=(parameters.axisRefs||[]).filter(r=>!existing.has(r.id));
  if(!added.length)return;
  const selectable=f4CycleAxisSelection_(get);
- for(const ref of added){const doc=get(f4ActivitiesModel_().path(ref));f4Core_().need(doc&&selectable(doc),'CONFIG_CAPABILITY_DISABLED','AXIS_NOT_CURRENT');}
+ for(const ref of added){const doc=get(f4ActivitiesModel_().path(ref));f4ActivitiesModel_().need(doc&&selectable(doc),'CONFIG_CAPABILITY_DISABLED','AXIS_NOT_CURRENT');}
 }
 function f4CycleParameterCommands_(x){
  const {M,N,p,load,save,revision,now,actor}=x,P=f4CycleParameters_();
