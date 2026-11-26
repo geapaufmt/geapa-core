@@ -66,12 +66,11 @@ function f4AxisContentRead_(options){
    if(h)history.push({revision,contentId:h.contentId||h.id,publishedAt:h.publishedAt,publishedBy:h.publishedBy||'',reason:h.reason||'',minutesRef:h.minutesRef||'',itemCount:h.itemCount??h.items?.length});
    else if(revision===v.revision)history.push({revision,contentId:v.id,itemCount:v.items.length});
   }
-  const proofs=[proof];
-  try{proofs.push(options.ports.readAuthority(['canonicalEditorial/EIXOS_CURRENT'],false,'PRESENTATION_PLAN_MANAGE','PRESENTATIONS_PLAN'));}
-  catch(error){if(!['AUTHORIZATION_DENIED','M13_AUTHZ_DENIED','ACCESS_REVOKED'].includes(error.code))throw error;}
-  check(proofs);
+  const anchor=[{kind:'axisDirectory',id:'EIXOS_CURRENT'}];
+  const rights={canManage:options.ports.commandAccess('AXIS_CONTENT_SAVE',anchor),canPublish:options.ports.commandAccess('AXIS_CONTENT_PUBLISH',anchor)};
+  check([proof]);
   return {ok:true,data:{schemaVersion:'axis-directory-v1',revision:v.revision,contentHash:v.contentHash,nature:v.nature,
-   rights:{canManage:proofs.length===2,canPublish:proofs.length===2},items:v.items.map(item=>({...A.publicItem(item),administrativeNotes:item.administrativeNotes,reference:item.reference})),
+   rights,items:v.items.map(item=>({...A.publicItem(item),administrativeNotes:item.administrativeNotes,reference:item.reference})),
    draft:record?.schemaVersion==='axis-content-draft-v2'&&record.state==='OPEN'?record:null,draftRevision:record?.revision||0,history,sources:v.sources,
    validUntil:Math.min(now+60000,options.identity.expiresAt)}};
  });

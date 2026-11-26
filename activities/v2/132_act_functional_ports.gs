@@ -119,7 +119,7 @@ function f4ActivitiesFunctionalPorts_(options){
    const q={schemaVersion:'act-authz-request-v13',uid:identity.uid,kind:'DEV_ADMIN',sourceId:identity.uid,functionId:null,actorScope:self?'SELF':null,capability,expected:d.expected(a),tokenExpiresAt:M.stamp(identity.expiresAt),admissionExpiresAt:M.stamp(identity.expiresAt),target:{personId:a.binding.idPessoa,scopeKey:self?'SELF':scopeKey||'ACTIVITIES',boardId:null,roleKey:null,resources,fieldMask:[],command:null},evidenceRefs:[]};
    return {personId:a.binding.idPessoa,q,proof:d.authorize(get,q,clock()).proof};
   }
-  const capability=readCapability||(self?'ACTIVITY_ATTENDANCE_READ_SELF':'ACTIVITY_BOARD_READ'),identified=f4MemberAuthz_().identify(get,identity.uid,clock(),state=>['PRESENTATION_MATERIAL_READ_SELF','PRESENTATION_MATERIAL_NOTICE_SELF'].includes(capability)&&state.state==='SUSPENSO'&&state.blocked),b=identified.binding,control=identified.control,subject=identified.subject;N(['ACTIVITY_ATTENDANCE_READ_SELF','ACTIVITY_AGENDA_READ_SELF','ACTIVITY_BOARD_READ','PRESENTATION_SELF_READ','PRESENTATION_MATERIAL_READ_SELF','PRESENTATION_MATERIAL_NOTICE_SELF','PRESENTATION_BOARD_READ'].includes(capability)||capability==='PRESENTATION_PLAN_MANAGE'&&!self&&scopeKey==='PRESENTATIONS_PLAN'&&resources.length===1&&resources[0]==='canonicalEditorial/EIXOS_CURRENT','VALIDATION_ERROR');
+  const capability=readCapability||(self?'ACTIVITY_ATTENDANCE_READ_SELF':'ACTIVITY_BOARD_READ'),identified=f4MemberAuthz_().identify(get,identity.uid,clock(),state=>['PRESENTATION_MATERIAL_READ_SELF','PRESENTATION_MATERIAL_NOTICE_SELF'].includes(capability)&&state.state==='SUSPENSO'&&state.blocked),b=identified.binding,control=identified.control,subject=identified.subject;N(['ACTIVITY_ATTENDANCE_READ_SELF','ACTIVITY_AGENDA_READ_SELF','ACTIVITY_BOARD_READ','PRESENTATION_SELF_READ','PRESENTATION_MATERIAL_READ_SELF','PRESENTATION_MATERIAL_NOTICE_SELF','PRESENTATION_BOARD_READ'].includes(capability),'VALIDATION_ERROR');
   for(const selector of selectors()){if((selector.kind==='SELF')!==self)continue;const source=get('memberAuthzPolicies/'+selector.sourceId);if(!source.capabilities.includes(capability))continue;
    const q={schemaVersion:'act-authz-request-v13',uid:identity.uid,...selector,capability,expected:{authorityEpoch:control.epoch,policyEpoch:control.policyEpoch,readAuthzEpoch:control.readAuthzEpoch,subjectEpoch:subject.authzEpoch,bindingVersion:b.bindingVersion,personRevision:identified.actor.h.revision,authorizationRevision:source.revision},tokenExpiresAt:M.stamp(identity.expiresAt),admissionExpiresAt:M.stamp(identity.expiresAt),target:{personId:b.idPessoa,scopeKey:self?'SELF':scopeKey||'ACTIVITIES',boardId:null,roleKey:null,resources,fieldMask:[],command:null},evidenceRefs:[]};
    try{const proof=f4SharedAuthz_().authorize(get,q,clock()).proof;return {personId:b.idPessoa,q,proof};}catch(e){if(!['AUTH_BINDING_INVALID','ACCESS_REVOKED','AUTHORIZATION_DENIED','M13_AUTHZ_DENIED'].includes(e.code))throw e;}
@@ -192,10 +192,17 @@ function f4ActivitiesFunctionalPorts_(options){
    // an invalid command probe or invent a model just to render their read menu.
    if(!type)return false;payload.typeRef=type;}}
   if(window)payload.windowRef=window;
+  const expected=[];
+  if(f4AxisCommand_(command)){
+   const ref=targetRefs[0],revision=get(M.path(ref))?.revision;
+   if(!revision)return false;
+   payload.expectedRevision=revision;
+   expected.push({...ref,revision});
+  }
   for(const authorization of selectors(command.startsWith('ATTENDANCE_EXTRAORDINARY_')||(command.startsWith('THEME_EXTRAORDINARY_')||command==='THEME_REGULARIZE_ADMIN'))){if((command.startsWith('THEME_EXTRAORDINARY_')||command==='THEME_REGULARIZE_ADMIN')&&(authorization.kind!=='ROLE'||get('memberAuthzPolicies/'+authorization.sourceId)?.actorSelector.roleKey!=='DIRETOR_ADMINISTRATIVO'))continue;
    const self=authorization.kind==='SELF'||authorization.actorScope==='SELF';
    if(self!==(actorScope==='SELF'))continue;
-   const request={schemaVersion:'geapa-act-command-v13',operationId:'00000000000000000000000000000000',commandType:'ACT.'+command,payload,target:{scope:{targetRefs},expected:[],authorization},evidenceRefs:[],decisionRef:null};
+   const request={schemaVersion:'geapa-act-command-v13',operationId:'00000000000000000000000000000000',commandType:'ACT.'+command,payload,target:{scope:{targetRefs},expected,authorization},evidenceRefs:[],decisionRef:null};
    try{const q=f4ActivitiesPipeline_().authorization(get,request,identity,clock(),identity.expiresAt)[0],proof=f4SharedAuthz_().authorize(get,q,clock()).proof;if(readProofs)readProofs.push({q,proof});return true;}
    catch(e){if(!['AUTH_BINDING_INVALID','ACCESS_REVOKED','AUTHORIZATION_DENIED','M13_AUTHZ_DENIED'].includes(e.code))throw e;}
   }return false;
