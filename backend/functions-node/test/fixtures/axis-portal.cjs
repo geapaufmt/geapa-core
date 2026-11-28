@@ -46,12 +46,14 @@ module.exports=async function exercisePortal(portal,{call,options,get,readAct}){
   form.requestSubmit();query('[data-axis-save-draft]').click();
   await until(()=>query('[data-axis-publish-open]:not(:disabled)'));
   query('[data-axis-publish-open]').click();
-  const publish=query('[data-axis-publish-form]');publish.elements.basis.value='Decisão sintética da Diretoria';publish.elements.minutesRef.value='ATA_PRIVADA_UI';
-  publish.requestSubmit();await until(()=>query('[data-axis-count]')?.textContent.includes('versão 4'));
-  assert.equal((await get('canonicalEditorial/EIXOS_REV_4')).minutesRef,'ATA_PRIVADA_UI');
+  const publish=query('[data-axis-publish-form]');publish.elements.basis.value='Decisão sintética da Diretoria';
+  publish.requestSubmit();await until(()=>query('[data-axis-vote-form]'));
+  query('[data-axis-vote-form]').requestSubmit();await until(()=>query('[data-axis-enact]'));
+  query('[data-axis-enact]').click();await until(()=>query('[data-axis-count]')?.textContent.includes('versão 4'));
+  assert.equal((await get('canonicalEditorial/EIXOS_REV_4')).deliberation.rule,'ABSOLUTE_MAJORITY');
   route='eixos-tematicos';document.dispatchEvent(new window.Event('portal:navigationchange'));
   await until(()=>query('[data-axis-public]'));assert.match(document.body.textContent,/Solo sintético/);
   assert.equal(query('[data-axis-new]'),null);assert.doesNotMatch(document.body.textContent,/ATA_PRIVADA|NOTA_INTERNA/);
-  assert.equal(publicPaths.length,11);assert.equal(traces.filter(a=>a==='execute').length,2);
+  assert.equal(publicPaths.length,11);assert.equal(traces.filter(a=>a==='execute').length,4);
  }finally{route='';document.dispatchEvent(new window.Event('portal:navigationchange'));hook.deregister();window.close();globalThis.fetch=originalFetch;delete globalThis.axisPublicTestRead;}
 };
