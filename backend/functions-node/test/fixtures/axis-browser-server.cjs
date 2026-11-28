@@ -2,7 +2,7 @@
 // Local synthetic rehearsal only. Actual executor + Firestore + Auth Emulator;
 // App Check issuance is simulated, never an alternate deployed entry point.
 const fs=require('node:fs'),path=require('node:path'),http=require('node:http');
-const root=path.resolve(process.env.GEAPA_AXIS_PORTAL_ROOT||'../../../../geapa-portal-eixos/dist/dev');
+const root=path.resolve(process.env.GEAPA_AXIS_PORTAL_ROOT||path.resolve(__dirname,'../../../../../geapa-portal-eixos'),'dist/dev');
 const cleanup=[];
 (async()=>{
  const h=await require('./axis-native.cjs')({after:fn=>cleanup.push(fn)},{voters:3,realAuth:true});

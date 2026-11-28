@@ -35,7 +35,7 @@ test('temporary director votes through canonical term and vote-only policy witho
  h.setUid('CF_VOTER_3');
  const payload={action:'VOTE',choice:'YES',contentHash:h.hash,expectedRevision:1,expectedDraftRevision:d.draftRevision};
  const q=await h.prepare(payload);a.equal((await h.call('execute',q)).result.state,'COMPLETED');
- await a.rejects(h.prepare({...payload,action:'DISCARD_DRAFT',choice:undefined,contentHash:undefined}));
+ await a.rejects(h.prepare({action:'DISCARD_DRAFT',expectedRevision:1,expectedDraftRevision:d.draftRevision+1}));
  h.setUid('CF_ADMIN');a.equal((await h.read()).proposal.votes.length,1);
 });
 test('native authorization rechecks revoked vote policy and board composition before publication',{skip:!enabled},async t=>{
