@@ -1,5 +1,5 @@
 'use strict';
-Object.assign(process.env,{GEAPA_RUNTIME:'EMULATOR',GEAPA_PILOT_MODE:'SHARED_DEV',GCLOUD_PROJECT:'demo-geapa-functions-local',FUNCTIONS_EMULATOR:'true',FIRESTORE_EMULATOR_HOST:process.env.FIRESTORE_EMULATOR_HOST||'127.0.0.1:8187',FIREBASE_AUTH_EMULATOR_HOST:'127.0.0.1:9197'});
+Object.assign(process.env,{GEAPA_RUNTIME:'EMULATOR',GEAPA_PILOT_MODE:'SHARED_DEV',GCLOUD_PROJECT:'demo-geapa-functions-local',FUNCTIONS_EMULATOR:'true',FIRESTORE_EMULATOR_HOST:'127.0.0.1:8187',FIREBASE_AUTH_EMULATOR_HOST:'127.0.0.1:9197'});
 const {test}=require('node:test'),a=require('assert/strict'),{Firestore}=require('@google-cloud/firestore'),{changeInstitutionalParameter}=require('../src/institutional-parameters.cjs'),{PROJECT,DEMO,EXECUTOR,ROOT}=require('../src/environment.cjs'),{fixture}=require('./institutional-fixture.cjs'),crypto=require('crypto');
 test('operational parameters: canonical A/B/C with authentication and atomic receipts',{skip:process.env.GEAPA_INSTITUTIONAL_EMULATOR_TEST!=='1'},async t=>{
  const db=new Firestore({projectId:DEMO,databaseId:process.env.GEAPA_PARAMETER_TEST_DATABASE||'(default)'}),ref=p=>db.doc((ROOT?ROOT+'/':'')+p),ID='ATIVIDADES_DESTACAR_PROXIMA',path='institutionalOperationalParameters/'+ID,now=Date.now(),metrics=[];let revoked=false,badApp=false;
@@ -71,8 +71,18 @@ test('operational parameters: canonical A/B/C with authentication and atomic rec
   await seed();const r=await prepare();let attempts=0,mutation;
   await a.rejects(call('Execute',r,'CF_ADMIN',{beforeCommit:async()=>{
    if(attempts++===0){mutation=ref('memberAuthzPolicies/PARAM_POLICY').update({active:false});await mutation;}
-  }}));
+  }}),/AUTHORIZATION_DENIED/);
   if(mutation)await mutation;a.equal((await ref(path).get()).data().revision,1);a.equal((await ref('institutionalParameterReceipts/'+r.operationId).get()).exists,false);
+ });
+ await t.test('old preview hash cannot silently acquire the new direct effect',async()=>{
+  await seed('AWARENESS');const r=await prepare(),h=fixture('DIRETOR_ADMINISTRATIVO'),v=(await ref(path).get()).data();
+  r.documentHash=JSON.parse(h.domain.run('(x)=>f4Core_().hash(f4Firestore_().encode({parameter:x,proposal:null}))',v));
+  const {digest,...semantic}=r;r.digest=JSON.parse(h.domain.run('(x)=>f4InstitutionalParameters_().digest(nodeConfig,"CF_ADMIN",x)',semantic));
+  await a.rejects(call('Execute',r),/REVISION_CONFLICT/);a.equal((await ref(path).get()).data().revision,1);
+ });
+ await t.test('client cannot reclassify or create a parameter through the fixed writer',async()=>{
+  await seed();for(const patch of [{effect:'PORTAL'},{mode:'DIRECT'},{action:'CREATE'},{parameterId:'FREQUENCIA_MINIMA'},{parameterId:'ATIVIDADES_PRELOAD_DETALHES'},{parameterId:'ATIVIDADES_PRELOAD_LIMITE'}])await a.rejects(prepare(patch));
+  a.equal((await ref(path).get()).data().revision,1);
  });
  console.log(JSON.stringify({emulatorOnly:true,metrics}));
  }finally{await db.terminate();}
