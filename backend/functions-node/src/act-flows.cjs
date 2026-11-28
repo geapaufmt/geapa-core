@@ -29,6 +29,10 @@ class FlowStore extends ActivityStore{
     return JSON.stringify(rows);
    }
   }
+  if(input.kind==='query'&&input.plan?.collection==='memberFunctions'&&['ACT_FLOW_AXIS_CONTENT_SAVE','ACT_FLOW_AXIS_CONTENT_PUBLISH','ACT_FLOW_AXIS_CONTENT_VOTE'].includes(this.routeId)){
+   const prior=this.specializedReaders;this.specializedReaders=true;
+   try{return super.io(raw);}finally{this.specializedReaders=prior;}
+  }
   return super.io(raw);
  }
  validateWrites(s){
@@ -89,9 +93,9 @@ class FlowStore extends ActivityStore{
     continue;
    }
    if(['canonicalEditorial','publicPages'].includes(col)){
-    const axisRoute=['ACT_FLOW_AXIS_CONTENT_SAVE','ACT_FLOW_AXIS_CONTENT_PUBLISH'].includes(this.routeId);
+    const axisRoute=['ACT_FLOW_AXIS_CONTENT_SAVE','ACT_FLOW_AXIS_CONTENT_PUBLISH','ACT_FLOW_AXIS_CONTENT_VOTE'].includes(this.routeId);
     if(!axisRoute||this.preparation||!roots.has('canonicalEditorial/EIXOS_CURRENT')||!this.validPath(w.path))fail('PILOT_WRITE_DENIED');
-    if(this.routeId==='ACT_FLOW_AXIS_CONTENT_SAVE'&&w.path!=='canonicalEditorial/EIXOS_DRAFT')fail('PILOT_WRITE_DENIED');
+    if(['ACT_FLOW_AXIS_CONTENT_SAVE','ACT_FLOW_AXIS_CONTENT_VOTE'].includes(this.routeId)&&w.path!=='canonicalEditorial/EIXOS_DRAFT'&&!(this.routeId==='ACT_FLOW_AXIS_CONTENT_SAVE'&&/^canonicalEditorial\/EIXOS_DELIB_[a-f0-9]{32}$/.test(w.path)&&!this.hostRead(w.path)))fail('PILOT_WRITE_DENIED');
     continue;
    }
    if(this.routeId==='ACT_FLOW_AXIS_CONTENT_PUBLISH'&&col==='presentationPolicyReferences'){
@@ -179,7 +183,7 @@ function preparation(store,run,input,portal){
 // the canonical producer has published them. The receipt remains recoverable.
 async function refresh(options,unused,key){
  // The axis catalog, draft and public pages commit in the same native transaction.
- if(['ACT.AXIS_CONTENT_SAVE','ACT.AXIS_CONTENT_PUBLISH'].includes(key.commandType))return {state:'CURRENT',views:[],rebuildRequired:false};
+ if(['ACT.AXIS_CONTENT_SAVE','ACT.AXIS_CONTENT_PUBLISH','ACT.AXIS_CONTENT_VOTE'].includes(key.commandType))return {state:'CURRENT',views:[],rebuildRequired:false};
  const {recoverProjection}=require('./projection-recovery.cjs');
  const snapshots=await options.db.getAll(options.db.doc('commandProjectionInvalidations/'+key.operationId),options.db.doc('memberAuthBindings/'+options.identityUid));
  const invalidation=snapshots[0].data(),binding=snapshots[1].data();

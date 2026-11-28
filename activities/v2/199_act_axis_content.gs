@@ -53,7 +53,22 @@ function f4AxisContent_(){
  }
  return {validate,publicItem,publish,classifyChange,current,policy};
 }
-function f4AxisCommand_(cmd){return cmd==='AXIS_CONTENT_SAVE'||cmd==='AXIS_CONTENT_PUBLISH';}
+function f4AxisCommand_(cmd){return ['AXIS_CONTENT_SAVE','AXIS_CONTENT_PUBLISH','AXIS_CONTENT_VOTE'].includes(cmd);}
+// Axis decisions share the Board's canonical electorate and outcome rules.
+// Storage, authorization, CAS, audit and receipts remain in the ACT executor.
+function f4AxisDeliberation_(){
+ const C=f4Core_(),N=f4ActivitiesModel_().need,B=f4BoardProcedures_();
+ function composition(get,config,now,boardId){return B.composition(get,{config,clock:()=>now},boardId);}
+ function state(p,get,config,now){
+  if(!p)return null;
+  if(B.hash(p.electorate)!==B.hash(composition(get,config,now,p.boardId)))return 'SUSPENDED_COMPOSITION';
+  return B.outcome(p,now);
+ }
+ function requireApproved(p,draft,get,config,now){
+  N(p&&p.contentHash===draft.contentHash&&p.expectedRevision===draft.expectedRevision&&p.rule==='ABSOLUTE_MAJORITY'&&state(p,get,config,now)==='APPROVED','HUMAN_DECISION_REQUIRED','AXIS_VOTE_REQUIRED');
+ }
+ return {composition,state,requireApproved};
+}
 function f4AxisContentRead_(options){
  const A=f4AxisContent_(),now=(options.clock||Date.now)();
  return options.ports.readWithAuthoritySnapshot((check,get)=>{
@@ -67,16 +82,17 @@ function f4AxisContentRead_(options){
    else if(revision===v.revision)history.push({revision,contentId:v.id,itemCount:v.items.length});
   }
   const anchor=[{kind:'axisDirectory',id:'EIXOS_CURRENT'}];
-  const rights={canManage:options.ports.commandAccess('AXIS_CONTENT_SAVE',anchor),canPublish:options.ports.commandAccess('AXIS_CONTENT_PUBLISH',anchor)};
+  const rights={canManage:options.ports.commandAccess('AXIS_CONTENT_SAVE',anchor),canPublish:options.ports.commandAccess('AXIS_CONTENT_PUBLISH',anchor),canVote:options.ports.commandAccess('AXIS_CONTENT_VOTE',anchor)};
+  const proposal=record?.proposal?{...record.proposal,effectiveState:f4AxisDeliberation_().state(record.proposal,get,options.config,now)}:null;
   check([proof]);
   return {ok:true,data:{schemaVersion:'axis-directory-v1',revision:v.revision,contentHash:v.contentHash,nature:v.nature,
    rights,items:v.items.map(item=>({...A.publicItem(item),administrativeNotes:item.administrativeNotes,reference:item.reference})),
-   draft:record?.schemaVersion==='axis-content-draft-v2'&&record.state==='OPEN'?record:null,draftRevision:record?.revision||0,history,sources:v.sources,
+   draft:record?.schemaVersion==='axis-content-draft-v2'&&record.state==='OPEN'?record:null,proposal,draftRevision:record?.revision||0,history,sources:v.sources,
    validUntil:Math.min(now+60000,options.identity.expiresAt)}};
  });
 }
 function f4AxisContentCommands_(x){
- const C=f4Core_(),N=f4ActivitiesModel_().need,A=f4AxisContent_(),p=x.p,draftPath='canonicalEditorial/EIXOS_DRAFT';
+ const C=f4Core_(),N=f4ActivitiesModel_().need,A=f4AxisContent_(),D=f4AxisDeliberation_(),p=x.p,draftPath='canonicalEditorial/EIXOS_DRAFT';
  const stamp=()=>new Date(x.now).toISOString();
  function state(){
   const current=A.current(x.get),draft=x.get(draftPath);
@@ -107,10 +123,27 @@ function f4AxisContentCommands_(x){
  return {
   AXIS_CONTENT_SAVE(){
    const {current,draft,revision}=state();
+   if(p.action==='PROPOSE'){
+    N(draft?.state==='OPEN'&&!draft.proposal&&draft.contentHash===p.contentHash&&draft.expectedRevision===current.revision,'STALE_REVISION','DRAFT_CHANGED');
+    N(draft.changeType!=='EDITORIAL'&&p.materiality==='STRUCTURAL'&&typeof p.basis==='string'&&p.basis.trim().length>=10&&p.basis.length<=2000&&[5,7,10,15].includes(p.days),'VALIDATION_ERROR');
+    const caller=f4MemberAuthz_().identify(x.get,x.principal.uid,x.now),boards=[...new Set(caller.derived.currentDirectors.map(f=>f.idDiretoria))];
+    N(boards.length===1,'AUTHORIZATION_DENIED','BOARD_SCOPE_AMBIGUOUS');
+    const boardId=boards[0],electorate=D.composition(x.get,x.options.config,x.now,boardId);
+    N(electorate.people.length>0&&electorate.people.some(v=>v.personId===x.actor.personId),'AUTHORIZATION_DENIED');
+    const proposal={id:x.operationId,state:'OPEN',rule:'ABSOLUTE_MAJORITY',expectedRevision:current.revision,contentHash:draft.contentHash,boardId,electorate,votes:[],basis:p.basis.trim(),openedAt:x.now,deadline:x.now+p.days*86400000,allowEarlyClose:true,proposer:x.actor.personId};
+    x.set(draftPath,{...draft,revision,proposal});return {state:'PROPOSED',revision};
+   }
    if(p.action==='DISCARD_DRAFT'){
     N(draft?.state==='OPEN','INVALID_STATE_TRANSITION');
+    if(draft.proposal){
+     const result=D.state(draft.proposal,x.get,x.options.config,x.now);
+     N(!['OPEN','APPROVED'].includes(result),'INVALID_STATE_TRANSITION','AXIS_VOTING_IN_PROGRESS');
+     const path='canonicalEditorial/EIXOS_DELIB_'+draft.proposal.id;N(!x.get(path),'CONFLICT');
+     x.set(path,{...draft.proposal,state:result,closedAt:x.now,closedBy:x.actor.personId});
+    }
     x.set(draftPath,closed(revision));return {state:'DISCARDED'};
    }
+   N(!draft?.proposal,'INVALID_STATE_TRANSITION','AXIS_PROPOSAL_SEALED');
    N(p.action==='DRAFT_SAVE'&&Array.isArray(p.items)&&p.items.length>0&&new Set(p.items.map(item=>item.code)).size===p.items.length,'VALIDATION_ERROR');
    const items=new Map((draft?.state==='OPEN'?draft.items:current.items).map(item=>[item.code,item]));
    for(const item of p.items)items.set(item.code,updated(item,items.get(item.code)));
@@ -121,6 +154,15 @@ function f4AxisContentCommands_(x){
    x.set(draftPath,{schemaVersion:'axis-content-draft-v2',state:'OPEN',revision,expectedRevision:current.revision,items:next,contentHash:signed.contentHash,...change,updatedAt:stamp(),updatedBy:x.actor.personId});
    return {state:'DRAFT_SAVED',revision,contentHash:signed.contentHash,...change};
   },
+  AXIS_CONTENT_VOTE(){
+   const {draft,revision}=state(),proposal=draft?.proposal;
+   N(p.action==='VOTE'&&draft?.state==='OPEN'&&proposal&&p.contentHash===proposal.contentHash&&draft.contentHash===p.contentHash,'STALE_REVISION','DRAFT_CHANGED');
+   N(D.state(proposal,x.get,x.options.config,x.now)==='OPEN'&&x.now<proposal.deadline,'INVALID_STATE_TRANSITION','AXIS_VOTING_CLOSED');
+   N(proposal.electorate.people.some(v=>v.personId===x.actor.personId),'AUTHORIZATION_DENIED','AXIS_ELECTOR_REQUIRED');
+   N(['YES','NO','ABSTAIN'].includes(p.choice),'VALIDATION_ERROR');
+   const votes=proposal.votes.filter(v=>v.personId!==x.actor.personId).concat({personId:x.actor.personId,choice:p.choice,at:x.now,operationId:x.operationId});
+   x.set(draftPath,{...draft,revision,proposal:{...proposal,votes}});return {state:'VOTED',revision};
+  },
   AXIS_CONTENT_PUBLISH(){
    const {current,draft,revision}=state();
    N(p.action==='PUBLISH'&&draft?.state==='OPEN'&&draft.expectedRevision===current.revision&&draft.contentHash===p.contentHash,'STALE_REVISION','DRAFT_CHANGED');
@@ -129,7 +171,8 @@ function f4AxisContentCommands_(x){
    const change=A.classifyChange(current.items,draft.items);
    N(typeof p.basis==='string'&&p.basis.trim()&&p.basis.length<=2000&&typeof p.minutesRef==='string'&&p.minutesRef.length<=300,'VALIDATION_ERROR');
    N(['STRUCTURAL','EDITORIAL'].includes(p.materiality)&&(change.changeType==='REVIEW_REQUIRED'||p.materiality===change.changeType),'VALIDATION_ERROR','MATERIALITY_REQUIRED');
-   N(p.materiality!=='STRUCTURAL'||p.minutesRef.trim(),'HUMAN_DECISION_REQUIRED','MINUTES_REQUIRED');
+   N(!draft.proposal||p.materiality==='STRUCTURAL','HUMAN_DECISION_REQUIRED','AXIS_VOTE_REQUIRED');
+   if(p.materiality==='STRUCTURAL')D.requireApproved(draft.proposal,draft,x.get,x.options.config,x.now);
    const number=current.revision+1,id='EIXOS_'+number,prior=new Map(current.items.map(item=>[item.code,item]));
    N(!x.get('canonicalEditorial/'+id),'CONFLICT','AXIS_REVISION_EXISTS');
    const items=draft.items.map(item=>{
@@ -143,7 +186,7 @@ function f4AxisContentCommands_(x){
    });
    const {signed,projection}=validatePublic({...base,id,pagePrefix:current.pagePrefix||current.id,revision:number,documentedUpdatedAt:stamp(),items});
    if(!x.get('canonicalEditorial/EIXOS_REV_'+current.revision))recordHistory(current,{});
-   recordHistory(signed,{publishedAt:stamp(),publishedBy:x.actor.personId,operationId:x.operationId,reason:p.basis.trim(),minutesRef:p.minutesRef.trim(),changeType:p.materiality,classification:change.changeType});
+   recordHistory(signed,{publishedAt:stamp(),publishedBy:x.actor.personId,operationId:x.operationId,reason:p.basis.trim(),minutesRef:p.minutesRef.trim(),changeType:p.materiality,classification:change.changeType,...(draft.proposal?{deliberation:{...draft.proposal,state:'ENACTED',approvedAt:x.now}}:{})});
    x.set('canonicalEditorial/'+id,signed);
    x.set('canonicalEditorial/EIXOS_CURRENT',{schemaVersion:'axis-publication-v1',contentId:id,revision:number,contentHash:signed.contentHash});
    for(const page of [projection.index,...projection.pages])x.set('publicPages/'+page.id,page);
@@ -157,14 +200,14 @@ function f4AxisContentCompat_(options){
  function prepare(input){
   C.exact(input,['operationId','route','payload']);
   const p=input.payload,action=p.action;
-  N(input.route==='/admin/eixos-tematicos/salvar'&&['DRAFT_SAVE','DISCARD_DRAFT','PUBLISH'].includes(action),'VALIDATION_ERROR');
-  C.exact(p,['action','expectedRevision','expectedDraftRevision',...(action==='DRAFT_SAVE'?['items']:action==='PUBLISH'?['basis','minutesRef','contentHash','materiality']:[])]);
+  N(input.route==='/admin/eixos-tematicos/salvar'&&['DRAFT_SAVE','DISCARD_DRAFT','PUBLISH','PROPOSE','VOTE'].includes(action),'VALIDATION_ERROR');
+  C.exact(p,['action','expectedRevision','expectedDraftRevision',...(action==='DRAFT_SAVE'?['items']:action==='PUBLISH'?['basis','minutesRef','contentHash','materiality']:action==='PROPOSE'?['basis','contentHash','materiality','days']:action==='VOTE'?['contentHash','choice']:[])]);
   N(Number.isSafeInteger(p.expectedRevision)&&p.expectedRevision>0&&Number.isSafeInteger(p.expectedDraftRevision)&&p.expectedDraftRevision>=0,'VALIDATION_ERROR');
-  return options.ports.prepare({operationId:input.operationId,commandType:action==='PUBLISH'?'ACT.AXIS_CONTENT_PUBLISH':'ACT.AXIS_CONTENT_SAVE',payload:p});
+  return options.ports.prepare({operationId:input.operationId,commandType:action==='PUBLISH'?'ACT.AXIS_CONTENT_PUBLISH':action==='VOTE'?'ACT.AXIS_CONTENT_VOTE':'ACT.AXIS_CONTENT_SAVE',payload:p});
  }
  return {prepare,read:params=>{C.exact(params,[]);return f4AxisContentRead_(options);}};
 }
 function f4AxisCatalogPath_(path){
- return /^canonicalEditorial\/EIXOS_(?:CURRENT|DRAFT|REV_[1-9]\d*|[0-9]+)$/.test(path)||
+ return /^canonicalEditorial\/EIXOS_(?:CURRENT|DRAFT|DELIB_[a-f0-9]{32}|REV_[1-9]\d*|[0-9]+)$/.test(path)||
   /^publicPages\/(?:eixos-tematicos|EIXOS_[0-9A-Za-z_-]{1,32}_EIXO_[A-Z0-9_]{1,27})$/.test(path);
 }
