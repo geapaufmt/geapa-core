@@ -1,0 +1,31 @@
+const {test}=require('node:test'),a=require('node:assert/strict'),{fixture}=require('./institutional-fixture.cjs'),{PROJECT}=require('../src/environment.cjs');
+const ID='ATIVIDADES_DESTACAR_PROXIMA',path='institutionalOperationalParameters/'+ID;
+function setup(role='DIRETOR_ADMINISTRATIVO',mode='AWARENESS'){
+ const h=fixture(role),caps=['INSTITUTIONAL_PARAMETER_PROPOSE','INSTITUTIONAL_PARAMETER_ACKNOWLEDGE','INSTITUTIONAL_PARAMETER_DECIDE'];
+ h.policy.targets.allowedResources=['institutionalDirectory/parameters'];
+ h.docs['memberAuthzPolicies/PARAM_POLICY']={...h.policy,id:'PARAM_POLICY',capabilities:caps,fieldMasks:Object.fromEntries(caps.map(c=>[c,['value']])),targets:{...h.policy.targets,allowedResources:[path]}};
+ h.docs['institutionalParameterControl/current']={schemaVersion:'institutional-parameter-control-v1',projectId:PROJECT,commandType:'institutional.parameter.change',executor:'CF_GEN2_DEV_EDIT_V1',enabled:true,publicationEnabled:false,epoch:1,revision:1,actorUids:['CF_ADMIN'],parameterIds:[ID],policyIds:['PARAM_POLICY'],availabilityMode:'TIMEBOXED',startsAt:h.now-1000,expiresAt:h.now+3600000,rateLimit:{windowMs:3600000,maxAdmissions:40},appCheck:{mode:'REQUIRED'}};
+ h.docs[path]={schemaVersion:'institutional-operational-parameter-v1',id:ID,revision:1,value:true,mode};
+ h.view=()=>h.read({section:'parameters'}).data;
+ return h;
+}
+test('three fixed Portal effects, one direct consumer and no institutional catalog invented',()=>{
+ const h=setup(),before=JSON.stringify(h.docs),v=h.view();a.equal(v.items.length,3);a(v.items.every(r=>r.parameter.effect==='PORTAL'));
+ a.equal(v.items[0].parameter.mode,'DIRECT');a.equal(v.items[0].parameter.storedMode,'AWARENESS');a.equal(v.items[0].parameter.actions.PROPOSE,true);
+ for(const r of v.items.slice(1)){a.equal(r.classification,'TECHNICAL_RESTRICTED');a.equal(r.parameter.editable,false);a.deepEqual(r.parameter.actions,{});a(r.parameter.blockedReason);}
+ a.equal(JSON.stringify(h.docs),before);
+});
+for(const mode of ['DIRECT','AWARENESS','APPROVAL'])for(const role of ['PRESIDENTE','DIRETOR_ADMINISTRATIVO','VICE_PRESIDENTE','DIRETOR_RECURSOS_HUMANOS','DIRETOR_COMUNICACAO','DIRETOR_EXTENSAO','TESOUREIRO'])test(mode+' material competence for '+role,()=>{
+ const h=setup(role,mode),p=h.view().items[0].parameter;a.equal(p.actions.PROPOSE,['PRESIDENTE','DIRETOR_ADMINISTRATIVO'].includes(role));
+ if(!p.actions.PROPOSE)a(p.blockedReason);
+});
+test('role name without current investment, policy or mask never authorizes',()=>{
+ for(const change of [h=>h.docs['memberRoleCatalog/CARGO-001'].active=false,h=>h.docs['memberAuthzPolicies/PARAM_POLICY'].active=false,h=>h.docs['memberAuthzPolicies/PARAM_POLICY'].fieldMasks.INSTITUTIONAL_PARAMETER_PROPOSE=[],h=>h.docs['institutionalParameterControl/current'].executor='CF_GEN2_PROD_V1',h=>h.docs['institutionalParameterControl/current'].projectId='geapa-prod']){
+  const h=setup();change(h);try{a.equal(h.view().items[0].parameter.actions.PROPOSE,false);}catch(e){a.match(e.message,/AUTHORIZATION_DENIED|M13_AUTHZ_DENIED/);}
+ }
+});
+test('preference has only highlightNext; no preload or institutional effect',()=>{
+ const h=setup(),read=()=>JSON.parse(h.domain.run('()=>f4Firestore_().connect(nodeConfig).transaction(tx=>f4InstitutionalParameters_().preference(p=>tx.get(p).data()))'));
+ a.deepEqual(read(),{schemaVersion:'activity-display-preferences-v1',revision:1,highlightNext:true,integration:'CANONICAL'});
+ h.docs[path].value=false;a.equal(read().highlightNext,false);
+});
