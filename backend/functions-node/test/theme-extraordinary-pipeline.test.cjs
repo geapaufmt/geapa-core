@@ -209,6 +209,7 @@ test('completing a partial theme uses its stored axis for canonical quota admiss
 
 test('partial post-realization addendum without title emits empty strings rather than undefined',()=>{
  const s=fixture(true);
+ delete s.docs['canonicalPresentations/SYN_PR'].title;
  s.apply('registrar',{eixoTematicoPrincipal:'SYN_AXIS',motivo:'Complemento parcial sem título',confirmed:true});
  s.docs['memberAuthzPolicies/CF_DEV_ACT_POLICY'].targets.allowedTargetScopes.push('PRESENTATIONS_PLAN');
  const read=JSON.parse(s.domain.run(x=>{const o={config:nodeConfig,identity:{uid:'CF_ADMIN',expiresAt:x.now+60000},settings:{commands:['THEME_REGULARIZE_ADMIN'],policyIds:['CF_DEV_ACT_POLICY']},clock:()=>x.now};o.ports=f4ActivitiesFunctionalPorts_(o);return f4ActivitiesPresentationCompat_(o).read('/v2/apresentacoes/pendencias',{incluirSemPendencias:true});},{now:s.now}));
