@@ -184,7 +184,7 @@ function f4MemberNotifications_(){
    if(!notice||notice.schemaVersion!=='institutional-norm-notice-v1'||notice.active!==true||notice.requiresAcknowledgment!==true)continue;
    const ack=get('institutionalNormAcknowledgments/'+normAckId(notice.id,personId));
    if(ack)continue;
-   out.push({noticeId:notice.id,instrumentId:notice.instrumentId,instrumentTitle:notice.instrumentTitle,versionId:notice.versionId,versionLabel:notice.versionLabel,summary:notice.summary,approvedOn:notice.approvedOn,effectiveFrom:notice.effectiveFrom,publishedAt:notice.publishedAt,publicUrl:notice.publicUrl||'',disclaimer:'O registro de ciência não constitui concordância, aprovação ou renúncia a direitos e não impede o acesso às demais funcionalidades do Portal.'});
+   out.push({noticeId:notice.id,instrumentId:notice.instrumentId,instrumentTitle:notice.instrumentTitle,versionId:notice.versionId,versionLabel:notice.versionLabel,officialDenomination:notice.officialDenomination||notice.versionLabel,operationKind:notice.operationKind||'NORMATIVE_UPDATE',summary:notice.summary,approvedOn:notice.approvedOn,effectiveFrom:notice.effectiveFrom,publishedAt:notice.publishedAt,publicUrl:notice.publicUrl||'',disclaimer:'O registro de ciência não constitui concordância, aprovação ou renúncia a direitos e não impede o acesso às demais funcionalidades do Portal.'});
   }
   return out;
  }
