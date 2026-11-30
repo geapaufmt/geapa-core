@@ -16,9 +16,9 @@ service cloud.firestore {
       allow list: if request.query.limit <= 101 && publicProjection('geapa-public-v2.1');
     }
     match /publicDocuments/{id} {
-      allow get: if publicProjection('geapa-public-document-v1') && resource.data.status == 'VIGENTE';
+      allow get: if publicProjection('geapa-public-document-v1') && resource.data.status in ['VIGENTE', 'VIGENCIA_FUTURA'];
       allow list: if request.query.limit <= 101 && publicProjection('geapa-public-document-v1')
-        && resource.data.status == 'VIGENTE';
+        && resource.data.status in ['VIGENTE', 'VIGENCIA_FUTURA'];
     }
   }
 }

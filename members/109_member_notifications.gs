@@ -207,17 +207,18 @@ function f4MemberNotifications_(){
    const notice=get('institutionalNormNotices/'+params.noticeId);
    N(notice&&notice.schemaVersion==='institutional-norm-notice-v1'&&notice.active===true&&notice.requiresAcknowledgment===true,'RESOURCE_NOT_FOUND');
    const ackId=normAckId(notice.id,person),ackPath='institutionalNormAcknowledgments/'+ackId,existing=get(ackPath);
+   const {ix,items}=inbox(get,person);
+   const remaining=pendingNormNotices(get,person).filter(n=>n.noticeId!==notice.id);
    if(!existing){
     tx.set(ackPath,{schemaVersion:'institutional-norm-acknowledgment-v1',id:ackId,noticeId:notice.id,instrumentId:notice.instrumentId,versionId:notice.versionId,personId:person,actorUid:identity.uid,at:now,meaning:'ACKNOWLEDGMENT_NOT_APPROVAL_OR_WAIVER'});
    }
-   const {ix,items}=inbox(get,person);
-   const remaining=pendingNormNotices(get,person).filter(n=>n.noticeId!==notice.id);
    return {...view(items,person,now,ix.revision,remaining),acknowledgedNotice:{noticeId:notice.id,ackId,at:existing?existing.at:now,replay:!!existing,meaning:'ACKNOWLEDGMENT_NOT_APPROVAL_OR_WAIVER'}};
   }
   const all=params?.action==='MARK_ALL_READ';
   C.exact(params,all?['action','expectedRevision']:['action','notificationId']);
   N(all||params.action==='MARK_READ'&&C.op(params.notificationId),'COMMAND_PAYLOAD_INVALID');
   const {ix,items,unreadCount}=inbox(get,person);
+  const notices=pendingNormNotices(get,person);
   N(all||ix.notificationIds.includes(params.notificationId),'RESOURCE_NOT_FOUND');
   if(all){
    N(C.rev(params.expectedRevision),'COMMAND_PAYLOAD_INVALID');
@@ -232,7 +233,7 @@ function f4MemberNotifications_(){
   });
   const changed=count>0||ix.unreadCount!==unreadCount;
   if(changed)tx.set('memberNotificationIndexes/'+person,{...ix,revision:ix.revision+1,updatedAt:now,unreadCount:unreadCount-count});
-  return view(updated,person,now,ix.revision+(changed?1:0),pendingNormNotices(get,person));
+  return view(updated,person,now,ix.revision+(changed?1:0),notices);
  }
  return {plan,source,render,consumer,delivery,emit,readAuthorized,mark,normAckId};
 }
