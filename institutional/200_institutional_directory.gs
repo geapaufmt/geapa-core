@@ -67,7 +67,7 @@ function f4InstitutionalRolePolicies_(get,actor,now,ids,cap,path){
 function f4InstitutionalBootstrapContext_({get,identity,now}){
  const N=f4MemberAuthzContracts_().need,control=get('institutionalDirectoryControl/current'),edControl=get('editorialControl/current');
  const dirEnabled=control?.schemaVersion==='institutional-directory-control-v1'&&control.enabled===true;
- const edEnabled=edControl?.schemaVersion==='editorial-control-v1'&&edControl.enabled===true&&edControl.actorUids?.includes(identity.uid);
+ const edEnabled=edControl?.schemaVersion==='editorial-control-v1'&&edControl.enabled===true&&f4ServiceAvailability_().live(edControl,now)&&edControl.actorUids?.includes(identity.uid);
  N(dirEnabled||edEnabled,'AUTHORIZATION_DENIED');
  const routes={'admin-atividades':false,'admin-justificativas':false,'admin-eixos-tematicos':false,'diretoria-competencias':false,'perfis-permissoes':false,'admin-apresentacoes':false};
  let authority=null,validUntil=Math.min(identity.expiresAt,now+60000);
@@ -83,7 +83,7 @@ function f4InstitutionalBootstrapContext_({get,identity,now}){
   routes['admin-conteudo-publico']=false;
   for(const resPath of ['canonicalEditorial/pages','canonicalEditorial/timeline']){
    try{const auth=f4InstitutionalPolicies_(get,identity,now,edControl.policyIds,'PUBLIC_CONTENT_MANAGE',resPath);
-    if(auth.mask.includes(resPath==='canonicalEditorial/timeline'?'timeline':'pages')){authority=authority||auth;routes['admin-conteudo-publico']=true;validUntil=Math.min(validUntil,auth.validUntil);}
+    if(auth.mask.includes(resPath==='canonicalEditorial/timeline'?'timeline':'pages')){authority=authority||auth;routes['admin-conteudo-publico']=true;validUntil=Math.min(validUntil,auth.validUntil,f4ServiceAvailability_().bound(edControl,now+60000));}
    }catch(e){if(!['AUTHORIZATION_DENIED','M13_AUTHZ_DENIED'].includes(e.code))throw e;}
   }
  }

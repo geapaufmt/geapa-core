@@ -106,3 +106,20 @@ test('runtime index.cjs exposes editorialPreview, editorialExecute, editorialSta
  a(readers.includes("r.routes.includes('/admin/conteudo-publico')"));
  a(readers.includes('canonicalEditorial|canonicalEditorialHistory'));
 });
+
+test('editorial sanitizers restrict imageUrl to firebasestorage and bootstrap hints enforce live(edControl)',()=>{
+ const h=setupEditorial();
+ a.equal(JSON.parse(h.domain.run('()=>f4Public_().url("https://example.org/outside.png",true)')),'');
+ a.equal(JSON.parse(h.domain.run('()=>f4Public_().url("https://firebasestorage.googleapis.com/v0/b/portal/o/a.png",true)')),'https://firebasestorage.googleapis.com/v0/b/portal/o/a.png');
+ a.equal(JSON.parse(h.domain.run('()=>f4Public_().url("https://example.org/doc.pdf",false)')),'https://example.org/doc.pdf');
+ h.docs['editorialControl/current'].expiresAt=h.now-1;
+ a.throws(()=>h.domain.run('(x)=>f4InstitutionalBootstrapContext_({get:p=>f4Firestore_().connect(nodeConfig).get(p),identity:{uid:"CF_ADMIN",expiresAt:x.now+60000},now:x.now})',{now:h.now}),/AUTHORIZATION_DENIED/);
+});
+
+test('compose-editorial-rules validates DEV/PROD releases and rejects drifted hashes',()=>{
+ const {compose}=require('../scripts/compose-editorial-rules.cjs');
+ const prodPrefix='rules_version = \'2\';\nservice cloud.firestore {\n  match /databases/{database}/documents {\n';
+ const prodMid='    match /publicPages/{id} {\n      allow get: if resource.data.id == id && published(resource.data,\'geapa-public-v2.1\',[\'id\']) && resource.data.sections.size() <= 30;\n    }\n    // B02:\n  }\n}\n';
+ a.throws(()=>compose({release:'projects/portal-geapa/releases/cloud.firestore',files:[{content:prodPrefix+prodMid}]}),/Rules source changed/);
+ a.throws(()=>compose({release:'projects/unknown/releases/cloud.firestore',files:[{content:prodPrefix+prodMid}]}),/Unexpected rules release/);
+});

@@ -13,6 +13,10 @@ const SCHEMA='geapa-public-v2.1';
     var valueUrl = String(value || '').trim();
     if (/[\u0000-\u0020\u007f<>"'\\]/.test(valueUrl)) return '';
     if (!imageOnly && /^#\/[a-z0-9/-]+(?:\?[a-z0-9=&_-]+)?$/i.test(valueUrl)) return valueUrl;
+    if (imageOnly) {
+      return /^https:\/\/firebasestorage\.googleapis\.com(?::443)?(?:[/?#]|$)/i.test(valueUrl) && !/^https:\/\/[^/]*@/i.test(valueUrl)
+        ? valueUrl.slice(0, 2000) : '';
+    }
     return /^https:\/\/[a-z0-9.-]+(?::443)?(?:[/?#]|$)/i.test(valueUrl) && !/^https:\/\/[^/]*@/i.test(valueUrl)
       ? valueUrl.slice(0, 2000) : '';
   }

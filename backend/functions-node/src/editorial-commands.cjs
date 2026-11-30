@@ -26,7 +26,7 @@ class EditorialStore extends Store{
    if(!isPublicDelete&&w.mode!=='set')fail('PILOT_WRITE_DENIED');
    const isCanonical=/^canonicalEditorial\/(home|about|timeline|timeline_[A-Za-z0-9_-]{1,48})$/.test(w.path);
    const isVersion=/^canonicalEditorialHistory\/version_[a-f0-9]{32}$/.test(w.path);
-   if(isVersion&&this.hostRead(w.path))fail('OPERATION_CONFLICT');
+   if(isVersion){const prevVer=this.hostRead(w.path);if(s.missing.size)return;if(prevVer)fail('OPERATION_CONFLICT');}
    const isHistory=isVersion||/^canonicalEditorialHistory\/(home|about|timeline)$/.test(w.path);
    const isPublic=/^(publicPages\/(home|about)|publicTimeline\/[A-Za-z0-9_-]{1,48})$/.test(w.path);
    if(!isCanonical&&!isHistory&&!isPublic&&!fixed.has(w.path))fail('PILOT_WRITE_DENIED');
@@ -34,10 +34,13 @@ class EditorialStore extends Store{
    const d=decode(w.data);
    if(isCanonical){
     const prevRev=this.hostRead(w.path)?.revision||0;
+    if(s.missing.size)return;
     if(d.revision!==prevRev+1)fail('REVISION_CONFLICT');
    }
    if(w.path.endsWith('/'+this.operationId)){
-    if(d.ownerUid!==this.identity.uid||d.executor!==EXECUTOR||this.hostRead(w.path))fail('OPERATION_CONFLICT');
+    const prevOp=this.hostRead(w.path);
+    if(s.missing.size)return;
+    if(d.ownerUid!==this.identity.uid||d.executor!==EXECUTOR||prevOp)fail('OPERATION_CONFLICT');
     if(w.path.startsWith('editorialReceipts/'))hasReceipt=true;
     if(w.path.startsWith('commandExecutorOwners/'))hasOwner=true;
     if(w.path.startsWith('editorialAudit/'))hasAudit=true;

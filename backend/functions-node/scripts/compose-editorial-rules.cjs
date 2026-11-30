@@ -5,15 +5,20 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const assert = require('node:assert/strict');
 const hash = value => crypto.createHash('sha256').update(value).digest('hex');
-const EXPECTED = 'f7333a2f341c4e5116ebe216cbb57b871eede89c936c7929eaa8188c037ac309';
+const EXPECTED_RELEASES = Object.freeze({
+  'projects/geapa-convergencia-dev/releases/cloud.firestore': 'f7333a2f341c4e5116ebe216cbb57b871eede89c936c7929eaa8188c037ac309',
+  'projects/portal-geapa/releases/cloud.firestore': 'f9efe7f017be45c9b3c27128bca10b961b2b13f2e39548f04619cdeb796fd4fe'
+});
 function compose(snapshot) {
-  assert.equal(snapshot.release, 'projects/geapa-convergencia-dev/releases/cloud.firestore');
+  const expected = EXPECTED_RELEASES[snapshot?.release];
+  assert.ok(expected, 'Unexpected rules release: ' + snapshot?.release);
   assert.equal(snapshot.files.length, 1);
   const source = snapshot.files[0].content;
-  assert.equal(hash(source), EXPECTED, 'Rules source changed: review the new full ruleset before composing');
+  assert.equal(hash(source), expected, 'Rules source changed: review the new full ruleset before composing');
   const start = source.indexOf('    match /publicPages/{id} {');
   const end = source.indexOf('    // B02:', start);
-  assert.ok(start > 0 && end > start && end < source.indexOf('    match /coreDevValidation/'));
+  const devMarker = source.indexOf('    match /coreDevValidation/');
+  assert.ok(start > 0 && end > start && (devMarker === -1 || end < devMarker));
   const before = source.slice(start, end);
   // Retain existing DTO key allowlists, ID equality and size/type checks.
   const after = before
