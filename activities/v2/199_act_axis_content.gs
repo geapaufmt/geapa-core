@@ -91,8 +91,8 @@ function f4AxisContentRead_(options){
    else if(revision===v.revision)history.push({revision,contentId:v.id,itemCount:v.items.length});
   }
   const anchor=[{kind:'axisDirectory',id:'EIXOS_CURRENT'}];
-  const flowGoverned=options.config?.executor==='CANONICAL_READ_ONLY';
-  const admitted=cmd=>options.ports.commandAccess(cmd,anchor)&&(!flowGoverned||f4AxisRouteActive_(get,options.config,options.identity.uid,cmd,now));
+  const flowGoverned=Boolean(options.config?.executor==='CANONICAL_READ_ONLY'||get('commandExecutorRoutes/ACT_FLOW_AXIS_CONTENT_SAVE')||get('commandExecutorRoutes/ACT_FLOW_AXIS_CONTENT_PUBLISH')||get('commandExecutorRoutes/ACT_FLOW_AXIS_CONTENT_VOTE'));
+  const admitted=cmd=>f4AxisControlAdmits_(get,cmd)&&options.ports.commandAccess(cmd,anchor)&&(!flowGoverned||f4AxisRouteActive_(get,options.config,options.identity.uid,cmd,now));
   const votingEnabled=f4AxisControlAdmits_(get,'AXIS_CONTENT_VOTE')&&(!flowGoverned||f4AxisRouteActive_(get,options.config,null,'AXIS_CONTENT_VOTE',now));
   const canManage=admitted('AXIS_CONTENT_SAVE');
   const rights={canManage,canPublish:admitted('AXIS_CONTENT_PUBLISH'),canVote:admitted('AXIS_CONTENT_VOTE'),canPropose:canManage&&votingEnabled};
