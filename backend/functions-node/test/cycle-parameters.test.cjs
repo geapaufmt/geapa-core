@@ -74,7 +74,7 @@ test('AUD-H06: normative and historical source checks use positive status allowl
   const approval={id:'SYN_RECOGNITION',revision:1,approved:true,active:true,usage:'CYCLE_PARAMETER_RECOGNITION',cycleRef:ref('cycle',h.cycle.id),expectedCycleRevision:1,issuedAt:now-1,expiresAt:now+100000,preservesAcquiredRights:true,parameters:h.parameters,parametersHash:h.evaluate('p=>f4ActivitiesModel_().hash(p)',h.parameters),currentConfigurationHash:h.evaluate('p=>f4CycleParameterDocumentHash_(p)',null),documentaryEvidence:'Synthetic evidence',sources};
   h.docs['presentationPolicyReferences/SYN_RECOGNITION']=approval;
   const out=h.ok('CONFIG_HISTORICAL_RECOGNIZE',{cycleRef:ref('cycle',h.cycle.id),parameters:h.parameters,recognitionRef:ref('policy',approval.id),reason:'Documentary recognition only'},h.options());
-  a.equal(out.response.businessState,'COMPLETED');
+  a.equal(out.response.businessState,'COMMIT_APPLIED');
   a.ok(h.docs['presentationCycles/SYN_CYCLE'].currentConfigRef);
  }
 });
