@@ -60,6 +60,7 @@ function f4ActivitiesFunctionalPorts_(options){
   if(cmd==='ACTIVITY_PROMOTE_OPERATIONAL'){const activity=get(M.path(input.payload.activityRef)),source=activity?.provenanceHead&&get(M.path(activity.provenanceHead));N(source,'UNRESOLVED_DEPENDENCY');const sourceHash=C.hash(F.encode(source));N(!input.payload.sourceHash||input.payload.sourceHash===sourceHash,'STALE_REVISION','PROMOTION_SOURCE_CHANGED');input={...input,payload:{...input.payload,sourceHash}};}
   if(['PRESENTATION_CONTINUITY_CONNECT','HISTORICAL_PREAGENDA_RECOGNIZE'].includes(cmd)){const pr=get(M.path(input.payload.presentationRef)),source=pr?.provenanceHead&&get(M.path(pr.provenanceHead));N(source,'UNRESOLVED_DEPENDENCY');const sourceHash=C.hash(F.encode(source));N(!input.payload.sourceHash||input.payload.sourceHash===sourceHash,'STALE_REVISION');input={...input,payload:{...input.payload,sourceHash}};}
   const selected=refs(input.payload);
+  if(f4AxisCommand_(cmd)){const anchor=M.ref('axisDirectory','EIXOS_CURRENT');selected.set(M.path(anchor),anchor);}
   if(cmd==='DRAFT_SAVE'){const r=M.ref('draft',input.payload.draftId||M.hash({operationId:input.operationId,kind:'draft'}).slice(0,32));selected.set(M.path(r),r);}
   const expectedRefs=new Map(selected),originalCreation=cmd==='ACTIVITY_SAVE'&&!get(M.path(input.payload.activityRef))&&get(M.path(input.payload.typeRef))?.governance?.schemaVersion==='original-activity-model-v1';
   if(f4AttendanceScope_(cmd)&&cmd!=='ACTIVITY_ADMIN_REVIEW'){
@@ -210,10 +211,17 @@ function f4ActivitiesFunctionalPorts_(options){
    // an invalid command probe or invent a model just to render their read menu.
    if(!type)return false;payload.typeRef=type;}}
   if(window)payload.windowRef=window;
+  const expected=[];
+  if(f4AxisCommand_(command)){
+   const ref=targetRefs[0],revision=get(M.path(ref))?.revision;
+   if(!revision)return false;
+   payload.expectedRevision=revision;
+   expected.push({...ref,revision});
+  }
   for(const authorization of selectors(command.startsWith('ATTENDANCE_EXTRAORDINARY_')||(command.startsWith('THEME_EXTRAORDINARY_')||command==='THEME_REGULARIZE_ADMIN'))){if((command.startsWith('THEME_EXTRAORDINARY_')||command==='THEME_REGULARIZE_ADMIN')&&(authorization.kind!=='ROLE'||get('memberAuthzPolicies/'+authorization.sourceId)?.actorSelector.roleKey!=='DIRETOR_ADMINISTRATIVO'))continue;
    const self=authorization.kind==='SELF'||authorization.actorScope==='SELF';
    if(self!==(actorScope==='SELF'))continue;
-   const request={schemaVersion:'geapa-act-command-v13',operationId:'00000000000000000000000000000000',commandType:'ACT.'+command,payload,target:{scope:{targetRefs},expected:[],authorization},evidenceRefs:[],decisionRef:null};
+   const request={schemaVersion:'geapa-act-command-v13',operationId:'00000000000000000000000000000000',commandType:'ACT.'+command,payload,target:{scope:{targetRefs},expected,authorization},evidenceRefs:[],decisionRef:null};
    try{const q=f4ActivitiesPipeline_().authorization(get,request,identity,clock(),identity.expiresAt)[0],proof=f4SharedAuthz_().authorize(get,q,clock()).proof;if(readProofs)readProofs.push({q,proof});return true;}
    catch(e){if(!['AUTH_BINDING_INVALID','ACCESS_REVOKED','AUTHORIZATION_DENIED','M13_AUTHZ_DENIED'].includes(e.code))throw e;}
   }return false;

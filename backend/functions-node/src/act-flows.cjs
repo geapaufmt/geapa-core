@@ -29,6 +29,10 @@ class FlowStore extends ActivityStore{
     return JSON.stringify(rows);
    }
   }
+  if(input.kind==='query'&&input.plan?.collection==='memberFunctions'&&['ACT_FLOW_AXIS_CONTENT_SAVE','ACT_FLOW_AXIS_CONTENT_PUBLISH','ACT_FLOW_AXIS_CONTENT_VOTE'].includes(this.routeId)){
+   const prior=this.specializedReaders;this.specializedReaders=true;
+   try{return super.io(raw);}finally{this.specializedReaders=prior;}
+  }
   return super.io(raw);
  }
  validateWrites(s){
@@ -86,6 +90,17 @@ class FlowStore extends ActivityStore{
     const old=this.hostRead(w.path);if(s.missing.size)return;
     const keys=['epoch','id','schemaVersion','recordMode','revision','createdAt','updatedAt','operationId','originRef'];
     if(Object.keys(d).some(k=>!keys.includes(k))||d.id!=='current'||d.schemaVersion!=='act-v2-candidate'||d.recordMode!=='NEW_V2'||d.epoch!==(old?.epoch||0)+1||d.revision!==(old?.revision||0)+1||d.operationId!==this.operationId||d.originRef?.kind!=='CORE_COMMAND'||d.originRef.operationId!==this.operationId||old&&JSON.stringify(encode(d.createdAt))!==JSON.stringify(encode(old.createdAt)))fail('PILOT_WRITE_DENIED');
+    continue;
+   }
+   if(['canonicalEditorial','publicPages'].includes(col)){
+    const axisRoute=['ACT_FLOW_AXIS_CONTENT_SAVE','ACT_FLOW_AXIS_CONTENT_PUBLISH','ACT_FLOW_AXIS_CONTENT_VOTE'].includes(this.routeId);
+    if(!axisRoute||this.preparation||!roots.has('canonicalEditorial/EIXOS_CURRENT')||!this.validPath(w.path))fail('PILOT_WRITE_DENIED');
+    if(['ACT_FLOW_AXIS_CONTENT_SAVE','ACT_FLOW_AXIS_CONTENT_VOTE'].includes(this.routeId)&&w.path!=='canonicalEditorial/EIXOS_DRAFT'&&!(this.routeId==='ACT_FLOW_AXIS_CONTENT_SAVE'&&/^canonicalEditorial\/EIXOS_DELIB_[a-f0-9]{32}$/.test(w.path)&&!this.hostRead(w.path)))fail('PILOT_WRITE_DENIED');
+    continue;
+   }
+   if(this.routeId==='ACT_FLOW_AXIS_CONTENT_PUBLISH'&&col==='presentationPolicyReferences'){
+    const prior=this.hostRead(w.path);if(s.missing.size)return;
+    if(this.preparation||prior||!roots.has('canonicalEditorial/EIXOS_CURRENT')||d.id!==id||d.usage!=='THEMATIC_AXIS'||!/^EIXO_[A-Z0-9_]{1,27}$/.test(d.code)||!(id===d.code||id===d.code+'_V'+d.revision)||d.catalogContentId!=='EIXOS_'+d.revision)fail('PILOT_WRITE_DENIED');
     continue;
    }
    if(!this.validPath(w.path)||/^(member|migration)/.test(col))fail('PILOT_WRITE_DENIED');
@@ -173,6 +188,8 @@ function preparation(store,run,input,portal){
 // Frequency/presentation families are deliberately not reported CURRENT until
 // the canonical producer has published them. The receipt remains recoverable.
 async function refresh(options,unused,key){
+ // The axis catalog, draft and public pages commit in the same native transaction.
+ if(['ACT.AXIS_CONTENT_SAVE','ACT.AXIS_CONTENT_PUBLISH','ACT.AXIS_CONTENT_VOTE'].includes(key.commandType))return {state:'CURRENT',views:[],rebuildRequired:false};
  const {recoverProjection}=require('./projection-recovery.cjs');
  const snapshots=await options.db.getAll(options.db.doc('commandProjectionInvalidations/'+key.operationId),options.db.doc('memberAuthBindings/'+options.identityUid));
  const invalidation=snapshots[0].data(),binding=snapshots[1].data();
