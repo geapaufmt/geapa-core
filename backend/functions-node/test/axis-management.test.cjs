@@ -58,5 +58,10 @@ test('Portal axis route through the shared executor, immutable cycle policies, C
  const discard=await prepare({action:'DISCARD_DRAFT',expectedRevision:3,expectedDraftRevision:reviewed.draftRevision});
  a.equal((await call('execute',discard)).result.state,'COMPLETED');a.equal((await read()).draft,null);
  a.equal((await get(anchor)).revision,3);
- if(process.env.GEAPA_AXIS_PORTAL_ROOT)await t.test('built Portal DOM, authenticated client and public reader',()=>require('./fixtures/axis-portal.cjs')(process.env.GEAPA_AXIS_PORTAL_ROOT,{call,options,get,readAct}));
+ const portalRoot=process.env.GEAPA_AXIS_PORTAL_ROOT;
+ if(process.env.GEAPA_AXIS_PORTAL_REQUIRED==='1'){
+  const fs=require('node:fs'),p=require('node:path');
+  a.ok(portalRoot&&fs.existsSync(p.join(portalRoot,'dist/dev/assets'))&&fs.existsSync(p.join(portalRoot,'node_modules/jsdom')),'GEAPA_AXIS_PORTAL_ROOT required with built dist/dev/assets and node_modules/jsdom');
+ }
+ if(portalRoot)await t.test('built Portal DOM, authenticated client and public reader',()=>require('./fixtures/axis-portal.cjs')(portalRoot,{call,options,get,readAct}));
 });

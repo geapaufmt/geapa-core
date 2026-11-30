@@ -14,6 +14,12 @@ if [[ -z "${GEAPA_AXIS_PORTAL_ROOT:-}" ]]; then
     fi
   done
 fi
+if [[ "${GEAPA_AXIS_PORTAL_REQUIRED:-}" == "1" ]]; then
+  if [[ -z "${GEAPA_AXIS_PORTAL_ROOT:-}" || ! -d "${GEAPA_AXIS_PORTAL_ROOT}/dist/dev/assets" || ! -d "${GEAPA_AXIS_PORTAL_ROOT}/node_modules/jsdom" ]]; then
+    echo "ERROR: GEAPA_AXIS_PORTAL_REQUIRED=1 but GEAPA_AXIS_PORTAL_ROOT is missing or lacks dist/dev/assets and node_modules/jsdom" >&2
+    exit 1
+  fi
+fi
 
 # Always exercise a complete composed ruleset in axis-rules-native when unset.
 TMP_RULES_DIR=""

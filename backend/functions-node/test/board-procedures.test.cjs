@@ -97,3 +97,16 @@ test('AUD-H07: f4BoardDuties_ aligns active director roles to Regimento 26/11/20
  a.equal(temp.verified,false);
  a.match(temp.source,/26\/11\/2026/);
 });
+
+test('Art. 27 §1º immediate VOLUNTARY_EXIT works without pending role migration and preserves historical acts',()=>{
+ for(const [role,scope] of [['DIRETOR_ADMINISTRATIVO','ADMINISTRACAO'],['DIRETOR_FINANCEIRO','FINANCAS'],['TESOUREIRO','FINANCAS'],['SECRETARIO_GERAL','SECRETARIA']]){
+  const h=harness(Date.parse('2026-11-26T12:00:00-04:00'));
+  h.docs['memberRoleCatalog/CARGO-001'].roleKey=role;
+  h.docs['memberFunctions/VIG-001'].scopeKey=scope;
+  const before=JSON.stringify(h.docs);
+  const created=h.create({type:'VOLUNTARY_EXIT',target:{personId:'PES-000001',functionId:'VIG-001',endDate:'2026-11-26'}});
+  a.equal(created.procedure.state,'RECORDED',role);
+  a.equal(created.procedure.enactment.state,'NOT_ENACTED',role);
+  a.equal(JSON.stringify(h.docs),before,'historical graph must remain intact');
+ }
+});
