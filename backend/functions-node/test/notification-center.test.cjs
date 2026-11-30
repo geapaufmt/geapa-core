@@ -175,12 +175,54 @@ test('reader and write guard enforce SELF, atomic batch, response contract and s
 });
 
 test('concurrent notification receipts in a native Firestore emulator transaction',{skip:process.env.GEAPA_NOTIFICATION_EMULATOR_TEST!=='1'},async t=>{
- const {docs,emit,read,writeRoute}=notificationFixture(),id=emit(1).notification.id;emit(2);
+ const {docs,person,emit,read,writeRoute}=notificationFixture(),n1=emit(1).notification,n2=emit(2).notification,n3=emit(3).notification;
  const {Firestore}=require('@google-cloud/firestore'),{DEMO}=require('../src/environment.cjs');
+ const {createDomain}=require('../src/domain.cjs'),{encode,decode}=require('../src/firestore.cjs');
  const db=new Firestore({projectId:DEMO,databaseId:'notice-'+crypto.randomUUID().slice(0,8)});
  t.after(()=>db.terminate());
  const batch=db.batch();for(const [path,value] of Object.entries(docs))batch.set(db.doc(path),value);await batch.commit();
- const mark=()=>read(db,{action:'MARK_READ',notificationId:id},writeRoute);
- await Promise.all([mark(),mark()]);a.equal((await read(db)).unreadCount,1);
- a.equal((await read(db,{action:'MARK_ALL_READ',expectedRevision:(await read(db)).revision},writeRoute)).unreadCount,0);
+ const mark=id=>read(db,{action:'MARK_READ',notificationId:id},writeRoute);
+ // Same-ID concurrent MARK_READ
+ await Promise.all([mark(n1.id),mark(n1.id)]);
+ a.equal((await read(db)).unreadCount,2);
+ // Distinct-ID concurrent MARK_READ
+ await Promise.all([mark(n2.id),mark(n3.id)]);
+ a.equal((await read(db)).unreadCount,0);
+ // Concurrent real emit + MARK_ALL_READ in native Firestore transactions
+ const emitInTx=num=>db.runTransaction(async tx=>{
+  const opId=num.toString(16).padStart(32,'0'),writes=[],reads={};
+  const d=createDomain(raw=>{
+   const x=JSON.parse(raw);
+   if(x.kind==='get')return JSON.stringify(reads[x.path]!==undefined?encode(reads[x.path]):null);
+   if(x.kind==='write'){writes.push(x);return 'null';}
+   if(x.kind==='pilotConfig')return JSON.stringify({root:'',executor:'CANONICAL_TEST',settings:{commands:[],policyIds:[]}});
+   throw Error('UNEXPECTED_IO_'+x.kind);
+  });
+  const nId=JSON.parse(d.run('x=>f4Core_().hash(x)',{personId:person,operationId:opId})).slice(0,32);
+  const ixPath='memberNotificationIndexes/'+person,nPath='memberNotifications/'+nId,legacyPath='memberNotifications/'+opId;
+  const [ixSnap,nSnap,lSnap]=await Promise.all([tx.get(db.doc(ixPath)),tx.get(db.doc(nPath)),tx.get(db.doc(legacyPath))]);
+  if(ixSnap.exists)reads[ixPath]=ixSnap.data();
+  if(nSnap.exists)reads[nPath]=nSnap.data();
+  if(lSnap.exists)reads[legacyPath]=lSnap.data();
+  const payload={personId:person,title:'Concorrente '+num,event:'SYNTHETIC_TEST',operationId:opId};
+  const out=JSON.parse(d.run('x=>f4MemberNotifications_().emit(nodeTx,x.payload,Date.now())',{payload}));
+  for(const w of writes)tx.set(db.doc(w.path),decode(w.data));
+  return out;
+ });
+ const [e4,e5]=await Promise.all([emitInTx(4),emitInTx(5)]);
+ const afterEmits=await read(db);
+ a.equal(afterEmits.unreadCount,2);
+ // Idempotent emit replay with same operationId in transaction
+ a.equal((await emitInTx(4)).replay,true);
+ a.equal((await read(db)).unreadCount,2);
+ // Stale revision MARK_ALL_READ rejected + concurrent MARK_READ vs MARK_ALL_READ ends with 0 unread
+ await a.rejects(read(db,{action:'MARK_ALL_READ',expectedRevision:afterEmits.revision-1},writeRoute),/REVISION_CONFLICT/);
+ const markAll=()=>read(db,{action:'MARK_ALL_READ',expectedRevision:afterEmits.revision},writeRoute);
+ const settled=await Promise.allSettled([mark(e4.notification.id),markAll()]);
+ a.ok(settled.some(r=>r.status==='fulfilled'),JSON.stringify(settled));
+ // Ensure clean final MARK_ALL_READ convergence
+ const cur=await read(db);
+ if(cur.unreadCount>0)await read(db,{action:'MARK_ALL_READ',expectedRevision:cur.revision},writeRoute);
+ a.equal((await read(db)).unreadCount,0);
+ a.ok(e5.notification.id);
 });

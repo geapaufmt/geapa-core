@@ -9,12 +9,7 @@ const EXPECTED_RELEASES = Object.freeze({
   'projects/geapa-convergencia-dev/releases/cloud.firestore': 'f7333a2f341c4e5116ebe216cbb57b871eede89c936c7929eaa8188c037ac309',
   'projects/portal-geapa/releases/cloud.firestore': 'f9efe7f017be45c9b3c27128bca10b961b2b13f2e39548f04619cdeb796fd4fe'
 });
-function compose(snapshot) {
-  const expected = EXPECTED_RELEASES[snapshot?.release];
-  assert.ok(expected, 'Unexpected rules release: ' + snapshot?.release);
-  assert.equal(snapshot.files.length, 1);
-  const source = snapshot.files[0].content;
-  assert.equal(hash(source), expected, 'Rules source changed: review the new full ruleset before composing');
+function transformEditorialRules(source, meta = {}) {
   const start = source.indexOf('    match /publicPages/{id} {');
   const end = source.indexOf('    // B02:', start);
   const devMarker = source.indexOf('    match /coreDevValidation/');
@@ -30,18 +25,37 @@ function compose(snapshot) {
   const result = source.slice(0, start) + after + source.slice(end);
   assert.equal(result.replace(after, before), source, 'Unexpected changes outside the three root public matches');
   return {rules: result, manifest: {schemaVersion: 1, remoteActionsAuthorized: false,
-    release: snapshot.release, ruleset: snapshot.ruleset, readAt: snapshot.readAt,
+    release: meta.release || 'synthetic-local', ruleset: meta.ruleset || 'synthetic-local', readAt: meta.readAt || null,
     sourceSha256: hash(source), composedSha256: hash(result),
     changedScope: ['publicPages/{id}', 'publicTimeline/{id}', 'publicDocuments/{id}'],
     unchangedPrefixSha256: hash(source.slice(0, start)), unchangedSuffixSha256: hash(source.slice(end))}};
 }
-if (require.main === module) {
-  const [input, output] = process.argv.slice(2);
-  assert.ok(input && output, 'Usage: node scripts/compose-editorial-rules.cjs <source.json> <output.rules>');
-  const result = compose(JSON.parse(fs.readFileSync(input, 'utf8')));
-  fs.mkdirSync(path.dirname(output), {recursive: true});
-  fs.writeFileSync(output, result.rules);
-  fs.writeFileSync(output + '.manifest.json', JSON.stringify(result.manifest, null, 2) + '\n');
-  console.log(JSON.stringify(result.manifest));
+function compose(snapshot) {
+  const expected = EXPECTED_RELEASES[snapshot?.release];
+  assert.ok(expected, 'Unexpected rules release: ' + snapshot?.release);
+  assert.equal(snapshot.files.length, 1);
+  const source = snapshot.files[0].content;
+  assert.equal(hash(source), expected, 'Rules source changed: review the new full ruleset before composing');
+  return transformEditorialRules(source, {release: snapshot.release, ruleset: snapshot.ruleset, readAt: snapshot.readAt});
 }
-module.exports = {compose};
+if (require.main === module) {
+  const args = process.argv.slice(2);
+  if (args[0] === '--raw-rules') {
+    const [input, output] = args.slice(1);
+    assert.ok(input && output, 'Usage: node scripts/compose-editorial-rules.cjs --raw-rules <base.rules> <output.rules>');
+    const result = transformEditorialRules(fs.readFileSync(input, 'utf8'), {release: path.basename(input), ruleset: 'synthetic'});
+    fs.mkdirSync(path.dirname(output), {recursive: true});
+    fs.writeFileSync(output, result.rules);
+    fs.writeFileSync(output + '.manifest.json', JSON.stringify(result.manifest, null, 2) + '\n');
+    console.log(JSON.stringify(result.manifest));
+  } else {
+    const [input, output] = args;
+    assert.ok(input && output, 'Usage: node scripts/compose-editorial-rules.cjs <source.json> <output.rules>');
+    const result = compose(JSON.parse(fs.readFileSync(input, 'utf8')));
+    fs.mkdirSync(path.dirname(output), {recursive: true});
+    fs.writeFileSync(output, result.rules);
+    fs.writeFileSync(output + '.manifest.json', JSON.stringify(result.manifest, null, 2) + '\n');
+    console.log(JSON.stringify(result.manifest));
+  }
+}
+module.exports = {compose, transformEditorialRules};

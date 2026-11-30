@@ -215,6 +215,25 @@ test('editorial CMS end-to-end on Firestore Emulator: authz, drafts, preview, pu
    currentUid='CF_ADMIN';
   });
 
+  await t.test('ASSESSOR_COMUNICACAO_1 publishes Area Publica directly under Regimento 26/11 delegation; revoked policy and institutional norms editing fail closed',async()=>{
+   await seed('ASSESSOR_COMUNICACAO_1','ASSESSORIA','COMUNICACAO');
+   const d=await prepare({action:'PAGE_SAVE_DRAFT',pageId:'home',expectedRevision:0,content:{title:'GEAPA Home',subtitle:'Subtítulo institucional',sections:[{id:'sec_1',type:'HERO',title:'Bem-vindo',subtitle:'',text:'Produção agrícola na UFMT',imageUrl:'',buttonText:'',buttonUrl:'',order:1,published:true}]}});
+   a.equal((await call('Execute',d.request)).result.state,'COMPLETED');
+   const pub=await prepare({action:'PAGE_PUBLISH',pageId:'home',expectedRevision:1});
+   const res=await call('Execute',pub.request);
+   a.equal(res.result.state,'COMPLETED');
+   a.equal(res.result.published,true);
+   a.equal((await ref('publicPages/home').get()).data().title,'GEAPA Home');
+
+   // Revoked delegation denies prepare & execute
+   await ref('memberAuthzPolicies/EDITORIAL_POLICY').update({active:false});
+   await a.rejects(prepare({action:'PAGE_SAVE_DRAFT',pageId:'home',expectedRevision:2,content:{title:'Sem delegação',subtitle:'',sections:[{id:'sec_1',type:'HERO',title:'X',subtitle:'',text:'T',imageUrl:'',buttonText:'',buttonUrl:'',order:1,published:true}]}}),/AUTHORIZATION_DENIED/);
+
+   // Assessor de Comunicacao cannot edit institutional governance/norms
+   await ref('memberAuthzPolicies/EDITORIAL_POLICY').update({active:true});
+   await a.rejects(require('../src/institutional-governance.cjs').editGovernance({db,auth,appCheck,token:'synthetic-emulator-only',appCheckToken:'synthetic',origin:'https://geapa-convergencia-dev.web.app',body:{action:'institutionalGovernancePreview',request:{operationId:crypto.randomBytes(16).toString('hex'),input:{id:'',expectedRevision:0,expectedRecordRevision:0,title:'Tentativa de norma',meetingDate:null,body:'Assessor não edita norma.',documentaryState:'DRAFT',sourceRecordId:null,references:[],reason:''}}}}),/AUTHORIZATION_DENIED|PILOT_DISABLED/);
+  });
+
   if(process.env.GEAPA_EDITORIAL_BROWSER_TEST==='1'){
    await t.test('browser on desktop and mobile with real HTTP, emulated Auth and Firestore',async()=>{
     await require('./editorial-browser.cjs').browserAcceptance(db,seed);

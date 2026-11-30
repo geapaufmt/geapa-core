@@ -60,3 +60,45 @@ test('native rejection, expiry and changed content cannot publish and retain the
  await second.db.doc('canonicalEditorial/EIXOS_DRAFT').update({'proposal.deadline':Date.now()-1000});
  a.equal((await second.read()).proposal.effectiveState,'INSUFFICIENT_MANIFESTATIONS');a.equal((await second.vote('YES')).result.state,'FAILED');a.equal((await second.publish()).result.state,'FAILED');
 });
+
+test('AUD-H01: canonical executor enforces readModelCommands and ACT_FLOW route gates directly without UI reliance',{skip:!enabled},async t=>{
+ const h=await setup(t);
+ // 1. Removing AXIS_CONTENT_PUBLISH from readModelCommands updates rights AND blocks direct PUBLISH.
+ await h.db.doc('projectionRecoveryControl/current').update({readModelCommands:['AXIS_CONTENT_SAVE','AXIS_CONTENT_VOTE']});
+ a.equal((await h.read()).rights.canPublish,false);
+ a.equal((await h.publish()).result.state,'FAILED');
+ a.equal((await h.get(h.anchor)).revision,1);
+ await h.db.doc('projectionRecoveryControl/current').update({readModelCommands:['AXIS_CONTENT_SAVE','AXIS_CONTENT_PUBLISH','AXIS_CONTENT_VOTE']});
+
+ // 2. Disabling ACT_FLOW_AXIS_CONTENT_PUBLISH denies direct PUBLISH even if actor holds PRESENTATION_PLAN_MANAGE.
+ await h.db.doc('commandExecutorRoutes/ACT_FLOW_AXIS_CONTENT_PUBLISH').update({state:'DISABLED'});
+ a.equal((await h.read()).rights.canPublish,false);
+ await a.rejects(h.publish(),/ACCESS_REVOKED/);
+ await h.db.doc('commandExecutorRoutes/ACT_FLOW_AXIS_CONTENT_PUBLISH').update({state:'ACTIVE'});
+
+ // 3. Actor without PRESENTATION_PLAN_MANAGE (CF_VOTER_2) cannot DRAFT_SAVE, PROPOSE or PUBLISH directly.
+ h.setUid('CF_VOTER_2');
+ await a.rejects(h.act('DRAFT_SAVE',{items:[{...((await h.read()).items[0]),reference:undefined,documentedUpdatedAt:undefined,active:false}]}),/AUTHORIZATION_DENIED/);
+ await a.rejects(h.publish(),/AUTHORIZATION_DENIED/);
+ h.setUid('CF_ADMIN');
+
+ // 4. Disabling ACT_FLOW_AXIS_CONTENT_VOTE sets canPropose/canVote false, blocks VOTE/PROPOSE/STRUCTURAL PUBLISH,
+ //    while progressive availability keeps DRAFT_SAVE + EDITORIAL PUBLISH operational.
+ await h.db.doc('canonicalEditorial/EIXOS_DRAFT').update({'proposal.deadline':Date.now()-1000});
+ a.equal((await h.act('DISCARD_DRAFT')).result.state,'COMPLETED');
+ const item0={...(await h.read()).items[0]};delete item0.reference;delete item0.documentedUpdatedAt;
+ const edSave=await h.act('DRAFT_SAVE',{items:[{...item0,administrativeNotes:'Nota interna editorial progressiva'}]});
+ a.equal(edSave.result.state,'COMPLETED');
+ a.equal((await h.read()).draft.changeType,'EDITORIAL');
+ const edHash=(await h.read()).draft.contentHash;
+ await h.db.doc('commandExecutorRoutes/ACT_FLOW_AXIS_CONTENT_VOTE').update({state:'DISABLED'});
+ const gated=await h.read();
+ a.equal(gated.rights.canVote,false);
+ a.equal(gated.rights.canPropose,false);
+ a.equal(gated.rights.canPublish,true);
+ a.equal((await h.act('PROPOSE',{contentHash:edHash,basis:'Bloqueio sem rota de votação',days:7,materiality:'STRUCTURAL'})).result.state,'FAILED');
+ a.equal((await h.act('PUBLISH',{contentHash:edHash,basis:'Publicação estrutural sem rota de votação',minutesRef:'ATA_1',materiality:'STRUCTURAL'})).result.state,'FAILED');
+ await a.rejects(h.act('VOTE',{contentHash:edHash,choice:'YES'}),/ACCESS_REVOKED/);
+ a.equal((await h.act('PUBLISH',{contentHash:edHash,basis:'Publicação editorial progressiva',minutesRef:'',materiality:'EDITORIAL'})).result.state,'COMPLETED');
+ a.equal((await h.read()).revision,2);
+});

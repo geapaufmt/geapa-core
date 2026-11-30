@@ -1,0 +1,69 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+    function published(data, schema, ok) {
+      return ok == true && data.schemaVersion == schema
+        && data.published == true
+        && data.sanitized == true
+        && data.sections is list;
+    }
+    function boundedQuery(limit) {
+      return request.query.limit != null && request.query.limit <= limit;
+    }
+
+    match /publicPages/{id} {
+      allow get: if resource.data.id == id && published(resource.data,'geapa-public-v2.1',
+        true) && resource.data.sections.size() <= 30;
+      allow list, write: if false;
+    }
+
+    match /publicTimeline/{id} {
+      allow get: if resource.data.id == id
+        && resource.data.schemaVersion == 'geapa-public-v2.1'
+        && resource.data.published == true
+        && resource.data.sanitized == true;
+      allow list: if boundedQuery(100)
+        && resource.data.schemaVersion == 'geapa-public-v2.1'
+        && resource.data.published == true
+        && resource.data.sanitized == true;
+      allow write: if false;
+    }
+
+    match /publicDocuments/{id} {
+      allow get: if resource.data.id == id
+        && resource.data.schemaVersion == 'geapa-public-document-v1'
+        && resource.data.published == true
+        && resource.data.sanitized == true
+        && resource.data.status == 'VIGENTE';
+      allow list: if boundedQuery(100)
+        && resource.data.schemaVersion == 'geapa-public-document-v1'
+        && resource.data.published == true
+        && resource.data.sanitized == true
+        && resource.data.status == 'VIGENTE';
+      allow write: if false;
+    }
+
+    // B02: synthetic representation of canonical/member protected collections (all fail-closed to client).
+    match /canonicalEditorial/{document=**} { allow read, write: if false; }
+    match /canonicalEditorialHistory/{document=**} { allow read, write: if false; }
+    match /editorialReceipts/{document=**} { allow read, write: if false; }
+    match /editorialAudit/{document=**} { allow read, write: if false; }
+    match /editorialRate/{document=**} { allow read, write: if false; }
+    match /editorialControl/{document=**} { allow read, write: if false; }
+    match /commandExecutorOwners/{document=**} { allow read, write: if false; }
+    match /commandLeases/{document=**} { allow read, write: if false; }
+    match /memberAuthzPolicies/{document=**} { allow read, write: if false; }
+    match /memberCurrentStates/{document=**} { allow read, write: if false; }
+    match /memberFunctions/{document=**} { allow read, write: if false; }
+    match /portalAccessStatus/{uid} {
+      allow read: if database == '(default)' && signedIn() && request.auth.uid == uid;
+      allow write: if false;
+    }
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
