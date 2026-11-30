@@ -6,7 +6,7 @@ test('ordinary extension requires own authenticated acceptance and preserves ind
 test('default voting period cannot be shortened by the proposer',()=>{const h=harness();a.throws(()=>h.create({days:1}),/COMMAND_PAYLOAD_INVALID/);h.c.boardProcedures.votingDaysByType={TEMPORARY_OFFICE:[7,10]};a.equal(h.create({days:10}).procedure.days,10);a.throws(()=>h.create({days:8}),/COMMAND_PAYLOAD_INVALID/);});
 test('expiry cannot cancel an already determined outcome or count silence as defense',()=>{const h=harness(),r={...h.create(),id:'GOV_'+'1'.repeat(32),revision:1},p=r.procedure;p.state='OPEN';p.deadline=h.now-1;p.electorate={people:[{personId:'PES-000001'}]};p.votes=[{personId:'PES-000001',choice:'YES'}];const input={action:'BP_CANCEL',id:r.id,expectedRevision:1,expectedRecordRevision:1,reason:'Não cancelar resultado já apurado'};a.throws(()=>h.transition(input,{revision:1,records:[r]}),/PROCEDURE_IMMUTABLE/);p.state='DEFENSE_PENDING';p.type='DIRECTOR_DISMISSAL';p.target.defenseDeadline=h.now-1;p.defense=null;a.throws(()=>h.transition({...input,action:'BP_OPEN'},{revision:1,records:[r]}),/DEFENSE_OR_CONSENT_PENDING/);});
 test('governance filters combine canonical board, date, type and proposer before pagination',()=>{const h=harness();vm.runInContext(fs.readFileSync(root+'/institutional/208_institutional_documentary_links.gs','utf8'),h.domain.context);const records=Array.from({length:14},(_,i)=>({id:'P'+i,title:'Projeto sintético',documentaryState:'APPROVED',procedure:{state:'APPROVED',boardId:i===0?'OTHER':'DIR-001',type:'TEMPORARY_OFFICE',proposer:'PES-000001',createdAt:Date.parse('2026-11-10T03:00:00Z'),documents:[{recordId:'DOC_SYN'}]}}));const q={query:'sintetico',meetingType:'',boardId:'DIR-001',state:'APPROVED',from:'2026-11-09',to:'2026-11-09',normVersionId:'',procedureType:'TEMPORARY_OFFICE',proposer:'PES-000001',documentId:'DOC_SYN',page:2};const result=JSON.parse(h.domain.run('(x)=>f4InstitutionalDocumentaryLinks_().page(x.records,x.q)',{records,q}));a.equal(result.pagination.total,13);a.equal(result.records.length,3);a(result.records.every(r=>r.procedure.boardId==='DIR-001'));q.to='2026-11-08';a.throws(()=>h.domain.run('(x)=>f4InstitutionalDocumentaryLinks_().page(x.records,x.q)',{records,q}));});
-function harness(fixedNow){
+function harness(fixedNow=Date.parse('2026-11-18T12:00:00-04:00')){
  const h=require('./institutional-fixture.cjs').fixture('PRESIDENTE');if(fixedNow!==undefined)h.now=fixedNow;
  for(const file of ['shared/core/10_shared_core.gs','institutional/211_board_procedures.gs'])vm.runInContext(fs.readFileSync(path.join(root,file),'utf8'),h.domain.context);
  const auth={actor:{actor:{h:{id:'PES-000001'}},derived:{currentDirectors:[{idDiretoria:'DIR-001',roleKey:'PRESIDENTE'}]}}};
@@ -36,7 +36,7 @@ const exitTarget = {personId:'PES-000001',functionId:'VIG-001',endDate:'2026-12-
 for (const offset of [-1, 0, 1]) {
  test('voluntary exit notice at seven days, request offset '+offset+' ms', t => {
   t.mock.timers.enable({apis:['Date'], now:noticeBoundary + offset});
-  const h=harness(), proposal={type:'VOLUNTARY_EXIT',target:exitTarget};
+  const h=harness(Date.now()), proposal={type:'VOLUNTARY_EXIT',target:exitTarget};
   if (offset === 1) {
    a.throws(()=>h.create(proposal), /NOTICE_PERIOD_REQUIRED/);
    return;
@@ -49,13 +49,13 @@ for (const offset of [-1, 0, 1]) {
 
 test('voluntary exit requires the target to be the authenticated person', t => {
  t.mock.timers.enable({apis:['Date'], now:noticeBoundary});
- const h=harness();
+ const h=harness(Date.now());
  a.throws(()=>h.create({type:'VOLUNTARY_EXIT',target:{...exitTarget,personId:'PES-000002'}}), /SELF_REQUIRED/);
 });
 
 test('clearance records outstanding duties without vetoing resignation', t => {
  t.mock.timers.enable({apis:['Date'], now:noticeBoundary});
- const h=harness(), r={...h.create({type:'VOLUNTARY_EXIT',target:exitTarget}),id:'GOV_'+'1'.repeat(32),revision:1};
+ const h=harness(Date.now()), r={...h.create({type:'VOLUNTARY_EXIT',target:exitTarget}),id:'GOV_'+'1'.repeat(32),revision:1};
  const out=h.transition({action:'BP_CLEARANCE',id:r.id,expectedRevision:1,expectedRecordRevision:1,reason:'Registro sintético de pendências',pendingDuties:'Entregar documento sintético'},{revision:1,records:[r]});
  a.equal(out.next.procedure.state,'RECORDED');
  a.equal(out.next.procedure.clearance.meaning,'DUTIES_RECORD_NOT_RESIGNATION_VETO');
