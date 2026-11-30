@@ -7,7 +7,7 @@ test('emulator fixture denies direct canonical reads and writes, including authe
  const base='http://127.0.0.1:8187',project='demo-geapa-functions-local';
  const rules=await fetch(base+'/emulator/v1/projects/'+project+':securityRules',{
   method:'PUT',headers:{'Content-Type':'application/json'},
-  body:JSON.stringify({rules:{files:[{name:'security.rules',content:fs.readFileSync(__dirname+'/firestore.rules','utf8')}]}})
+  body:JSON.stringify({rules:{files:[{name:'security.rules',content:fs.readFileSync(process.env.GEAPA_AXIS_RULES_FILE||(__dirname+'/firestore.rules'),'utf8')}]}})
  });
  a.equal(rules.status,200);const report=await rules.json();a(!report.issues?.some(i=>i.severity==='ERROR'),JSON.stringify(report));
  const url=base+'/v1/projects/'+project+'/databases/(default)/documents/canonicalEditorial/SYN_AXIS_DIRECT_DENIED';
