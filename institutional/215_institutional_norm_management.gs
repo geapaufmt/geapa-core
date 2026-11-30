@@ -596,6 +596,7 @@ function f4InstitutionalNormManagement_(){
    {path:'institutionalNormAudit/'+r.operationId,kind:'set',data:{...receipt,actorPersonId:p.competence.personId,actorRoleKey:p.competence.roleKey,actingAsPresident:p.competence.actingAsPresident,before,after,policyRefs:p.auth.policies.map(x=>({id:x.id,revision:x.revision}))}}
   ];
   const P=f4TransactionPlans_(),plan={kind:'INSTITUTIONAL_NORM',aggregateId:result.instrumentId,sourceWrites,headWrites:[],claimWrites:[],projectionWrites:notificationWrites,technicalWrites,deletes:[]};
+  for(const w of [...sourceWrites,...notificationWrites,...technicalWrites])get(w.path);
   if(typeof o.sealNormPlan==='function')o.sealNormPlan(plan);
   return P.applyMutationPlan(tx,P.finalize(tx,plan,result,now,Math.min(p.auth.validUntil,r.validUntil)),o.clock());
  }
@@ -901,6 +902,7 @@ function f4InstitutionalNormAutomation_(){
    {path:'normPublicationOutbox/'+operationId,kind:'set',data:outbox}
   ];
   const P=f4TransactionPlans_(),plan={kind:'INSTITUTIONAL_NORM_PUBLICATION',aggregateId:nextInst.id,sourceWrites,headWrites:[],claimWrites:[],projectionWrites,technicalWrites,deletes:[]};
+  for(const w of [...sourceWrites,...projectionWrites,...technicalWrites])get(w.path);
   const finished=P.finalize(tx,plan,result,now,Math.min(c.expiresAt,now+60000));
   if(typeof o.sealAutomaticPlan==='function')o.sealAutomaticPlan(finished);
   return P.applyMutationPlan(tx,finished,o.clock());
@@ -958,6 +960,7 @@ function f4InstitutionalNormAutomation_(){
   const nextJob={...job,revision:job.revision+1,state:'COMPLETED',deliveredAt:now};
   const result={state:'COMPLETED',operationId,noticeId:job.noticeId,replay:false};
   const P=f4TransactionPlans_(),plan={kind:'INSTITUTIONAL_NORM_PUBLICATION_OUTBOX',aggregateId:job.instrumentId,sourceWrites,headWrites:[],claimWrites:[],projectionWrites:[...deduped.values()],technicalWrites:[{path,kind:'set',data:nextJob}],deletes:[]};
+  for(const w of [...sourceWrites,...deduped.values(),{path}])get(w.path);
   const finished=P.finalize(tx,plan,result,now,Math.min(c.expiresAt,now+60000));
   if(typeof o.sealAutomaticPlan==='function')o.sealAutomaticPlan(finished);
   return P.applyMutationPlan(tx,finished,o.clock());
