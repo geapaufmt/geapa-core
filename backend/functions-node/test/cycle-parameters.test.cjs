@@ -49,7 +49,7 @@ test('AUD-H06: normative and historical source checks use positive status allowl
   Object.assign(h.source,bad);
   if(bad.status===undefined)delete h.source.status;
   h.policy.parameterGovernance.sources=[{ref:ref('evidence',h.source.id),hash:h.evaluate('v=>f4CycleParameterDocumentHash_(v)',h.source)}];
-  a.throws(()=>h.evaluate('i=>f4CycleParameters_().validate(i.parameters,i.cycle,i.policy,p=>i.source,true)',{parameters:h.parameters,cycle:h.cycle,policy:h.policy,source:h.source}),/DRAFT_IS_NOT_NORMATIVE/,JSON.stringify(bad));
+  a.throws(()=>h.evaluate('i=>f4CycleParameters_().validate(i.parameters,i.cycle,i.policy,p=>i.source,true)',{parameters:h.parameters,cycle:h.cycle,policy:h.policy,source:h.source}),/HUMAN_DECISION_REQUIRED/,JSON.stringify(bad));
  }
  for(const goodStatus of ['CURRENT','VIGENTE','APPROVED']){
   const h=setup();h.set('titleMinimumDays',7);h.source.status=goodStatus;
@@ -64,13 +64,17 @@ test('AUD-H06: normative and historical source checks use positive status allowl
   const sources=[{ref:ref('evidence',h.source.id),hash:h.evaluate('v=>f4CycleParameterDocumentHash_(v)',h.source)}];
   const approval={id:'SYN_RECOGNITION',revision:1,approved:true,active:true,usage:'CYCLE_PARAMETER_RECOGNITION',cycleRef:ref('cycle',h.cycle.id),expectedCycleRevision:1,issuedAt:now-1,expiresAt:now+100000,preservesAcquiredRights:true,parameters:h.parameters,parametersHash:h.evaluate('p=>f4ActivitiesModel_().hash(p)',h.parameters),currentConfigurationHash:h.evaluate('p=>f4CycleParameterDocumentHash_(p)',null),documentaryEvidence:'Synthetic evidence',sources};
   h.docs['presentationPolicyReferences/SYN_RECOGNITION']=approval;
-  a.throws(()=>h.ok('CONFIG_HISTORICAL_RECOGNIZE',{cycleRef:ref('cycle',h.cycle.id),parameters:h.parameters,recognitionRef:ref('policy',approval.id),reason:'Documentary recognition only'},h.options()),/DRAFT_IS_NOT_HISTORICAL_EVIDENCE/,JSON.stringify(bad));
+  const rej=h.run('CONFIG_HISTORICAL_RECOGNIZE',{cycleRef:ref('cycle',h.cycle.id),parameters:h.parameters,recognitionRef:ref('policy',approval.id),reason:'Documentary recognition only'},h.options());
+  a.equal(rej.response.businessState,'REJECTED',JSON.stringify(bad));
+  a.equal(rej.response.error.reasonCode,'DRAFT_IS_NOT_HISTORICAL_EVIDENCE',JSON.stringify(bad));
  }
  for(const histStatus of ['CURRENT','VIGENTE','APPROVED','ARCHIVED','HISTORICAL','DOCUMENTED']){
   const h=setup();h.cycle.status='OPEN';h.source.status=histStatus;h.docs['migrationEvidence/SYN_SOURCE']=h.source;
   const sources=[{ref:ref('evidence',h.source.id),hash:h.evaluate('v=>f4CycleParameterDocumentHash_(v)',h.source)}];
   const approval={id:'SYN_RECOGNITION',revision:1,approved:true,active:true,usage:'CYCLE_PARAMETER_RECOGNITION',cycleRef:ref('cycle',h.cycle.id),expectedCycleRevision:1,issuedAt:now-1,expiresAt:now+100000,preservesAcquiredRights:true,parameters:h.parameters,parametersHash:h.evaluate('p=>f4ActivitiesModel_().hash(p)',h.parameters),currentConfigurationHash:h.evaluate('p=>f4CycleParameterDocumentHash_(p)',null),documentaryEvidence:'Synthetic evidence',sources};
   h.docs['presentationPolicyReferences/SYN_RECOGNITION']=approval;
-  a.equal(h.ok('CONFIG_HISTORICAL_RECOGNIZE',{cycleRef:ref('cycle',h.cycle.id),parameters:h.parameters,recognitionRef:ref('policy',approval.id),reason:'Documentary recognition only'},h.options()).result?.state||'HISTORICAL_RECOGNITION','HISTORICAL_RECOGNITION');
+  const out=h.ok('CONFIG_HISTORICAL_RECOGNIZE',{cycleRef:ref('cycle',h.cycle.id),parameters:h.parameters,recognitionRef:ref('policy',approval.id),reason:'Documentary recognition only'},h.options());
+  a.equal(out.response.businessState,'COMPLETED');
+  a.ok(h.docs['presentationCycles/SYN_CYCLE'].currentConfigRef);
  }
 });

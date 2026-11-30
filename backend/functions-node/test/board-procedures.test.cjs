@@ -79,3 +79,21 @@ test('external receipt cannot be invented or detached from an authorized documen
  const q={action:'BP_NOTICE',id:r.id,expectedRevision:1,expectedRecordRevision:1,reason:'Comunicação institucional sintética',contentHash:r.procedure.contentHash,receivedAt:h.now,documents:[]},v={revision:1,records:[r]};
  a.throws(()=>h.transition(q,v),/DOCUMENT_FILE_SCOPE_INVALID/);a.throws(()=>h.transition({...q,receivedAt:h.now+1},v),/NOTICE_EVIDENCE_INVALID/);a.throws(()=>h.transition({...q,receivedAt:r.procedure.createdAt-1},v),/NOTICE_EVIDENCE_INVALID/);
 });
+
+test('AUD-H07: f4BoardDuties_ aligns active director roles to Regimento 26/11/2026 while preserving historical roles',()=>{
+ const h=harness();
+ const getDuty=role=>JSON.parse(h.domain.run('r=>f4BoardDuties_(r)',role));
+ for(const role of ['PRESIDENTE','VICE_PRESIDENTE','DIRETOR_ADMINISTRATIVO','DIRETOR_RECURSOS_HUMANOS','DIRETOR_FINANCEIRO','DIRETOR_COMUNICACAO']){
+  const d=getDuty(role);
+  a.equal(d.verified,true,role);
+  a.match(d.source,/26\/11\/2026/,role);
+ }
+ for(const legacyRole of ['SECRETARIO_GERAL','SECRETARIO_EXECUTIVO','TESOUREIRO']){
+  const d=getDuty(legacyRole);
+  a.equal(d.verified,true,legacyRole);
+  a.match(d.source,/histórico\/transição/,legacyRole);
+ }
+ const temp=getDuty('DIRETOR_EXTENSAO');
+ a.equal(temp.verified,false);
+ a.match(temp.source,/26\/11\/2026/);
+});
