@@ -69,6 +69,15 @@ function f4AxisDeliberation_(){
  }
  return {composition,state,requireApproved};
 }
+function f4AxisRouteActive_(get,config,uid,cmd,now){
+ const r=get('commandExecutorRoutes/ACT_FLOW_'+cmd);
+ return !!(r&&r.commandType==='ACT.'+cmd&&r.state==='ACTIVE'&&r.projectId===config?.projectId&&f4ExecutorWindow_().live(r,now)&&Array.isArray(r.actorUids)&&(!uid?r.actorUids.length>0:r.actorUids.includes(uid)));
+}
+function f4AxisControlAdmits_(get,cmd){
+ const c=get('projectionRecoveryControl/current');
+ if(!c)return true;
+ return !Array.isArray(c.readModelCommands)||c.readModelCommands.includes(cmd);
+}
 function f4AxisContentRead_(options){
  const A=f4AxisContent_(),now=(options.clock||Date.now)();
  return options.ports.readWithAuthoritySnapshot((check,get)=>{
@@ -82,7 +91,11 @@ function f4AxisContentRead_(options){
    else if(revision===v.revision)history.push({revision,contentId:v.id,itemCount:v.items.length});
   }
   const anchor=[{kind:'axisDirectory',id:'EIXOS_CURRENT'}];
-  const rights={canManage:options.ports.commandAccess('AXIS_CONTENT_SAVE',anchor),canPublish:options.ports.commandAccess('AXIS_CONTENT_PUBLISH',anchor),canVote:options.ports.commandAccess('AXIS_CONTENT_VOTE',anchor)};
+  const flowGoverned=options.config?.executor==='CANONICAL_READ_ONLY';
+  const admitted=cmd=>options.ports.commandAccess(cmd,anchor)&&(!flowGoverned||f4AxisRouteActive_(get,options.config,options.identity.uid,cmd,now));
+  const votingEnabled=f4AxisControlAdmits_(get,'AXIS_CONTENT_VOTE')&&(!flowGoverned||f4AxisRouteActive_(get,options.config,null,'AXIS_CONTENT_VOTE',now));
+  const canManage=admitted('AXIS_CONTENT_SAVE');
+  const rights={canManage,canPublish:admitted('AXIS_CONTENT_PUBLISH'),canVote:admitted('AXIS_CONTENT_VOTE'),canPropose:canManage&&votingEnabled};
   const proposal=record?.proposal?{...record.proposal,effectiveState:f4AxisDeliberation_().state(record.proposal,get,options.config,now)}:null;
   check([proof]);
   return {ok:true,data:{schemaVersion:'axis-directory-v1',revision:v.revision,contentHash:v.contentHash,nature:v.nature,
@@ -122,8 +135,10 @@ function f4AxisContentCommands_(x){
  }
  return {
   AXIS_CONTENT_SAVE(){
+   N(f4AxisControlAdmits_(x.get,'AXIS_CONTENT_SAVE'),'ACCESS_REVOKED','AXIS_COMMAND_DISABLED');
    const {current,draft,revision}=state();
    if(p.action==='PROPOSE'){
+    if(x.get('commandExecutorRoutes/ACT_FLOW_AXIS_CONTENT_SAVE'))N(f4AxisControlAdmits_(x.get,'AXIS_CONTENT_VOTE')&&f4AxisRouteActive_(x.get,x.options.config,null,'AXIS_CONTENT_VOTE',x.now),'CONFIG_CAPABILITY_DISABLED','AXIS_VOTING_NOT_ENABLED');
     N(draft?.state==='OPEN'&&!draft.proposal&&draft.contentHash===p.contentHash&&draft.expectedRevision===current.revision,'STALE_REVISION','DRAFT_CHANGED');
     N(draft.changeType!=='EDITORIAL'&&p.materiality==='STRUCTURAL'&&typeof p.basis==='string'&&p.basis.trim().length>=10&&p.basis.length<=2000&&[5,7,10,15].includes(p.days),'VALIDATION_ERROR');
     const caller=f4MemberAuthz_().identify(x.get,x.principal.uid,x.now),boards=[...new Set(caller.derived.currentDirectors.map(f=>f.idDiretoria))];
@@ -155,6 +170,7 @@ function f4AxisContentCommands_(x){
    return {state:'DRAFT_SAVED',revision,contentHash:signed.contentHash,...change};
   },
   AXIS_CONTENT_VOTE(){
+   N(f4AxisControlAdmits_(x.get,'AXIS_CONTENT_VOTE'),'ACCESS_REVOKED','AXIS_COMMAND_DISABLED');
    const {draft,revision}=state(),proposal=draft?.proposal;
    N(p.action==='VOTE'&&draft?.state==='OPEN'&&proposal&&p.contentHash===proposal.contentHash&&draft.contentHash===p.contentHash,'STALE_REVISION','DRAFT_CHANGED');
    N(D.state(proposal,x.get,x.options.config,x.now)==='OPEN'&&x.now<proposal.deadline,'INVALID_STATE_TRANSITION','AXIS_VOTING_CLOSED');
@@ -164,6 +180,7 @@ function f4AxisContentCommands_(x){
    x.set(draftPath,{...draft,revision,proposal:{...proposal,votes}});return {state:'VOTED',revision};
   },
   AXIS_CONTENT_PUBLISH(){
+   N(f4AxisControlAdmits_(x.get,'AXIS_CONTENT_PUBLISH'),'ACCESS_REVOKED','AXIS_COMMAND_DISABLED');
    const {current,draft,revision}=state();
    N(p.action==='PUBLISH'&&draft?.state==='OPEN'&&draft.expectedRevision===current.revision&&draft.contentHash===p.contentHash,'STALE_REVISION','DRAFT_CHANGED');
    const {contentHash:previousHash,...base}=current;
@@ -172,7 +189,10 @@ function f4AxisContentCommands_(x){
    N(typeof p.basis==='string'&&p.basis.trim()&&p.basis.length<=2000&&typeof p.minutesRef==='string'&&p.minutesRef.length<=300,'VALIDATION_ERROR');
    N(['STRUCTURAL','EDITORIAL'].includes(p.materiality)&&(change.changeType==='REVIEW_REQUIRED'||p.materiality===change.changeType),'VALIDATION_ERROR','MATERIALITY_REQUIRED');
    N(!draft.proposal||p.materiality==='STRUCTURAL','HUMAN_DECISION_REQUIRED','AXIS_VOTE_REQUIRED');
-   if(p.materiality==='STRUCTURAL')D.requireApproved(draft.proposal,draft,x.get,x.options.config,x.now);
+   if(p.materiality==='STRUCTURAL'){
+    if(x.get('commandExecutorRoutes/ACT_FLOW_AXIS_CONTENT_PUBLISH'))N(f4AxisControlAdmits_(x.get,'AXIS_CONTENT_VOTE')&&f4AxisRouteActive_(x.get,x.options.config,null,'AXIS_CONTENT_VOTE',x.now),'CONFIG_CAPABILITY_DISABLED','AXIS_VOTING_NOT_ENABLED');
+    D.requireApproved(draft.proposal,draft,x.get,x.options.config,x.now);
+   }
    const number=current.revision+1,id='EIXOS_'+number,prior=new Map(current.items.map(item=>[item.code,item]));
    N(!x.get('canonicalEditorial/'+id),'CONFLICT','AXIS_REVISION_EXISTS');
    const items=draft.items.map(item=>{

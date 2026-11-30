@@ -110,7 +110,7 @@ function f4CycleParameters_(){
   const g=policy?.parameterGovernance;
   N(policy?.approved===true&&policy.active===true&&g?.schemaVersion===schema&&g.status==='APPROVED'&&g.normativeReference&&g.rules&&g.sources?.length>0&&g.sources.length<=8,'HUMAN_DECISION_REQUIRED','CYCLE_NORMATIVE_BASIS_REQUIRED');
   N(!g.cycleIds||g.cycleIds.includes(cycle.id),'CONFIG_CAPABILITY_DISABLED','NORM_CYCLE_SCOPE');
-  for(const s of g.sources){const source=get(M.path(s.ref));N(source&&f4CycleParameterDocumentHash_(source)===s.hash,'STALE_REVISION','NORMATIVE_SOURCE_CHANGED');N(!['DRAFT','MINUTA','PROPOSED'].includes(source.status)&&source.isDraft!==true,'HUMAN_DECISION_REQUIRED','DRAFT_IS_NOT_NORMATIVE');}
+  for(const s of g.sources){const source=get(M.path(s.ref));N(source&&f4CycleParameterDocumentHash_(source)===s.hash,'STALE_REVISION','NORMATIVE_SOURCE_CHANGED');N(source.isDraft!==true&&['CURRENT','VIGENTE','APPROVED'].includes(source.status),'HUMAN_DECISION_REQUIRED','DRAFT_IS_NOT_NORMATIVE');}
   return g;
  }
  function validate(parameters,cycle,policy,get,approved=false){
@@ -190,7 +190,7 @@ function f4CycleParameterCommands_(x){
    N(approval?.usage==='CYCLE_PARAMETER_RECOGNITION'&&approval.approved===true&&approval.active===true&&approval.cycleRef?.id===c.id&&approval.expectedCycleRevision===c.revision&&M.ms(approval.issuedAt)<=now&&now<M.ms(approval.expiresAt),'HUMAN_DECISION_REQUIRED','PARAMETER_RECOGNITION_REQUIRED');
    N(approval.parametersHash===M.hash(p.parameters)&&approval.currentConfigurationHash===f4CycleParameterDocumentHash_(prior)&&approval.preservesAcquiredRights===true&&approval.documentaryEvidence,'STALE_REVISION','RECOGNITION_CONTENT_CHANGED');
    N(Array.isArray(approval.sources)&&approval.sources.length>0&&approval.sources.length<=8,'HUMAN_DECISION_REQUIRED','RECOGNITION_SOURCE_REQUIRED');
-   for(const source of approval.sources){const d=load(source.ref,true);N(f4CycleParameterDocumentHash_(d)===source.hash,'STALE_REVISION','RECOGNITION_SOURCE_CHANGED');N(!['DRAFT','MINUTA','PROPOSED'].includes(d.status)&&d.isDraft!==true,'HUMAN_DECISION_REQUIRED','DRAFT_IS_NOT_HISTORICAL_EVIDENCE');}
+   for(const source of approval.sources){const d=load(source.ref,true);N(f4CycleParameterDocumentHash_(d)===source.hash,'STALE_REVISION','RECOGNITION_SOURCE_CHANGED');N(d.isDraft!==true&&['CURRENT','VIGENTE','APPROVED','ARCHIVED','HISTORICAL','DOCUMENTED'].includes(d.status),'HUMAN_DECISION_REQUIRED','DRAFT_IS_NOT_HISTORICAL_EVIDENCE');}
    P.validate(p.parameters,c,load(c.policyVersionRef),x.get,false);
    for(const e of Object.values(p.parameters.parameterEvidence.items))N(e.status==='UNESTABLISHED'||e.basis.trim(),'HUMAN_DECISION_REQUIRED','PARAMETER_DOCUMENTARY_BASIS');
    const r=M.ref('config',M.hash({operationId:x.operationId,kind:'historicalConfig'}).slice(0,32),c.id);

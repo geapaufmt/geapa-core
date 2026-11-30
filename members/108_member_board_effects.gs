@@ -78,9 +78,9 @@ function f4MemberBoardEffects_(){
   if(old){N(old.revision===p.targetSnapshot.functionRevision&&old.endDateReal===null&&state.currentFunctions.some(f=>O.members(originals,old).filter(O.active).some(s=>s.id===f.idVigencia)),'REVISION_CONFLICT');role=get('memberRoleCatalog/'+old.idCargo);N(role?.active,'TARGET_FUNCTION_INVALID');
    if(p.type!=='VOLUNTARY_EXIT')N(!['PRESIDENTE','VICE_PRESIDENTE'].includes(role.roleKey),'ELECTIVE_ROLE_PROTECTED');
    if(p.type==='ADVISOR_END')N(role.group==='ASSESSORIA','TARGET_FUNCTION_INVALID');else N(role.group==='DIRETORIA','TARGET_FUNCTION_INVALID');
-   const end=p.type==='DIRECTOR_DISMISSAL'?today:t.endDate;N(end>=today&&end>=old.startDate&&end<=board.endDate,'TERM_OUTSIDE_BOARD');
+   const end=p.type==='DIRECTOR_DISMISSAL'?today:t.endDate;N((p.type==='VOLUNTARY_EXIT'?C.civilStart(C.nextDay(end))>p.createdAt:end>=today)&&end>=old.startDate&&end<=board.endDate,'TERM_OUTSIDE_BOARD');
    if(p.type.includes('EXTENSION')){segments=O.extend(get,originals,old,end);fn=segments.find(f=>f.id===old.id)||copy(old);}
-   else{if(p.type==='VOLUNTARY_EXIT')N(C.civilStart(end)>=p.createdAt+7*86400000,'NOTICE_PERIOD_REQUIRED');segments=O.close(originals,old,end);fn=segments.find(f=>f.id===old.id)||copy(old);}
+   else{segments=O.close(originals,old,end);fn=segments.find(f=>f.id===old.id)||copy(old);}
   }else{
    N(t.startDate>=today&&t.endDate<=board.endDate,'TERM_OUTSIDE_BOARD');const link=d['memberLinks/'+t.linkId];N(link?.type==='MEMBRO_EFETIVO'&&link.startDate<=t.startDate&&(!link.endDate||link.endDate>=t.endDate),'MEMBER_NOT_ELIGIBLE');
    let roleId=t.roleId,scope;

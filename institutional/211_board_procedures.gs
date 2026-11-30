@@ -3,14 +3,14 @@
 function f4BoardProcedures_(){
  const C=f4Core_(),N=C.need,F=f4Firestore_(),copy=v=>F.decode(F.encode(v)),hash=v=>C.hash(F.encode(v));
  const DAY=86400000,types={
-  TEMPORARY_OFFICE:{label:'Criar cargo diretivo temporário',rule:'UNANIMITY',basis:'Art. 30',president:true},
-  DIRECTOR_APPOINTMENT:{label:'Nomear diretor não eletivo',rule:'ADMINISTRATIVE',basis:'Art. 35, §6º',president:true},
-  ADVISOR_APPOINTMENT:{label:'Nomear assessor',rule:'ADMINISTRATIVE',basis:'Art. 31, §6º',president:false},
-  ORDINARY_EXTENSION:{label:'Prorrogação ordinária',rule:'CONSENT',basis:'Art. 33',president:true},
-  EXTRAORDINARY_EXTENSION:{label:'Prorrogação extraordinária',rule:'ABSOLUTE_MAJORITY',basis:'Art. 33, §5º; exceção específica necessária',president:true},
-  VOLUNTARY_EXIT:{label:'Desligamento voluntário da função',rule:'NOTICE',basis:'Art. 34, I',president:false},
-  DIRECTOR_DISMISSAL:{label:'Destituição de diretor não eletivo',rule:'ABSOLUTE_MAJORITY',basis:'Art. 34, §3º',president:true},
-  ADVISOR_END:{label:'Encerramento não disciplinar de assessoria',rule:'ADMINISTRATIVE',basis:'Art. 31, §6º',president:false}
+  TEMPORARY_OFFICE:{label:'Criar cargo diretivo temporário',rule:'UNANIMITY',basis:'Art. 21',president:true},
+  DIRECTOR_APPOINTMENT:{label:'Nomear diretor não eletivo',rule:'ADMINISTRATIVE',basis:'Art. 20, parágrafo único',president:true},
+  ADVISOR_APPOINTMENT:{label:'Nomear assessor',rule:'ADMINISTRATIVE',basis:'Art. 22',president:false},
+  ORDINARY_EXTENSION:{label:'Prorrogação ordinária',rule:'CONSENT',basis:'Arts. 23 e 24',president:true},
+  EXTRAORDINARY_EXTENSION:{label:'Prorrogação extraordinária',rule:'ABSOLUTE_MAJORITY',basis:'Art. 25; exceção específica necessária',president:true},
+  VOLUNTARY_EXIT:{label:'Desligamento voluntário da função',rule:'NOTICE',basis:'Art. 27, §1º',president:false},
+  DIRECTOR_DISMISSAL:{label:'Destituição de diretor não eletivo',rule:'ABSOLUTE_MAJORITY',basis:'Art. 27, §3º',president:true},
+  ADVISOR_END:{label:'Encerramento não disciplinar de assessoria',rule:'ADMINISTRATIVE',basis:'Art. 22',president:false}
  };
  const caps={BP_ACCESS:'INSTITUTIONAL_BOARD_MANIFEST',BP_ACK:'INSTITUTIONAL_BOARD_MANIFEST',BP_NOTICE:'INSTITUTIONAL_BOARD_PROPOSE',BP_ENACT:'INSTITUTIONAL_BOARD_ENACT',BP_CREATE:'INSTITUTIONAL_BOARD_PROPOSE',BP_OPEN:'INSTITUTIONAL_BOARD_PROPOSE',BP_CANCEL:'INSTITUTIONAL_BOARD_PROPOSE',BP_VOTE:'INSTITUTIONAL_BOARD_MANIFEST',BP_CONSENT:'INSTITUTIONAL_BOARD_MANIFEST',BP_DEFEND:'INSTITUTIONAL_BOARD_MANIFEST',BP_CLOSE:'INSTITUTIONAL_BOARD_PROPOSE',BP_CLEARANCE:'INSTITUTIONAL_BOARD_PROPOSE'};
  const text=(v,min,max)=>typeof v==='string'&&v===v.trim()&&v.length>=min&&v.length<=max&&!/[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(v);
@@ -46,7 +46,7 @@ function f4BoardProcedures_(){
   if(value.startDate){loaded.M.interval(value.startDate,value.endDate);N(C.civilStart(value.startDate)>=C.civilStart(board.startDate)&&value.endDate<=board.endDate,'TERM_OUTSIDE_BOARD');}
   if(value.endDate){C.civilStart(value.endDate);N(value.endDate<=board.endDate,'TERM_OUTSIDE_BOARD');}
   if(type.includes('EXTENSION'))N(value.endDate>f4MemberOccupations_().end(f4MemberOccupations_().members(loaded.M.rows(loaded.d,'memberFunctions'),fn).filter(f4MemberOccupations_().active).at(-1)),'EXTENSION_INVALID');
-  if(type==='VOLUNTARY_EXIT')N(C.civilStart(value.endDate)>=o.clock()+7*DAY,'NOTICE_PERIOD_REQUIRED');
+  if(type==='VOLUNTARY_EXIT')N(C.civilStart(C.nextDay(value.endDate))>o.clock()&&value.endDate>=fn.startDate&&value.endDate<=board.endDate,'TERM_OUTSIDE_BOARD');
   if(type==='TEMPORARY_OFFICE')N(text(value.roleName,3,120)&&text(value.purpose,10,2000)&&text(value.duties,10,4000)&&typeof value.advisoryAllowed==='boolean','COMMAND_PAYLOAD_INVALID');
   if(type==='ADVISOR_APPOINTMENT'){N(text(value.purpose,10,2000)&&text(value.duties,10,4000),'COMMAND_PAYLOAD_INVALID');const responsible=get('memberFunctions/'+value.responsibleFunctionId);N(responsible&&composition(get,o,boardId).people.some(p=>p.functions.some(f=>f.id===responsible.id)),'RESPONSIBLE_DIRECTOR_INVALID');}
   if(type==='DIRECTOR_DISMISSAL')N(text(value.grounds,20,4000)&&Number.isSafeInteger(value.defenseDeadline)&&value.defenseDeadline>0,'DEFENSE_PERIOD_REQUIRED');
