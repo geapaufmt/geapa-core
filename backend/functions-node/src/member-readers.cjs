@@ -10,6 +10,15 @@ function validateNotificationWrites(s,params,uid){
  const before=path=>{const encoded=s.cache.get(path)?.encoded;need(encoded);return decode(encoded);};
  const binding=before('memberAuthBindings/'+uid),person=binding.idPessoa;
  need(binding.active===true&&binding.uid===uid&&s.writes.length<=101);
+ if(params.action==='ACKNOWLEDGE_NORM'){
+  const notice=before('institutionalNormNotices/'+params.noticeId);
+  need(notice.schemaVersion==='institutional-norm-notice-v1'&&notice.active===true&&notice.requiresAcknowledgment===true&&s.writes.length===1);
+  const w=s.writes[0];
+  need(w.mode==='set'&&/^institutionalNormAcknowledgments\/[a-f0-9]{32}$/.test(w.path));
+  const d=decode(w.data);
+  need(d.schemaVersion==='institutional-norm-acknowledgment-v1'&&d.noticeId===notice.id&&d.instrumentId===notice.instrumentId&&d.versionId===notice.versionId&&d.personId===person&&d.actorUid===uid&&Number.isSafeInteger(d.at)&&d.meaning==='ACKNOWLEDGMENT_NOT_APPROVAL_OR_WAIVER'&&w.path==='institutionalNormAcknowledgments/'+d.id);
+  return;
+ }
  const path='memberNotificationIndexes/'+person,old=before(path);
  need(old.personId===person&&old.id===person&&old.notificationIds.length<=100);
  const rows=old.notificationIds.map(id=>before('memberNotifications/'+id));

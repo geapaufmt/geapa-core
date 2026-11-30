@@ -15,7 +15,12 @@ function f4MemberNotifications_(){
   VOLUNTARY_SUSPENSION:['Suspensão voluntária registrada','A decisão de suspensão temporária foi registrada. Consulte o período e o histórico no Portal.','/app/meu-vinculo'],
   VOLUNTARY_RETURN:['Retorno de suspensão registrado','O retorno da suspensão foi registrado no seu vínculo.','/app/meu-vinculo'],
   SYNTHETIC_TEST:['Notificação de ensaio sintético','Evento sintético gerado para validação da Central de Notificações.','/app/minha-situacao'],
-  SYSTEM_ANNOUNCEMENT:['Comunicado institucional','Aviso institucional do GEAPA aos membros.','/app/minha-situacao']
+  SYSTEM_ANNOUNCEMENT:['Comunicado institucional','Aviso institucional do GEAPA aos membros.','/app/minha-situacao'],
+  NORM_CONFERENCE_SUBMITTED:['Norma submetida à conferência','Uma atualização de instrumento normativo foi submetida à conferência administrativa da Diretoria.','/admin/gestao-institucional/norms'],
+  NORM_CONFERENCE_CONTESTED:['Contestação em atualização normativa','Uma atualização normativa em conferência recebeu contestação e teve sua publicação suspensa.','/admin/gestao-institucional/norms'],
+  NORM_CONFERENCE_RESOLVED:['Contestação resolvida — nova conferência','Uma contestação foi resolvida e um novo prazo de conferência administrativa foi iniciado.','/admin/gestao-institucional/norms'],
+  NORM_PUBLISHED_DIRECTOR:['Atualização normativa publicada','Uma atualização normativa foi consolidada e publicada automaticamente após a conferência.','/admin/gestao-institucional/norms'],
+  NORM_PUBLISHED_MEMBER:['Nova atualização normativa publicada','Uma alteração normativa relevante foi publicada no Portal. Consulte o resumo e registre sua ciência.','/documentos']
  };
  function policy(get){const p=get('memberOperationalConfig/notifications');N(p?.schemaVersion==='member-notification-policy-v1'&&p.enabled===true&&p.mode==='DRY_RUN'&&p.projectId===f4ExecutionEnvironment_().project&&p.environment===f4ExecutionEnvironment_().environment&&C.rev(p.revision)&&p.revision>0&&C.id(p.approvalRef),'ACCESS_REVOKED');return p;}
  function event(r,changes){
@@ -110,7 +115,7 @@ function f4MemberNotifications_(){
   return v;
  }
  const capacity=100;
- const routes={'/app/minha-situacao':'minha-situacao','/app/meu-vinculo':'minha-situacao','/ingresso':'ingresso','/admin/membros':'admin-membros'};
+ const routes={'/app/minha-situacao':'minha-situacao','/app/meu-vinculo':'minha-situacao','/ingresso':'ingresso','/admin/membros':'admin-membros','/admin/gestao-institucional/norms':'institutional-norms','/documentos':'normas','/normas':'normas'};
  function destination(value){const target=Object.hasOwn(routes,value)?routes[value]:value;return Object.values(routes).includes(target)?target:null;}
  function inbox(get,personId){
   const ix=index(get('memberNotificationIndexes/'+personId),personId);
@@ -168,18 +173,47 @@ function f4MemberNotifications_(){
  function ownPerson(get,identity,now){
   return f4MemberOwnReader_().read(get,identity,{view:'status'},now).data.idPessoa;
  }
- function view(items,personId,now,revision){
+ function normAckId(noticeId,personId){return C.hash({kind:'INSTITUTIONAL_NORM_ACK',noticeId,personId}).slice(0,32);}
+ function pendingNormNotices(get,personId){
+  const idx=get('institutionalNormNoticeIndex/active');
+  if(!idx||idx.schemaVersion!=='institutional-norm-notice-index-v1'||!Array.isArray(idx.noticeIds)||!idx.noticeIds.length)return [];
+  const out=[];
+  for(const noticeId of idx.noticeIds.slice(0,10)){
+   if(!C.op(noticeId)&&!C.id(noticeId))continue;
+   const notice=get('institutionalNormNotices/'+noticeId);
+   if(!notice||notice.schemaVersion!=='institutional-norm-notice-v1'||notice.active!==true||notice.requiresAcknowledgment!==true)continue;
+   const ack=get('institutionalNormAcknowledgments/'+normAckId(notice.id,personId));
+   if(ack)continue;
+   out.push({noticeId:notice.id,instrumentId:notice.instrumentId,instrumentTitle:notice.instrumentTitle,versionId:notice.versionId,versionLabel:notice.versionLabel,summary:notice.summary,approvedOn:notice.approvedOn,effectiveFrom:notice.effectiveFrom,publishedAt:notice.publishedAt,publicUrl:notice.publicUrl||'',disclaimer:'O registro de ciência não constitui concordância, aprovação ou renúncia a direitos e não impede o acesso às demais funcionalidades do Portal.'});
+  }
+  return out;
+ }
+ function view(items,personId,now,revision,notices=[]){
   return {schemaVersion:'member-notification-view-v1',personId,asOf:now,revision,totalCount:items.length,
    unreadCount:items.filter(item=>!item.read).length,items:items.map(({id,title,body,event,read,readAt,createdAt,targetRoute})=>
-    ({id,title,body,event,read,readAt,createdAt,targetRoute:destination(targetRoute)}))};
+    ({id,title,body,event,read,readAt,createdAt,targetRoute:destination(targetRoute)})),
+   ...(notices.length?{pendingNormNotices:notices}:{})};
  }
  function readAuthorized(get,identity,now){
   const person=ownPerson(get,identity,now);
   const {items,ix}=inbox(get,person);
-  return view(items,person,now,ix.revision);
+  return view(items,person,now,ix.revision,pendingNormNotices(get,person));
  }
  function mark(tx,identity,params,now){
   const get=p=>tx.get(p).data(),person=ownPerson(get,identity,now);
+  if(params?.action==='ACKNOWLEDGE_NORM'){
+   C.exact(params,['action','noticeId']);
+   N(C.op(params.noticeId)||C.id(params.noticeId),'COMMAND_PAYLOAD_INVALID');
+   const notice=get('institutionalNormNotices/'+params.noticeId);
+   N(notice&&notice.schemaVersion==='institutional-norm-notice-v1'&&notice.active===true&&notice.requiresAcknowledgment===true,'RESOURCE_NOT_FOUND');
+   const ackId=normAckId(notice.id,person),ackPath='institutionalNormAcknowledgments/'+ackId,existing=get(ackPath);
+   if(!existing){
+    tx.set(ackPath,{schemaVersion:'institutional-norm-acknowledgment-v1',id:ackId,noticeId:notice.id,instrumentId:notice.instrumentId,versionId:notice.versionId,personId:person,actorUid:identity.uid,at:now,meaning:'ACKNOWLEDGMENT_NOT_APPROVAL_OR_WAIVER'});
+   }
+   const {ix,items}=inbox(get,person);
+   const remaining=pendingNormNotices(get,person).filter(n=>n.noticeId!==notice.id);
+   return {...view(items,person,now,ix.revision,remaining),acknowledgedNotice:{noticeId:notice.id,ackId,at:existing?existing.at:now,replay:!!existing,meaning:'ACKNOWLEDGMENT_NOT_APPROVAL_OR_WAIVER'}};
+  }
   const all=params?.action==='MARK_ALL_READ';
   C.exact(params,all?['action','expectedRevision']:['action','notificationId']);
   N(all||params.action==='MARK_READ'&&C.op(params.notificationId),'COMMAND_PAYLOAD_INVALID');
@@ -198,7 +232,7 @@ function f4MemberNotifications_(){
   });
   const changed=count>0||ix.unreadCount!==unreadCount;
   if(changed)tx.set('memberNotificationIndexes/'+person,{...ix,revision:ix.revision+1,updatedAt:now,unreadCount:unreadCount-count});
-  return view(updated,person,now,ix.revision+(changed?1:0));
+  return view(updated,person,now,ix.revision+(changed?1:0),pendingNormNotices(get,person));
  }
- return {plan,source,render,consumer,delivery,emit,readAuthorized,mark};
+ return {plan,source,render,consumer,delivery,emit,readAuthorized,mark,normAckId};
 }
