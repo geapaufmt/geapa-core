@@ -137,15 +137,28 @@ function f4ActivitiesFunctionalPorts_(options){
   if(registration){
    N(settings.commands.includes('THEME_REGULARIZE_ADMIN')&&out.actor?.uid===identity.uid&&f4ActivitiesFileStorage_().isCreate(out),'AUTHORIZATION_DENIED');
    const provenance=reader('commandProvenance/'+out.createdByOperation),ticket=provenance&&reader('memberAdmissionTickets/'+provenance.ticketId),r=ticket?.requestEnvelope;
-   N(r?.commandType==='ACT.THEME_REGULARIZE_ADMIN'&&r.payload.section===registration.section&&r.payload.unitRef.id===registration.unitRef.id&&r.payload.fileDescriptor&&provenance.ownerUid===identity.uid,'AUTHORIZATION_DENIED');
+   const matchTarget=registration.unitRef?r?.payload?.unitRef?.id===registration.unitRef.id:(registration.presentationRef&&r?.payload?.presentationRef?.id===registration.presentationRef.id);
+   N(r?.commandType==='ACT.THEME_REGULARIZE_ADMIN'&&r.payload.section===registration.section&&matchTarget&&r.payload.fileDescriptor&&provenance.ownerUid===identity.uid,'AUTHORIZATION_DENIED');
    const access=f4ActivitiesPipeline_().statusAccess(reader,identity,{operationId:out.createdByOperation,commandType:r.commandType,digest:provenance.digest},clock());
    N(access.proof.kind==='ROLE'&&reader('memberRoleCatalog/'+access.proof.roleId)?.roleKey==='DIRETOR_ADMINISTRATIVO'&&access.proof.functionId===out.authorityBasis.functionBasis.functionId,'AUTHORIZATION_DENIED');
-   const u=reader(M.path(registration.unitRef)),pr=u?.presentationRef&&reader(M.path(u.presentationRef));
-   const realization=pr?.realizationRef&&reader(M.path(pr.realizationRef));
-   N(pr&&pr.id===out.targetRef.id&&pr.personRef?.id===u.personRef.id&&(!u.membershipExit||realization?.recognized===true&&realization.occurred===true&&realization.presentationRef?.id===pr.id),'STALE_REVISION');
+   let pr,fallbackCycleRef=null;
+   if(registration.unitRef){
+    const u=reader(M.path(registration.unitRef));pr=u?.presentationRef&&reader(M.path(u.presentationRef));
+    const realization=pr?.realizationRef&&reader(M.path(pr.realizationRef));
+    N(pr&&pr.id===out.targetRef.id&&pr.personRef?.id===u.personRef.id&&(!u.membershipExit||realization?.recognized===true&&realization.occurred===true&&realization.presentationRef?.id===pr.id),'STALE_REVISION');
+   }else{
+    pr=registration.presentationRef&&reader(M.path(registration.presentationRef));
+    const act=pr?.activityRef?.resolution==='RESOLVED'&&reader(M.path(pr.activityRef.ref));
+    const realization=act?.realizationRef&&reader(M.path(act.realizationRef));
+    N(pr?.recordMode==='HISTORICAL_PARTIAL'&&!pr.unitRef&&!pr.continuity&&pr.id===out.targetRef.id&&act?.recordMode==='NEW_V2'&&act.status==='OCCURRED'&&realization?.recognized===true&&realization.occurred===true,'STALE_REVISION');
+    fallbackCycleRef=act?.cycleRef||null;
+   }
    if(registration.section==='PHOTO'){
-    const {ref,policy}=f4ActivitiesPhotoPolicy_(reader,pr);
+    const {ref,policy}=f4ActivitiesPhotoPolicy_(reader,pr,fallbackCycleRef);
     N(ref?.id===out.policyRef.id&&policy?.allowBoardUpload===true&&(!pr.photo||out.photoSubmitted&&out.status==='CONFIRMED'),'STALE_REVISION');
+   }else if(registration.historicalPresentation){
+    const cyc=fallbackCycleRef&&reader(M.path(fallbackCycleRef)),effCfg=cyc?.currentConfigRef&&f4CycleEffectiveConfiguration_(reader(M.path(cyc.currentConfigRef)),reader),cfgReq=effCfg?.parameters?.ordinaryMaterialRequirementRef&&reader(M.path(effCfg.parameters.ordinaryMaterialRequirementRef));
+    N(cfgReq?.uploadPolicyRef?.id===out.policyRef.id&&((pr.documentaryMaterial?.revision||0)===registration.fileRevision&&!pr.documentaryMaterial||out.documentaryMaterialSubmitted&&out.status==='CONFIRMED'),'STALE_REVISION');
    }else{
     const rq=pr.materialRequirementRef&&reader(M.path(pr.materialRequirementRef));
     N(rq?.uploadPolicyRef?.id===out.policyRef.id&&(rq.revision===registration.fileRevision&&!rq.currentSubmissionRef&&!rq.currentRegularizationRef||out.submissionRef&&out.status==='CONFIRMED'),'STALE_REVISION');
@@ -205,7 +218,7 @@ function f4ActivitiesFunctionalPorts_(options){
   if(!commandConfigured(command))return false;
   const contract=f4ActivitiesContracts_()[command],payload={},activity=targetRefs.find(r=>r.kind==='activity'),window=targetRefs.find(r=>r.kind==='exceptionalWindow');
   for(const field of contract.fields.filter(f=>!f.startsWith('?')))payload[field]={};
-  for(const ref of targetRefs){const field=ref.kind+'Ref';if(Object.hasOwn(payload,field))payload[field]=ref;}
+  for(const ref of targetRefs){const field=ref.kind+'Ref';if(Object.hasOwn(payload,field)||contract.fields.includes('?'+field))payload[field]=ref;}
   if(activity){if('activityRef'in payload||contract.fields.includes('?activityRef'))payload.activityRef=activity;if('activityRefs'in payload)payload.activityRefs=[activity];if('typeRef'in payload){const type=get(M.path(activity))?.typeRef;
    // Imported records can legitimately have no operational model. Do not build
    // an invalid command probe or invent a model just to render their read menu.
@@ -329,8 +342,10 @@ function f4JustificationWorkflowDependencies_(command,kind,d){
 // historic capacity assessment, material policy or frequency-planning evidence.
 // The normal handler still reads/validates authority, deadlines and revisions.
 function f4ThemeSubmissionDependencies_(command,kind,d){
- if(command.startsWith('THEME_EXTRAORDINARY_')||command.startsWith('THEME_REGULARIZE')){if(kind==='cycle')return [d.currentConfigRef,d.scheduledConfigRef,f4ActivitiesModel_().ref('capacity',d.id)].filter(Boolean);if(kind==='config')return [d.parameters?.axisRefs,d.parameters?.clockPolicyRef,d.parameters?.preAgendaPolicyRef].filter(Boolean);if(command==='THEME_REGULARIZE_ADMIN'){
-   if(kind==='presentation')return [d.unitRef,d.cycleRef,d.realizationRef,d.materialRequirementRef,d.photoPolicyRef].filter(Boolean);
+ if(command.startsWith('THEME_EXTRAORDINARY_')||command.startsWith('THEME_REGULARIZE')){if(kind==='cycle')return [d.currentConfigRef,d.scheduledConfigRef,f4ActivitiesModel_().ref('capacity',d.id)].filter(Boolean);if(kind==='config')return [d.parameters?.axisRefs,d.parameters?.clockPolicyRef,d.parameters?.preAgendaPolicyRef,d.parameters?.ordinaryMaterialRequirementRef].filter(Boolean);if(command==='THEME_REGULARIZE_ADMIN'){
+   if(kind==='presentation')return [d.unitRef,d.cycleRef?.kind==='cycle'?d.cycleRef:null,d.activityRef?.resolution==='RESOLVED'?d.activityRef.ref:null,d.realizationRef,d.materialRequirementRef,d.photoPolicyRef,d.lastThemeRegularizationRef].filter(Boolean);
+   if(kind==='activity')return [d.cycleRef,d.realizationRef].filter(Boolean);
+   if(kind==='policy')return [d.uploadPolicyRef,d.photoPolicyRef].filter(Boolean);
    if(kind==='requirement')return [d.uploadPolicyRef].filter(Boolean);
    if(kind==='outbox')return [d.artifactRef,d.policyRef].filter(Boolean);
    if(kind==='artifact')return [];

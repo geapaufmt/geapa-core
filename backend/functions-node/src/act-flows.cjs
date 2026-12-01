@@ -50,7 +50,7 @@ class FlowStore extends ActivityStore{
    // Domain runs synchronously; collect only concrete dependency reads. Missing
    // reads participate in Store discovery and transaction CAS as usual.
    for(let round=0;round<96;round++){
-    const out=JSON.parse(domain.run(x=>{const missing=[];const get=p=>{if(!(p in x.docs)){missing.push(p);return null;}return x.docs[p];};const ok=f4ActCycleBoundary_().contains(get,x.path,x.boundary,x.readOnly);return {ok,missing};},{docs,path,boundary,readOnly}));
+    const out=JSON.parse(domain.run(x=>{const missing=[];const get=p=>{if(!(p in x.docs)){missing.push(p);return null;}return x.docs[p];};const ok=f4ActCycleBoundary_().contains(get,x.path,x.boundary,x.readOnly)||x.routeId==='ACT_FLOW_THEME_REGULARIZE_ADMIN'&&f4ActCycleBoundary_().containsHistoricalPresentation(get,x.path,x.boundary);return {ok,missing};},{docs,path,boundary,readOnly,routeId:this.routeId}));
     if(!out.missing.length)return out.ok;
     for(const p of out.missing)docs[p]=overlay.has(p)?overlay.get(p):this.hostRead(p)||null;
    }return false;
@@ -113,11 +113,12 @@ class FlowStore extends ActivityStore{
     const prior=this.hostRead(root);if(s.missing.size)return;
     if(!['DRIVE_CREATE','FILE_CREATE'].includes(d.effectKind))fail('PILOT_WRITE_DENIED');
     if(!prior){if(proofAssociation||d.status!=='PENDING'||d.createdByOperation!==this.operationId)fail('PILOT_WRITE_DENIED');}
-    else{const command=this.routeId.slice(9),mutableFields=['submissionRef','photoSubmitted','revision','createdAt','updatedAt','operationId','originRef','schemaVersion','recordMode'];
+    else{const command=this.routeId.slice(9),mutableFields=['submissionRef','documentaryMaterialSubmitted','photoSubmitted','revision','createdAt','updatedAt','operationId','originRef','schemaVersion','recordMode'];
      if(proofAssociation)mutableFields.push('justificationRef');
+     const histMaterial=administrativeFile&&prior.details?.administrativeRegistration?.historicalPresentation===true&&prior.details.administrativeRegistration.section==='MATERIAL';
      if(!(boundary?allowed(root):roots.has(root))||!administrativeFile&&!['MATERIAL_SUBMIT','MATERIAL_CORRECTION_SUBMIT','PHOTO_SUBMIT','ATTENDANCE_JUSTIFICATION_REQUEST'].includes(command)||prior.status!=='CONFIRMED'||d.status!=='CONFIRMED')fail('PILOT_WRITE_DENIED');
      if(proofAssociation){if(prior.justificationRef||d.justificationRef?.kind!=='justification'||prior.details?.purpose!=='ATTENDANCE_PROOF'||d.submissionRef!==prior.submissionRef||d.photoSubmitted!==prior.photoSubmitted)fail('PILOT_WRITE_DENIED');}
-     else if((command==='PHOTO_SUBMIT'||administrativeFile&&prior.details?.administrativeRegistration?.section==='PHOTO')?(prior.photoSubmitted||d.photoSubmitted!==true||prior.details?.purpose!=='PRESENTATION_PHOTO'||d.submissionRef!==prior.submissionRef):(prior.submissionRef||!d.submissionRef||d.submissionRef.kind!=='submission'||d.photoSubmitted!==prior.photoSubmitted))fail('PILOT_WRITE_DENIED');
+     else if((command==='PHOTO_SUBMIT'||administrativeFile&&prior.details?.administrativeRegistration?.section==='PHOTO')?(prior.photoSubmitted||d.photoSubmitted!==true||prior.details?.purpose!=='PRESENTATION_PHOTO'||d.submissionRef!==prior.submissionRef):histMaterial?(prior.documentaryMaterialSubmitted||d.documentaryMaterialSubmitted!==true||d.submissionRef!==prior.submissionRef||d.photoSubmitted!==prior.photoSubmitted):(prior.submissionRef||!d.submissionRef||d.submissionRef.kind!=='submission'||d.photoSubmitted!==prior.photoSubmitted))fail('PILOT_WRITE_DENIED');
      if(d.schemaVersion!=='act-v2-candidate'||d.recordMode!=='NEW_V2'||d.revision!==prior.revision+1||d.operationId!==this.operationId||prior.createdAt&&JSON.stringify(encode(prior.createdAt))!==JSON.stringify(encode(d.createdAt)))fail('PILOT_WRITE_DENIED');
      for(const k of new Set([...Object.keys(prior),...Object.keys(d)]))if(!mutableFields.includes(k)&&JSON.stringify(encode(prior[k]??null))!==JSON.stringify(encode(d[k]??null)))fail('PILOT_WRITE_DENIED');
     }
@@ -138,7 +139,8 @@ class FlowStore extends ActivityStore{
     const prior=this.hostRead(root);if(s.missing.size)return;
     const readBefore=prior?allowed(w.path):true,readAfter=allowed(w.path,true);
     if(s.missing.size)return;
-    if(!readBefore||!readAfter||v.recordMode==='HISTORICAL_PARTIAL'||!prior&&col!=='activityAgendaViews'&&(v.operationId!==this.operationId||v.originRef?.kind!=='CORE_COMMAND'||v.originRef.operationId!==this.operationId)&&!(this.preparation&&['activityAttendanceRosters','presentationCapacityAssessments'].includes(col)&&d.state==='SEALED'&&d.complete===true))fail('PILOT_RESOURCE_DENIED');
+    const allowHistoricalPr=this.routeId==='ACT_FLOW_THEME_REGULARIZE_ADMIN'&&col==='canonicalPresentations'&&v.recordMode==='HISTORICAL_PARTIAL'&&!v.unitRef&&!v.continuity;
+    if(!readBefore||!readAfter||v.recordMode==='HISTORICAL_PARTIAL'&&!allowHistoricalPr||!prior&&col!=='activityAgendaViews'&&(v.operationId!==this.operationId||v.originRef?.kind!=='CORE_COMMAND'||v.originRef.operationId!==this.operationId)&&!(this.preparation&&['activityAttendanceRosters','presentationCapacityAssessments'].includes(col)&&d.state==='SEALED'&&d.complete===true))fail('PILOT_RESOURCE_DENIED');
     continue;
    }
    if(scope.modelCreateOnly){const prior=this.hostRead(root);if(s.missing.size)return;if(this.routeId!=='ACT_FLOW_ACTIVITY_TYPE_SAVE'||!(col==='activityTypes'&&id==='cfg_'+this.operationId||col==='activityHistory'&&v.action==='ACTIVITY_TYPE_CREATED'&&v.subjectRef?.kind==='activityType'&&v.subjectRef.id==='cfg_'+this.operationId)||prior||v.operationId!==this.operationId||v.originRef?.operationId!==this.operationId||v.originRef?.kind!=='CORE_COMMAND')fail('PILOT_WRITE_DENIED');continue;}

@@ -49,7 +49,18 @@ function f4ActivitiesThemeExtraordinary_(x){
  const {M,N,p,load,save,revision,event,now}=x;
  const text=(v,max=2000)=>{N(typeof v==='string'&&v.trim()&&v.length<=max,'INCOMPLETE_REQUEST');return v.trim();};
  function administrative(){const b=x.authorityBasis.functionBasis;N(x.actor.kind==='BOARD_ACTOR'&&b?.kind==='ROLE'&&b.capability==='PRESENTATION_THEME_REVIEW'&&x.get('memberRoleCatalog/'+b.roleId)?.roleKey==='DIRETOR_ADMINISTRATIVO','AUTHORIZATION_DENIED','THEME_EXTRAORDINARY_AUTHORITY');}
- function state(direct=false){const u=load(p.unitRef,true);
+ function state(direct=false){
+  if(direct&&p.presentationRef){
+   N(!p.unitRef,'VALIDATION_ERROR');
+   const pr=load(p.presentationRef,true);
+   N(pr.recordMode==='HISTORICAL_PARTIAL'&&!pr.unitRef&&!pr.continuity,'INVALID_STATE_TRANSITION','CANONICAL_UNIT_REQUIRED');
+   N(pr.personRef?.resolution==='RESOLVED'&&pr.personRef.ref?.kind==='person'&&pr.activityRef?.resolution==='RESOLVED'&&pr.activityRef.ref?.kind==='activity','UNRESOLVED_DEPENDENCY');
+   const activity=load(pr.activityRef.ref,true),r=activity.realizationRef&&load(activity.realizationRef);
+   N(activity.recordMode==='NEW_V2'&&activity.status==='OCCURRED'&&activity.sourceSnapshotState!=='ABSENT_FROM_CURRENT_SNAPSHOT'&&(activity.historicalPresentationRefs||[]).some(ref=>ref.id===pr.id)&&r?.recognized===true&&r.occurred===true,'INVALID_STATE_TRANSITION','DOCUMENTED_REALIZATION_REQUIRED');
+   return {u:null,pr,activity,r,mode:'REALIZED',historicalPresentation:true};
+  }
+  N(p.unitRef,'INCOMPLETE_REQUEST');
+  const u=load(p.unitRef,true);
   if(direct&&u.presentationRef){
    const pr=load(u.presentationRef,true),r=pr.realizationRef&&load(pr.realizationRef);
    N(pr.unitRef?.id===u.id&&pr.personRef?.id===u.personRef.id&&pr.cycleRef?.id===u.cycleRef.id,'UNRESOLVED_DEPENDENCY','PRESENTATION_UNIT_MISMATCH');
@@ -59,7 +70,10 @@ function f4ActivitiesThemeExtraordinary_(x){
    }
   }
   N(!u.membershipExit&&u.assignmentRef,'INVALID_STATE_TRANSITION','ASSIGNED_PRESENTATION_REQUIRED');const a=load(u.assignmentRef,true),s=load(a.sessionRef,true);N(a.status==='CONFIRMED'&&a.unitRef?.id===u.id,'INVALID_STATE_TRANSITION');const pr=u.presentationRef&&load(u.presentationRef,true),r=pr?.realizationRef&&load(pr.realizationRef);if(r){N(r.recognized===true&&r.occurred===true&&r.presentationRef?.id===pr.id,'INVALID_STATE_TRANSITION','DOCUMENTED_REALIZATION_REQUIRED');return {u,a,s,pr,r,mode:'REALIZED'};}N(M.day(now)<=s.civilDate,'UNRESOLVED_DEPENDENCY','PAST_PRESENTATION_REQUIRES_REALIZATION');f4ActivitiesDomain_(x).eligible(u);return {u,a,s,pr,mode:'SCHEDULED'};}
- function audit(kind,u,details){return event('flow',{kind,personRef:u.personRef,unitRef:p.unitRef,cycleRef:u.cycleRef,actor:x.actor,recordedAt:M.stamp(now),operationId:x.operationId,...details});}
+ function audit(kind,target,details){
+  const isPr=!p.unitRef;
+  return event('flow',{kind,personRef:isPr?target.personRef.ref:target.personRef,...(isPr?{presentationRef:p.presentationRef,activityRef:target.activityRef.ref}:{unitRef:p.unitRef}),cycleRef:isPr?x.cycleRef:target.cycleRef,actor:x.actor,recordedAt:M.stamp(now),operationId:x.operationId,...details});
+ }
  function authorize(){administrative();N(p.confirmed===true,'HUMAN_DECISION_REQUIRED');const v=state(),u=v.u;N(u.extraordinaryTheme?.status!=='ACTIVE','CONFLICT','THEME_AUTHORIZATION_ACTIVE');const reason=text(p.reason),record=audit('THEME_EXTRAORDINARY_AUTHORIZED',u,{reason,mode:v.mode,authorityBasis:x.authorityBasis});save(p.unitRef,{...u,extraordinaryTheme:{status:'ACTIVE',mode:v.mode,reason,authorizedAt:M.stamp(now),authorizedBy:x.actor.personRef,authorizationRef:record,assignmentRef:u.assignmentRef,sessionRevision:v.s.revision,...(v.r?{realizationRef:v.pr.realizationRef}:{})}});return {state:'ACTIVE',authorizationRef:record};}
  function revoke(){administrative();N(p.confirmed===true,'HUMAN_DECISION_REQUIRED');const u=load(p.unitRef,true),g=u.extraordinaryTheme;N(g?.status==='ACTIVE','INVALID_STATE_TRANSITION');audit('THEME_EXTRAORDINARY_REVOKED',u,{authorizationRef:g.authorizationRef});save(p.unitRef,{...u,extraordinaryTheme:{...g,status:'REVOKED',endedAt:M.stamp(now),endOperationId:x.operationId}});return {state:'REVOKED'};}
  function documentation(content,required){
@@ -78,11 +92,11 @@ function f4ActivitiesThemeExtraordinary_(x){
    const cfg=x.config().parameters;
    N(!f4CycleParameters_().dateAvailable(cfg,'thematicMinimumDays',M.day(now),v.s.civilDate)&&!f4ActivitiesPreagenda_().availableDeadline(x,v.s,'THEME',v.u),'INVALID_STATE_TRANSITION','ORDINARY_PERIOD_OPEN');
   }
-  return {reason,submissionChannel:'ADMIN_INSTITUTIONAL',presenterRef:v.u.personRef,registeredBy:x.actor.personRef,recordedAt:M.stamp(now)};
+  return {reason,submissionChannel:'ADMIN_INSTITUTIONAL',presenterRef:v.historicalPresentation?v.pr.personRef.ref:v.u.personRef,registeredBy:x.actor.personRef,recordedAt:M.stamp(now)};
  }
  function submit(admin){
   if(admin)administrative();else N(x.actor.kind==='PORTAL_AUTHENTICATED_MEMBER','AUTHORIZATION_DENIED');
-  const direct=admin&&p.reason!==undefined,v=state(direct),u=v.u,g=u.extraordinaryTheme;
+  const direct=admin&&p.reason!==undefined,v=state(direct),u=v.u,g=u?.extraordinaryTheme;
   if(admin&&p.section!==undefined){
    N(direct,'INCOMPLETE_REQUEST');
    return f4ActivitiesAdministrativeFile_(x,v,directContext(v),documentation);
@@ -96,8 +110,17 @@ function f4ActivitiesThemeExtraordinary_(x){
   }
   const consumes=g?.status==='ACTIVE',grantRef=consumes?{authorizationRef:g.authorizationRef}:{};
   if(direct){
-   const rr=u.thematicRequestRef||M.ref('thematic',M.hash({unit:u.id,cycle:u.cycleRef.id}).slice(0,32)),old=load(rr,true,true);
-   const before=f4ActivitiesDocumentaryTheme_(u,old,v.pr),content={...before},patch={};
+   const rr=!v.historicalPresentation&&(u.thematicRequestRef||M.ref('thematic',M.hash({unit:u.id,cycle:u.cycleRef.id}).slice(0,32))),old=rr?load(rr,true,true):null;
+   let before;
+   if(v.historicalPresentation){
+    const ev=v.pr.provenanceHead&&x.get(M.path(v.pr.provenanceHead)),lit=ev?.literal||{},lt=k=>typeof lit[k]==='string'?lit[k].trim():'',ext=v.pr.documentaryTheme||{};
+    before={};
+    const vals={titleOrObject:v.pr.title||lt('TITULO_APRESENTACAO')||ext.titleOrObject,summary:ext.summary,principalAxisRef:ext.principalAxisRef||(lt('EIXO_TEMATICO_PRINCIPAL')?{kind:'legacyAxis',id:lt('EIXO_TEMATICO_PRINCIPAL')}:undefined),secondaryAxisRef:ext.secondaryAxisRef||(lt('EIXO_TEMATICO_SECUNDARIO')?{kind:'legacyAxis',id:lt('EIXO_TEMATICO_SECUNDARIO')}:undefined)};
+    for(const [k,val] of Object.entries(vals))if(val&&val.kind!=='NONE')before[k]=val;
+   }else{
+    before=f4ActivitiesDocumentaryTheme_(u,old,v.pr);
+   }
+   const content={...before},patch={};
    for(const key of ['titleOrObject','summary','principalAxisRef','secondaryAxisRef']){
     if(p[key]===undefined||p[key]===''||p[key]?.kind==='NONE')continue;
     const value=key.endsWith('Ref')?p[key]:text(p[key],4000);
@@ -106,17 +129,23 @@ function f4ActivitiesThemeExtraordinary_(x){
    }
    N(Object.keys(patch).length,'INCOMPLETE_REQUEST','NO_MISSING_THEME_FIELD');
    const cfg=x.config().parameters;
-   if(content.principalAxisRef)f4CycleParameters_().axes(cfg,content.principalAxisRef,content.secondaryAxisRef,x.get);
-   else if(content.secondaryAxisRef)f4CycleParameters_().axes({...cfg,principalAxisRequired:false},{kind:'NONE',id:'NOT_APPLICABLE'},content.secondaryAxisRef,x.get);
-   N(!content.secondaryAxisRef||content.secondaryAxisRef.id!==content.principalAxisRef?.id,'VALIDATION_ERROR','AXIS_DUPLICATE');
-   const recorded=audit('THEME_EXTRAORDINARY_SUBMITTED',u,{...grantRef,...details,mode:v.mode,...documentation(content,false),content,patch,predecessorRef:u.lastThemeRegularizationRef||null});
-   const closed=consumes?{extraordinaryTheme:{...g,status:'CONSUMED',endedAt:M.stamp(now),endOperationId:x.operationId,submissionRef:recorded}}:{};
-   save(p.unitRef,{...u,documentaryTheme:{...(u.documentaryTheme||{}),...patch},lastThemeRegularizationRef:recorded,...closed});
-   // A complete initial scheduled record uses the same clock, queue and quota
-   // admission as an ordinary submission. Existing decisions remain immutable.
-   if(v.mode==='SCHEDULED'&&!old&&content.titleOrObject&&content.summary&&(content.principalAxisRef||cfg.principalAxisRequired===false)){
-    const result=f4ActivitiesThematic_({...x,administrativeRecord:details,p:{unitRef:p.unitRef,...content,principalAxisRef:content.principalAxisRef||{kind:'NONE',id:'NOT_APPLICABLE'},submissionKind:'INITIAL'}}).THEME_SUBMIT();
-    return {...result,recordRef:recorded,...(consumes?{authorizationState:'CONSUMED'}:{})};
+   const resolvedPrincipal=content.principalAxisRef?.kind==='legacyAxis'?null:content.principalAxisRef;
+   const resolvedSecondary=content.secondaryAxisRef?.kind==='legacyAxis'?null:content.secondaryAxisRef;
+   if(resolvedPrincipal)f4CycleParameters_().axes(cfg,resolvedPrincipal,resolvedSecondary,x.get);
+   else if(resolvedSecondary)f4CycleParameters_().axes({...cfg,principalAxisRequired:false},{kind:'NONE',id:'NOT_APPLICABLE'},resolvedSecondary,x.get);
+   N(!resolvedSecondary||resolvedSecondary.id!==resolvedPrincipal?.id,'VALIDATION_ERROR','AXIS_DUPLICATE');
+   const target=u||v.pr,recorded=audit('THEME_EXTRAORDINARY_SUBMITTED',target,{...grantRef,...details,mode:v.mode,...documentation(content,false),content,patch,predecessorRef:target.lastThemeRegularizationRef||null});
+   if(v.historicalPresentation){
+    save(p.presentationRef,{...v.pr,documentaryTheme:{...(v.pr.documentaryTheme||{}),...patch},lastThemeRegularizationRef:recorded});
+   }else{
+    const closed=consumes?{extraordinaryTheme:{...g,status:'CONSUMED',endedAt:M.stamp(now),endOperationId:x.operationId,submissionRef:recorded}}:{};
+    save(p.unitRef,{...u,documentaryTheme:{...(u.documentaryTheme||{}),...patch},lastThemeRegularizationRef:recorded,...closed});
+    // A complete initial scheduled record uses the same clock, queue and quota
+    // admission as an ordinary submission. Existing decisions remain immutable.
+    if(v.mode==='SCHEDULED'&&!old&&content.titleOrObject&&content.summary&&(content.principalAxisRef||cfg.principalAxisRequired===false)){
+     const result=f4ActivitiesThematic_({...x,administrativeRecord:details,p:{unitRef:p.unitRef,...content,principalAxisRef:content.principalAxisRef||{kind:'NONE',id:'NOT_APPLICABLE'},submissionKind:'INITIAL'}}).THEME_SUBMIT();
+     return {...result,recordRef:recorded,...(consumes?{authorizationState:'CONSUMED'}:{})};
+    }
    }
    return {recordRef:recorded,state:'RECORDED_NOT_APPROVED',...(consumes?{authorizationState:'CONSUMED'}:{})};
   }
@@ -145,40 +174,57 @@ function f4ActivitiesDocumentaryTheme_(unit,theme,presentation){
 }
 
 function f4ActivitiesAdministrativeFile_(x,v,record,documentation){
- const {M,N,p}=x,{u,pr}=v,photo=p.section==='PHOTO';
+ const {M,N,p}=x,{u,pr}=v,photo=p.section==='PHOTO',hist=!!v.historicalPresentation,histMat=!photo&&hist;
  N(photo||p.section==='MATERIAL','VALIDATION_ERROR');
- N(pr&&pr.unitRef?.id===u.id&&pr.personRef?.id===u.personRef.id&&pr.cycleRef?.id===u.cycleRef.id,'UNRESOLVED_DEPENDENCY','CANONICAL_PRESENTATION_REQUIRED');
+ if(hist){
+  N(pr&&pr.recordMode==='HISTORICAL_PARTIAL'&&!pr.unitRef&&!pr.continuity&&!pr.materialRequirementRef,'UNRESOLVED_DEPENDENCY','CANONICAL_PRESENTATION_REQUIRED');
+ }else{
+  N(pr&&pr.unitRef?.id===u.id&&pr.personRef?.id===u.personRef.id&&pr.cycleRef?.id===u.cycleRef.id,'UNRESOLVED_DEPENDENCY','CANONICAL_PRESENTATION_REQUIRED');
+ }
  N(!['titleOrObject','summary','principalAxisRef','secondaryAxisRef'].some(k=>k in p),'VALIDATION_ERROR');
  N(!!p.fileDescriptor!==!!p.effectRef&&Number.isSafeInteger(p.fileRevision),'VALIDATION_ERROR');
- const rq=!photo&&pr.materialRequirementRef&&x.load(pr.materialRequirementRef,true);
- const policyRef=photo?f4ActivitiesPhotoPolicy_(x.get,pr).ref:rq?.uploadPolicyRef;
+ const rq=!photo&&!hist&&pr.materialRequirementRef&&x.load(pr.materialRequirementRef,true);
+ const cfgReq=!photo&&hist&&x.config()?.parameters?.ordinaryMaterialRequirementRef&&x.load(x.config().parameters.ordinaryMaterialRequirementRef);
+ const policyRef=photo?f4ActivitiesPhotoPolicy_(x.get,pr,x.cycleRef).ref:(histMat?cfgReq?.uploadPolicyRef:rq?.uploadPolicyRef);
  const policy=policyRef&&x.load(policyRef);
  N(policy?.approved&&policy.active&&policy.workspace?.enabled,'CONFIG_CAPABILITY_DISABLED');
  if(photo)N(policy.allowBoardUpload===true,'AUTHORIZATION_DENIED');
- else N(rq?.presentationRef?.id===pr.id&&rq.personRef?.id===u.personRef.id&&!rq.currentRegularizationRef&&!rq.currentSubmissionRef&&!rq.openCorrectionCount&&!(rq.receiptRefs||[]).length,'INVALID_STATE_TRANSITION','MATERIAL_REQUIRES_SEPARATE_PROCEDURE');
- N(photo?!pr.photo&&p.fileRevision===0:rq.revision===p.fileRevision,'STALE_REVISION','DOCUMENT_CHANGED');
+ else if(histMat){
+  const ev=pr.provenanceHead&&x.get(M.path(pr.provenanceHead)),link=typeof ev?.literal?.LINK_MATERIAL_APRESENTACAO==='string'?ev.literal.LINK_MATERIAL_APRESENTACAO.trim():'';
+  N(!pr.documentaryMaterial&&!link,'INVALID_STATE_TRANSITION','MATERIAL_REQUIRES_SEPARATE_PROCEDURE');
+ }else N(rq?.presentationRef?.id===pr.id&&rq.personRef?.id===u.personRef.id&&!rq.currentRegularizationRef&&!rq.currentSubmissionRef&&!rq.openCorrectionCount&&!(rq.receiptRefs||[]).length,'INVALID_STATE_TRANSITION','MATERIAL_REQUIRES_SEPARATE_PROCEDURE');
+ N(photo?!pr.photo&&p.fileRevision===0:histMat?(pr.documentaryMaterial?.revision||0)===p.fileRevision:rq.revision===p.fileRevision,'STALE_REVISION','DOCUMENT_CHANGED');
  const proof=p.effectRef&&x.load(p.effectRef,true);
  const descriptor=p.fileDescriptor||proof?.details?.fileDescriptor;
  N(descriptor,'UNRESOLVED_DEPENDENCY');
  const evidence=documentation(descriptor,true);
- const intentHash=M.hash({section:p.section,unitRef:p.unitRef,fileRevision:p.fileRevision,reason:record.reason,evidence:p.institutionalEvidence,descriptor});
- const registration={...record,...evidence,section:p.section,mode:v.mode,unitRef:p.unitRef};
- const context={...x,administrativeRecord:registration,p:{presentationRef:u.presentationRef,...(!photo?{requirementRevisionRef:rq.currentRevisionRef}:{})}};
+ const prRef=hist?p.presentationRef:u.presentationRef,targetKey=hist?{presentationRef:p.presentationRef}:{unitRef:p.unitRef};
+ const intentHash=M.hash({section:p.section,...targetKey,fileRevision:p.fileRevision,reason:record.reason,evidence:p.institutionalEvidence,descriptor});
+ const registration={...record,...evidence,section:p.section,mode:v.mode,...targetKey,...(histMat?{historicalPresentation:true}:{})};
+ const context={...x,administrativeRecord:registration,p:{presentationRef:prRef,...(!photo&&!hist?{requirementRevisionRef:rq.currentRevisionRef}:{})}};
  if(!proof){
   const f=p.fileDescriptor;
   const extension=String(f.name).split('.').pop().toLowerCase();
   const mime={pdf:'application/pdf',ppt:'application/vnd.ms-powerpoint',pptx:'application/vnd.openxmlformats-officedocument.presentationml.presentation',odp:'application/vnd.oasis.opendocument.presentation'}[extension];
   N((photo||mime&&mime===f.mime)&&policy.workspace.mimeTypes.includes(f.mime)&&f.size<=policy.workspace.maximumBytes&&/^[a-f0-9]{64}$/.test(f.sha256),'VALIDATION_ERROR','UPLOAD_POLICY');
   context.p.fileDescriptor=f;
-  context.emit=(kind,target,policy,details)=>x.emit(kind,target,policy,{...details,administrativeRegistration:{unitRef:p.unitRef,fileRevision:p.fileRevision,section:p.section,intentHash}});
-  const reservation=photo?f4ActivitiesPhotoCommands_(context).PHOTO_UPLOAD_REQUEST():f4ActivitiesJobs_(context).ARTIFACT_UPLOAD_REQUEST();
-  return {...reservation,provider:f4ActivitiesFileStorage_().configured(policy)};
+  context.emit=(kind,target,pol,details)=>x.emit(kind,target,pol,{...details,administrativeRegistration:{...targetKey,fileRevision:p.fileRevision,section:p.section,intentHash,...(histMat?{historicalPresentation:true}:{})}});
+  if(photo)return {...f4ActivitiesPhotoCommands_(context).PHOTO_UPLOAD_REQUEST(),provider:f4ActivitiesFileStorage_().configured(policy)};
+  if(histMat){const er=context.emit(f4ActivitiesFileStorage_().effect(policy),prRef,policyRef,{fileDescriptor:f,historicalPresentation:true,cycleRef:x.cycleRef});return {effectRef:er,provider:f4ActivitiesFileStorage_().configured(policy)};}
+  return {...f4ActivitiesJobs_(context).ARTIFACT_UPLOAD_REQUEST(),provider:f4ActivitiesFileStorage_().configured(policy)};
  }
  N(p.effectRef.kind==='outbox'&&proof.actor?.uid===x.actor.uid&&proof.authorityBasis?.functionBasis?.functionId===x.authorityBasis.functionBasis.functionId&&proof.details?.administrativeRegistration?.intentHash===intentHash&&proof.policyRef?.id===policyRef.id&&proof.policyRevision===policy.revision&&proof.status==='CONFIRMED'&&proof.targetRef?.id===pr.id,'AUTHORIZATION_DENIED','ADMIN_UPLOAD_CONTEXT');
  const artifact=x.load(proof.artifactRef);
  N(f4ActivitiesFileStorage_().isArtifact(artifact)&&artifact.accessClass==='PRIVATE'&&artifact.objectId===proof.workspaceReservation?.fileId&&artifact.sha256===descriptor.sha256,'UNRESOLVED_DEPENDENCY','UPLOAD_PROOF');
  context.p.notes=record.reason;
  if(photo){context.p.effectRef=p.effectRef;return f4ActivitiesPhotoCommands_(context).PHOTO_SUBMIT();}
+ if(histMat){
+  N(!proof.documentaryMaterialSubmitted,'INVALID_STATE_TRANSITION','UPLOAD_ALREADY_SUBMITTED');
+  x.save(p.effectRef,{...proof,documentaryMaterialSubmitted:true});
+  const rec=x.event('flow',{kind:'THEME_EXTRAORDINARY_SUBMITTED',mode:v.mode,personRef:pr.personRef.ref,presentationRef:prRef,activityRef:pr.activityRef.ref,cycleRef:x.cycleRef,actor:x.actor,recordedAt:M.stamp(x.now),operationId:x.operationId,section:'MATERIAL',reason:record.reason,artifactRef:proof.artifactRef,effectRef:p.effectRef,...evidence});
+  x.revision(prRef,{...pr,documentaryMaterial:{artifactRef:proof.artifactRef,effectRef:p.effectRef,revision:1,state:'RECORDED_NOT_APPROVED',submittedAt:M.stamp(x.now),submittedBy:x.actor.personRef,notes:record.reason,administrativeRegistration:registration,recordRef:rec}});
+  return {artifactRef:proof.artifactRef,effectRef:p.effectRef,recordRef:rec,state:'RECORDED_NOT_APPROVED'};
+ }
  const items=[{ref:proof.artifactRef}],manifestRef=M.ref('policy','upl_'+p.effectRef.id);
  N(!x.load(manifestRef,false,true),'CONFLICT');
  x.save(manifestRef,f4ActivitiesUploadManifest_(M,manifestRef,items,proof,p.effectRef));
