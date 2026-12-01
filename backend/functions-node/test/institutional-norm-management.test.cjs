@@ -700,12 +700,22 @@ test('8. Consumer compatibility: sealed v1 hashes survive editorial + normative 
  };
  const basisHash=JSON.parse(domain.run('(x)=>f4Core_().hash(x)',basis));
  f.docs['memberEvidenceContents/'+basisHash]=basis;
+ // Attestation verified BEFORE 2026-11-26 succession (previously initiated transitional basis!)
+ const preSuccessionVerifiedAt=Date.parse('2026-11-20T12:00:00-04:00');
  f.docs['memberEvidenceAttestations/EV_BASIS_SYN']={
   schemaVersion:'member-evidence-attestation-v13',id:'EV_BASIS_SYN',revision:1,active:true,
   kind:'BOARD_DECISION',holderId:f.boardId,linkId:null,effect:'BOARD_PROCEDURE_BASIS',
   effectiveDate:'2026-01-01',issuerRef:'SYN_ISSUER',approvalRef:'SYN_APPROVAL',
   targetResourceIds:['memberGovernanceBoards/'+f.boardId],contentHash:basisHash,
-  verifiedAt:Timestamp.fromMillis(f.now-10000),expiresAt:Timestamp.fromMillis(f.now+90*86400000)
+  verifiedAt:Timestamp.fromMillis(preSuccessionVerifiedAt),expiresAt:Timestamp.fromMillis(f.now+90*86400000)
+ };
+ // Brand-new attestation verified AFTER 2026-11-26 succession pointing to superseded May 14 version!
+ f.docs['memberEvidenceAttestations/EV_BASIS_POST_SUCCESSION']={
+  schemaVersion:'member-evidence-attestation-v13',id:'EV_BASIS_POST_SUCCESSION',revision:1,active:true,
+  kind:'BOARD_DECISION',holderId:f.boardId,linkId:null,effect:'BOARD_PROCEDURE_BASIS',
+  effectiveDate:'2026-11-27',issuerRef:'SYN_ISSUER',approvalRef:'SYN_APPROVAL',
+  targetResourceIds:['memberGovernanceBoards/'+f.boardId],contentHash:basisHash,
+  verifiedAt:Timestamp.fromMillis(Date.parse('2026-11-27T12:00:00-04:00')),expiresAt:Timestamp.fromMillis(f.now+90*86400000)
  };
 
  // 1) Run Editorial Update on REGIMENTO_GEAPA -> auto-publish
@@ -746,13 +756,17 @@ test('8. Consumer compatibility: sealed v1 hashes survive editorial + normative 
  a.equal(f.docs['institutionalNormVersions/'+newVerId].officialDenomination,officialDenom);
  a.equal(f.docs['publicDocuments/REGIMENTO_GEAPA'].officialDenomination,officialDenom);
  a.equal(f.docs['publicDocuments/REGIMENTO_GEAPA'].officialSha256,pdfNov.sha256);
+ a.equal(f.docs['publicDocuments/REGIMENTO_GEAPA'].officialFileIntegrity.custodyVerifiedByCore,true);
+ a.equal(f.docs['publicDocuments/REGIMENTO_GEAPA'].officialFileIntegrity.externalUrlBytesVerified,false);
+ a.equal(f.docs['publicDocuments/REGIMENTO_GEAPA'].officialFileIntegrity.correspondenceStatus,'EXTERNAL_URL_DECLARED_UNVERIFIED_BYTES');
+ a.equal(f.docs['publicDocuments/REGIMENTO_GEAPA'].publicUrlIntegrity,undefined);
  a.equal(f.docs['publicDocuments/REGIMENTO_GEAPA'].pendingEffectiveUpdate,null);
 
  // 3) PROVE sealed v1 hash did NOT drift after BOTH editorial and normative updates!
  a.equal(hashOf(f.docs['institutionalNormVersions/REGIMENTO_2026_OFICIAL_20260514']),v1HashBefore);
  a.equal(hashOf(f.docs['institutionalNormApprovals/APR_REG_20260514']),appHashBefore);
 
- // 4) PROVE 107_member_enrollment_commands.catalog STILL PASSES on v1 AND rejects default v2 (appliesToEnrollment:false) AND succeeds when v2 is explicitly opted-in!
+ // 4) PROVE shared canonical resolver & 202_institutional_norms recognize succession cleanly!
  const memDomain=createDomain(raw=>{
   const x=JSON.parse(raw);
   if(x.kind==='pilotConfig')return JSON.stringify({root:'',shared:true,executor:EXECUTOR,settings:{commands:[],policyIds:[],jobs:[]}});
@@ -771,22 +785,61 @@ test('8. Consumer compatibility: sealed v1 hashes survive editorial + normative 
   };
   return JSON.parse(memDomain.run('(p)=>{const rev=v=>{if(v&&typeof v==="object"&&!Array.isArray(v)&&Object.keys(v).length===1&&Number.isSafeInteger(v.__ts))return f4Firestore_().Timestamp.fromMillis(v.__ts);if(Array.isArray(v))return v.map(rev);if(v&&typeof v==="object"){const o={};for(const [k,x] of Object.entries(v))o[k]=rev(x);return o;}return v;};const docs=rev(p.docs);const get=path=>docs[path]||null;return ('+expr+')(get,p.arg);}',{docs:serialize(plainDocs),arg}));
  };
+
+ const oldResolved=runWithDocs('(get,x)=>f4InstitutionalNormManagement_().resolveVersionStatus(get,"REGIMENTO_2026_OFICIAL_20260514",x.now)',{now:f.now+10000});
+ a.equal(oldResolved.isCurrent,false);
+ a.equal(oldResolved.superseded,true);
+ a.equal(oldResolved.validityState,'HISTORICA');
+ a.equal(oldResolved.supersededEffectiveFrom,'2026-11-26');
+ a.equal(oldResolved.supersededByVersionId,newVerId);
+
+ const newResolved=runWithDocs('(get,x)=>f4InstitutionalNormManagement_().resolveVersionStatus(get,x.id,x.now)',{id:newVerId,now:f.now+10000});
+ a.equal(newResolved.isCurrent,true);
+ a.equal(newResolved.validityState,'VIGENTE');
+
+ // 202_institutional_norms.index recognizes superseded REG-2026 as current:false, historical:true (consultable as history, not current!)
+ const normIdx=runWithDocs('(get,x)=>f4InstitutionalNorms_().index({norms:get("institutionalDirectory/norms")},get,x.now)',{now:f.now+10000});
+ const reg2026Row=normIdx.versions.find(x=>x.id==='REG-2026');
+ a.equal(reg2026Row.current,false);
+ a.equal(reg2026Row.superseded,true);
+ a.equal(reg2026Row.validityState,'HISTORICA');
+
+ // 5) PROVE 107_member_enrollment_commands.catalog:
+ //    a) Existing v1 enrollmentTerms stays operational during transition (no indiscriminate breakage)
  const enrollV1=runWithDocs('(get,x)=>f4MemberEnrollmentCommands_().catalog(get,x.now)',{now:f.now+10000});
  a.equal(enrollV1.norms.length,1);
  a.equal(enrollV1.norms[0].versionId,'REGIMENTO_2026_OFICIAL_20260514');
 
- // Pointing enrollmentTerms to newly published v2 WITHOUT explicit appliesToEnrollment=true FAILS CLOSED!
+ //    b) Listing newly published v2 WITHOUT explicit adoptedNorms pin FAILS CLOSED (appliesToEnrollment stays false!)
+ const v2Doc=f.docs['institutionalNormVersions/'+newVerId];
+ const v2App=f.docs['institutionalNormApprovals/'+v2Doc.approvalRef];
+ const v2SealedHash=hashOf(v2Doc),v2AppHash=hashOf(v2App);
  f.docs['memberOperationalConfig/enrollmentTerms']={...f.docs['memberOperationalConfig/enrollmentTerms'],normVersionIds:[newVerId]};
  a.throws(()=>runWithDocs('(get,x)=>f4MemberEnrollmentCommands_().catalog(get,x.now)',{now:f.now+10000}),/ACCESS_REVOKED/);
- // Once explicitly enabled for enrollment (separate operational decision), v2 works seamlessly with 107!
- f.docs['institutionalNormVersions/'+newVerId]={...f.docs['institutionalNormVersions/'+newVerId],appliesToEnrollment:true};
+
+ //    c) Explicit operational adoption via enrollmentTerms.adoptedNorms adopts sealed v2 WITHOUT EVER MUTATING institutionalNormVersions/{newVerId}!
+ f.docs['memberOperationalConfig/enrollmentTerms']={
+  ...f.docs['memberOperationalConfig/enrollmentTerms'],
+  normVersionIds:[newVerId],
+  adoptedNorms:[{versionId:newVerId,sha256:v2SealedHash,approvalHash:v2AppHash}]
+ };
  const enrollV2=runWithDocs('(get,x)=>f4MemberEnrollmentCommands_().catalog(get,x.now)',{now:f.now+10000});
  a.equal(enrollV2.norms[0].versionId,newVerId);
+ a.equal(f.docs['institutionalNormVersions/'+newVerId].appliesToEnrollment,false); // Sealed doc UNTOUCHED!
+ a.equal(hashOf(f.docs['institutionalNormVersions/'+newVerId]),v2SealedHash); // Zero hash drift!
 
- // 5) PROVE 108_member_board_effects.basis STILL PASSES with sealed v1 reference after editorial + normative succession!
- const boardEffects=runWithDocs('(get,x)=>f4MemberBoardEffects_().basis(get,{boardProcedures:{effectEvidenceByType:{DIRECTOR_APPOINTMENT:"EV_BASIS_SYN"}}},{type:"DIRECTOR_APPOINTMENT",boardId:x.boardId,rule:"SIMPLE"},x.now)',{boardId:f.boardId,now:f.now+10000});
- a.equal(boardEffects.ref,'EV_BASIS_SYN');
- a.equal(boardEffects.contentHash,basisHash);
+ //    d) Tampered sha256 in adoptedNorms FAILS CLOSED!
+ f.docs['memberOperationalConfig/enrollmentTerms'].adoptedNorms[0].sha256='0'.repeat(64);
+ a.throws(()=>runWithDocs('(get,x)=>f4MemberEnrollmentCommands_().catalog(get,x.now)',{now:f.now+10000}),/ACCESS_REVOKED/);
+
+ // 6) PROVE 108_member_board_effects.basis distinguishes previously verified transitional bases vs NEW bases after succession!
+ //    a) Previously verified basis (2026-11-20 < 2026-11-26) STILL PASSES within its bounded expiresAt window!
+ const boardEffectsTransitional=runWithDocs('(get,x)=>f4MemberBoardEffects_().basis(get,{boardProcedures:{effectEvidenceByType:{DIRECTOR_APPOINTMENT:"EV_BASIS_SYN"}}},{type:"DIRECTOR_APPOINTMENT",boardId:x.boardId,rule:"SIMPLE"},x.now)',{boardId:f.boardId,now:f.now+10000});
+ a.equal(boardEffectsTransitional.ref,'EV_BASIS_SYN');
+ a.equal(boardEffectsTransitional.contentHash,basisHash);
+
+ //    b) NEW basis verified AFTER succession (2026-11-27 >= 2026-11-26) pointing to superseded May 14 version FAILS CLOSED!
+ a.throws(()=>runWithDocs('(get,x)=>f4MemberBoardEffects_().basis(get,{boardProcedures:{effectEvidenceByType:{DIRECTOR_APPOINTMENT:"EV_BASIS_POST_SUCCESSION"}}},{type:"DIRECTOR_APPOINTMENT",boardId:x.boardId,rule:"SIMPLE"},x.now)',{boardId:f.boardId,now:f.now+10000}),/M13_ACT_INVALID/);
 });
 
 test('9. Mandatory member communication derived by Core, PUBLIC_URL_CORRESPONDENCE_CONFLICT, calendar immutability, and contestation resolution invariants',async()=>{

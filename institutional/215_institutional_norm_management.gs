@@ -254,6 +254,49 @@ function f4InstitutionalNormManagement_(){
   return (instrument.versionIds||[]).map(id=>effectiveVersion(get('institutionalNormVersions/'+id),instrument)).filter(Boolean);
  }
 
+ // Shared canonical resolver for normative validity and succession across all
+ // Core domains (Directory/Norms, Enrollment, Board Effects, Governance).
+ // Distinguishes immutable historical records (which retain status:'CURRENT'
+ // so sealed hashes never drift) from actual current normative authority.
+ function resolveVersionStatus(get,versionId,now){
+  const v=get('institutionalNormVersions/'+versionId);
+  if(!v)return {exists:false,managedByInstrument:false,validityState:'MISSING',isCurrent:false,historical:false,superseded:false,revoked:false,replaced:false,future:false,supersededEffectiveFrom:null,supersededByVersionId:null,effectiveFrom:null,approvalValid:false};
+  const a=v.approvalRef?get('institutionalNormApprovals/'+v.approvalRef):null;
+  const approvalValid=!!(a&&a.active===true&&a.normId===v.id&&(!v.version||a.version===v.version)&&a.immutableVersionRef===v.immutableVersionRef);
+  const todayDate=Cal.civilDate(now);
+  const inst=v.instrumentId?get('institutionalNormInstruments/'+v.instrumentId):null;
+  if(inst&&inst.schemaVersion==='institutional-norm-instrument-v1'){
+   const versions=instrumentVersions(get,inst);
+   const eff=effectiveVersion(v,inst);
+   const state=versionValidityState(eff,versions,inst,todayDate);
+   const sup=inst.supersededVersions?.[v.id]||null;
+   const revokedNow=!!(inst.revocation?.effectiveFrom&&inst.revocation.effectiveFrom<=todayDate)||(inst.lifecycleState==='REVOKED'&&!inst.revocation?.effectiveFrom);
+   const replacedNow=!!(inst.replacement?.effectiveFrom&&inst.replacement.effectiveFrom<=todayDate)||(inst.lifecycleState==='REPLACED'&&!inst.replacement?.effectiveFrom);
+   const effectiveSuccessor=versions.find(other=>other.id!==v.id&&other.status!=='REVOKED'&&other.effectiveFrom<=todayDate&&(other.supersedesVersionId===v.id||(other.effectiveFrom>v.effectiveFrom||(other.effectiveFrom===v.effectiveFrom&&(other.publishedAt||0)>(v.publishedAt||0)))))||null;
+   const supersededEffectiveFrom=revokedNow?(inst.revocation?.effectiveFrom||todayDate):replacedNow?(inst.replacement?.effectiveFrom||todayDate):(sup&&sup.effectiveFrom<=todayDate?sup.effectiveFrom:(effectiveSuccessor?effectiveSuccessor.effectiveFrom:null));
+   const supersededByVersionId=sup?.supersededByVersionId||effectiveSuccessor?.id||null;
+   return {
+    exists:true,managedByInstrument:true,instrumentId:inst.id,
+    validityState:state,
+    isCurrent:state==='VIGENTE'&&v.status==='CURRENT'&&approvalValid,
+    historical:state==='HISTORICA',
+    superseded:state==='HISTORICA',
+    revoked:state==='REVOGADA',
+    replaced:replacedNow,
+    future:state==='VIGENCIA_FUTURA',
+    supersededEffectiveFrom,supersededByVersionId,
+    effectiveFrom:v.effectiveFrom||null,approvalValid
+   };
+  }
+  // Legacy unmanaged v1 fallback (preserves exact pre-existing contracts).
+  const validEff=Cal.validDate(v.effectiveFrom);
+  const future=validEff&&v.effectiveFrom>todayDate;
+  const revoked=v.status==='REVOKED';
+  const isCurrent=v.status==='CURRENT'&&approvalValid&&validEff&&!future;
+  const state=revoked?'REVOGADA':future?'VIGENCIA_FUTURA':isCurrent?'VIGENTE':'HISTORICA';
+  return {exists:true,managedByInstrument:false,instrumentId:v.instrumentId||null,validityState:state,isCurrent,historical:state==='HISTORICA',superseded:false,revoked,replaced:false,future,supersededEffectiveFrom:null,supersededByVersionId:null,effectiveFrom:v.effectiveFrom||null,approvalValid};
+ }
+
  function publicDocumentProjection(get,instrument,now){
   if(instrument.publicAccess!=='PUBLIC')return null;
   const todayDate=Cal.civilDate(now);
@@ -288,12 +331,18 @@ function f4InstitutionalNormManagement_(){
    }
   }
 
-  const versionIntegrity=v=>({
-   officialSha256:v.officialFile?.sha256||v.contentHash||null,
-   officialFileName:v.officialFile?.name||null,
-   officialFileSize:v.officialFile?.size||null,
-   correspondenceMode:'DECLARED_EXTERNAL_URL_WITH_CORE_SHA256'
-  });
+  const versionIntegrity=v=>{
+   const sha=v.officialFile?.sha256||v.contentHash||null;
+   return {
+    officialSha256:sha,
+    officialFileName:v.officialFile?.name||null,
+    officialFileSize:v.officialFile?.size||null,
+    custodyVerifiedByCore:!!sha,
+    externalUrlBytesVerified:false,
+    correspondenceStatus:'EXTERNAL_URL_DECLARED_UNVERIFIED_BYTES',
+    note:'O SHA-256 certifica exclusivamente o PDF oficial sob custódia imutável do Core; o Core não busca nem verifica os bytes da URL pública externa.'
+   };
+  };
 
   // Historical lineage of replaced instruments (strictly classified as SUBSTITUIDA).
   const replacedInstruments=(instrument.replacedInstrumentIds||[]).map(rid=>{
@@ -329,7 +378,7 @@ function f4InstitutionalNormManagement_(){
    effectiveFrom:primary.v.effectiveFrom,
    publishedAt:primary.v.publishedAt||now,
    officialSha256:primary.v.officialFile?.sha256||primary.v.contentHash||null,
-   publicUrlIntegrity:versionIntegrity(primary.v),
+   officialFileIntegrity:versionIntegrity(primary.v),
    pendingEffectiveUpdate,
    upcomingVersion:vigente&&upcoming&&(upcoming.v.publicUrl||upcoming.v.pdfUrl)?{
     versionId:upcoming.v.id,
@@ -921,7 +970,7 @@ function f4InstitutionalNormManagement_(){
   };
  }
 
- return {CONTROL,INDEX,NOTICE_INDEX,TYPE,ACTIONS,validateControl,boardComposition,resolveCompetence,authorize,preview,digest,status,execute,authorizeAttachment,effectiveVersion,instrumentVersions,publicDocumentProjection,versionValidityState,readView,contentForHash,notifyRecipients};
+ return {CONTROL,INDEX,NOTICE_INDEX,TYPE,ACTIONS,validateControl,boardComposition,resolveCompetence,authorize,preview,digest,status,execute,authorizeAttachment,effectiveVersion,instrumentVersions,resolveVersionStatus,publicDocumentProjection,versionValidityState,readView,contentForHash,notifyRecipients};
 }
 
 // Canonical system consequence executor for automatic norm publication,
