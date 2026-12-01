@@ -28,7 +28,9 @@ test('editorial public queries and client isolation under Firestore rules', {
     ['publicTimeline/' + id]: {...timeline,id,title:'Synthetic timeline'},
     ['publicTimeline/' + id + '_private']: {...timeline,id:id+'_private',title:'Private',published:false},
     ['publicDocuments/' + id]: {...norm,id,title:'Synthetic norm'},
+    ['publicDocuments/' + id + '_future']: {...norm,id:id+'_future',title:'Future norm',status:'VIGENCIA_FUTURA'},
     ['publicDocuments/' + id + '_old']: {...norm,id:id+'_old',title:'Revoked norm',status:'REVOGADA'},
+    ['publicDocuments/' + id + '_superseded']: {...norm,id:id+'_superseded',title:'Superseded norm',status:'SUBSTITUIDA'},
     ['coreDevValidation/CF_DEV_EDIT_PILOT_V1/publicTimeline/' + id]: timeline
   };
   const signup = await fetch('http://127.0.0.1:9197/identitytoolkit.googleapis.com/v1/accounts:signUp?key=demo', {
@@ -50,8 +52,8 @@ test('editorial public queries and client isolation under Firestore rules', {
         ['publicPages/EIXOS_TEST_EIXO_UNSANITIZED',403], ['publicPages/EIXOS_TEST_EIXO_SCHEMA',403],
         ['publicPages/EIXOS_TEST_EIXO_MISMATCH',403], ['publicPages/EIXOS_MISSING_EIXO_SYN',404],
         ['canonicalEditorial/EIXOS_CURRENT',403], ['canonicalEditorial/EIXOS_DRAFT',403],
-        ['publicTimeline/'+id,200], ['publicDocuments/'+id,200], ['publicTimeline/'+id+'_private',403],
-        ['publicDocuments/'+id+'_old',403], ['coreDevValidation/CF_DEV_EDIT_PILOT_V1/publicTimeline/'+id,403],
+        ['publicTimeline/'+id,200], ['publicDocuments/'+id,200], ['publicDocuments/'+id+'_future',200], ['publicTimeline/'+id+'_private',403],
+        ['publicDocuments/'+id+'_old',403], ['publicDocuments/'+id+'_superseded',403], ['coreDevValidation/CF_DEV_EDIT_PILOT_V1/publicTimeline/'+id,403],
         ['publicPages/unknown',403], ...['canonicalEditorial','canonicalEditorialHistory','editorialReceipts',
           'editorialAudit','editorialRate','commandExecutorOwners','editorialControl'].map(c=>[c+'/'+id,403])
       ]) assert.equal((await fetch(root+'/'+path,{headers})).status,status,path);
@@ -68,12 +70,14 @@ test('editorial public queries and client isolation under Firestore rules', {
         if (filters.length) structuredQuery.where = {compositeFilter:{op:'AND',filters}};
         return fetch(root+':runQuery',{method:'POST',headers,body:JSON.stringify({structuredQuery})});
       }
-      for (const [collection,fields] of [['publicTimeline',timeline],['publicDocuments',norm]]) {
+      for (const [collection,fields] of [['publicTimeline',timeline],['publicDocuments',norm],['publicDocuments',{...norm,status:'VIGENCIA_FUTURA'}]]) {
         const response = await query(collection,fields,101);
         assert.equal(response.status,200);
         const rows = await response.json();
-        assert.ok(rows.some(row=>row.document?.name.endsWith('/'+id)));
+        const expectedId = fields.status === 'VIGENCIA_FUTURA' ? id + '_future' : id;
+        assert.ok(rows.some(row=>row.document?.name.endsWith('/'+expectedId)));
         assert.ok(!rows.some(row=>row.document?.name.endsWith('/'+id+'_old')));
+        assert.ok(!rows.some(row=>row.document?.name.endsWith('/'+id+'_superseded')));
         assert.equal((await query(collection,{},101)).status,403);
         assert.equal((await query(collection,fields,102)).status,403);
       }
