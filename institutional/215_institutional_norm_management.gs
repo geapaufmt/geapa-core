@@ -86,9 +86,32 @@ function f4InstitutionalNormManagement_(){
  const CONTROL='institutionalNormUpdateControl/current',INDEX='institutionalNormInstruments/index',NOTICE_INDEX='institutionalNormNoticeIndex/active',TYPE='institutional.norm.manage';
  const hash=v=>C.hash(F.encode(v)),hex=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v),clone=v=>F.decode(F.encode(v));
  const text=(v,min,max)=>typeof v==='string'&&v===v.trim()&&v.length>=min&&v.length<=max&&!/[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(v);
- const ACTIONS=['NORM_UPDATE_SUBMIT','NORM_INSTRUMENT_REGISTER','NORM_INSTRUMENT_REVOKE','NORM_UPDATE_CONTEST','NORM_UPDATE_RESOLVE','NORM_UPDATE_CANCEL'];
+ const ACTIONS=['NORM_UPDATE_SUBMIT','NORM_INSTRUMENT_REGISTER','NORM_INSTRUMENT_REVOKE','NORM_UPDATE_CONTEST','NORM_UPDATE_RESOLVE','NORM_UPDATE_CANCEL','NORM_METADATA_UPDATE'];
  const KINDS=['REGIMENTO','NORMA_COMPLEMENTAR','OUTRO'];
  const ACCESS_LEVELS=['PUBLIC','MEMBERS_ONLY','BOARD_ONLY'];
+ const versionDocId=v=>v?.versionId||v?.id||null;
+
+ function findInstrumentByVersion(get,docId){
+  if(!docId)return null;
+  const idx=get(INDEX);
+  for(const id of idx?.instrumentIds||[]){
+   const inst=get('institutionalNormInstruments/'+id);
+   if(inst&&Array.isArray(inst.versionIds)&&inst.versionIds.includes(docId))return inst;
+  }
+  return null;
+ }
+
+ function instrumentDisplayLabel(inst){
+  if(!inst)return '';
+  if(inst.shortName)return inst.shortName;
+  if(inst.kind==='REGIMENTO')return inst.officialDenomination||'Regimento Interno';
+  if(inst.kind==='NORMA_COMPLEMENTAR'){
+   const base=inst.number&&inst.year?('Norma Complementar nº '+inst.number+'/'+inst.year):(inst.officialDenomination||'');
+   if(base&&inst.title&&inst.title.startsWith(base))return inst.title;
+   return base||inst.title||inst.code||inst.id;
+  }
+  return inst.title||inst.officialDenomination||inst.code||inst.id;
+ }
 
  function indexState(get){
   const idx=get(INDEX)||{schemaVersion:'institutional-norm-instrument-index-v1',revision:0,instrumentIds:[],updateIds:[]};
@@ -217,10 +240,13 @@ function f4InstitutionalNormManagement_(){
  // board effects, documentary links, or import recognition consumers.
  function effectiveVersion(version,instrument){
   if(!version)return null;
-  const ov=instrument?.editorialOverlays?.[version.id]||null;
-  const sup=instrument?.supersededVersions?.[version.id]||null;
+  const vid=versionDocId(version);
+  const ov=instrument?.editorialOverlays?.[vid]||instrument?.editorialOverlays?.[version.id]||null;
+  const sup=instrument?.supersededVersions?.[vid]||instrument?.supersededVersions?.[version.id]||null;
   return {
    ...version,
+   id:vid,
+   legacyNormId:version.id,
    officialDenomination:version.officialDenomination||version.label||version.version,
    editorialRevision:ov?.editorialRevision??(version.editorialRevision||1),
    officialFile:ov?.officialFile??(version.officialFile||null),
@@ -243,9 +269,10 @@ function f4InstitutionalNormManagement_(){
   if(instrument?.lifecycleState==='REPLACED'&&(!instrument.replacement?.effectiveFrom||instrument.replacement.effectiveFrom<=todayDate))return 'HISTORICA';
   if(version.status==='REVOKED')return 'REVOGADA';
   if(version.effectiveFrom>todayDate)return 'VIGENCIA_FUTURA';
-  const sup=instrument?.supersededVersions?.[version.id];
+  const vid=versionDocId(version);
+  const sup=instrument?.supersededVersions?.[vid]||(version.legacyNormId?instrument?.supersededVersions?.[version.legacyNormId]:null);
   if(sup&&sup.effectiveFrom<=todayDate)return 'HISTORICA';
-  const hasEffectiveSuccessor=allVersions.some(other=>other.id!==version.id&&other.status!=='REVOKED'&&other.effectiveFrom<=todayDate&&(other.supersedesVersionId===version.id||(other.effectiveFrom>version.effectiveFrom||(other.effectiveFrom===version.effectiveFrom&&(other.publishedAt||0)>(version.publishedAt||0)))));
+  const hasEffectiveSuccessor=allVersions.some(other=>versionDocId(other)!==vid&&other.status!=='REVOKED'&&other.effectiveFrom<=todayDate&&(other.supersedesVersionId===vid||(other.effectiveFrom>version.effectiveFrom||(other.effectiveFrom===version.effectiveFrom&&(other.publishedAt||0)>(version.publishedAt||0)))));
   if(hasEffectiveSuccessor)return 'HISTORICA';
   return 'VIGENTE';
  }
@@ -261,18 +288,19 @@ function f4InstitutionalNormManagement_(){
  function resolveVersionStatus(get,versionId,now){
   const v=get('institutionalNormVersions/'+versionId);
   if(!v)return {exists:false,managedByInstrument:false,validityState:'MISSING',isCurrent:false,historical:false,superseded:false,revoked:false,replaced:false,future:false,supersededEffectiveFrom:null,supersededByVersionId:null,effectiveFrom:null,approvalValid:false};
+  const vid=versionDocId(v);
   const a=v.approvalRef?get('institutionalNormApprovals/'+v.approvalRef):null;
-  const approvalValid=!!(a&&a.active===true&&a.normId===v.id&&(!v.version||a.version===v.version)&&a.immutableVersionRef===v.immutableVersionRef);
+  const approvalValid=!!(a&&a.active===true&&(a.normId===v.id||a.normId===vid)&&(!v.version||a.version===v.version)&&a.immutableVersionRef===v.immutableVersionRef);
   const todayDate=Cal.civilDate(now);
-  const inst=v.instrumentId?get('institutionalNormInstruments/'+v.instrumentId):null;
+  const inst=(v.instrumentId?get('institutionalNormInstruments/'+v.instrumentId):null)||findInstrumentByVersion(get,versionId);
   if(inst&&inst.schemaVersion==='institutional-norm-instrument-v1'){
    const versions=instrumentVersions(get,inst);
    const eff=effectiveVersion(v,inst);
    const state=versionValidityState(eff,versions,inst,todayDate);
-   const sup=inst.supersededVersions?.[v.id]||null;
+   const sup=inst.supersededVersions?.[versionId]||inst.supersededVersions?.[v.id]||null;
    const revokedNow=!!(inst.revocation?.effectiveFrom&&inst.revocation.effectiveFrom<=todayDate)||(inst.lifecycleState==='REVOKED'&&!inst.revocation?.effectiveFrom);
    const replacedNow=!!(inst.replacement?.effectiveFrom&&inst.replacement.effectiveFrom<=todayDate)||(inst.lifecycleState==='REPLACED'&&!inst.replacement?.effectiveFrom);
-   const effectiveSuccessor=versions.find(other=>other.id!==v.id&&other.status!=='REVOKED'&&other.effectiveFrom<=todayDate&&(other.supersedesVersionId===v.id||(other.effectiveFrom>v.effectiveFrom||(other.effectiveFrom===v.effectiveFrom&&(other.publishedAt||0)>(v.publishedAt||0)))))||null;
+   const effectiveSuccessor=versions.find(other=>other.id!==eff.id&&other.status!=='REVOKED'&&other.effectiveFrom<=todayDate&&(other.supersedesVersionId===eff.id||(other.effectiveFrom>eff.effectiveFrom||(other.effectiveFrom===eff.effectiveFrom&&(other.publishedAt||0)>(eff.publishedAt||0)))))||null;
    const supersededEffectiveFrom=revokedNow?(inst.revocation?.effectiveFrom||todayDate):replacedNow?(inst.replacement?.effectiveFrom||todayDate):(sup&&sup.effectiveFrom<=todayDate?sup.effectiveFrom:(effectiveSuccessor?effectiveSuccessor.effectiveFrom:null));
    const supersededByVersionId=sup?.supersededByVersionId||effectiveSuccessor?.id||null;
    return {
@@ -428,13 +456,19 @@ function f4InstitutionalNormManagement_(){
   const calData=readCalendarHolidays(get,c);
 
   if(input.action==='NORM_INSTRUMENT_REGISTER'){
-   C.exact(input,['action','boardId','instrumentId','kind','code','title','description','publicAccess','publicOrder','targetVersionLabel','summary','approvedOn','effectiveFrom','officialPdf','minutesEvidence','publicUrl',...(Object.hasOwn(input,'officialDenomination')?['officialDenomination']:[]),...(Object.hasOwn(input,'requiresMemberAcknowledgment')?['requiresMemberAcknowledgment']:[])]);
+   C.exact(input,['action','boardId','instrumentId','kind','code','title','description','publicAccess','publicOrder','targetVersionLabel','summary','approvedOn','effectiveFrom','officialPdf','minutesEvidence','publicUrl',...(Object.hasOwn(input,'officialDenomination')?['officialDenomination']:[]),...(Object.hasOwn(input,'shortName')?['shortName']:[]),...(Object.hasOwn(input,'number')?['number']:[]),...(Object.hasOwn(input,'year')?['year']:[]),...(Object.hasOwn(input,'requiresMemberAcknowledgment')?['requiresMemberAcknowledgment']:[])]);
    N(C.id(input.instrumentId)&&KINDS.includes(input.kind)&&text(input.code,2,40)&&text(input.title,5,240)&&text(input.description,5,1000)&&ACCESS_LEVELS.includes(input.publicAccess)&&Number.isInteger(input.publicOrder)&&input.publicOrder>=0&&input.publicOrder<=999,'COMMAND_PAYLOAD_INVALID');
    N(text(input.targetVersionLabel,1,40)&&text(input.summary,10,2000)&&Cal.validDate(input.approvedOn)&&Cal.validDate(input.effectiveFrom),'COMMAND_PAYLOAD_INVALID');
    // Mandatory member communication for all material normative changes (derived by Core).
    if(Object.hasOwn(input,'requiresMemberAcknowledgment'))N(input.requiresMemberAcknowledgment===true,'COMMAND_PAYLOAD_INVALID');
-   const officialDenomination=Object.hasOwn(input,'officialDenomination')&&input.officialDenomination!==null&&input.officialDenomination!==''?input.officialDenomination:input.targetVersionLabel;
+   const officialDenomination=Object.hasOwn(input,'officialDenomination')&&input.officialDenomination!==null&&input.officialDenomination!==''?input.officialDenomination:(input.kind==='REGIMENTO'?'Regimento Interno':input.targetVersionLabel);
    N(text(officialDenomination,1,200),'COMMAND_PAYLOAD_INVALID');
+   const shortName=Object.hasOwn(input,'shortName')&&input.shortName!==null&&input.shortName!==''?input.shortName:null;
+   if(shortName!==null)N(text(shortName,2,120),'COMMAND_PAYLOAD_INVALID');
+   const number=Object.hasOwn(input,'number')&&input.number!==null&&input.number!==''?String(input.number).trim():null;
+   if(number!==null)N(/^[A-Za-z0-9./-]{1,20}$/.test(number),'COMMAND_PAYLOAD_INVALID');
+   const year=Object.hasOwn(input,'year')&&input.year!==null?input.year:null;
+   if(year!==null)N(Number.isInteger(year)&&year>=2000&&year<=2100,'COMMAND_PAYLOAD_INVALID');
    N(!get('institutionalNormInstruments/'+input.instrumentId),'OPERATION_CONFLICT');
    N(c.documentFilesEnabled===true,'PILOT_DISABLED');
    const officialUpload=validatePdfUpload(input.officialPdf,'Documento normativo oficial (PDF)');
@@ -446,10 +480,28 @@ function f4InstitutionalNormManagement_(){
    return {
     c,auth,competence,idx,
     uploads:{official:officialUpload,minutes:minutes.mode==='UPLOADED_ATTACHMENT'?minutes.upload:null},
-    minutesPrepared:minutes,officialDenomination,requiresAck:true,deadline,notified,publicUrl,
+    minutesPrepared:minutes,officialDenomination,shortName,number,year,requiresAck:true,deadline,notified,publicUrl,
     beforeValue:'Novo instrumento normativo ('+input.instrumentId+')',
     value:input.title+' · '+officialDenomination+' · Registro inicial normativo · conferência até '+deadline.endCivilDate+' (America/Cuiaba)',
-    documentHash:hash({idxRevision:idx.revision,action:input.action,instrumentId:input.instrumentId,code:input.code,title:input.title,version:input.targetVersionLabel,officialDenomination,approvedOn:input.approvedOn,effectiveFrom:input.effectiveFrom,officialSha256:officialUpload.upload.sha256,minutesSha256:minutes.mode==='UPLOADED_ATTACHMENT'?minutes.upload.upload.sha256:minutes.sha256})
+    documentHash:hash({idxRevision:idx.revision,action:input.action,instrumentId:input.instrumentId,code:input.code,title:input.title,version:input.targetVersionLabel,officialDenomination,shortName,number,year,approvedOn:input.approvedOn,effectiveFrom:input.effectiveFrom,officialSha256:officialUpload.upload.sha256,minutesSha256:minutes.mode==='UPLOADED_ATTACHMENT'?minutes.upload.upload.sha256:minutes.sha256})
+   };
+  }
+
+  if(input.action==='NORM_METADATA_UPDATE'){
+   C.exact(input,['action','boardId','instrumentId','expectedInstrumentRevision','shortName','description','reason']);
+   N(C.id(input.instrumentId)&&C.rev(input.expectedInstrumentRevision)&&text(input.description,5,1000)&&text(input.reason,5,1000),'COMMAND_PAYLOAD_INVALID');
+   const shortName=input.shortName===null||input.shortName===''?null:input.shortName;
+   if(shortName!==null)N(text(shortName,2,120),'COMMAND_PAYLOAD_INVALID');
+   const instrument=get('institutionalNormInstruments/'+input.instrumentId);
+   N(instrument&&instrument.schemaVersion==='institutional-norm-instrument-v1','RESOURCE_NOT_FOUND');
+   N(instrument.revision===input.expectedInstrumentRevision,'REVISION_CONFLICT');
+   N(instrument.lifecycleState==='ACTIVE','INSTRUMENT_REVOKED');
+   N((instrument.shortName||null)!==shortName||instrument.description!==input.description,'COMMAND_PAYLOAD_INVALID');
+   return {
+    c,auth,competence,idx,instrument,shortName,description:input.description,reason:input.reason,
+    beforeValue:instrumentDisplayLabel(instrument)+' · '+instrument.description.slice(0,120),
+    value:(shortName||instrumentDisplayLabel({...instrument,shortName}))+' · '+input.description.slice(0,120)+' (apenas metadados cadastrais; sem conferência ou alteração de vigência)',
+    documentHash:hash({instrumentHash:hash(instrument),action:input.action,shortName,description:input.description,reason:input.reason})
    };
   }
 
@@ -680,16 +732,35 @@ function f4InstitutionalNormManagement_(){
   const sourceWrites=[],projectionWrites=[];
   let result,before=null,after=null,touchedInstrument=null;
 
-  if(r.input.action==='NORM_INSTRUMENT_REGISTER'||r.input.action==='NORM_UPDATE_SUBMIT'||r.input.action==='NORM_INSTRUMENT_REVOKE'){
+  if(r.input.action==='NORM_METADATA_UPDATE'){
+   const nextInst=clone(p.instrument);
+   nextInst.revision+=1;
+   nextInst.shortName=p.shortName;
+   nextInst.description=p.description;
+   nextInst.metadataHistory=[...(Array.isArray(p.instrument.metadataHistory)?p.instrument.metadataHistory:[]).slice(-49),{
+    at:now,operationId:r.operationId,actorPersonId:p.competence.personId,actorRoleKey:p.competence.roleKey,actingAsPresident:p.competence.actingAsPresident,
+    reason:p.reason,
+    before:{shortName:p.instrument.shortName||null,description:p.instrument.description},
+    after:{shortName:p.shortName,description:p.description}
+   }];
+   nextInst.updatedAt=now;
+   sourceWrites.push({path:'institutionalNormInstruments/'+nextInst.id,kind:'set',data:nextInst});
+   touchedInstrument=nextInst;
+   before=p.instrument;after=nextInst;
+   result={state:'COMPLETED',operationId:r.operationId,action:r.input.action,instrumentId:nextInst.id,revision:nextInst.revision,shortName:nextInst.shortName,description:nextInst.description,displayLabel:instrumentDisplayLabel(nextInst),publicUpdate:false};
+  }else if(r.input.action==='NORM_INSTRUMENT_REGISTER'||r.input.action==='NORM_UPDATE_SUBMIT'||r.input.action==='NORM_INSTRUMENT_REVOKE'){
    const updateId='NUPD_'+r.operationId.slice(0,24);
    const isRegister=r.input.action==='NORM_INSTRUMENT_REGISTER';
    const isRevoke=r.input.action==='NORM_INSTRUMENT_REVOKE';
    const instrument=isRegister?{
     schemaVersion:'institutional-norm-instrument-v1',id:r.input.instrumentId,revision:1,
-    kind:r.input.kind,code:r.input.code,title:r.input.title,description:r.input.description,
+    kind:r.input.kind,code:r.input.code,officialDenomination:p.officialDenomination,title:r.input.title,description:r.input.description,
+    ...(p.shortName!==null?{shortName:p.shortName}:{}),
+    ...(p.number!==null?{number:p.number}:{}),
+    ...(p.year!==null?{year:p.year}:{}),
     publicAccess:r.input.publicAccess,publicOrder:r.input.publicOrder,lifecycleState:'ACTIVE',
     currentVersionId:null,latestPublishedVersionId:null,versionIds:[],activeUpdateId:updateId,
-    editorialOverlays:{},supersededVersions:{},replacedInstrumentIds:[],
+    editorialOverlays:{},supersededVersions:{},replacedInstrumentIds:[],metadataHistory:[],
     replacedByInstrumentId:null,replacement:null,revocation:null,createdAt:now,updatedAt:now
    }:{...clone(p.instrument),revision:p.instrument.revision+1,activeUpdateId:updateId,updatedAt:now};
 
@@ -873,7 +944,7 @@ function f4InstitutionalNormManagement_(){
    N(false,'RESOURCE_NOT_FOUND');
   }
   const rawV=get('institutionalNormVersions/'+q.id);N(rawV,'RESOURCE_NOT_FOUND');
-  const inst=rawV.instrumentId?get('institutionalNormInstruments/'+rawV.instrumentId):null;
+  const inst=(rawV.instrumentId?get('institutionalNormInstruments/'+rawV.instrumentId):null)||findInstrumentByVersion(get,q.id);
   const v=effectiveVersion(rawV,inst);
   if(v.officialFile?.fileId===q.fileId)return v.officialFile;
   if(rawV.officialFile?.fileId===q.fileId)return rawV.officialFile;
@@ -930,11 +1001,17 @@ function f4InstitutionalNormManagement_(){
     };
    }).sort((a,b)=>b.effectiveFrom.localeCompare(a.effectiveFrom)||(b.publishedAt||0)-(a.publishedAt||0));
    return {
-    id:inst.id,revision:inst.revision,kind:inst.kind,code:inst.code,title:inst.title,description:inst.description,
-    publicAccess:inst.publicAccess,lifecycleState:inst.lifecycleState,
+    id:inst.id,revision:inst.revision,kind:inst.kind,code:inst.code,
+    number:inst.number||null,year:inst.year??null,
+    officialDenomination:inst.officialDenomination||(inst.kind==='REGIMENTO'?'Regimento Interno':inst.title),
+    title:inst.title,shortName:inst.shortName||null,displayLabel:instrumentDisplayLabel(inst),
+    description:inst.description,
+    publicAccess:inst.publicAccess,publicOrder:Number.isInteger(inst.publicOrder)?inst.publicOrder:100,
+    lifecycleState:inst.lifecycleState,
     currentVersionId:inst.currentVersionId,latestPublishedVersionId:inst.latestPublishedVersionId,
     activeUpdateId:inst.activeUpdateId,replacedByInstrumentId:inst.replacedByInstrumentId||null,
     replacement:inst.replacement||null,revocation:inst.revocation||null,
+    metadataHistory:inst.metadataHistory||[],canEditMetadata:canInitiateUpdate&&inst.lifecycleState==='ACTIVE',
     pendingAlreadyEffective,
     versions:versionViews,
     updates:updates.map(u=>({
@@ -945,7 +1022,7 @@ function f4InstitutionalNormManagement_(){
      canCancel:canInitiateUpdate&&['IN_CONFERENCE','CONTESTED'].includes(u.state)&&u.boardId===boardId
     }))
    };
-  });
+  }).sort((a,b)=>a.publicOrder-b.publicOrder||a.id.localeCompare(b.id));
 
   // Selectable already-registered governance minutes with PDF attachments (no mandatory pre-registration).
   let availableMinutes=[];
@@ -1040,7 +1117,8 @@ function f4InstitutionalNormAutomation_(){
     publishedAt:baseEff.lastEditorialPublishedAt||baseEff.publishedAt||null,
     publicationOperationId:baseEff.lastEditorialOperationId||baseEff.publicationOperationId||null
    };
-   nextInst.editorialOverlays[rawBase.id]={
+   const baseVid=versionDocId(rawBase);
+   nextInst.editorialOverlays[baseVid]={
     editorialRevision:nextRev,
     officialFile:u.officialFile,
     publicUrl:u.publicUrl||baseEff.publicUrl||'',
@@ -1052,7 +1130,7 @@ function f4InstitutionalNormAutomation_(){
     contestationsSummary:[...(baseEff.contestationsSummary||[]),...resolvedContestations],
     editorialRevisions:[...(baseEff.editorialRevisions||[]),priorSnapshot]
    };
-   publishedVersionId=rawBase.id;
+   publishedVersionId=baseVid;
    publishedEditorialRevision=nextRev;
   }else if(u.operationKind==='REVOCATION'){
    nextInst.revocation={updateId:u.id,approvedOn:u.approvedOn,effectiveFrom:u.effectiveFrom,summary:u.summary,minutesEvidence:u.minutesEvidence,recordedAt:now,operationId};
@@ -1107,7 +1185,7 @@ function f4InstitutionalNormAutomation_(){
    if(u.baseVersionId){
     const prev=get('institutionalNormVersions/'+u.baseVersionId);
     if(prev){
-     nextInst.supersededVersions[prev.id]={supersededByVersionId:versionId,effectiveFrom:u.effectiveFrom,operationId};
+     nextInst.supersededVersions[versionDocId(prev)]={supersededByVersionId:versionId,effectiveFrom:u.effectiveFrom,operationId};
     }
    }
    if(u.operationKind==='REPLACEMENT'&&u.replacementTargetId){

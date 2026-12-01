@@ -72,7 +72,8 @@ function f4ActCycleBoundary_(){
   const result=ids.length&&new Set(ids).size===1?ids[0]:null;if(result)cache.set(path,result);return result;
  }
  function contains(get,path,s,readOnly){validate(s);if(readOnly&&s.originalModelUsage===true&&/^activityTypes\/[A-Za-z0-9_-]+$/.test(path)&&s.cycleIds.some(id=>f4OriginalModelUsage_(get,get(path),id)))return true;if(readOnly&&s.readOnlyPaths.includes(path))return !!get(path);if(s.readOnlyPaths.includes(path))return false;const id=cycle(get,path);return !!id&&s.cycleIds.includes(id)&&get('presentationCycles/'+id)?.recordMode!=='HISTORICAL_PARTIAL'&&get('presentationCycles/'+id)?.id===id;}
- return {validate,cycle,contains};
+ function containsHistoricalPresentation(get,path,s){validate(s);const parts=M.validPath(path)?path.split('/'):[];const root=parts.length===2||(parts.length===4&&parts[2]==='revisions')?parts.slice(0,2).join('/'):'';if(!root.startsWith('canonicalPresentations/'))return false;const pr=get(root);if(!pr||pr.recordMode!=='HISTORICAL_PARTIAL'||pr.unitRef||pr.continuity||pr.activityRef?.resolution!=='RESOLVED'||pr.activityRef.ref?.kind!=='activity')return false;const a=get(M.path(pr.activityRef.ref));const id=a?.cycleRef?.kind==='cycle'&&C.id(a.cycleRef.id)?a.cycleRef.id:null;return !!id&&s.cycleIds.includes(id)&&get('presentationCycles/'+id)?.recordMode!=='HISTORICAL_PARTIAL'&&a.recordMode==='NEW_V2'&&a.status==='OCCURRED'&&!!a.realizationRef&&(a.historicalPresentationRefs||[]).some(r=>r.id===pr.id&&M.path(r)===root);}
+ return {validate,cycle,contains,containsHistoricalPresentation};
 }
 
 // Bounded creation from approved templates; shared by authorizer and executor.
