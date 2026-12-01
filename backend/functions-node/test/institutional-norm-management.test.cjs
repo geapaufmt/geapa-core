@@ -602,6 +602,7 @@ test('7. Native Firestore Emulator: real concurrency between contestation and au
 },async t=>{
  a.equal(process.env.FIRESTORE_EMULATOR_HOST,'127.0.0.1:8187');
  const db=new Firestore({projectId:DEMO});
+ await fetch('http://127.0.0.1:8187/emulator/v1/projects/'+DEMO+'/databases/(default)/documents',{method:'DELETE'});
  const f=makeFixture(),provider=f.provider;
  const toFirestore=(v)=>{
   if(v&&typeof v==='object'&&typeof v.toMillis==='function')return require('@google-cloud/firestore').Timestamp.fromMillis(v.toMillis());
