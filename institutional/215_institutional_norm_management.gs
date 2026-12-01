@@ -247,7 +247,7 @@ function f4InstitutionalNormManagement_(){
    ...version,
    id:vid,
    legacyNormId:version.id,
-   officialDenomination:version.officialDenomination||version.label||version.version,
+   officialDenomination:version.officialDenomination||version.label||(/^OFICIAL_\d{8}$/.test(version.version||'')&&instrument?.officialDenomination?instrument.officialDenomination:version.version),
    editorialRevision:ov?.editorialRevision??(version.editorialRevision||1),
    officialFile:ov?.officialFile??(version.officialFile||null),
    publicUrl:ov?.publicUrl??(version.publicUrl||version.pdfUrl||''),
@@ -1047,7 +1047,7 @@ function f4InstitutionalNormManagement_(){
   };
  }
 
- return {CONTROL,INDEX,NOTICE_INDEX,TYPE,ACTIONS,validateControl,boardComposition,resolveCompetence,authorize,preview,digest,status,execute,authorizeAttachment,effectiveVersion,instrumentVersions,resolveVersionStatus,publicDocumentProjection,versionValidityState,readView,contentForHash,notifyRecipients};
+ return {CONTROL,INDEX,NOTICE_INDEX,TYPE,ACTIONS,versionDocId,validateControl,boardComposition,resolveCompetence,authorize,preview,digest,status,execute,authorizeAttachment,effectiveVersion,instrumentVersions,resolveVersionStatus,publicDocumentProjection,versionValidityState,readView,contentForHash,notifyRecipients};
 }
 
 // Canonical system consequence executor for automatic norm publication,
@@ -1117,7 +1117,7 @@ function f4InstitutionalNormAutomation_(){
     publishedAt:baseEff.lastEditorialPublishedAt||baseEff.publishedAt||null,
     publicationOperationId:baseEff.lastEditorialOperationId||baseEff.publicationOperationId||null
    };
-   const baseVid=versionDocId(rawBase);
+   const baseVid=M.versionDocId(rawBase);
    nextInst.editorialOverlays[baseVid]={
     editorialRevision:nextRev,
     officialFile:u.officialFile,
@@ -1185,7 +1185,7 @@ function f4InstitutionalNormAutomation_(){
    if(u.baseVersionId){
     const prev=get('institutionalNormVersions/'+u.baseVersionId);
     if(prev){
-     nextInst.supersededVersions[versionDocId(prev)]={supersededByVersionId:versionId,effectiveFrom:u.effectiveFrom,operationId};
+     nextInst.supersededVersions[M.versionDocId(prev)]={supersededByVersionId:versionId,effectiveFrom:u.effectiveFrom,operationId};
     }
    }
    if(u.operationKind==='REPLACEMENT'&&u.replacementTargetId){

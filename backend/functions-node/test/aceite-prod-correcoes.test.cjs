@@ -1,0 +1,507 @@
+'use strict';
+const { test, after } = require('node:test');
+const a = require('node:assert/strict');
+const crypto = require('node:crypto');
+const savedEnv = {};
+const emuEnv = { GEAPA_RUNTIME: 'EMULATOR', GEAPA_PILOT_MODE: 'SHARED_DEV', GCLOUD_PROJECT: 'demo-geapa-functions-local', FUNCTIONS_EMULATOR: 'true', FIRESTORE_EMULATOR_HOST: '127.0.0.1:8187', FIREBASE_AUTH_EMULATOR_HOST: '127.0.0.1:9197' };
+for (const [k, v] of Object.entries(emuEnv)) { savedEnv[k] = process.env[k]; if (!process.env[k]) process.env[k] = v; }
+after(() => { for (const [k, v] of Object.entries(savedEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } });
+const { Timestamp } = require('firebase-admin/firestore');
+const { encode, decode } = require('../src/firestore.cjs');
+const { createDomain } = require('../src/domain.cjs');
+const { FlowStore } = require('../src/act-flows.cjs');
+const { manageNorms } = require('../src/institutional-norms.cjs');
+const { runUpdate } = require('../src/norm-automation.cjs');
+const { PROJECT, DEMO, EXECUTOR } = require('../src/environment.cjs');
+const { fixture: extraordinaryFixture } = require('./theme-extraordinary-pipeline.test.cjs');
+
+const ORIGIN = 'https://geapa-convergencia-dev.web.app';
+const ref = (kind, id) => ({ kind, id });
+const clone = v => (v === undefined ? undefined : decode(encode(v)));
+const sha = b => crypto.createHash('sha256').update(b).digest('hex');
+
+function makePdf(tag) {
+  const buf = Buffer.from('%PDF-1.4\n% synthetic fixture ' + tag + '\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n', 'utf8');
+  return { name: tag + '.pdf', mime: 'application/pdf', base64: buf.toString('base64'), sha256: sha(buf), origin: 'LOCAL_UPLOAD', caption: tag, bytes: buf };
+}
+
+function memoryProvider() {
+  const objects = new Map();
+  return {
+    objects,
+    async inspect(p) {
+      const item = objects.get(p.objectName);
+      return item ? { outcome: 'CONFIRMED', sha256: item.sha256, versionId: item.versionId } : { outcome: 'MISSING' };
+    },
+    async initiate(p) { return { sessionUri: 'mem://' + p.objectName }; },
+    async chunk(p, _uri, _offset, bytes) {
+      objects.set(p.objectName, { bytes: Buffer.from(bytes), sha256: sha(bytes), versionId: '1' });
+      return { outcome: 'CONFIRMED' };
+    },
+    async downloadRange(p, _v, start, end) {
+      const item = objects.get(p.objectName);
+      if (!item) throw Object.assign(Error('NOT_FOUND'), { code: 'NOT_FOUND' });
+      return item.bytes.subarray(start, end);
+    }
+  };
+}
+
+function makeMemoryDb(docs) {
+  let stamp = 1;
+  const snap = p => {
+    const exists = Object.prototype.hasOwnProperty.call(docs, p);
+    return { exists, id: p.split('/').pop(), ref: { path: p }, data: () => (exists ? clone(docs[p]) : undefined), updateTime: Timestamp.fromMillis(1700000000000 + stamp * 1000) };
+  };
+  const makeQuery = (col, filters = [], lim = 100) => ({
+    where(field, op, val) { return makeQuery(col, [...filters, { field, op, val }], lim); },
+    orderBy() { return makeQuery(col, filters, lim); },
+    startAfter() { return makeQuery(col, filters, lim); },
+    limit(n) { return makeQuery(col, filters, n); },
+    async get() {
+      const matched = Object.keys(docs)
+        .filter(k => k.startsWith(col + '/') && !k.slice(col.length + 1).includes('/'))
+        .sort()
+        .filter(k => filters.every(f => (f.op === '==' ? docs[k]?.[f.field] === f.val : true)))
+        .slice(0, lim);
+      const list = matched.map(snap);
+      return { empty: !list.length, size: list.length, docs: list };
+    }
+  });
+  return {
+    projectId: DEMO,
+    doc: p => ({ path: p, async get() { return snap(p); } }),
+    collection: col => makeQuery(col),
+    async getAll(...refs) { return refs.map(r => snap(r.path)); },
+    async runTransaction(fn) {
+      const pending = [];
+      const tx = {
+        async get(x) { return typeof x.get === 'function' && !x.path ? x.get() : snap(x.path); },
+        async getAll(...refs) { return refs.map(r => snap(r.path)); },
+        set(r, data) { pending.push({ mode: 'set', path: r.path, data: clone(data) }); },
+        update(r, data) { pending.push({ mode: 'set', path: r.path, data: clone(data) }); },
+        delete(r) { pending.push({ mode: 'delete', path: r.path }); }
+      };
+      const res = await fn(tx);
+      stamp++;
+      for (const w of pending) { if (w.mode === 'delete') delete docs[w.path]; else docs[w.path] = w.data; }
+      return res;
+    }
+  };
+}
+
+function setupHistoricalFixture(opts = {}) {
+  const s = extraordinaryFixture(false);
+  const cycId = 'SYN_THEME_CYCLE';
+  const cfgPath = 'presentationCycles/' + cycId + '/configRevisions/CFG';
+  const cfg = s.docs[cfgPath];
+  cfg.parameters.principalAxisRequired = true;
+  cfg.parameters.secondaryAxisEnabled = true;
+  cfg.parameters.ordinaryMaterialRequirementRef = ref('policy', 'SYN_MAT_TEMPLATE');
+  s.docs['presentationPolicyReferences/SYN_MAT_TEMPLATE'] = {
+    id: 'SYN_MAT_TEMPLATE', revision: 1, approved: true, active: true, usage: 'MATERIAL_REQUIREMENT',
+    finalEndExclusive: Timestamp.fromMillis(s.now - 86400000),
+    uploadPolicyRef: ref('policy', 'SYN_MAT_UPLOAD'),
+    items: [{ itemId: 'SLIDES', label: 'Slides', required: true }]
+  };
+  s.docs['presentationPolicyReferences/SYN_MAT_UPLOAD'] = {
+    id: 'SYN_MAT_UPLOAD', revision: 1, approved: true, active: true, usage: 'MATERIAL_UPLOAD',
+    cycleRef: ref('cycle', cycId),
+    ...(opts.withPhotoPolicy ? { photoPolicyRef: ref('policy', 'SYN_PHOTO_POL') } : { photoPolicyRef: null }),
+    workspace: { enabled: true, provider: 'GOOGLE_DRIVE_V3', maximumBytes: 50 * 1024 * 1024, mimeTypes: ['application/pdf', 'application/vnd.openxmlformats-officedocument.presentationml.presentation'] }
+  };
+  if (opts.withPhotoPolicy) {
+    s.docs['presentationPolicyReferences/SYN_PHOTO_POL'] = {
+      id: 'SYN_PHOTO_POL', revision: 1, approved: true, active: true, usage: 'PRESENTATION_PHOTO',
+      cycleRef: ref('cycle', cycId), allowBoardUpload: true, allowMemberUpload: true, allowBoardReview: true,
+      required: true, workspace: { enabled: true, maximumBytes: 10 * 1024 * 1024, mimeTypes: ['image/png', 'image/jpeg'] }
+    };
+  }
+  s.docs['canonicalActivities/ATV-2026-2-0017'] = {
+    id: 'ATV-2026-2-0017', revision: 4, schemaVersion: 'act-v2-candidate', recordMode: 'NEW_V2',
+    status: 'OCCURRED', civilDate: '2026-09-10', title: 'Apresentação Técnica Histórica Promovida',
+    cycleId: cycId, cycleRef: ref('cycle', cycId),
+    realizationRef: ref('activityRealization', 'SYN_RZ_0017'),
+    historicalPresentationRefs: [ref('presentation', 'APR-2026-2-0017')],
+    provenanceHead: ref('evidence', 'SRC_ATV_0017'),
+    promotion: { schemaVersion: 'activity-operational-promotion-v1', fromMode: 'HISTORICAL_PARTIAL', sourceRef: ref('evidence', 'SRC_ATV_0017') }
+  };
+  s.docs['activityRealizations/SYN_RZ_0017'] = {
+    id: 'SYN_RZ_0017', revision: 1, recognized: true, occurred: true, activityRef: ref('activity', 'ATV-2026-2-0017')
+  };
+  s.docs['canonicalPresentations/APR-2026-2-0017'] = {
+    id: 'APR-2026-2-0017', revision: 1, recordMode: 'HISTORICAL_PARTIAL',
+    unitRef: null, assignmentRef: null,
+    cycleRef: { resolution: 'NOT_RECONSTRUCTED', id: null },
+    activityRef: { resolution: 'RESOLVED', ref: ref('activity', 'ATV-2026-2-0017') },
+    personRef: { resolution: 'RESOLVED', ref: ref('person', 'PES-000002') },
+    legacyStatus: 'REALIZADA',
+    title: 'Fomesafen em feijão-caupi: eficiência no controle de plantas daninhas',
+    provenanceHead: ref('evidence', 'SRC_APR_0017'),
+    evidenceScope: ['MIGRATION']
+  };
+  s.docs['migrationEvidence/SRC_APR_0017'] = {
+    id: 'SRC_APR_0017', schemaVersion: 'act-migration-assertion-v1',
+    literal: {
+      ID_APRESENTACAO: 'APR-2026-2-0017', TITULO_APRESENTACAO: '',
+      EIXO_TEMATICO_PRINCIPAL: '', EIXO_TEMATICO_SECUNDARIO: '',
+      STATUS_TITULO_EIXO: 'PENDENTE', STATUS_ENVIO_MATERIAL: 'PENDENTE',
+      LINK_MATERIAL_APRESENTACAO: ''
+    }
+  };
+  s.policy(true);
+  const rolePolicy = s.docs['memberAuthzPolicies/CF_DEV_ACT_POLICY'];
+  rolePolicy.capabilities = ['PRESENTATION_BOARD_READ', 'PRESENTATION_THEME_REVIEW'];
+  rolePolicy.fieldMasks = { PRESENTATION_BOARD_READ: [], PRESENTATION_THEME_REVIEW: [] };
+  rolePolicy.targets.allowedTargetScopes = ['PRESC_' + cycId, 'PRESENTATIONS_PLAN'];
+  s.docs['memberAuthzPolicies/CF_DEV_ACT_BOARD_POLICY'] = {
+    ...clone(rolePolicy),
+    id: 'CF_DEV_ACT_BOARD_POLICY',
+    capabilities: ['ACTIVITY_BOARD_READ', 'ACTIVITY_MANAGE'],
+    fieldMasks: { ACTIVITY_BOARD_READ: [], ACTIVITY_MANAGE: [] },
+    targets: {
+      ownPerson: false,
+      allowedTargetScopes: ['ACTIVITIES'],
+      allowedBoards: [],
+      allowedRoles: [],
+      allowedPersons: ['PES-000001'],
+      allowedResources: [],
+      resourceScope: { kind: 'ACTIVITIES' }
+    }
+  };
+
+  const settings = { commands: ['THEME_REGULARIZE_ADMIN', 'ACTIVITY_SAVE', 'PHOTO_UPLOAD_REQUEST', 'PHOTO_SUBMIT', 'PHOTO_REVIEW'], policyIds: ['CF_DEV_ACT_POLICY', 'CF_DEV_ACT_BOARD_POLICY'] };
+  const identity = { uid: 'CF_ADMIN', expiresAt: s.now + 120000 };
+
+  function runWithDocs(fnStr, arg) {
+    return JSON.parse(s.domain.run(fnStr, { ...arg, docs: Object.entries(s.docs).map(([p, d]) => [p, encode(d)]), settings, identity, now: s.now }));
+  }
+
+  function makeDbCode() {
+    return 'const docs=Object.fromEntries(x.docs.map(([p,d])=>[p,codec.decode(d)]));const db={get:p=>docs[p],getMany:ps=>ps.map(p=>docs[p]),query:q=>Object.keys(docs).filter(k=>k.startsWith(q.collection+"/")&&!k.slice(q.collection.length+1).includes("/")).sort().filter(k=>(q.filters||[]).every(f=>f.op==="EQUAL"?JSON.stringify(codec.encode(docs[k]?.[f.field]))===JSON.stringify(codec.encode(f.value)):true)).slice(0,q.limit||50).map(k=>({data:docs[k]}))};';
+  }
+
+  function readPendencias() {
+    return runWithDocs(`(x)=>{${makeDbCode()}const o={config:nodeConfig,identity:x.identity,settings:x.settings,clock:()=>x.now};o.ports=f4ActivitiesFunctionalPorts_({...o,db:{get:db.get,getMany:db.getMany,query:db.query,transaction:fn=>fn({get:p=>({data:()=>db.get(p)}),getAll:(...ps)=>ps.map(p=>({data:()=>db.get(p)}))})}});return f4ActivitiesPresentationCompat_(o).read('/v2/apresentacoes/pendencias',{incluirSemPendencias:true});}`, {});
+  }
+  function readAxes() {
+    return runWithDocs(`(x)=>{${makeDbCode()}const o={config:nodeConfig,identity:x.identity,settings:x.settings,clock:()=>x.now};o.ports=f4ActivitiesFunctionalPorts_({...o,db:{get:db.get,getMany:db.getMany,query:db.query}});return f4ActivitiesPresentationCompat_(o).read('/v2/apresentacoes/eixos',{idApresentacao:'APR-2026-2-0017'});}`, {});
+  }
+  function readRelations() {
+    return runWithDocs(`(x)=>{${makeDbCode()}const o={config:nodeConfig,identity:x.identity,settings:x.settings,clock:()=>x.now};o.ports=f4ActivitiesFunctionalPorts_({...o,db:{get:db.get,getMany:db.getMany,query:db.query}});return f4ActivitiesPresentationCompat_(o).activityRelations(docs['canonicalActivities/ATV-2026-2-0017']);}`, {});
+  }
+  function readContextActions() {
+    return runWithDocs(`(x)=>{${makeDbCode()}const o={config:nodeConfig,identity:x.identity,settings:x.settings,clock:()=>x.now};o.ports=f4ActivitiesFunctionalPorts_({...o,db:{get:db.get,getMany:db.getMany,query:db.query}});return f4ActivityContextActions_(o,'ATV-2026-2-0017');}`, {});
+  }
+  let serial = 50;
+  function prepareApr(payload, basisRev) {
+    const pr = s.docs['canonicalPresentations/APR-2026-2-0017'];
+    const input = { operationId: (++serial).toString(16).padStart(32, '0'), route: '/v2/apresentacoes/titulo-eixo/registrar', basis: { unitRevision: basisRev ?? pr.revision, thematicRevision: 0 }, payload: { idApresentacao: 'APR-2026-2-0017', ...payload } };
+    return runWithDocs(`(x)=>{${makeDbCode()}const o={config:nodeConfig,identity:x.identity,settings:x.settings,clock:()=>x.now};o.ports=f4ActivitiesFunctionalPorts_({...o,db:{get:db.get,getMany:db.getMany,query:db.query}});return f4ActivitiesPresentationCompat_(o).prepare(x.input);}`, { input });
+  }
+  function applyApr(payload) {
+    const r = prepareApr(payload);
+    const out = s.plan(r, true);
+    a.equal(out.response.businessState, 'COMMIT_APPLIED', JSON.stringify(out.response));
+    return { r, out };
+  }
+  return { s, cycId, readPendencias, readAxes, readRelations, readContextActions, prepareApr, applyApr };
+}
+
+test('Problema 1: realized HISTORICAL_PARTIAL APR-2026-2-0017 appears in pendencias/relacoes/context and accepts extraordinary theme, material, and photo regularization', () => {
+  // Case A: PROD config has photoPolicyRef = null -> foto false, tema & material true
+  const h = setupHistoricalFixture({ withPhotoPolicy: false });
+  const pend = h.readPendencias();
+  const item = pend.data.pendencias.find(p => p.idApresentacao === 'APR-2026-2-0017');
+  a(item, 'APR-2026-2-0017 must appear in pendencias');
+  a.equal(item.recordMode, 'HISTORICAL_PARTIAL');
+  a.equal(item.acoesGestao.podeRegistrarRegularizacaoTema, true);
+  a.deepEqual(item.regularizacaoDocumental, { tema: true, material: true, foto: false });
+
+  // /v2/atividades/relacoes returns regularizacaoDocumental & podeRegistrarRegularizacaoTema
+  const rel = h.readRelations();
+  a.equal(rel.apresentacoes[0].idApresentacao, 'APR-2026-2-0017');
+  a.equal(rel.apresentacoes[0].acoesGestao.podeRegistrarRegularizacaoTema, true);
+  a.deepEqual(rel.apresentacoes[0].regularizacaoDocumental, { tema: true, material: true, foto: false });
+
+  // /v2/apresentacoes/eixos supports idApresentacao=APR-2026-2-0017
+  const axes = h.readAxes();
+  a(axes.data.eixos.some(e => e.valor === 'SYN_AXIS'));
+
+  // /act/context includes presentation-regularize enabled for DIRETOR_ADMINISTRATIVO and omits for non-admin
+  const ctxAdmin = h.readContextActions();
+  const actEntry = ctxAdmin.data.actions.find(x => x.id === 'presentation-regularize');
+  a(actEntry && actEntry.enabled === true);
+  h.s.docs['memberRoleCatalog/CARGO-001'].roleKey = 'PRESIDENTE';
+  h.s.docs['memberFunctions/VIG-001'].scopeKey = 'PRESIDENCIA';
+  h.s.docs['memberAuthzPolicies/CF_DEV_ACT_BOARD_POLICY'].actorSelector = { kind: 'ROLE', roleKey: 'PRESIDENTE', group: 'DIRETORIA', actorScope: 'PRESIDENCIA' };
+  const ctxPres = h.readContextActions();
+  a(!ctxPres.data.actions.some(x => x.id === 'presentation-regularize'));
+  h.s.docs['memberRoleCatalog/CARGO-001'].roleKey = 'DIRETOR_ADMINISTRATIVO';
+  h.s.docs['memberFunctions/VIG-001'].scopeKey = 'ADMINISTRACAO';
+  h.s.docs['memberAuthzPolicies/CF_DEV_ACT_BOARD_POLICY'].actorSelector = { kind: 'ROLE', roleKey: 'DIRETOR_ADMINISTRATIVO', group: 'DIRETORIA', actorScope: 'ADMINISTRACAO' };
+
+  // Regularize theme/summary/axes while preserving existing title & HISTORICAL_PARTIAL
+  const beforeTitle = h.s.docs['canonicalPresentations/APR-2026-2-0017'].title;
+  const beforeProv = clone(h.s.docs['migrationEvidence/SRC_APR_0017']);
+  const themeRes = h.applyApr({
+    observacoes: 'Resumo complementar registrado administrativamente.',
+    eixoTematicoPrincipal: 'SYN_AXIS',
+    eixoTematicoSecundario: 'SYN_AXIS_2',
+    motivo: 'Registro extraordinário de apresentação histórica',
+    confirmed: true
+  });
+  a.equal(themeRes.out.response.result.state, 'RECORDED_NOT_APPROVED');
+  const prAfterTheme = h.s.docs['canonicalPresentations/APR-2026-2-0017'];
+  a.equal(prAfterTheme.recordMode, 'HISTORICAL_PARTIAL');
+  a.equal(prAfterTheme.title, beforeTitle);
+  a(!prAfterTheme.realizationRef);
+  a.equal(prAfterTheme.documentaryTheme.summary, 'Resumo complementar registrado administrativamente.');
+  a.equal(prAfterTheme.documentaryTheme.principalAxisRef.id, 'SYN_AXIS');
+  a.deepEqual(h.s.docs['migrationEvidence/SRC_APR_0017'], beforeProv);
+
+  // Regularize material (2-step upload + authorizeUpload + confirm)
+  const descMat = { name: 'slides-caupi.pdf', mime: 'application/pdf', size: 1024, sha256: 'b'.repeat(64) };
+  const matReq = h.applyApr({
+    section: 'MATERIAL', fileRevision: 0, fileDescriptor: descMat,
+    motivo: 'Slide recebido via secretaria', confirmed: true,
+    institutionalEvidence: { reference: 'E-mail institucional', receivedAt: h.s.now - 3600000 }
+  });
+  const effRef = matReq.out.response.result.effectRef;
+  const outDoc = h.s.docs['jobOutbox/' + effRef.id];
+  const uid = outDoc.actor.uid;
+  const authReq = JSON.parse(h.s.domain.run(x => f4ActivitiesPipeline_().authorization(nodeRead, x.r, { uid: x.uid, expiresAt: x.now + 60000 }, x.now, x.now + 60000)[0], { r: matReq.r, uid, now: h.s.now }));
+  h.s.docs['commandProvenance/' + matReq.r.operationId] = { operationId: matReq.r.operationId, ownerUid: uid, digest: 'd'.repeat(64), ticketId: 'T_MAT', authRequests: [authReq] };
+  h.s.docs['memberAdmissionTickets/T_MAT'] = { requestEnvelope: matReq.r };
+  h.s.docs['commandRequests/' + matReq.r.operationId] = { ...matReq.r, ownerUid: uid, digest: 'd'.repeat(64) };
+  const uplAuth = JSON.parse(h.s.domain.run(x => {
+    const ports = f4ActivitiesFunctionalPorts_({ config: nodeConfig, identity: { uid: x.uid, expiresAt: x.now + 60000 }, settings: { commands: ['THEME_REGULARIZE_ADMIN'], policyIds: ['CF_DEV_ACT_POLICY'] }, clock: () => x.now });
+    ports.authorizeUpload(nodeRead, nodeRead('jobOutbox/' + x.id));
+    return true;
+  }, { uid, now: h.s.now, id: effRef.id }));
+  a.equal(uplAuth, true);
+
+  Object.assign(outDoc, { status: 'CONFIRMED', revision: 2, artifactRef: ref('artifact', 'ART_0017_MAT'), workspaceReservation: { fileId: 'gcs/apr0017.pdf' } });
+  h.s.docs['presentationArtifacts/ART_0017_MAT'] = { id: 'ART_0017_MAT', revision: 1, provider: 'GOOGLE_DRIVE_V3', accessClass: 'PRIVATE', presentationRef: outDoc.targetRef, objectId: 'gcs/apr0017.pdf', targetKind: 'FILE', versionId: '1', sha256: descMat.sha256 };
+  const matConfirm = h.applyApr({
+    section: 'MATERIAL', fileRevision: 0, effectRef: effRef,
+    motivo: 'Slide recebido via secretaria', confirmed: true,
+    institutionalEvidence: { reference: 'E-mail institucional', receivedAt: h.s.now - 3600000 }
+  });
+  a.equal(matConfirm.out.response.result.state, 'RECORDED_NOT_APPROVED');
+  a.equal(h.s.docs['canonicalPresentations/APR-2026-2-0017'].documentaryMaterial.artifactRef.id, 'ART_0017_MAT');
+  a(!h.s.docs['canonicalPresentations/APR-2026-2-0017'].materialRequirementRef);
+
+  // Boundary check for operational scope + FlowStore write validation
+  const boundaryOk = JSON.parse(h.s.domain.run(x => {
+    const d = Object.fromEntries(x.docs.map(([p, v]) => [p, codec.decode(v)]));
+    return f4ActCycleBoundary_().containsHistoricalPresentation(p => d[p], 'canonicalPresentations/APR-2026-2-0017', { schemaVersion: 'act-cycle-boundary-v1', cycleIds: ['SYN_THEME_CYCLE'], readOnlyPaths: [], commands: ['ACT.THEME_REGULARIZE_ADMIN'] });
+  }, { docs: Object.entries(h.s.docs).map(([p, d]) => [p, encode(d)]) }));
+  a.equal(boundaryOk, true);
+
+  // Case B: with approved PRESENTATION_PHOTO policy -> foto becomes eligible and submissible
+  const hPhoto = setupHistoricalFixture({ withPhotoPolicy: true });
+  const itemB = hPhoto.readPendencias().data.pendencias.find(p => p.idApresentacao === 'APR-2026-2-0017');
+  a.deepEqual(itemB.regularizacaoDocumental, { tema: true, material: true, foto: true });
+  const descPhoto = { name: 'foto.png', mime: 'image/png', size: 512, sha256: 'c'.repeat(64) };
+  const phReq = hPhoto.applyApr({
+    section: 'PHOTO', fileRevision: 0, fileDescriptor: descPhoto,
+    motivo: 'Foto oficial da apresentação', confirmed: true,
+    institutionalEvidence: { reference: 'Registro fotográfico institucional', receivedAt: hPhoto.s.now - 3600000 }
+  });
+  const phEff = phReq.out.response.result.effectRef;
+  const phOut = hPhoto.s.docs['jobOutbox/' + phEff.id];
+  Object.assign(phOut, { status: 'CONFIRMED', revision: 2, artifactRef: ref('artifact', 'ART_0017_PH'), workspaceReservation: { fileId: 'gcs/apr0017-ph.png' } });
+  hPhoto.s.docs['presentationArtifacts/ART_0017_PH'] = { id: 'ART_0017_PH', revision: 1, provider: 'GOOGLE_DRIVE_V3', accessClass: 'PRIVATE', presentationRef: phOut.targetRef, objectId: 'gcs/apr0017-ph.png', targetKind: 'FILE', versionId: '2', sha256: descPhoto.sha256 };
+  const phConfirm = hPhoto.applyApr({
+    section: 'PHOTO', fileRevision: 0, effectRef: phEff,
+    motivo: 'Foto oficial da apresentação', confirmed: true,
+    institutionalEvidence: { reference: 'Registro fotográfico institucional', receivedAt: hPhoto.s.now - 3600000 }
+  });
+  a.equal(phConfirm.out.response.result.status, 'SUBMITTED');
+  a.equal(hPhoto.s.docs['canonicalPresentations/APR-2026-2-0017'].photo.state, 'SUBMITTED');
+  a.equal(hPhoto.s.docs['canonicalPresentations/APR-2026-2-0017'].recordMode, 'HISTORICAL_PARTIAL');
+});
+
+test('Problema 2 & Complemento: v1->v2 compatibility with sealed historical versions, NORM_METADATA_UPDATE without conference/notifications, and future succession', async () => {
+  const { seed } = require('./fixtures.cjs');
+  const seeded = seed();
+  const docs = Object.fromEntries(Object.entries(seeded.docs).map(([k, v]) => [k, decode({ mapValue: v })]));
+  const now = Date.parse('2026-12-01T14:00:00-04:00');
+  const ts = ms => Timestamp.fromMillis(ms);
+  const boardId = 'DIR-001';
+  const termId = docs['memberFunctions/VIG-001'].idTermo;
+  docs['memberGovernanceBoards/' + boardId] = { ...docs['memberGovernanceBoards/' + boardId], startDate: '2026-01-01', endDate: '2027-12-31' };
+  docs['memberGovernanceTerms/' + termId] = { ...docs['memberGovernanceTerms/' + termId], startDate: '2026-01-01', endDate: '2027-12-31' };
+  for (const k of Object.keys(docs)) if (k.startsWith('memberGovernanceBoardTerms/')) docs[k] = { ...docs[k], startDate: '2026-01-01', endDate: '2027-12-31' };
+  docs['memberAuthorityControl/MEMBERS'] = { ...docs['memberAuthorityControl/MEMBERS'], selfReadPolicy: { ...docs['memberAuthorityControl/MEMBERS'].selfReadPolicy, issuedAt: ts(now - 86400000), expiresAt: ts(now + 30 * 86400000) }, updatedAt: ts(now - 10000) };
+
+  const idTpl = docs['memberIdentities/PES-000001'];
+  const linkTpl = docs['memberLinks/VINC-001'];
+  const fnTpl = docs['memberFunctions/VIG-001'];
+  const bindTpl = docs['memberAuthBindings/CF_ADMIN'];
+  const subjTpl = docs['memberAuthzSubjects/PES-000001'];
+  const stateTpl = docs['memberCurrentStates/PES-000001'];
+  const headTpl = docs['memberAggregateHeads/PES-000001'];
+  const roleTemplate = docs['memberRoleCatalog/CARGO-001'];
+  docs['memberRoleCatalog/ROLE_ADMIN'] = { ...roleTemplate, id: 'ROLE_ADMIN', roleKey: 'DIRETOR_ADMINISTRATIVO', group: 'DIRETORIA', active: true };
+  docs['memberRoleCatalog/ROLE_PRES'] = { ...roleTemplate, id: 'ROLE_PRES', roleKey: 'PRESIDENTE', group: 'DIRETORIA', active: true };
+
+  const people = [
+    { uid: 'UID_ADMIN', pid: 'PES_ADMIN', name: 'Diretor Admin', roleId: 'ROLE_ADMIN', scope: 'ADMINISTRACAO' },
+    { uid: 'UID_PRES', pid: 'PES_PRES', name: 'Presidente', roleId: 'ROLE_PRES', scope: 'PRESIDENCIA' }
+  ];
+  const policyIds = [], dirPolicyIds = [];
+  for (const p of people) {
+    docs['memberIdentities/' + p.pid] = { ...idTpl, id: p.pid, idPessoa: p.pid, displayName: p.name };
+    docs['memberLinks/LNK_' + p.pid] = { ...linkTpl, id: 'LNK_' + p.pid, idPessoa: p.pid, type: 'MEMBRO_EFETIVO', startDate: '2025-01-01', endDate: null };
+    docs['memberFunctions/FN_' + p.pid] = { ...fnTpl, id: 'FN_' + p.pid, idPessoa: p.pid, idVinculo: 'LNK_' + p.pid, idCargo: p.roleId, scopeKey: p.scope, idDiretoria: boardId, idTermo: termId, startDate: '2026-01-01', endDatePlanned: '2027-12-31', endDateReal: null };
+    docs['memberAggregateHeads/' + p.pid] = { ...headTpl, id: p.pid, kind: 'PERSON', revision: 1, paths: ['memberIdentities/' + p.pid, 'memberLinks/LNK_' + p.pid, 'memberFunctions/FN_' + p.pid] };
+    docs['memberAuthBindings/' + p.uid] = { ...bindTpl, id: p.uid, uid: p.uid, idPessoa: p.pid, active: true };
+    docs['portalUsers/' + p.uid] = { schemaVersion: 'portal-binding-v11', uid: p.uid, idPessoa: p.pid, active: true, bindingVersion: 1, sourceRevision: 1, policyVersion: 1, technicalAccount: false };
+    docs['memberAuthzSubjects/' + p.pid] = { ...subjTpl, idPessoa: p.pid, active: true };
+    docs['memberCurrentStates/' + p.pid] = { ...stateTpl, idPessoa: p.pid, state: 'MEMBRO_EFETIVO', blocked: false, asOf: ts(now - 1000), startsAt: ts(now - 86400000), validUntil: ts(now + 30 * 86400000) };
+    const polId = 'POL_NORM_' + p.pid;
+    policyIds.push(polId);
+    docs['memberAuthzPolicies/' + polId] = { schemaVersion: 'member-authz-policy-v13', id: polId, revision: 1, active: true, origin: 'F4_M621_INSTITUTIONAL', approvalRef: 'APR', issuedAt: ts(now - 86400000), expiresAt: ts(now + 30 * 86400000), proofKind: 'ROLE', capabilities: ['INSTITUTIONAL_NORM_MANAGE', 'INSTITUTIONAL_NORM_CONTEST'], actorSelector: { kind: 'ROLE', roleKey: p.roleId === 'ROLE_PRES' ? 'PRESIDENTE' : 'DIRETOR_ADMINISTRATIVO', group: 'DIRETORIA', actorScope: p.scope }, targets: { ownPerson: false, allowedTargetScopes: [p.scope], allowedBoards: [boardId], allowedRoles: [p.roleId], allowedPersons: [p.pid], allowedResources: ['institutionalNormUpdates/current'] }, fieldMasks: { INSTITUTIONAL_NORM_MANAGE: ['norms'], INSTITUTIONAL_NORM_CONTEST: ['norms'] } };
+    const dPol = 'POL_DIR_' + p.pid;
+    dirPolicyIds.push(dPol);
+    docs['memberAuthzPolicies/' + dPol] = { schemaVersion: 'member-authz-policy-v13', id: dPol, revision: 1, active: true, origin: 'F4_M621_INSTITUTIONAL', approvalRef: 'APR', issuedAt: ts(now - 86400000), expiresAt: ts(now + 30 * 86400000), proofKind: 'ROLE', capabilities: ['INSTITUTIONAL_DIRECTORY_READ'], actorSelector: { kind: 'ROLE', roleKey: p.roleId === 'ROLE_PRES' ? 'PRESIDENTE' : 'DIRETOR_ADMINISTRATIVO', group: 'DIRETORIA', actorScope: p.scope }, targets: { ownPerson: false, allowedTargetScopes: [p.scope], allowedBoards: [boardId], allowedRoles: [p.roleId], allowedPersons: [p.pid], allowedResources: ['institutionalDirectory/norms'] }, fieldMasks: { INSTITUTIONAL_DIRECTORY_READ: ['summary', 'fields', 'canonical'] } };
+  }
+
+  // Exact v1 sealed PROD structure: id !== versionId and NO instrumentId!
+  const sealedRegV1 = {
+    id: 'REGIMENTO_2026', versionId: 'REGIMENTO_2026_OFICIAL_20260514', version: '2026',
+    status: 'CURRENT', approvedOn: '2026-05-14', effectiveFrom: '2026-05-14',
+    approvalRef: 'REGIMENTO_2026_APPROVAL_20260514', immutableVersionRef: 'drive:SYN_REG:revision:1',
+    pdfUrl: 'https://drive.google.com/file/d/SYN_REG/view', contentHash: 'ade8f1753257f09ad7dc79308e3ffeafb1b64cf4b64fbb6b7a0496a328f7c5d3',
+    appliesToEnrollment: true
+  };
+  const sealedNc01V1 = {
+    id: 'NC01_2025', versionId: 'NC01_2025_OFICIAL_20251002', version: '01/2025',
+    status: 'CURRENT', approvedOn: '2025-10-02', effectiveFrom: '2025-10-02',
+    approvalRef: 'NC01_2025_APPROVAL_20251002', immutableVersionRef: 'drive:SYN_NC01:revision:1',
+    pdfUrl: 'https://drive.google.com/file/d/SYN_NC01/view', contentHash: null,
+    appliesToEnrollment: false
+  };
+  docs['institutionalNormVersions/REGIMENTO_2026_OFICIAL_20260514'] = clone(sealedRegV1);
+  docs['institutionalNormVersions/NC01_2025_OFICIAL_20251002'] = clone(sealedNc01V1);
+  docs['institutionalNormApprovals/REGIMENTO_2026_APPROVAL_20260514'] = { id: 'REGIMENTO_2026_APPROVAL_20260514', normId: 'REGIMENTO_2026', version: '2026', active: true, immutableVersionRef: 'drive:SYN_REG:revision:1' };
+  docs['institutionalNormApprovals/NC01_2025_APPROVAL_20251002'] = { id: 'NC01_2025_APPROVAL_20251002', normId: 'NC01_2025', version: '01/2025', active: true, immutableVersionRef: 'drive:SYN_NC01:revision:1' };
+
+  docs['institutionalNormInstruments/REGIMENTO_GEAPA'] = {
+    schemaVersion: 'institutional-norm-instrument-v1', id: 'REGIMENTO_GEAPA', revision: 1,
+    kind: 'REGIMENTO', code: 'REGIMENTO', officialDenomination: 'Regimento Interno',
+    title: 'Regimento Interno do GEAPA', shortName: 'Regimento Interno',
+    description: 'Estatuto organizacional e normas gerais de funcionamento do GEAPA.',
+    publicAccess: 'PUBLIC', publicOrder: 1, lifecycleState: 'ACTIVE',
+    currentVersionId: 'REGIMENTO_2026_OFICIAL_20260514', latestPublishedVersionId: 'REGIMENTO_2026_OFICIAL_20260514',
+    versionIds: ['REGIMENTO_2026_OFICIAL_20260514'], activeUpdateId: null,
+    editorialOverlays: {}, supersededVersions: {}, replacedInstrumentIds: [], metadataHistory: [],
+    replacedByInstrumentId: null, replacement: null, revocation: null, createdAt: now, updatedAt: now
+  };
+  docs['institutionalNormInstruments/NC01_2025'] = {
+    schemaVersion: 'institutional-norm-instrument-v1', id: 'NC01_2025', revision: 1,
+    kind: 'NORMA_COMPLEMENTAR', code: 'NC-01/2025', number: '01', year: 2025,
+    officialDenomination: 'Norma Complementar nº 01/2025',
+    title: 'Norma Complementar nº 01/2025 — Frequência e vínculo',
+    shortName: 'Norma Complementar nº 01/2025 — Frequência e vínculo',
+    description: 'Disciplina frequência mínima, faltas, justificativas e critérios de manutenção de vínculo.',
+    publicAccess: 'PUBLIC', publicOrder: 2, lifecycleState: 'ACTIVE',
+    currentVersionId: 'NC01_2025_OFICIAL_20251002', latestPublishedVersionId: 'NC01_2025_OFICIAL_20251002',
+    versionIds: ['NC01_2025_OFICIAL_20251002'], activeUpdateId: null,
+    editorialOverlays: {}, supersededVersions: {}, replacedInstrumentIds: [], metadataHistory: [],
+    replacedByInstrumentId: null, replacement: null, revocation: null, createdAt: now, updatedAt: now
+  };
+  docs['institutionalNormInstruments/index'] = { schemaVersion: 'institutional-norm-instrument-index-v1', revision: 1, instrumentIds: ['REGIMENTO_GEAPA', 'NC01_2025'], updateIds: [] };
+  docs['institutionalNormUpdateControl/current'] = {
+    schemaVersion: 'institutional-norm-update-control-v1', projectId: PROJECT, executor: EXECUTOR, commandType: 'institutional.norm.manage',
+    enabled: true, browserEnabled: true, revision: 1, epoch: 1, startsAt: now - 86400000, expiresAt: now + 30 * 86400000,
+    appCheck: { mode: 'REQUIRED', appIds: ['SYN_APP'] }, actorUids: people.map(p => p.uid), policyIds, boardIds: [boardId],
+    rateLimit: { windowMs: 3600000, maxAdmissions: 40 }, conferenceBusinessDays: 3, holidays: [],
+    autoPublicationEnabled: true, publicProjectionEnabled: true, memberNotificationsEnabled: true, documentFilesEnabled: true, memberNoticePersonIds: ['PES_ADMIN']
+  };
+  docs['institutionalDirectoryControl/current'] = { schemaVersion: 'institutional-directory-control-v1', enabled: true, policyIds: dirPolicyIds };
+
+  const domain = createDomain(raw => {
+    const x = JSON.parse(raw);
+    if (x.kind === 'pilotConfig') return JSON.stringify({ projectId: PROJECT, root: '', shared: true, executor: EXECUTOR, settings: { commands: [], policyIds: [], jobs: [] } });
+    if (x.kind === 'get') return JSON.stringify(docs[x.path] ? encode(docs[x.path]) : null);
+    if (x.kind === 'query') {
+      const rows = Object.entries(docs)
+        .filter(([p, v]) => p.split('/').length === 2 && p.startsWith(x.plan.collection + '/') && (x.plan.filters || []).every(f => require('node:util').isDeepStrictEqual(v[f.field], decode(f.value))));
+      return JSON.stringify(rows.slice(0, x.plan.limit || 100).map(([path, data]) => ({ path, data: encode(data) })));
+    }
+    return 'null';
+  });
+  const view = JSON.parse(domain.run('(x)=>{const docs=Object.fromEntries(x.docs.map(([p,d])=>[p,codec.decode(d)]));const m=f4InstitutionalNormManagement_();m.authorize(p=>docs[p],{config:nodeConfig,identity:{uid:"UID_ADMIN",expiresAt:x.now+60000},clock:()=>x.now},"NORM_UPDATE_SUBMIT",null,true,true);return m.readView(p=>docs[p],{config:nodeConfig,identity:{uid:"UID_ADMIN",expiresAt:x.now+60000}},x.now);}', { now, docs: Object.entries(docs).map(([p, d]) => [p, encode(d)]) }));
+  a.equal(view.instruments.length, 2);
+  a.equal(view.instruments[0].displayLabel, 'Regimento Interno');
+  a.equal(view.instruments[1].displayLabel, 'Norma Complementar nº 01/2025 — Frequência e vínculo');
+  a.equal(view.instruments[1].number, '01');
+  a.equal(view.instruments[1].year, 2025);
+  a.equal(view.canInitiateUpdate, true);
+  a.equal(view.instruments[0].canEditMetadata, true);
+  a.equal(view.instruments[0].versions[0].id, 'REGIMENTO_2026_OFICIAL_20260514');
+  a.equal(view.instruments[0].versions[0].validityState, 'VIGENTE');
+
+  // Verify publicDocumentProjection output keys and status
+  for (const id of ['REGIMENTO_GEAPA', 'NC01_2025']) {
+    const pub = JSON.parse(domain.run('(x)=>{const docs=Object.fromEntries(x.docs.map(([p,d])=>[p,codec.decode(d)]));return f4InstitutionalNormManagement_().publicDocumentProjection(p=>docs[p],docs["institutionalNormInstruments/"+x.id],x.now);}', { now, id, docs: Object.entries(docs).map(([p, d]) => [p, encode(d)]) }));
+    a.equal(pub.schemaVersion, 'geapa-public-document-v1');
+    a.equal(pub.published, true);
+    a.equal(pub.sanitized, true);
+    a.equal(pub.status, 'VIGENTE');
+    docs['publicDocuments/' + id] = pub;
+  }
+
+  // Test NORM_METADATA_UPDATE via manageNorms (audited, zero conference, zero notifications, sealed versions untouched)
+  const db = makeMemoryDb(docs);
+  const auth = { verifyIdToken: async (_t, revoked) => { a.equal(revoked, true); return { uid: 'UID_ADMIN', sub: 'UID_ADMIN', aud: DEMO, iss: 'https://securetoken.google.com/' + DEMO, iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 3600, auth_time: Math.floor(Date.now() / 1000) }; } };
+  const appCheck = { verifyToken: async () => ({ appId: 'SYN_APP' }) };
+  const provider = memoryProvider();
+  const realNow = Date.now();
+  const opMeta = crypto.randomUUID().replaceAll('-', '');
+  const metaInput = {
+    action: 'NORM_METADATA_UPDATE', boardId, instrumentId: 'NC01_2025', expectedInstrumentRevision: 1,
+    shortName: 'NC nº 01/2025 — Frequência e vínculo',
+    description: 'Norma complementar sobre frequência e manutenção de vínculo institucional.',
+    reason: 'Padronização administrativa de nome abreviado e resumo cadastral.'
+  };
+  const prevMeta = await manageNorms({ db, auth, appCheck, token: 't', appCheckToken: 't', origin: ORIGIN, body: { action: 'institutionalNormPreview', request: { operationId: opMeta, input: metaInput } }, hooks: { clock: () => realNow, pdfProvider: provider } });
+  const execMeta = await manageNorms({ db, auth, appCheck, token: 't', appCheckToken: 't', origin: ORIGIN, body: { action: 'institutionalNormExecute', request: prevMeta.result.request }, hooks: { clock: () => realNow, pdfProvider: provider } });
+  a.equal(execMeta.result.state, 'COMPLETED');
+  a.equal(docs['institutionalNormInstruments/NC01_2025'].shortName, 'NC nº 01/2025 — Frequência e vínculo');
+  a.equal(docs['institutionalNormInstruments/NC01_2025'].number, '01');
+  a.equal(docs['institutionalNormInstruments/NC01_2025'].metadataHistory.length, 1);
+  a(!Object.keys(docs).some(k => k.startsWith('institutionalNormUpdates/')));
+  a(!Object.keys(docs).some(k => k.startsWith('memberNotifications/')));
+  a.deepEqual(docs['institutionalNormVersions/NC01_2025_OFICIAL_20251002'], sealedNc01V1);
+
+  // Subsequent normative update + auto publication transitions sealed v1 REGIMENTO_2026_OFICIAL_20260514 to HISTORICA without mutating it
+  const pdfNew = makePdf('REGIMENTO_V3');
+  const pdfAta = makePdf('ATA_REGIMENTO_V3');
+  const opUpd = crypto.randomUUID().replaceAll('-', '');
+  const updInput = {
+    action: 'NORM_UPDATE_SUBMIT', boardId, instrumentId: 'REGIMENTO_GEAPA', expectedInstrumentRevision: 1,
+    nature: 'NORMATIVE', operationKind: 'NORMATIVE_UPDATE', baseVersionId: 'REGIMENTO_2026_OFICIAL_20260514',
+    targetVersionLabel: '2026.2', officialDenomination: '2ª Versão — Atualização Sintética',
+    summary: 'Atualização normativa subsequente para validar sucessão de versão v1.',
+    approvedOn: '2026-11-26', effectiveFrom: '2026-11-26',
+    officialPdf: { name: pdfNew.name, mime: pdfNew.mime, base64: pdfNew.base64, sha256: pdfNew.sha256, origin: 'LOCAL_UPLOAD', caption: 'Norma' },
+    minutesEvidence: { mode: 'UPLOADED_ATTACHMENT', file: { name: pdfAta.name, mime: pdfAta.mime, base64: pdfAta.base64, sha256: pdfAta.sha256, origin: 'LOCAL_UPLOAD', caption: 'Ata' }, accessLevel: 'BOARD_RESTRICTED' },
+    publicUrl: 'https://drive.google.com/file/d/SYN_REG_V3/view', requiresMemberAcknowledgment: true
+  };
+  const prevUpd = await manageNorms({ db, auth, appCheck, token: 't', appCheckToken: 't', origin: ORIGIN, body: { action: 'institutionalNormPreview', request: { operationId: opUpd, input: updInput } }, hooks: { clock: () => realNow, pdfProvider: provider } });
+  const execUpd = await manageNorms({ db, auth, appCheck, token: 't', appCheckToken: 't', origin: ORIGIN, body: { action: 'institutionalNormExecute', request: prevUpd.result.request }, hooks: { clock: () => realNow, pdfProvider: provider } });
+  a.equal(execUpd.result.state, 'COMPLETED');
+  const endMs = execUpd.result.conferenceEndsAt + 1000;
+  const pubRes = await runUpdate({ db, updateId: execUpd.result.updateId, hooks: { clock: () => endMs } });
+  a.equal(pubRes.published.result.state, 'COMPLETED');
+  // Sealed v1 document stays 100% byte-identical, while resolveVersionStatus classifies it as HISTORICA!
+  a.deepEqual(docs['institutionalNormVersions/REGIMENTO_2026_OFICIAL_20260514'], sealedRegV1);
+  const resolvedOld = JSON.parse(domain.run('(x)=>{const docs=Object.fromEntries(x.docs.map(([p,d])=>[p,codec.decode(d)]));return f4InstitutionalNormManagement_().resolveVersionStatus(p=>docs[p],"REGIMENTO_2026_OFICIAL_20260514",x.now);}', { now: endMs, docs: Object.entries(docs).map(([p, d]) => [p, encode(d)]) }));
+  a.equal(resolvedOld.managedByInstrument, true);
+  a.equal(resolvedOld.validityState, 'HISTORICA');
+  a.equal(resolvedOld.isCurrent, false);
+  a.equal(resolvedOld.superseded, true);
+});
