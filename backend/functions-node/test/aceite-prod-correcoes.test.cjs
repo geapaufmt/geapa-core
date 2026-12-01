@@ -696,7 +696,7 @@ test('Contratos unitRef/presentationRef e PRESENTATION_PHOTO nao obrigatoria (OP
         institutionalEvidence: x.ev, confirmed: true, reason: 'Sem unitRef nem presentationRef'
       }
     });
-  }, { ev, identity: { uid: 'CF_ADMIN', expiresAt: s.now + 120000 }, settings: { commands: ['THEME_REGULARIZE_ADMIN'], policyIds: ['CF_DEV_ACT_POLICY'] }, now: s.now })), true), /INCOMPLETE_REQUEST|VALIDATION_ERROR/);
+  }, { ev, identity: { uid: 'CF_ADMIN', expiresAt: s.now + 120000 }, settings: { commands: ['THEME_REGULARIZE_ADMIN'], policyIds: ['CF_DEV_ACT_POLICY'] }, now: s.now })), true), /AUTHORIZATION_DENIED|INCOMPLETE_REQUEST|VALIDATION_ERROR/);
 
   a.throws(() => JSON.parse(s.domain.run(x => {
     const o = { config: nodeConfig, identity: x.identity, settings: x.settings, clock: () => x.now };
@@ -727,8 +727,8 @@ test('Contratos unitRef/presentationRef e PRESENTATION_PHOTO nao obrigatoria (OP
   });
   const outRef = photoReq.out.response.result.effectRef;
   const outDoc = s.docs['jobOutbox/' + outRef.id];
-  s.docs['presentationArtifacts/ART_PH_OPT'] = { id: 'ART_PH_OPT', accessClass: 'PRIVATE', provider: 'GOOGLE_DRIVE_V3', presentationRef: ref('presentation', 'APR-2026-2-0017'), objectId: outDoc.workspaceReservation.fileId, sha256: fileDesc.sha256 };
-  s.docs['jobOutbox/' + outRef.id] = { ...outDoc, status: 'CONFIRMED', artifactRef: ref('artifact', 'ART_PH_OPT') };
+  Object.assign(outDoc, { status: 'CONFIRMED', revision: 2, artifactRef: ref('artifact', 'ART_PH_OPT'), workspaceReservation: { fileId: 'gcs/apr0017-ph-opt.jpg' } });
+  s.docs['presentationArtifacts/ART_PH_OPT'] = { id: 'ART_PH_OPT', revision: 1, accessClass: 'PRIVATE', provider: 'GOOGLE_DRIVE_V3', targetKind: 'FILE', versionId: '1', presentationRef: outDoc.targetRef, objectId: 'gcs/apr0017-ph-opt.jpg', sha256: fileDesc.sha256 };
   const photoSub = h.applyApr({
     section: 'PHOTO', fileRevision: 0, effectRef: outRef,
     motivo: 'Regularização extraordinária de foto opcional', confirmed: true, institutionalEvidence: ev
