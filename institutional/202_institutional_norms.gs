@@ -5,14 +5,17 @@ function f4InstitutionalNorms_(){
  function index(sections,get,now){
   const records=Object.entries(sections).flatMap(([section,v])=>{M.validate(v);return v.records.filter(r=>r.visibility==='BOARD').map(r=>({...r,section}));});
   const docs=records.filter(r=>r.section==='norms'&&r.kind==='DOCUMENTOS_NORMATIVOS'),byId=new Map(docs.map(r=>[r.id,r])),all=new Map(records.map(r=>[r.id,r]));
-  const old=byId.get('REG-2025'),current=byId.get('REG-2026');
-  // The two documentary rows explicitly identify the same Regimento and succession.
-  const reg=!!old&&!!current&&field(old,'TIPO_DOCUMENTO')==='REGIMENTO'&&field(current,'TIPO_DOCUMENTO')==='REGIMENTO'&&field(old,'TITULO_COMPLETO')===field(current,'TITULO_COMPLETO')&&field(old,'TITULO_COMPLETO').length>10&&old.status==='SUBSTITUIDO'&&current.canonical?.path==='institutionalNormVersions/REGIMENTO_2026_OFICIAL_20260514';
-  const versions=docs.map(r=>{const v=r.canonical?.path?.startsWith('institutionalNormVersions/')?get(r.canonical.path):null,a=v?.approvalRef?get('institutionalNormApprovals/'+v.approvalRef):null;
-   const isCurrent=!!v&&v.status==='CURRENT'&&a?.active===true&&a.normId===v.id&&a.version===v.version&&a.immutableVersionRef===v.immutableVersionRef&&/^\d{4}-\d{2}-\d{2}$/.test(v.effectiveFrom)&&Date.parse(v.effectiveFrom+'T00:00:00Z')<=now;
+  const regDocs=docs.filter(r=>field(r,'TIPO_DOCUMENTO')==='REGIMENTO'&&field(r,'TITULO_COMPLETO').length>10);
+  const regCanonicalTitles=new Set(regDocs.filter(r=>r.canonical?.path?.startsWith('institutionalNormVersions/')).map(r=>field(r,'TITULO_COMPLETO')));
+  const versions=docs.map(r=>{const versionId=r.canonical?.path?.startsWith('institutionalNormVersions/')?r.canonical.path.slice('institutionalNormVersions/'.length):null,v=versionId?get(r.canonical.path):null,a=v?.approvalRef?get('institutionalNormApprovals/'+v.approvalRef):null;
+   const resolved=versionId&&typeof f4InstitutionalNormManagement_==='function'?f4InstitutionalNormManagement_().resolveVersionStatus(get,versionId,now):null;
+   const isCurrent=resolved?.managedByInstrument?resolved.isCurrent:(!!v&&v.status==='CURRENT'&&a?.active===true&&a.normId===v.id&&a.version===v.version&&a.immutableVersionRef===v.immutableVersionRef&&/^\d{4}-\d{2}-\d{2}$/.test(v.effectiveFrom)&&Date.parse(v.effectiveFrom+'T00:00:00Z')<=now);
    // Only already public, canonical source references are exposed as public links.
-   const files=v?.provenance?.readAccess==='PUBLIC'&&/^https:\/\/drive\.google\.com\/file\/d\/[A-Za-z0-9_-]+\//.test(v.pdfUrl||'')?[{url:v.pdfUrl,label:'Arquivo canônico',reference:v.versionId||r.id}]:[];
-   return {id:r.id,instrumentId:reg&&['REG-2025','REG-2026'].includes(r.id)?'REGIMENTO_GEAPA':'INSTR_'+r.id,title:r.title,description:field(r,'ASSUNTO_MACRO'),version:field(r,'VERSAO'),documentaryStatus:r.status,current:isCurrent,effectiveFrom:isCurrent?v.effectiveFrom:null,files,recordId:r.id};});
+   const rawUrl=v?.publicUrl||v?.pdfUrl||'';
+   const files=(v?.provenance?.readAccess==='PUBLIC'||v?.schemaVersion==='institutional-norm-version-v2')&&/^https:\/\/[A-Za-z0-9.-]+\//.test(rawUrl)?[{url:rawUrl,label:'Arquivo canônico',reference:v.versionId||v.id||r.id}]:[];
+   const isRegGroup=field(r,'TIPO_DOCUMENTO')==='REGIMENTO'&&regCanonicalTitles.has(field(r,'TITULO_COMPLETO'));
+   const instrumentId=v?.instrumentId||(isRegGroup?'REGIMENTO_GEAPA':'INSTR_'+r.id);
+   return {id:r.id,instrumentId,title:r.title,description:field(r,'ASSUNTO_MACRO'),version:v?.version||field(r,'VERSAO'),editorialRevision:v?.editorialRevision||1,documentaryStatus:r.status,current:isCurrent,superseded:!!resolved?.superseded,validityState:resolved?.validityState||(isCurrent?'VIGENTE':'HISTORICA'),effectiveFrom:isCurrent?v.effectiveFrom:null,approvedOn:v?.approvedOn||null,publishedAt:v?.publishedAt||null,files,recordId:r.id};});
   const versionMap=new Map(versions.map(v=>[v.id,v])),relations=[];
   function targets(r){
    const direct=['DOC_ID','DOC_ALVO','DOCUMENTO_RELACIONADO_ID'].map(k=>({key:k,value:field(r,k)})).filter(x=>x.value);
@@ -23,7 +26,7 @@ function f4InstitutionalNorms_(){
   for(const r of records){let links=r.kind==='DOCUMENTOS_NORMATIVOS'?[{versionId:r.id,evidence:'Identidade documental DOC_ID'}]:targets(r);links=links.filter((x,i,a)=>a.findIndex(y=>y.versionId===x.versionId)===i);
    const explicit=field(r,'DOC_ID')||field(r,'DOC_ALVO');if(explicit&&!byId.has(explicit))links=[];
    const group=r.section==='parameters'?'parameters':r.section==='governance'?'governance':r.kind==='DOCUMENTOS_NORMATIVOS'?'versions':r.kind==='DISPOSITIVOS_NORMATIVOS'?'provisions':r.kind==='PROPOSTAS_E_EMENDAS'?'proposals':field(r,'CATEGORIA')==='FAQ'?'faq':'explanations';
-   relations.push({section:r.section,recordId:r.id,group,links:links.map(x=>({...x,instrumentId:versionMap.get(x.versionId).instrumentId,historical:versionMap.get(x.versionId).documentaryStatus==='SUBSTITUIDO',current:versionMap.get(x.versionId).current})),reviewRequired:!links.length||group==='faq'||r.issues.length>0});
+   relations.push({section:r.section,recordId:r.id,group,links:links.map(x=>({...x,instrumentId:versionMap.get(x.versionId).instrumentId,historical:versionMap.get(x.versionId).documentaryStatus==='SUBSTITUIDO'||versionMap.get(x.versionId).superseded===true,current:versionMap.get(x.versionId).current})),reviewRequired:!links.length||group==='faq'||r.issues.length>0});
   }
   const instruments=[...new Set(versions.map(v=>v.instrumentId))].map(id=>{const rows=versions.filter(v=>v.instrumentId===id);return {id,title:id==='REGIMENTO_GEAPA'?'Regimento Interno do GEAPA':rows[0].title,description:rows[0].description,versionIds:rows.map(v=>v.id),currentVersionIds:rows.filter(v=>v.current).map(v=>v.id)};});
   return {schemaVersion:'institutional-norm-index-v1',sourceHash:C.hash(Object.entries(sections).map(([k,v])=>({section:k,revision:v.revision,hash:C.hash(v)}))),instruments,versions,relations};
@@ -55,7 +58,8 @@ function f4InstitutionalNormRead_(options,params){
   const order=['versions','provisions','proposals','faq','explanations','parameters','governance'];rows.sort((a,b)=>order.indexOf(a.relation.group)-order.indexOf(b.relation.group)||(a.relation.group==='versions'?Number(b.relation.links.some(l=>l.current))-Number(a.relation.links.some(l=>l.current)):0)||a.id.localeCompare(b.id));
   // Do not expose relationships/contents from sections without a read policy or fields mask.
   const safeIndex={...idx,relations:undefined};delete safeIndex.relations;
-  return {ok:true,data:{schemaVersion:'institutional-instruments-view-v1',section:params.section,index:safeIndex,instrument:params.instrument,items:params.section==='norms'&&!params.instrument?[]:rows.slice((params.page-1)*40,params.page*40),total:rows.length,page:params.page,pages:Math.max(1,Math.ceil(rows.length/40)),hiddenCount,unavailableSections:unavailable,revision:sections[params.section].revision,validUntil:Math.min(...auths.map(a=>a.validUntil)),publicationEnabled:false,...(params.section==='governance'?{governance:f4InstitutionalGovernance_().read(get,{...options,clock:()=>now,governanceQuery})}:{})}};
+  const normManagement=params.section==='norms'&&typeof f4InstitutionalNormManagement_==='function'?f4InstitutionalNormManagement_().readView(get,options,now):null;
+  return {ok:true,data:{schemaVersion:'institutional-instruments-view-v1',section:params.section,index:safeIndex,instrument:params.instrument,items:params.section==='norms'&&!params.instrument?[]:rows.slice((params.page-1)*40,params.page*40),total:rows.length,page:params.page,pages:Math.max(1,Math.ceil(rows.length/40)),hiddenCount,unavailableSections:unavailable,revision:sections[params.section].revision,validUntil:Math.min(...auths.map(a=>a.validUntil)),publicationEnabled:false,...(normManagement?{normManagement}:{}),...(params.section==='governance'?{governance:f4InstitutionalGovernance_().read(get,{...options,clock:()=>now,governanceQuery})}:{})}};
  });
 }
 

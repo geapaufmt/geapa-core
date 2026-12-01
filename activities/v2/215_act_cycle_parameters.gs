@@ -110,7 +110,7 @@ function f4CycleParameters_(){
   const g=policy?.parameterGovernance;
   N(policy?.approved===true&&policy.active===true&&g?.schemaVersion===schema&&g.status==='APPROVED'&&g.normativeReference&&g.rules&&g.sources?.length>0&&g.sources.length<=8,'HUMAN_DECISION_REQUIRED','CYCLE_NORMATIVE_BASIS_REQUIRED');
   N(!g.cycleIds||g.cycleIds.includes(cycle.id),'CONFIG_CAPABILITY_DISABLED','NORM_CYCLE_SCOPE');
-  for(const s of g.sources){const source=get(M.path(s.ref));N(source&&f4CycleParameterDocumentHash_(source)===s.hash,'STALE_REVISION','NORMATIVE_SOURCE_CHANGED');N(!['DRAFT','MINUTA','PROPOSED'].includes(source.status)&&source.isDraft!==true,'HUMAN_DECISION_REQUIRED','DRAFT_IS_NOT_NORMATIVE');}
+  for(const s of g.sources){const source=get(M.path(s.ref));N(source&&f4CycleParameterDocumentHash_(source)===s.hash,'STALE_REVISION','NORMATIVE_SOURCE_CHANGED');N(source.isDraft!==true&&['CURRENT','VIGENTE','APPROVED'].includes(source.status),'HUMAN_DECISION_REQUIRED','DRAFT_IS_NOT_NORMATIVE');}
   return g;
  }
  function validate(parameters,cycle,policy,get,approved=false){
@@ -148,6 +148,24 @@ function f4CycleParameters_(){
  function opening(p){if(!isManaged(p))return;for(const key of ['calendarMode','shared','maxMemberPresentationsPerSession','annualPresentationRequired','enabledModalities','dynamic','early','quota'])value(p,key);}
  return {catalog,schema,statuses,isManaged,entry,value,days,deadline,dateAvailable,modality,axes,reconsideration,validate,normative,opening};
 }
+// Approved cycles retain their original policy IDs. For a new selection use
+// the active version from the current directory, preserving cycle-local axes.
+function f4CycleAxisSelection_(get){
+ if(!get('canonicalEditorial/EIXOS_CURRENT'))return policy=>!policy.catalogContentId;
+ const catalog=f4AxisContent_().current(get),items=new Map(catalog.items.map(item=>[item.code,item]));
+ return policy=>{
+  if(policy.cycleRef)return true;
+  const item=items.get(policy.code)||items.get(policy.id);
+  return !item||item.active&&item.reference.path==='presentationPolicyReferences/'+policy.id;
+ };
+}
+function f4CheckNewCycleAxes_(get,parameters,prior){
+ const existing=new Set((prior?.axisRefs||[]).map(r=>r.id));
+ const added=(parameters.axisRefs||[]).filter(r=>!existing.has(r.id));
+ if(!added.length)return;
+ const selectable=f4CycleAxisSelection_(get);
+ for(const ref of added){const doc=get(f4ActivitiesModel_().path(ref));f4ActivitiesModel_().need(doc&&selectable(doc),'CONFIG_CAPABILITY_DISABLED','AXIS_NOT_CURRENT');}
+}
 function f4CycleParameterCommands_(x){
  const {M,N,p,load,save,revision,now,actor}=x,P=f4CycleParameters_();
  function cycle(){const c=load(p.cycleRef,true);N(c.recordMode==='NEW_V2'&&['DRAFT','OPEN'].includes(c.status),'INVALID_STATE_TRANSITION','CYCLE_PARAMETER_STATE');return c;}
@@ -158,6 +176,7 @@ function f4CycleParameterCommands_(x){
    const policy=load(c.policyVersionRef,true);P.validate(p.parameters,c,policy,x.get,false);
    N(Number.isSafeInteger(p.effectiveFrom)&&p.effectiveFrom>=now,'INVALID_STATE_TRANSITION','RETROACTIVE');
    const current=c.currentConfigRef&&load(c.currentConfigRef,true),before=current?.parameters||{};
+   f4CheckNewCycleAxes_(x.get,p.parameters,before);
    const changes=f4ActivitiesConfigurationChange_(before,p.parameters,'STRUCTURAL',c,policy,now);
    if(c.status==='OPEN')N(changes.every(k=>['parameterEvidence','selfSchedulingWindow','reorganizationWindow'].includes(k)),'HUMAN_DECISION_REQUIRED','STRUCTURAL_FREEZE');
    const r=M.ref('config',M.hash({operationId:x.operationId,kind:'configDraft'}).slice(0,32),c.id);
@@ -171,7 +190,7 @@ function f4CycleParameterCommands_(x){
    N(approval?.usage==='CYCLE_PARAMETER_RECOGNITION'&&approval.approved===true&&approval.active===true&&approval.cycleRef?.id===c.id&&approval.expectedCycleRevision===c.revision&&M.ms(approval.issuedAt)<=now&&now<M.ms(approval.expiresAt),'HUMAN_DECISION_REQUIRED','PARAMETER_RECOGNITION_REQUIRED');
    N(approval.parametersHash===M.hash(p.parameters)&&approval.currentConfigurationHash===f4CycleParameterDocumentHash_(prior)&&approval.preservesAcquiredRights===true&&approval.documentaryEvidence,'STALE_REVISION','RECOGNITION_CONTENT_CHANGED');
    N(Array.isArray(approval.sources)&&approval.sources.length>0&&approval.sources.length<=8,'HUMAN_DECISION_REQUIRED','RECOGNITION_SOURCE_REQUIRED');
-   for(const source of approval.sources){const d=load(source.ref,true);N(f4CycleParameterDocumentHash_(d)===source.hash,'STALE_REVISION','RECOGNITION_SOURCE_CHANGED');N(!['DRAFT','MINUTA','PROPOSED'].includes(d.status)&&d.isDraft!==true,'HUMAN_DECISION_REQUIRED','DRAFT_IS_NOT_HISTORICAL_EVIDENCE');}
+   for(const source of approval.sources){const d=load(source.ref,true);N(f4CycleParameterDocumentHash_(d)===source.hash,'STALE_REVISION','RECOGNITION_SOURCE_CHANGED');N(d.isDraft!==true&&['CURRENT','VIGENTE','APPROVED','ARCHIVED','HISTORICAL','DOCUMENTED'].includes(d.status),'HUMAN_DECISION_REQUIRED','DRAFT_IS_NOT_HISTORICAL_EVIDENCE');}
    P.validate(p.parameters,c,load(c.policyVersionRef),x.get,false);
    for(const e of Object.values(p.parameters.parameterEvidence.items))N(e.status==='UNESTABLISHED'||e.basis.trim(),'HUMAN_DECISION_REQUIRED','PARAMETER_DOCUMENTARY_BASIS');
    const r=M.ref('config',M.hash({operationId:x.operationId,kind:'historicalConfig'}).slice(0,32),c.id);
@@ -191,6 +210,7 @@ function f4CycleParameterApproval_(x,c){
  const draft=load(p.draftRef,true),policy=load(c.policyVersionRef,true);
  N(draft.state==='DRAFT'&&!draft.approved&&draft.definitionHash===M.hash(p.parameters)&&M.hash(draft.parameters)===draft.definitionHash&&M.ms(draft.effectiveFrom)===p.effectiveFrom,'STALE_REVISION','PARAMETER_DRAFT_CHANGED');
  N(draft.policyRevision===policy.revision&&draft.policyHash===f4CycleParameterDocumentHash_(policy),'STALE_REVISION','NORMATIVE_POLICY_CHANGED');
+ f4CheckNewCycleAxes_(x.get,p.parameters,c.currentConfigRef?.kind==='config'?load(c.currentConfigRef).parameters:null);
  P.validate(p.parameters,c,policy,x.get,true);
  return {draftSourceRef:p.draftRef,state:'APPROVED',definitionHash:draft.definitionHash,normativeReference:policy.parameterGovernance.normativeReference};
 }
@@ -209,7 +229,7 @@ function f4CycleParametersCompat_(options){
  function summary(d){return d?{id:d.id,revision:d.revision,state:d.state||(d.approved?'APPROVED':'DRAFT'),effectiveFrom:M.ms(d.effectiveFrom),recordedAt:M.ms(d.recognizedAt||d.createdAt),reason:d.reason||d.approvalDecision?.basis?.reason||'',normativeReference:d.normativeReference||'',predecessorId:d.predecessorRef?.id||'',definitionHash:d.definitionHash||'',parameters:f4CycleEffectiveConfiguration_(d,path=>db.get(path)).parameters}:null;}
  function read(input){
   C.exact(input,['cycleId',...('cursor'in input?['cursor']:[])]);if(input.cursor)N(M.id(input.cursor),'VALIDATION_ERROR');const z=context(input.cycleId),config=z.draft||z.pending||z.current;
-  const parameters=f4CycleEffectiveConfiguration_(config,path=>db.get(path))?.parameters||{},references=refOptions(),scoped=references.filter(r=>r.approved&&r.active&&(!r.cycleRef||r.cycleRef.id===z.cycle.id));
+  const parameters=f4CycleEffectiveConfiguration_(config,path=>db.get(path))?.parameters||{},references=refOptions(),selectable=f4CycleAxisSelection_(p=>db.get(p)),scoped=references.filter(r=>r.approved&&r.active&&(r.usage!=='THEMATIC_AXIS'||selectable(r)||parameters.axisRefs?.some(ref=>ref.id===r.id))&&(!r.cycleRef||r.cycleRef.id===z.cycle.id));
   const prefix='presentationCycles/'+z.cycle.id+'/configRevisions',cursor=input.cursor?new F.DocumentReference('projects/'+options.config.projectId+'/databases/(default)/documents/'+(f4DevBoundary_().root?f4DevBoundary_().root+'/':'')+prefix+'/'+input.cursor):null;
   const page=db.query({collection:prefix,filters:[],order:[{field:'__name__',direction:'ASCENDING'}],limit:21,...(cursor?{cursor:[cursor]}:{})});
   const fields=P.catalog.map(f=>({...f,...P.entry(parameters,f.key),revision:config?.id||'',effectiveFrom:config?M.ms(config.effectiveFrom):null,origin:config?.state==='HISTORICAL_RECOGNITION'?'DOCUMENTARY_RECOGNITION':P.isManaged(parameters)?'CYCLE_CONFIGURATION':'LEGACY_CONFIGURATION',rule:z.policy?.parameterGovernance?.rules?.[f.key]||null,options:f.usage?scoped.filter(r=>r.usage===f.usage).map(r=>({id:r.id,label:r.label||r.name||r.code||r.id,revision:r.revision})):[]}));

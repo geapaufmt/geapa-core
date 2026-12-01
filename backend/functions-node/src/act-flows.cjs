@@ -29,6 +29,10 @@ class FlowStore extends ActivityStore{
     return JSON.stringify(rows);
    }
   }
+  if(input.kind==='query'&&input.plan?.collection==='memberFunctions'&&['ACT_FLOW_AXIS_CONTENT_SAVE','ACT_FLOW_AXIS_CONTENT_PUBLISH','ACT_FLOW_AXIS_CONTENT_VOTE'].includes(this.routeId)){
+   const prior=this.specializedReaders;this.specializedReaders=true;
+   try{return super.io(raw);}finally{this.specializedReaders=prior;}
+  }
   return super.io(raw);
  }
  validateWrites(s){
@@ -88,8 +92,22 @@ class FlowStore extends ActivityStore{
     if(Object.keys(d).some(k=>!keys.includes(k))||d.id!=='current'||d.schemaVersion!=='act-v2-candidate'||d.recordMode!=='NEW_V2'||d.epoch!==(old?.epoch||0)+1||d.revision!==(old?.revision||0)+1||d.operationId!==this.operationId||d.originRef?.kind!=='CORE_COMMAND'||d.originRef.operationId!==this.operationId||old&&JSON.stringify(encode(d.createdAt))!==JSON.stringify(encode(old.createdAt)))fail('PILOT_WRITE_DENIED');
     continue;
    }
+   if(['canonicalEditorial','publicPages'].includes(col)){
+    const axisRoute=['ACT_FLOW_AXIS_CONTENT_SAVE','ACT_FLOW_AXIS_CONTENT_PUBLISH','ACT_FLOW_AXIS_CONTENT_VOTE'].includes(this.routeId);
+    if(!axisRoute||this.preparation||!roots.has('canonicalEditorial/EIXOS_CURRENT')||!this.validPath(w.path))fail('PILOT_WRITE_DENIED');
+    if(['ACT_FLOW_AXIS_CONTENT_SAVE','ACT_FLOW_AXIS_CONTENT_VOTE'].includes(this.routeId)&&w.path!=='canonicalEditorial/EIXOS_DRAFT'&&!(this.routeId==='ACT_FLOW_AXIS_CONTENT_SAVE'&&/^canonicalEditorial\/EIXOS_DELIB_[a-f0-9]{32}$/.test(w.path)&&!this.hostRead(w.path)))fail('PILOT_WRITE_DENIED');
+    continue;
+   }
+   if(this.routeId==='ACT_FLOW_AXIS_CONTENT_PUBLISH'&&col==='presentationPolicyReferences'){
+    const prior=this.hostRead(w.path);if(s.missing.size)return;
+    if(this.preparation||prior||!roots.has('canonicalEditorial/EIXOS_CURRENT')||d.id!==id||d.usage!=='THEMATIC_AXIS'||!/^EIXO_[A-Z0-9_]{1,27}$/.test(d.code)||!(id===d.code||id===d.code+'_V'+d.revision)||d.catalogContentId!=='EIXOS_'+d.revision)fail('PILOT_WRITE_DENIED');
+    continue;
+   }
    if(!this.validPath(w.path)||/^(member|migration)/.test(col))fail('PILOT_WRITE_DENIED');
-   const extension=extensions.includes(this.routeId?.slice(9)),proofAssociation=col==='jobOutbox'&&this.routeId==='ACT_FLOW_ATTENDANCE_JUSTIFICATION_REQUEST';
+   const administrativeFile=this.routeId==='ACT_FLOW_THEME_REGULARIZE_ADMIN'&&(
+    col==='jobOutbox'&&['MATERIAL','PHOTO'].includes(d.details?.administrativeRegistration?.section)&&d.actor?.uid===this.identity.uid||
+    col==='presentationPolicyReferences'&&d.kind==='UPLOAD_ARTIFACT_MANIFEST'&&d.state==='SEALED'&&d.complete===true&&d.effectRef?.kind==='outbox'&&id==='upl_'+d.effectRef.id&&!this.hostRead(root));
+   const extension=extensions.includes(this.routeId?.slice(9))||administrativeFile,proofAssociation=col==='jobOutbox'&&this.routeId==='ACT_FLOW_ATTENDANCE_JUSTIFICATION_REQUEST';
    if(['jobOutbox','presentationPolicyReferences','activityTypes','activityPolicies'].includes(col)&&(!(extension||proofAssociation)||process.env.GEAPA_ACT_EXTENSIONS_ENABLED!=='true'&&!this.hostRead('commandExecutorOwners/'+this.operationId)))fail('PILOT_WRITE_DENIED');
    if(col==='jobOutbox'){
     const prior=this.hostRead(root);if(s.missing.size)return;
@@ -97,9 +115,9 @@ class FlowStore extends ActivityStore{
     if(!prior){if(proofAssociation||d.status!=='PENDING'||d.createdByOperation!==this.operationId)fail('PILOT_WRITE_DENIED');}
     else{const command=this.routeId.slice(9),mutableFields=['submissionRef','photoSubmitted','revision','createdAt','updatedAt','operationId','originRef','schemaVersion','recordMode'];
      if(proofAssociation)mutableFields.push('justificationRef');
-     if(!(boundary?allowed(root):roots.has(root))||!['MATERIAL_SUBMIT','MATERIAL_CORRECTION_SUBMIT','PHOTO_SUBMIT','ATTENDANCE_JUSTIFICATION_REQUEST'].includes(command)||prior.status!=='CONFIRMED'||d.status!=='CONFIRMED')fail('PILOT_WRITE_DENIED');
+     if(!(boundary?allowed(root):roots.has(root))||!administrativeFile&&!['MATERIAL_SUBMIT','MATERIAL_CORRECTION_SUBMIT','PHOTO_SUBMIT','ATTENDANCE_JUSTIFICATION_REQUEST'].includes(command)||prior.status!=='CONFIRMED'||d.status!=='CONFIRMED')fail('PILOT_WRITE_DENIED');
      if(proofAssociation){if(prior.justificationRef||d.justificationRef?.kind!=='justification'||prior.details?.purpose!=='ATTENDANCE_PROOF'||d.submissionRef!==prior.submissionRef||d.photoSubmitted!==prior.photoSubmitted)fail('PILOT_WRITE_DENIED');}
-     else if(command==='PHOTO_SUBMIT'?(prior.photoSubmitted||d.photoSubmitted!==true||prior.details?.purpose!=='PRESENTATION_PHOTO'||d.submissionRef!==prior.submissionRef):(prior.submissionRef||!d.submissionRef||d.submissionRef.kind!=='submission'||d.photoSubmitted!==prior.photoSubmitted))fail('PILOT_WRITE_DENIED');
+     else if((command==='PHOTO_SUBMIT'||administrativeFile&&prior.details?.administrativeRegistration?.section==='PHOTO')?(prior.photoSubmitted||d.photoSubmitted!==true||prior.details?.purpose!=='PRESENTATION_PHOTO'||d.submissionRef!==prior.submissionRef):(prior.submissionRef||!d.submissionRef||d.submissionRef.kind!=='submission'||d.photoSubmitted!==prior.photoSubmitted))fail('PILOT_WRITE_DENIED');
      if(d.schemaVersion!=='act-v2-candidate'||d.recordMode!=='NEW_V2'||d.revision!==prior.revision+1||d.operationId!==this.operationId||prior.createdAt&&JSON.stringify(encode(prior.createdAt))!==JSON.stringify(encode(d.createdAt)))fail('PILOT_WRITE_DENIED');
      for(const k of new Set([...Object.keys(prior),...Object.keys(d)]))if(!mutableFields.includes(k)&&JSON.stringify(encode(prior[k]??null))!==JSON.stringify(encode(d[k]??null)))fail('PILOT_WRITE_DENIED');
     }
@@ -153,7 +171,9 @@ class FlowStore extends ActivityStore{
 }
 function commandInput(r){if(!types.includes(r?.commandType)||!/^[a-f0-9]{32}$/.test(r.operationId))fail('COMMAND_TYPE_INVALID');}
 function select(store,run,r,admit=false){
- commandInput(r);store.operationId=r.operationId;
+ commandInput(r);
+ if(admit&&r.commandType==='ACT.THEME_EXTRAORDINARY_AUTHORIZE'&&!store.hostRead('commandExecutorOwners/'+r.operationId))fail('COMMAND_TYPE_INVALID');
+ store.operationId=r.operationId;
  if(extensions.includes(r.commandType.slice(4))&&process.env.GEAPA_ACT_EXTENSIONS_ENABLED!=='true'&&!store.hostRead('commandExecutorOwners/'+r.operationId))fail('COMMAND_TYPE_INVALID');
  store.routeId=run('(r)=>{const f=f4ActFlowExecutor_(),o=nodeRead("commandExecutorOwners/"+r.operationId),id=o?.routeId||f.select(nodeRead,r,nodeConfig);f4Core_().need(id,"ACCESS_REVOKED");return id;}',r);
  store.validPath=p=>run('(p)=>f4ActivitiesModel_().validPath(p)',p);
@@ -161,12 +181,15 @@ function select(store,run,r,admit=false){
 }
 function preparation(store,run,input,portal){
  const type=portal?run('(x)=>nodeFlowPortalType(x)',input):input.commandType;
+ if(type==='ACT.THEME_EXTRAORDINARY_AUTHORIZE')fail('COMMAND_TYPE_INVALID');
  commandInput({commandType:type,operationId:input.operationId});if(extensions.includes(type.slice(4))&&process.env.GEAPA_ACT_EXTENSIONS_ENABLED!=='true')fail('COMMAND_TYPE_INVALID');store.operationId=input.operationId;store.routeId='ACT_FLOW_'+type.slice(4);store.validPath=p=>run('(p)=>f4ActivitiesModel_().validPath(p)',p);
  run('(id)=>{const f=f4ActFlowExecutor_(),v=f.route(nodeRead,nodeConfig,id),n=Date.now();f4Core_().need(v.state==="ACTIVE"&&v.executor===f4CommandExecutorId_()&&v.actorUids.includes(nodeActor.uid)&&f4ExecutorWindow_().live(v,n),"ACCESS_REVOKED");}',store.routeId);
 }
 // Frequency/presentation families are deliberately not reported CURRENT until
 // the canonical producer has published them. The receipt remains recoverable.
 async function refresh(options,unused,key){
+ // The axis catalog, draft and public pages commit in the same native transaction.
+ if(['ACT.AXIS_CONTENT_SAVE','ACT.AXIS_CONTENT_PUBLISH','ACT.AXIS_CONTENT_VOTE'].includes(key.commandType))return {state:'CURRENT',views:[],rebuildRequired:false};
  const {recoverProjection}=require('./projection-recovery.cjs');
  const snapshots=await options.db.getAll(options.db.doc('commandProjectionInvalidations/'+key.operationId),options.db.doc('memberAuthBindings/'+options.identityUid));
  const invalidation=snapshots[0].data(),binding=snapshots[1].data();

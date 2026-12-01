@@ -51,9 +51,23 @@ function f4BoardCompetencies_(options){
  });
 }
 function f4BoardDuties_(role){
- // Documentary summaries of the verified Regimento vigente (14/05/2026), art.29.
- // Temporary offices require their own appointment act; never infer its content.
- const duties={PRESIDENTE:'Representar o grupo; presidir reuniões; supervisionar planejamento e atividades; coordenar a transição de gestão.',VICE_PRESIDENTE:'Auxiliar a Presidência e substituí-la nos impedimentos e ausências.',SECRETARIO_GERAL:'Coordenar atas, documentos e comunicações internas; supervisionar o armazenamento de materiais; substituir a Vice-Presidência nas condições regimentais.',SECRETARIO_EXECUTIVO:'Apoiar a Secretaria Geral, organizar documentos e reuniões e responder pela organização e movimentação dos recursos financeiros.',DIRETOR_COMUNICACAO:'Planejar e executar a comunicação externa, redes sociais e divulgação de eventos e projetos.'};
- return duties[role]?{source:'Regimento GEAPA 2026, art. 29',summary:duties[role],verified:true}:{source:'Regimento GEAPA 2026, art. 30; ato específico de criação e nomeação',summary:'As atribuições específicas dependem do ato do cargo. Sua síntese documental ainda não foi vinculada a esta consulta.',verified:false};
+ // Documentary summaries of the Regimento Interno vigente (26/11/2026), arts. 19-20.
+ // Historical role keys remain readable for transition without inferring new competencies.
+ const duties={
+  PRESIDENTE:'Representar institucionalmente o GEAPA, presidir reuniões e coordenar planejamento, atividades e transição de gestão.',
+  VICE_PRESIDENTE:'Auxiliar a Presidência, substituí-la em impedimentos ou ausências e coordenar atividades internas conforme o Regimento vigente.',
+  DIRETOR_ADMINISTRATIVO:'Organizar atas, documentos institucionais, cadastros e apoio administrativo às reuniões e deliberações.',
+  DIRETOR_RECURSOS_HUMANOS:'Acompanhar vínculos, frequência, desligamentos, solicitações de ingresso e documentação de recursos humanos.',
+  DIRETOR_FINANCEIRO:'Organizar a escrituração, movimentação e prestação de contas dos recursos financeiros do grupo.',
+  DIRETOR_COMUNICACAO:'Planejar e executar a comunicação institucional, área pública, redes sociais e divulgação de atividades.'
+ };
+ const legacyDuties={
+  SECRETARIO_GERAL:'Coordenar atas, documentos e comunicações internas; supervisionar o armazenamento de materiais; substituir a Vice-Presidência nas condições regimentais.',
+  SECRETARIO_EXECUTIVO:'Apoiar a Secretaria Geral, organizar documentos e reuniões e responder pela organização e movimentação dos recursos financeiros.',
+  TESOUREIRO:'Responder pela organização, escrituração e movimentação dos recursos financeiros conforme estrutura histórica de transição.'
+ };
+ if(duties[role])return {source:'Regimento GEAPA 26/11/2026, arts. 19-20',summary:duties[role],verified:true};
+ if(legacyDuties[role])return {source:'Regimento GEAPA 14/05/2026 (cargo histórico/transição); ver arts. 19-20 do Regimento de 26/11/2026',summary:legacyDuties[role],verified:true};
+ return {source:'Regimento GEAPA 26/11/2026, art. 19, §3º; ato específico de criação e nomeação',summary:'As atribuições específicas dependem do ato do cargo. Sua síntese documental ainda não foi vinculada a esta consulta.',verified:false};
 }
 function f4BoardCapabilityLabel_(cap){const labels={PEOPLE_DIRECTORY_READ:'Consultar diretório institucional de pessoas',ACTIVITY_BOARD_READ:'Consultar atividades administrativas',ACTIVITY_MANAGE:'Gerenciar atividades',ACTIVITY_REALIZATION_MANAGE:'Registrar realização',ACTIVITY_ATTENDANCE_MANAGE:'Gerenciar chamadas e justificativas',ACTIVITY_CONFIG_MANAGE:'Configurar modelos de atividades',MEMBERS_CASE_READ:'Consultar casos de membros',MEMBERS_PROFILE_CORRECT:'Aplicar correções cadastrais',MEMBERS_VOLUNTARY_EXIT_EXECUTE:'Processar desligamento voluntário',MEMBERS_VOLUNTARY_SUSPENSION_EXECUTE:'Processar suspensão voluntária',MEMBERS_INGRESS_EXECUTE:'Cadastrar ingresso aprovado',PRESENTATION_BOARD_READ:'Consultar apresentações administrativas',PRESENTATION_PLAN_MANAGE:'Gerenciar planejamento',PRESENTATION_ACTIVITY_CREATE:'Vincular atividade à apresentação',PRESENTATION_COMPOSITION_MANAGE:'Gerenciar composição',PRESENTATION_THEME_REVIEW:'Analisar temas',PRESENTATION_COMPATIBILITY_REVIEW:'Analisar compatibilidade',PRESENTATION_MATERIAL_REVIEW:'Analisar materiais',PRESENTATION_REALIZATION_RECOGNIZE:'Reconhecer realização',PRESENTATION_PHOTO_MANAGE:'Gerenciar fotos',PRESENTATION_PUBLICATION_MANAGE:'Gerenciar publicação',PRESENTATION_DYNAMIC_DECIDE:'Decidir apresentações dinâmicas'};return labels[cap]||cap.replaceAll('_',' ').toLowerCase();}

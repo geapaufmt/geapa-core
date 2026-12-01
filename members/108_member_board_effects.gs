@@ -12,7 +12,18 @@ function f4MemberBoardEffects_(){
   C.exact(b,['schemaVersion','boardId','types','normativeReferences','termUnits','allowedRoleIds','advisorRoleByScope','electronicProcedureEnabled','exceptionProcedureHashes','communicationProcedureHashes','sourceHash',...(v2?['procedureRequirements','defenseProcess']:[]),...(v3?['individualException']:[])]);
   N(['member-board-effect-basis-v1','member-board-effect-basis-v2','member-board-effect-basis-v3'].includes(b.schemaVersion)&&b.boardId===p.boardId&&Array.isArray(b.types)&&b.types.includes(p.type)&&/^[a-f0-9]{64}$/.test(b.sourceHash),'M13_ACT_INVALID');
   N(Array.isArray(b.normativeReferences)&&b.normativeReferences.length>0,'M13_ACT_INVALID');
-  for(const ref of b.normativeReferences){C.exact(ref,['path','sha256','approvalHash']);N(/^institutionalNormVersions\/[A-Za-z0-9_-]+$/.test(ref.path),'M13_ACT_INVALID');const norm=get(ref.path),approval=norm&&get('institutionalNormApprovals/'+norm.approvalRef);N(norm?.status==='CURRENT'&&hash(norm)===ref.sha256&&C.civilStart(norm.effectiveFrom)<=now&&approval?.active===true&&approval.normId===norm.id&&approval.immutableVersionRef===norm.immutableVersionRef&&hash(approval)===ref.approvalHash,'M13_ACT_INVALID');}
+  for(const ref of b.normativeReferences){
+   C.exact(ref,['path','sha256','approvalHash']);N(/^institutionalNormVersions\/[A-Za-z0-9_-]+$/.test(ref.path),'M13_ACT_INVALID');
+   const norm=get(ref.path),approval=norm&&get('institutionalNormApprovals/'+norm.approvalRef);
+   N(norm?.status==='CURRENT'&&hash(norm)===ref.sha256&&C.civilStart(norm.effectiveFrom)<=now&&approval?.active===true&&approval.normId===norm.id&&approval.immutableVersionRef===norm.immutableVersionRef&&hash(approval)===ref.approvalHash,'M13_ACT_INVALID');
+   if(typeof f4InstitutionalNormManagement_==='function'){
+    const resolved=f4InstitutionalNormManagement_().resolveVersionStatus(get,ref.path.slice('institutionalNormVersions/'.length),now);
+    if(resolved.managedByInstrument&&!resolved.isCurrent){
+     N(!resolved.future,'M13_ACT_INVALID');
+     N(resolved.supersededEffectiveFrom&&C.ms(a.verifiedAt)<C.civilStart(resolved.supersededEffectiveFrom),'M13_ACT_INVALID');
+    }
+   }
+  }
   if(collective(p)){
    if(!v2)N(b.electronicProcedureEnabled===true,'ELECTRONIC_PROCEDURE_NORMATIVE_ENABLEMENT_REQUIRED');
    else{
@@ -78,9 +89,9 @@ function f4MemberBoardEffects_(){
   if(old){N(old.revision===p.targetSnapshot.functionRevision&&old.endDateReal===null&&state.currentFunctions.some(f=>O.members(originals,old).filter(O.active).some(s=>s.id===f.idVigencia)),'REVISION_CONFLICT');role=get('memberRoleCatalog/'+old.idCargo);N(role?.active,'TARGET_FUNCTION_INVALID');
    if(p.type!=='VOLUNTARY_EXIT')N(!['PRESIDENTE','VICE_PRESIDENTE'].includes(role.roleKey),'ELECTIVE_ROLE_PROTECTED');
    if(p.type==='ADVISOR_END')N(role.group==='ASSESSORIA','TARGET_FUNCTION_INVALID');else N(role.group==='DIRETORIA','TARGET_FUNCTION_INVALID');
-   const end=p.type==='DIRECTOR_DISMISSAL'?today:t.endDate;N(end>=today&&end>=old.startDate&&end<=board.endDate,'TERM_OUTSIDE_BOARD');
+   const end=p.type==='DIRECTOR_DISMISSAL'?today:t.endDate;N((p.type==='VOLUNTARY_EXIT'?C.civilStart(C.nextDay(end))>p.createdAt:end>=today)&&end>=old.startDate&&end<=board.endDate,'TERM_OUTSIDE_BOARD');
    if(p.type.includes('EXTENSION')){segments=O.extend(get,originals,old,end);fn=segments.find(f=>f.id===old.id)||copy(old);}
-   else{if(p.type==='VOLUNTARY_EXIT')N(C.civilStart(end)>=p.createdAt+7*86400000,'NOTICE_PERIOD_REQUIRED');segments=O.close(originals,old,end);fn=segments.find(f=>f.id===old.id)||copy(old);}
+   else{segments=O.close(originals,old,end);fn=segments.find(f=>f.id===old.id)||copy(old);}
   }else{
    N(t.startDate>=today&&t.endDate<=board.endDate,'TERM_OUTSIDE_BOARD');const link=d['memberLinks/'+t.linkId];N(link?.type==='MEMBRO_EFETIVO'&&link.startDate<=t.startDate&&(!link.endDate||link.endDate>=t.endDate),'MEMBER_NOT_ELIGIBLE');
    let roleId=t.roleId,scope;

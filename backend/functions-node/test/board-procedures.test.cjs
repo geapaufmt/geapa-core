@@ -6,7 +6,7 @@ test('ordinary extension requires own authenticated acceptance and preserves ind
 test('default voting period cannot be shortened by the proposer',()=>{const h=harness();a.throws(()=>h.create({days:1}),/COMMAND_PAYLOAD_INVALID/);h.c.boardProcedures.votingDaysByType={TEMPORARY_OFFICE:[7,10]};a.equal(h.create({days:10}).procedure.days,10);a.throws(()=>h.create({days:8}),/COMMAND_PAYLOAD_INVALID/);});
 test('expiry cannot cancel an already determined outcome or count silence as defense',()=>{const h=harness(),r={...h.create(),id:'GOV_'+'1'.repeat(32),revision:1},p=r.procedure;p.state='OPEN';p.deadline=h.now-1;p.electorate={people:[{personId:'PES-000001'}]};p.votes=[{personId:'PES-000001',choice:'YES'}];const input={action:'BP_CANCEL',id:r.id,expectedRevision:1,expectedRecordRevision:1,reason:'Não cancelar resultado já apurado'};a.throws(()=>h.transition(input,{revision:1,records:[r]}),/PROCEDURE_IMMUTABLE/);p.state='DEFENSE_PENDING';p.type='DIRECTOR_DISMISSAL';p.target.defenseDeadline=h.now-1;p.defense=null;a.throws(()=>h.transition({...input,action:'BP_OPEN'},{revision:1,records:[r]}),/DEFENSE_OR_CONSENT_PENDING/);});
 test('governance filters combine canonical board, date, type and proposer before pagination',()=>{const h=harness();vm.runInContext(fs.readFileSync(root+'/institutional/208_institutional_documentary_links.gs','utf8'),h.domain.context);const records=Array.from({length:14},(_,i)=>({id:'P'+i,title:'Projeto sintético',documentaryState:'APPROVED',procedure:{state:'APPROVED',boardId:i===0?'OTHER':'DIR-001',type:'TEMPORARY_OFFICE',proposer:'PES-000001',createdAt:Date.parse('2026-11-10T03:00:00Z'),documents:[{recordId:'DOC_SYN'}]}}));const q={query:'sintetico',meetingType:'',boardId:'DIR-001',state:'APPROVED',from:'2026-11-09',to:'2026-11-09',normVersionId:'',procedureType:'TEMPORARY_OFFICE',proposer:'PES-000001',documentId:'DOC_SYN',page:2};const result=JSON.parse(h.domain.run('(x)=>f4InstitutionalDocumentaryLinks_().page(x.records,x.q)',{records,q}));a.equal(result.pagination.total,13);a.equal(result.records.length,3);a(result.records.every(r=>r.procedure.boardId==='DIR-001'));q.to='2026-11-08';a.throws(()=>h.domain.run('(x)=>f4InstitutionalDocumentaryLinks_().page(x.records,x.q)',{records,q}));});
-function harness(fixedNow){
+function harness(fixedNow=Date.parse('2026-11-18T12:00:00-04:00')){
  const h=require('./institutional-fixture.cjs').fixture('PRESIDENTE');if(fixedNow!==undefined)h.now=fixedNow;
  for(const file of ['shared/core/10_shared_core.gs','institutional/211_board_procedures.gs'])vm.runInContext(fs.readFileSync(path.join(root,file),'utf8'),h.domain.context);
  const auth={actor:{actor:{h:{id:'PES-000001'}},derived:{currentDirectors:[{idDiretoria:'DIR-001',roleKey:'PRESIDENTE'}]}}};
@@ -28,8 +28,38 @@ test('composition changes suspend approval and never replace electorate',()=>{co
 test('approval leaves normative gate, term exception and member executor closed',()=>{const h=harness();const r=JSON.parse(h.domain.run('()=>f4BoardProcedures_().readiness({type:"EXTRAORDINARY_EXTENSION",state:"APPROVED"})',{}));a.equal(r.state,'NOT_ENACTED');a(r.blocks.includes('ART33_SPECIFIC_EXCEPTION_REQUIRED'));a(r.blocks.includes('ELECTRONIC_PROCEDURE_NORMATIVE_ENABLEMENT_REQUIRED'));a(r.blocks.includes('CANONICAL_EFFECT_PREVIEW_REQUIRED'));});
 test('stale aggregate/record revisions and material edits are rejected',()=>{const h=harness(),r={...h.create(),id:'GOV_'+'1'.repeat(32),revision:1},v={revision:1,records:[r]};a.throws(()=>h.transition({action:'BP_CANCEL',id:r.id,expectedRevision:0,expectedRecordRevision:1,reason:'Cancelamento sintético autorizado'},v),/REVISION_CONFLICT/);a.throws(()=>h.transition({action:'BP_CANCEL',id:r.id,expectedRevision:1,expectedRecordRevision:0,reason:'Cancelamento sintético autorizado'},v),/REVISION_CONFLICT/);a.throws(()=>h.transition({action:'BP_CANCEL',id:r.id,expectedRevision:1,expectedRecordRevision:1,reason:'Cancelamento sintético autorizado',target:{personId:'OTHER'}},v));});
 test('cancellation preserves evidence and is immutable after final decision',()=>{const h=harness(),r={...h.create(),id:'GOV_'+'1'.repeat(32),revision:1},v={revision:1,records:[r]},q={action:'BP_CANCEL',id:r.id,expectedRevision:1,expectedRecordRevision:1,reason:'Cancelamento sintético autorizado'};const out=h.transition(q,v);a.equal(out.next.procedure.state,'CANCELLED');a.deepEqual(out.next.procedure.target,r.procedure.target);r.procedure.state='APPROVED';a.throws(()=>h.transition(q,v),/PROCEDURE_IMMUTABLE/);});
-test('voluntary exit is SELF with seven-day notice and does not end membership',()=>{const h=harness(Date.parse('2026-11-15T12:00:00Z')),target={personId:'PES-000001',functionId:'VIG-001',endDate:'2026-12-01'};const r=h.create({type:'VOLUNTARY_EXIT',target});a.equal(r.procedure.state,'RECORDED');a.throws(()=>h.create({type:'VOLUNTARY_EXIT',target:{...target,endDate:new Date(h.now).toISOString().slice(0,10)}}),/NOTICE_PERIOD_REQUIRED/);a.throws(()=>h.create({type:'VOLUNTARY_EXIT',target:{...target,personId:'PES-000002'}}),/SELF_REQUIRED/);});
-test('clearance records outstanding duties without vetoing resignation',()=>{const h=harness(Date.parse('2026-11-15T12:00:00Z')),r={...h.create({type:'VOLUNTARY_EXIT',target:{personId:'PES-000001',functionId:'VIG-001',endDate:'2026-12-01'}}),id:'GOV_'+'1'.repeat(32),revision:1};const out=h.transition({action:'BP_CLEARANCE',id:r.id,expectedRevision:1,expectedRecordRevision:1,reason:'Quitação sintética com pendências',pendingDuties:'Entregar documento sintético'},{revision:1,records:[r]});a.equal(out.next.procedure.state,'RECORDED');a.equal(out.next.procedure.clearance.meaning,'DUTIES_RECORD_NOT_RESIGNATION_VETO');});
+test('voluntary exit is SELF without advance notice (Art. 27, §1º) and rejects retroactive endDate',()=>{const h=harness(Date.parse('2026-11-15T12:00:00-04:00')),target={personId:'PES-000001',functionId:'VIG-001',endDate:'2026-12-01'};a.equal(h.create({type:'VOLUNTARY_EXIT',target}).procedure.state,'RECORDED');a.equal(h.create({type:'VOLUNTARY_EXIT',target:{...target,endDate:'2026-11-15'}}).procedure.state,'RECORDED');a.throws(()=>h.create({type:'VOLUNTARY_EXIT',target:{...target,endDate:'2026-11-14'}}),/TERM_OUTSIDE_BOARD/);a.throws(()=>h.create({type:'VOLUNTARY_EXIT',target:{...target,personId:'PES-000002'}}),/SELF_REQUIRED/);});
+// Midnight in Cuiabá on 2 December is 04:00 UTC (2026-12-01 is rejected only starting 2026-12-02T04:00Z). Mock only this test's Date.
+const noticeBoundary = Date.parse('2026-12-02T04:00:00.000Z');
+const exitTarget = {personId:'PES-000001',functionId:'VIG-001',endDate:'2026-12-01'};
+
+for (const offset of [-1, 0, 1]) {
+ test('voluntary exit effective day boundary in Cuiabá, request offset '+offset+' ms', t => {
+  t.mock.timers.enable({apis:['Date'], now:noticeBoundary + offset});
+  const h=harness(Date.now()), proposal={type:'VOLUNTARY_EXIT',target:exitTarget};
+  if (offset >= 0) {
+   a.throws(()=>h.create(proposal), /TERM_OUTSIDE_BOARD/);
+   return;
+  }
+  const before=JSON.stringify(h.docs);
+  a.equal(h.create(proposal).procedure.state,'RECORDED');
+  a.equal(JSON.stringify(h.docs),before);
+ });
+}
+
+test('voluntary exit requires the target to be the authenticated person', t => {
+ t.mock.timers.enable({apis:['Date'], now:noticeBoundary - 60000});
+ const h=harness(Date.now());
+ a.throws(()=>h.create({type:'VOLUNTARY_EXIT',target:{...exitTarget,personId:'PES-000002'}}), /SELF_REQUIRED/);
+});
+
+test('clearance records outstanding duties without vetoing resignation', t => {
+ t.mock.timers.enable({apis:['Date'], now:noticeBoundary - 60000});
+ const h=harness(Date.now()), r={...h.create({type:'VOLUNTARY_EXIT',target:exitTarget}),id:'GOV_'+'1'.repeat(32),revision:1};
+ const out=h.transition({action:'BP_CLEARANCE',id:r.id,expectedRevision:1,expectedRecordRevision:1,reason:'Registro sintético de pendências',pendingDuties:'Entregar documento sintético'},{revision:1,records:[r]});
+ a.equal(out.next.procedure.state,'RECORDED');
+ a.equal(out.next.procedure.clearance.meaning,'DUTIES_RECORD_NOT_RESIGNATION_VETO');
+});
 test('enacted administrative records cannot be cancelled or mutated',()=>{const h=harness(),r={...h.create(),id:'GOV_'+'1'.repeat(32),revision:1};r.procedure.state='RECORDED';r.procedure.enactment={state:'ENACTED'};a.throws(()=>h.transition({action:'BP_CANCEL',id:r.id,expectedRevision:1,expectedRecordRevision:1,reason:'Do not erase a canonical effect'},{revision:1,records:[r]}),/PROCEDURE_IMMUTABLE/);});
 
 test('availability and authenticated access never imply receipt, agreement or waiver',()=>{
@@ -48,4 +78,35 @@ test('external receipt cannot be invented or detached from an authorized documen
  const h=harness(),r={...h.create(),id:'GOV_'+'3'.repeat(32),revision:1};Object.assign(r.procedure,{type:'DIRECTOR_DISMISSAL',state:'DEFENSE_PENDING',target:{personId:'PES-000002',defenseDeadline:h.now+7*86400000}});
  const q={action:'BP_NOTICE',id:r.id,expectedRevision:1,expectedRecordRevision:1,reason:'Comunicação institucional sintética',contentHash:r.procedure.contentHash,receivedAt:h.now,documents:[]},v={revision:1,records:[r]};
  a.throws(()=>h.transition(q,v),/DOCUMENT_FILE_SCOPE_INVALID/);a.throws(()=>h.transition({...q,receivedAt:h.now+1},v),/NOTICE_EVIDENCE_INVALID/);a.throws(()=>h.transition({...q,receivedAt:r.procedure.createdAt-1},v),/NOTICE_EVIDENCE_INVALID/);
+});
+
+test('AUD-H07: f4BoardDuties_ aligns active director roles to Regimento 26/11/2026 while preserving historical roles',()=>{
+ const h=harness();
+ const getDuty=role=>JSON.parse(h.domain.run('r=>f4BoardDuties_(r)',role));
+ for(const role of ['PRESIDENTE','VICE_PRESIDENTE','DIRETOR_ADMINISTRATIVO','DIRETOR_RECURSOS_HUMANOS','DIRETOR_FINANCEIRO','DIRETOR_COMUNICACAO']){
+  const d=getDuty(role);
+  a.equal(d.verified,true,role);
+  a.match(d.source,/26\/11\/2026/,role);
+ }
+ for(const legacyRole of ['SECRETARIO_GERAL','SECRETARIO_EXECUTIVO','TESOUREIRO']){
+  const d=getDuty(legacyRole);
+  a.equal(d.verified,true,legacyRole);
+  a.match(d.source,/histórico\/transição/,legacyRole);
+ }
+ const temp=getDuty('DIRETOR_EXTENSAO');
+ a.equal(temp.verified,false);
+ a.match(temp.source,/26\/11\/2026/);
+});
+
+test('Art. 27 §1º immediate VOLUNTARY_EXIT works without pending role migration and preserves historical acts',()=>{
+ for(const [role,scope] of [['DIRETOR_ADMINISTRATIVO','ADMINISTRACAO'],['DIRETOR_FINANCEIRO','FINANCAS'],['TESOUREIRO','FINANCAS'],['SECRETARIO_GERAL','SECRETARIA']]){
+  const h=harness(Date.parse('2026-11-26T12:00:00-04:00'));
+  h.docs['memberRoleCatalog/CARGO-001'].roleKey=role;
+  h.docs['memberFunctions/VIG-001'].scopeKey=scope;
+  const before=JSON.stringify(h.docs);
+  const created=h.create({type:'VOLUNTARY_EXIT',target:{personId:'PES-000001',functionId:'VIG-001',endDate:'2026-11-26'}});
+  a.equal(created.procedure.state,'RECORDED',role);
+  a.equal(created.procedure.enactment.state,'NOT_ENACTED',role);
+  a.equal(JSON.stringify(h.docs),before,'historical graph must remain intact');
+ }
 });

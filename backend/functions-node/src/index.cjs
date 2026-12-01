@@ -15,18 +15,41 @@ if(process.env.GEAPA_ACT_STORAGE_ENABLED==='true')actions.push('storageStart','s
 if(process.env.GEAPA_MEMBERS_ENABLED==='true')actions.push('memberRegistrationApproval','memberPrepare','memberExecute','memberStatus','memberRecover','memberEnrollmentOpen','memberEnrollmentRead','memberEnrollmentPrepare');
 if(process.env.GEAPA_MEMBERS_ENABLED==='true'&&!require('./environment.cjs').PRODUCTION)actions.push('memberLegacyRegistrationStatus');
 // Endpoint may be deployed inert; the canonical control and distinct policy gate every call.
-actions.push('institutionalGovernanceAttachment','institutionalGovernanceDocument','institutionalGovernancePreview','institutionalGovernanceExecute','institutionalGovernanceStatus','institutionalParameterPreview','institutionalParameterExecute','institutionalParameterStatus','institutionalPreview','institutionalExecute','institutionalStatus','institutionalVisibilityPreview','institutionalVisibilityExecute','institutionalVisibilityStatus');
+actions.push('editorialPreview','editorialExecute','editorialStatus','institutionalNormPreview','institutionalNormExecute','institutionalNormStatus','institutionalNormAttachment','institutionalGovernanceAttachment','institutionalGovernanceDocument','institutionalGovernancePreview','institutionalGovernanceExecute','institutionalGovernanceStatus','institutionalParameterPreview','institutionalParameterExecute','institutionalParameterStatus','institutionalPreview','institutionalExecute','institutionalStatus','institutionalVisibilityPreview','institutionalVisibilityExecute','institutionalVisibilityStatus');
 if(process.env.GEAPA_MEMBERS_ENABLED==='true')actions.push(...require('./member-binding-admin.cjs').actions);
-const dispatch=options=>options.body.action.startsWith('memberBinding')?require('./member-binding-admin.cjs').bindingAdmin(options):options.body.action.startsWith('institutionalGovernance')?require('./institutional-governance.cjs').editGovernance(options):options.body.action.startsWith('institutionalParameter')?require('./institutional-parameters.cjs').changeInstitutionalParameter(options):options.body.action.startsWith('institutionalVisibility')?require('./institutional-visibility.cjs').changeInstitutionalVisibility(options):options.body.action.startsWith('institutional')?require('./institutional-edit.cjs').editInstitutional(options):options.body.action.startsWith('member')?require('./member-executor.cjs').executeMember(options):options.body.action==='storageNotice'?require('./storage-notice.cjs').acknowledge(options):options.body.action==='storageDownload'?require('./storage-download.cjs').download(options):options.body.action.startsWith('storage')?require('./storage-transfer.cjs').transfer(options):options.body.action==='workspaceDownload'?require('./workspace-download.cjs').download(options):options.body.action==='actRead'?readAct(options):options.body.action.startsWith('projection')?recoverProjection(options):execute(options);
+const dispatch=options=>options.body.action.startsWith('editorial')?require('./editorial-commands.cjs').manageEditorial(options):options.body.action.startsWith('memberBinding')?require('./member-binding-admin.cjs').bindingAdmin(options):options.body.action.startsWith('institutionalNorm')?require('./institutional-norms.cjs').manageNorms(options):options.body.action.startsWith('institutionalGovernance')?require('./institutional-governance.cjs').editGovernance(options):options.body.action.startsWith('institutionalParameter')?require('./institutional-parameters.cjs').changeInstitutionalParameter(options):options.body.action.startsWith('institutionalVisibility')?require('./institutional-visibility.cjs').changeInstitutionalVisibility(options):options.body.action.startsWith('institutional')?require('./institutional-edit.cjs').editInstitutional(options):options.body.action.startsWith('member')?require('./member-executor.cjs').executeMember(options):options.body.action==='storageNotice'?require('./storage-notice.cjs').acknowledge(options):options.body.action==='storageDownload'?require('./storage-download.cjs').download(options):options.body.action.startsWith('storage')?require('./storage-transfer.cjs').transfer(options):options.body.action==='workspaceDownload'?require('./workspace-download.cjs').download(options):options.body.action==='actRead'?readAct(options):options.body.action.startsWith('projection')?recoverProjection(options):execute(options);
 exports[require('./runtime-profile.cjs').profile.functionName]=onRequest({region:'southamerica-east1',memory:'512MiB',cpu:1,minInstances:0,maxInstances:2,concurrency:2,timeoutSeconds:120,serviceAccount:SERVICE_ACCOUNT,invoker:'public',cors:false},handler({runtime,execute:dispatch,actions}));
 
 // Separate authenticated scheduler, absent unless explicitly enabled in the
 // deployment manifest. Browser credentials cannot invoke this system executor.
-if(process.env.GEAPA_BOARD_AUTOMATION_ENABLED==='true'){
+// When both Board and Norm automations are enabled, they share the same
+// scheduled trigger while preserving strict domain, store, control, and lease isolation.
+const boardAutomationEnabled=process.env.GEAPA_BOARD_AUTOMATION_ENABLED==='true';
+const normAutomationEnabled=process.env.GEAPA_NORM_AUTOMATION_ENABLED==='true';
+if(boardAutomationEnabled){
  const {onSchedule}=require('firebase-functions/v2/scheduler');
  exports[require('./runtime-profile.cjs').profile.functionName+'BoardConsequences']=onSchedule({schedule:'every 1 minutes',region:'southamerica-east1',memory:'512MiB',cpu:1,maxInstances:1,concurrency:1,timeoutSeconds:120,serviceAccount:SERVICE_ACCOUNT,retryCount:0},async()=>{
-  const results=await require('./board-automation.cjs').runDue(await runtime());
-  console.info(JSON.stringify({event:'BOARD_AUTOMATIC_CYCLE',checked:results.length,blocked:results.filter(r=>r.state==='BLOCKED').map(r=>r.code)}));
+  const deps=await runtime();
+  try{
+   const results=await require('./board-automation.cjs').runDue(deps);
+   console.info(JSON.stringify({event:'BOARD_AUTOMATIC_CYCLE',checked:results.length,blocked:results.filter(r=>r.state==='BLOCKED').map(r=>r.code)}));
+  }catch(e){
+   console.error(JSON.stringify({event:'BOARD_AUTOMATIC_CYCLE_ERROR',code:/^[A-Z0-9_]{3,80}$/.test(e.code||'')?e.code:'INTERNAL_ERROR'}));
+  }
+  if(normAutomationEnabled){
+   try{
+    const normResults=await require('./norm-automation.cjs').runDue(deps);
+    console.info(JSON.stringify({event:'NORM_AUTOMATIC_PUBLICATION_CYCLE',checked:normResults.length,blocked:normResults.filter(r=>r.state==='BLOCKED').map(r=>r.code)}));
+   }catch(e){
+    console.error(JSON.stringify({event:'NORM_AUTOMATIC_PUBLICATION_ERROR',code:/^[A-Z0-9_]{3,80}$/.test(e.code||'')?e.code:'INTERNAL_ERROR'}));
+   }
+  }
+ });
+}else if(normAutomationEnabled){
+ const {onSchedule}=require('firebase-functions/v2/scheduler');
+ exports[require('./runtime-profile.cjs').profile.functionName+'NormPublication']=onSchedule({schedule:'every 5 minutes',region:'southamerica-east1',memory:'512MiB',cpu:1,maxInstances:1,concurrency:1,timeoutSeconds:120,serviceAccount:SERVICE_ACCOUNT,retryCount:0},async()=>{
+  const results=await require('./norm-automation.cjs').runDue(await runtime());
+  console.info(JSON.stringify({event:'NORM_AUTOMATIC_PUBLICATION_CYCLE',checked:results.length,blocked:results.filter(r=>r.state==='BLOCKED').map(r=>r.code)}));
  });
 }
 
