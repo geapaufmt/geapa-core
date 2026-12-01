@@ -358,17 +358,30 @@ function f4InstitutionalNormManagement_(){
     };
    }
   }
+  if(!pendingEffectiveUpdate&&instrument.pendingDocumentUpdate&&status==='VIGENTE'){
+   const pdu=instrument.pendingDocumentUpdate;
+   if(pdu.effectiveFrom&&pdu.effectiveFrom<=todayDate&&(!pdu.appliesToVersionId||pdu.appliesToVersionId===primary.v.id)){
+    pendingEffectiveUpdate={
+     operationKind:pdu.operationKind||'NORMATIVE_UPDATE',
+     effectiveFrom:pdu.effectiveFrom,
+     approvedOn:pdu.approvedOn||null,
+     officialDenomination:pdu.officialDenomination||'Atualização normativa com vigência institucional em curso',
+     notice:pdu.notice||'Há atualização normativa já aprovada e vigente institucionalmente aguardando registro documental no Portal. Esta edição anterior não deve ser considerada inequivocamente atual.'
+    };
+   }
+  }
 
+  const custodiedSha=v=>v?.officialFile?.fileId&&v?.officialFile?.sha256?v.officialFile.sha256:null;
   const versionIntegrity=v=>{
-   const sha=v.officialFile?.sha256||v.contentHash||null;
+   const sha=custodiedSha(v);
    return {
     officialSha256:sha,
-    officialFileName:v.officialFile?.name||null,
-    officialFileSize:v.officialFile?.size||null,
+    officialFileName:sha?v.officialFile.name||null:null,
+    officialFileSize:sha?v.officialFile.size||null:null,
     custodyVerifiedByCore:!!sha,
     externalUrlBytesVerified:false,
     correspondenceStatus:'EXTERNAL_URL_DECLARED_UNVERIFIED_BYTES',
-    note:'O SHA-256 certifica exclusivamente o PDF oficial sob custódia imutável do Core; o Core não busca nem verifica os bytes da URL pública externa.'
+    note:sha?'O SHA-256 certifica exclusivamente o PDF oficial sob custódia imutável do Core; o Core não busca nem verifica os bytes da URL pública externa.':'Versão cadastrada sem arquivo PDF custodiado no Core; apenas referência externa declarada, sem verificação automática de bytes.'
    };
   };
 
@@ -379,11 +392,12 @@ function f4InstitutionalNormManagement_(){
    const oldVers=instrumentVersions(get,oldInst).filter(v=>v.publicUrl||v.pdfUrl).map(v=>({
     versionId:v.id,versionLabel:v.version,officialDenomination:v.officialDenomination||v.version,
     effectiveFrom:v.effectiveFrom,publicUrl:v.publicUrl||v.pdfUrl,
-    officialSha256:v.officialFile?.sha256||v.contentHash||null,status:'SUBSTITUIDA'
+    officialSha256:custodiedSha(v),status:'SUBSTITUIDA'
    }));
    return {instrumentId:oldInst.id,code:oldInst.code,title:oldInst.title,status:'SUBSTITUIDA',replacedEffectiveFrom:oldInst.replacement?.effectiveFrom||null,versions:oldVers};
   }).filter(Boolean);
 
+  const primarySha=custodiedSha(primary.v);
   return {
    id:instrument.id,
    schemaVersion:'geapa-public-document-v1',
@@ -391,8 +405,10 @@ function f4InstitutionalNormManagement_(){
    sanitized:true,
    type:typeLabel,
    code:instrument.code,
+   shortName:instrument.shortName||null,
    title:instrument.title,
    summary:primary.v.publicSummary||primary.v.summary||instrument.description||'',
+   instrumentDescription:instrument.description||'',
    status,
    validityState:status,
    year:Number(primary.v.effectiveFrom.slice(0,4)),
@@ -405,7 +421,7 @@ function f4InstitutionalNormManagement_(){
    approvedOn:primary.v.approvedOn||null,
    effectiveFrom:primary.v.effectiveFrom,
    publishedAt:primary.v.publishedAt||now,
-   officialSha256:primary.v.officialFile?.sha256||primary.v.contentHash||null,
+   officialSha256:primarySha,
    officialFileIntegrity:versionIntegrity(primary.v),
    pendingEffectiveUpdate,
    upcomingVersion:vigente&&upcoming&&(upcoming.v.publicUrl||upcoming.v.pdfUrl)?{
@@ -418,7 +434,7 @@ function f4InstitutionalNormManagement_(){
     effectiveFrom:upcoming.v.effectiveFrom,
     publishedAt:upcoming.v.publishedAt||now,
     publicUrl:upcoming.v.publicUrl||upcoming.v.pdfUrl,
-    officialSha256:upcoming.v.officialFile?.sha256||upcoming.v.contentHash||null,
+    officialSha256:custodiedSha(upcoming.v),
     status:'VIGENCIA_FUTURA'
    }:null,
    historicalVersions:historical.filter(x=>x.v.publicUrl||x.v.pdfUrl).map(x=>({
@@ -431,7 +447,7 @@ function f4InstitutionalNormManagement_(){
     publishedAt:x.v.publishedAt||0,
     summary:x.v.publicSummary||x.v.summary||'',
     publicUrl:x.v.publicUrl||x.v.pdfUrl,
-    officialSha256:x.v.officialFile?.sha256||x.v.contentHash||null,
+    officialSha256:custodiedSha(x.v),
     status:'HISTORICA'
    })),
    ...(replacedInstruments.length?{replacedInstruments}:{})
@@ -979,14 +995,17 @@ function f4InstitutionalNormManagement_(){
    const versions=instrumentVersions(get,inst);
    const updates=allUpdates.filter(u=>u.instrumentId===inst.id).sort((a,b)=>b.submittedAt-a.submittedAt);
    const activeUpdate=inst.activeUpdateId?updates.find(u=>u.id===inst.activeUpdateId)||null:null;
-   const pendingAlreadyEffective=!!(activeUpdate&&['IN_CONFERENCE','CONTESTED'].includes(activeUpdate.state)&&activeUpdate.nature==='NORMATIVE'&&activeUpdate.effectiveFrom<=todayDate);
+   const activePendingEffective=!!(activeUpdate&&['IN_CONFERENCE','CONTESTED'].includes(activeUpdate.state)&&activeUpdate.nature==='NORMATIVE'&&activeUpdate.effectiveFrom<=todayDate);
+   const docPending=inst.pendingDocumentUpdate?.effectiveFrom&&inst.pendingDocumentUpdate.effectiveFrom<=todayDate?inst.pendingDocumentUpdate:null;
+   const pendingAlreadyEffective=activePendingEffective||!!docPending;
    const versionViews=versions.map(v=>{
     const validityState=versionValidityState(v,versions,inst,todayDate);
+    const versionPending=validityState==='VIGENTE'&&(activePendingEffective||(!!docPending&&(!docPending.appliesToVersionId||docPending.appliesToVersionId===v.id)));
     return {
      id:v.id,instrumentId:inst.id,version:v.version,
      officialDenomination:v.officialDenomination||v.version,
      editorialRevision:v.editorialRevision||1,
-     status:v.status,validityState,supersededPendingPublication:validityState==='VIGENTE'&&pendingAlreadyEffective,
+     status:v.status,validityState,supersededPendingPublication:versionPending,
      approvedOn:v.approvedOn||null,effectiveFrom:v.effectiveFrom,submittedAt:v.submittedAt||null,publishedAt:v.publishedAt||null,
      coreIntegratedAt:v.operationalIntegration?.integratedAt||null,
      operationalIntegration:v.operationalIntegration||{integrated:false,integratedAt:null,policyRefs:[],note:'Publicação documental não altera automaticamente regras de negócio do Core.'},
@@ -1013,6 +1032,7 @@ function f4InstitutionalNormManagement_(){
     replacement:inst.replacement||null,revocation:inst.revocation||null,
     metadataHistory:inst.metadataHistory||[],canEditMetadata:canInitiateUpdate&&inst.lifecycleState==='ACTIVE',
     pendingAlreadyEffective,
+    pendingDocumentUpdate:docPending||null,
     versions:versionViews,
     updates:updates.map(u=>({
      ...u,
@@ -1211,6 +1231,7 @@ function f4InstitutionalNormAutomation_(){
   }
 
   nextInst.revision+=1;nextInst.activeUpdateId=null;nextInst.updatedAt=now;
+  if(u.nature==='NORMATIVE')nextInst.pendingDocumentUpdate=null;
   sourceWrites.push({path:'institutionalNormInstruments/'+nextInst.id,kind:'set',data:nextInst});
 
   // Build canonical publicDocuments projection from the post-commit view!

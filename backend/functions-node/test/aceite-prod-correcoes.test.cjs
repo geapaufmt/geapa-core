@@ -635,3 +635,224 @@ test('Core: saneamento editorial dos 8 eixos remove secoes de planilha, preserva
     contentHash: draft3.contentHash, materiality: 'STRUCTURAL', basis: 'Tentativa sem votação', minutesRef: ''
   }), /HUMAN_DECISION_REQUIRED/);
 });
+
+test('Contratos unitRef/presentationRef e PRESENTATION_PHOTO nao obrigatoria (OPCIONAL para membros, liberada para Diretor Administrativo, recusa desvios)', () => {
+  const h = setupHistoricalFixture({ withPhotoPolicy: false });
+  const { s } = h;
+  // Configure non-mandatory admin-only PRESENTATION_PHOTO policy (as required for GEAPA_2026)
+  s.docs['presentationPolicyReferences/SYN_PHOTO_OPT'] = {
+    id: 'SYN_PHOTO_OPT', revision: 1, approved: true, active: true, usage: 'PRESENTATION_PHOTO',
+    cycleRef: ref('cycle', 'SYN_THEME_CYCLE'),
+    required: false, allowMemberUpload: false, allowBoardUpload: true, allowBoardReview: true, allowDriveLink: false,
+    workspace: { enabled: true, provider: 'GOOGLE_DRIVE_V3', maximumBytes: 10 * 1024 * 1024, mimeTypes: ['image/png', 'image/jpeg'] }
+  };
+  s.docs['presentationPolicyReferences/SYN_MAT_UPLOAD'].photoPolicyRef = ref('policy', 'SYN_PHOTO_OPT');
+  // Foreign activity/presentation in another cycle to test mismatch rejection
+  s.docs['presentationCycles/OTHER_CYCLE'] = { ...clone(s.docs['presentationCycles/SYN_THEME_CYCLE']), id: 'OTHER_CYCLE' };
+  s.docs['canonicalActivities/ATV-OTHER'] = { ...clone(s.docs['canonicalActivities/ATV-2026-2-0017']), id: 'ATV-OTHER', cycleId: 'OTHER_CYCLE', cycleRef: ref('cycle', 'OTHER_CYCLE'), historicalPresentationRefs: [ref('presentation', 'APR-OTHER')] };
+  s.docs['canonicalPresentations/APR-OTHER'] = { ...clone(s.docs['canonicalPresentations/APR-2026-2-0017']), id: 'APR-OTHER', activityRef: { resolution: 'RESOLVED', ref: ref('activity', 'ATV-OTHER') } };
+
+  // 1) Board & relations reads confirm OPCIONAL (no retroactive member obligation) + board foto regularization enabled
+  const boardRead = h.readPendencias();
+  const row = boardRead.data.pendencias.find(r => r.idApresentacao === 'APR-2026-2-0017');
+  a.ok(row);
+  a.equal(row.statusFotoReuniao, 'OPCIONAL');
+  a.equal(row.fotoReuniaoObrigatoria, false);
+  a.equal(row.acoesMembro.podeEnviarFotoReuniao, false);
+  a.equal(row.regularizacaoDocumental.foto, true);
+
+  const relRead = h.readRelations();
+  const relApr = relRead.apresentacoes.find(r => r.idApresentacao === 'APR-2026-2-0017');
+  a.ok(relApr);
+  a.equal(relApr.statusFotoReuniao, 'OPCIONAL');
+  a.equal(relApr.fotoReuniaoObrigatoria, false);
+  a.equal(relApr.acoesMembro.podeEnviarFotoReuniao, false);
+  a.equal(relApr.regularizacaoDocumental.foto, true);
+
+  // 2) Reject unitRef + presentationRef simultaneously, neither ref, wrong cycle presentationRef, and non-DA actor
+  const ev = { reference: 'ATA_SYN_01', receivedAt: s.now - 3600000 };
+  a.throws(() => s.plan(JSON.parse(s.domain.run(x => {
+    const o = { config: nodeConfig, identity: x.identity, settings: x.settings, clock: () => x.now };
+    o.ports = f4ActivitiesFunctionalPorts_({ ...o, db: { get: nodeRead, getMany: ps => ps.map(nodeRead), query: () => [] } });
+    return o.ports.prepare({
+      operationId: '0'.repeat(30) + 'a1',
+      commandType: 'ACT.THEME_REGULARIZE_ADMIN',
+      payload: {
+        unitRef: x.unitRef, presentationRef: x.prRef,
+        titleOrObject: 'Teste', summary: 'Resumo suficiente', principalAxisRef: { kind: 'policy', id: 'SYN_AXIS' },
+        institutionalEvidence: x.ev, confirmed: true, reason: 'Ambas as referências juntas'
+      }
+    });
+  }, { unitRef: s.unitRef, prRef: ref('presentation', 'APR-2026-2-0017'), ev, identity: { uid: 'CF_ADMIN', expiresAt: s.now + 120000 }, settings: { commands: ['THEME_REGULARIZE_ADMIN'], policyIds: ['CF_DEV_ACT_POLICY'] }, now: s.now })), true), /VALIDATION_ERROR|UNRESOLVED_DEPENDENCY/);
+
+  a.throws(() => s.plan(JSON.parse(s.domain.run(x => {
+    const o = { config: nodeConfig, identity: x.identity, settings: x.settings, clock: () => x.now };
+    o.ports = f4ActivitiesFunctionalPorts_({ ...o, db: { get: nodeRead, getMany: ps => ps.map(nodeRead), query: () => [] } });
+    return o.ports.prepare({
+      operationId: '0'.repeat(30) + 'a2',
+      commandType: 'ACT.THEME_REGULARIZE_ADMIN',
+      payload: {
+        titleOrObject: 'Teste', summary: 'Resumo suficiente', principalAxisRef: { kind: 'policy', id: 'SYN_AXIS' },
+        institutionalEvidence: x.ev, confirmed: true, reason: 'Sem unitRef nem presentationRef'
+      }
+    });
+  }, { ev, identity: { uid: 'CF_ADMIN', expiresAt: s.now + 120000 }, settings: { commands: ['THEME_REGULARIZE_ADMIN'], policyIds: ['CF_DEV_ACT_POLICY'] }, now: s.now })), true), /INCOMPLETE_REQUEST|VALIDATION_ERROR/);
+
+  a.throws(() => JSON.parse(s.domain.run(x => {
+    const o = { config: nodeConfig, identity: x.identity, settings: x.settings, clock: () => x.now };
+    o.ports = f4ActivitiesFunctionalPorts_({ ...o, db: { get: nodeRead, getMany: ps => ps.map(nodeRead), query: () => [] } });
+    return f4ActivitiesPresentationCompat_(o).prepare({
+      operationId: '0'.repeat(30) + 'a3', route: '/v2/apresentacoes/titulo-eixo/registrar',
+      basis: { unitRevision: 1, thematicRevision: 0 },
+      payload: { idApresentacao: 'APR-OTHER', observacoes: 'Resumo', eixoTematicoPrincipal: 'SYN_AXIS', motivo: 'Ciclo diferente', confirmed: true }
+    });
+  }, { identity: { uid: 'CF_ADMIN', expiresAt: s.now + 120000 }, settings: { commands: ['THEME_REGULARIZE_ADMIN'], policyIds: ['CF_DEV_ACT_POLICY'] }, now: s.now })), /AUTHORIZATION_DENIED/);
+
+  // Non-Diretor-Administrativo board role (PRESIDENTE) rejected
+  const savedRole = s.docs['memberRoleCatalog/CARGO-001'].roleKey;
+  const savedScope = s.docs['memberFunctions/VIG-001'].scopeKey;
+  s.docs['memberRoleCatalog/CARGO-001'].roleKey = 'PRESIDENTE';
+  s.docs['memberFunctions/VIG-001'].scopeKey = 'PRESIDENCIA';
+  a.throws(() => h.applyApr({
+    observacoes: 'Tentativa sem cargo administrativo', eixoTematicoPrincipal: 'SYN_AXIS', motivo: 'Outro cargo', confirmed: true
+  }), /AUTHORIZATION_DENIED|THEME_EXTRAORDINARY_AUTHORITY/);
+  s.docs['memberRoleCatalog/CARGO-001'].roleKey = savedRole;
+  s.docs['memberFunctions/VIG-001'].scopeKey = savedScope;
+
+  // 3) Authorized PHOTO upload preserves realization, creates zero units/assignments, and leaves frequency/obligation intact
+  const fileDesc = { name: 'foto_evidencia.jpg', mime: 'image/jpeg', size: 2048, sha256: 'c'.repeat(64) };
+  const photoReq = h.applyApr({
+    section: 'PHOTO', fileRevision: 0, fileDescriptor: fileDesc,
+    motivo: 'Regularização extraordinária de foto opcional', confirmed: true, institutionalEvidence: ev
+  });
+  const outRef = photoReq.out.response.result.effectRef;
+  const outDoc = s.docs['jobOutbox/' + outRef.id];
+  s.docs['presentationArtifacts/ART_PH_OPT'] = { id: 'ART_PH_OPT', accessClass: 'PRIVATE', provider: 'GOOGLE_DRIVE_V3', presentationRef: ref('presentation', 'APR-2026-2-0017'), objectId: outDoc.workspaceReservation.fileId, sha256: fileDesc.sha256 };
+  s.docs['jobOutbox/' + outRef.id] = { ...outDoc, status: 'CONFIRMED', artifactRef: ref('artifact', 'ART_PH_OPT') };
+  const photoSub = h.applyApr({
+    section: 'PHOTO', fileRevision: 0, effectRef: outRef,
+    motivo: 'Regularização extraordinária de foto opcional', confirmed: true, institutionalEvidence: ev
+  });
+  a.equal(photoSub.out.response.result.status, 'SUBMITTED');
+  const prAfter = s.docs['canonicalPresentations/APR-2026-2-0017'];
+  a.equal(prAfter.unitRef, null);
+  a.equal(prAfter.assignmentRef, null);
+  a.equal(prAfter.photo.state, 'SUBMITTED');
+  a.equal(s.docs['activityRealizations/SYN_RZ_0017'].recognized, true);
+});
+
+test('Normas pendingDocumentUpdate e nao-custodia v1 + Scripts operacionais (idempotencia, atomicidade e preservacao)', async () => {
+  const { pathToFileURL } = require('node:url');
+  const domain = createDomain(() => 'null');
+  const ts = ms => Timestamp.fromMillis(ms);
+  const now = Date.UTC(2026, 11, 1, 18, 0, 0);
+
+  // Test pendingDocumentUpdate & unverified v1 custody directly on domain projection & readView
+  const docs = {
+    'institutionalNormVersions/REGIMENTO_2026_OFICIAL_20260514': {
+      id: 'REGIMENTO_2026', versionId: 'REGIMENTO_2026_OFICIAL_20260514', version: 'OFICIAL_20260514',
+      status: 'CURRENT', approvedOn: '2026-05-14', effectiveFrom: '2026-05-14',
+      approvalRef: 'REGIMENTO_2026_APPROVAL_20260514', immutableVersionRef: 'drive:SYN:revision:1',
+      pdfUrl: 'https://drive.google.com/file/d/SYN_REG/view', contentHash: 'ade8f1753257f09ad7dc79308e3ffeafb1b64cf4b64fbb6b7a0496a328f7c5d3',
+      appliesToEnrollment: true
+    },
+    'institutionalNormApprovals/REGIMENTO_2026_APPROVAL_20260514': { id: 'REGIMENTO_2026_APPROVAL_20260514', normId: 'REGIMENTO_2026', version: 'OFICIAL_20260514', active: true, immutableVersionRef: 'drive:SYN:revision:1' },
+    'institutionalNormInstruments/REGIMENTO_GEAPA': {
+      schemaVersion: 'institutional-norm-instrument-v1', id: 'REGIMENTO_GEAPA', revision: 1,
+      kind: 'REGIMENTO', code: 'REGIMENTO', officialDenomination: 'Regimento Interno',
+      title: 'Regimento Interno do GEAPA', shortName: 'Regimento Interno', description: 'Estatuto organizacional.',
+      publicAccess: 'PUBLIC', publicOrder: 1, lifecycleState: 'ACTIVE',
+      currentVersionId: 'REGIMENTO_2026_OFICIAL_20260514', latestPublishedVersionId: 'REGIMENTO_2026_OFICIAL_20260514',
+      versionIds: ['REGIMENTO_2026_OFICIAL_20260514'], activeUpdateId: null,
+      pendingDocumentUpdate: {
+        operationKind: 'NORMATIVE_UPDATE', effectiveFrom: '2026-11-26', approvedOn: '2026-11-26',
+        appliesToVersionId: 'REGIMENTO_2026_OFICIAL_20260514',
+        officialDenomination: 'Atualização regimental de 26/11/2026',
+        notice: 'Atualização de 26/11/2026 já vigente institucionalmente aguardando registro.'
+      },
+      editorialOverlays: {}, supersededVersions: {}, replacedInstrumentIds: [], metadataHistory: [],
+      replacedByInstrumentId: null, replacement: null, revocation: null, createdAt: now, updatedAt: now
+    },
+    'institutionalNormInstruments/index': { schemaVersion: 'institutional-norm-instrument-index-v1', revision: 1, instrumentIds: ['REGIMENTO_GEAPA'], updateIds: [] }
+  };
+  const pub = JSON.parse(domain.run('(x)=>{const docs=Object.fromEntries(x.docs.map(([p,d])=>[p,codec.decode(d)]));return f4InstitutionalNormManagement_().publicDocumentProjection(p=>docs[p],docs["institutionalNormInstruments/REGIMENTO_GEAPA"],x.now);}', { now, docs: Object.entries(docs).map(([p, d]) => [p, encode(d)]) }));
+  a.equal(pub.officialSha256, null);
+  a.equal(pub.officialFileIntegrity.custodyVerifiedByCore, false);
+  a.equal(pub.officialFileIntegrity.externalUrlBytesVerified, false);
+  a.ok(pub.pendingEffectiveUpdate);
+  a.equal(pub.pendingEffectiveUpdate.effectiveFrom, '2026-11-26');
+  const rv = JSON.parse(domain.run('(x)=>{const docs=Object.fromEntries(x.docs.map(([p,d])=>[p,codec.decode(d)]));return f4InstitutionalNormManagement_().readView(p=>docs[p],{config:nodeConfig,identity:{uid:"UID_NONE",expiresAt:x.now+60000}},x.now);}', { now, docs: Object.entries(docs).map(([p, d]) => [p, encode(d)]) }));
+  a.equal(rv.instruments[0].pendingAlreadyEffective, true);
+  a.equal(rv.instruments[0].versions[0].supersededPendingPublication, true);
+  a(rv.instruments[0].pendingDocumentUpdate);
+
+  // Import and test the 3 operational scripts when running in local campaign workspace
+  const fs = require('node:fs');
+  const scriptBase = 'C:/GEAPA-NOVO/verificacoes-locais/correcoes-aceite-prod-20261201/';
+  if (fs.existsSync(scriptBase + 'init-norm-instruments-prod.mjs')) {
+    const { buildNormInitPlan } = await import(pathToFileURL(scriptBase + 'init-norm-instruments-prod.mjs').href);
+    const { buildAxisPublicPagesSyncPlan } = await import(pathToFileURL(scriptBase + 'sync-axis-public-pages.mjs').href);
+    const { buildPhotoPolicyPlan } = await import(pathToFileURL(scriptBase + 'configure-photo-policy-geapa2026.mjs').href);
+
+    const normLive = {
+      'institutionalNormUpdateControl/current': { enabled: true },
+      'institutionalNormVersions/REGIMENTO_2026_OFICIAL_20260514': docs['institutionalNormVersions/REGIMENTO_2026_OFICIAL_20260514'],
+      'institutionalNormVersions/NC01_2025_OFICIAL_20251002': { id: 'NC01_2025', versionId: 'NC01_2025_OFICIAL_20251002', status: 'CURRENT', effectiveFrom: '2025-10-02', pdfUrl: 'https://drive.google.com/file/d/SYN_NC/view', contentHash: null },
+      'institutionalNormApprovals/REGIMENTO_2026_APPROVAL_20260514': docs['institutionalNormApprovals/REGIMENTO_2026_APPROVAL_20260514'],
+      'institutionalNormApprovals/NC01_2025_APPROVAL_20251002': { active: true }
+    };
+    const plan1 = buildNormInitPlan(normLive, {}, { projectId: 'demo-geapa-functions-local', now, createDomain });
+    a.equal(plan1.summary.plannedWritesCount, 6);
+    a.equal(plan1.summary.conferencesCreated, 0);
+    a.equal(plan1.summary.notificationsCreated, 0);
+    a.equal(plan1.summary.regimento20261126Registered, false);
+    const partialLive = { ...normLive, [plan1.plannedWrites[0].path]: { ...plan1.plannedWrites[0].data, description: 'SUPERVENIENTE' } };
+    const recovery = buildNormInitPlan(partialLive, {}, { projectId: 'demo-geapa-functions-local', now: now + 10, createDomain });
+    a(!recovery.plannedWrites.some(w => w.path === 'institutionalNormInstruments/REGIMENTO_GEAPA'));
+    const completeLive = { ...normLive };
+    for (const w of plan1.plannedWrites) completeLive[w.path] = w.data;
+    const planIdemp = buildNormInitPlan(completeLive, {}, { projectId: 'demo-geapa-functions-local', now: now + 20, createDomain });
+    a.equal(planIdemp.plannedWrites.length, 0);
+
+    const axCat = {
+      schemaVersion: 'axis-content-v1', id: 'EIXOS_1', revision: 1, nature: 'ORIENTATIVE', documentedUpdatedAt: '2026-04-12T13:08:04-04:00',
+      sources: [{ title: 'Orig', modifiedTime: '2026-01-01T00:00:00Z', textSha256: 'a'.repeat(64) }],
+      items: Array.from({ length: 8 }, (_, i) => ({
+        code: 'EIXO_0' + (i + 1), order: i + 1, roman: ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII'][i],
+        name: 'Axis ' + i, shortName: 'Axis', formLabel: 'Axis ' + i, summary: 'Sum', active: true, documentedUpdatedAt: '2026-04-12',
+        examples: ['Ex'], keywords: ['Kw'], disciplines: ['Disc'],
+        guide: { scope: 'Scope', examples: ['Ex'], keywords: ['Kw'], disciplines: ['Disc'] },
+        administrativeNotes: '', reference: { path: 'presentationPolicyReferences/EIXO_0' + (i + 1), revision: 1 }
+      }))
+    };
+    axCat.contentHash = JSON.parse(domain.run('v=>f4Core_().hash(v)', axCat));
+    const syncLive = {
+      'canonicalEditorial/EIXOS_CURRENT': { schemaVersion: 'axis-publication-v1', contentId: 'EIXOS_1', revision: 1, contentHash: axCat.contentHash },
+      'canonicalEditorial/EIXOS_1': axCat
+    };
+    const syncPlan = buildAxisPublicPagesSyncPlan(syncLive, {}, { projectId: 'demo-geapa-functions-local', now, createDomain });
+    a.equal(syncPlan.summary.canonicalMutated, false);
+    a.equal(syncPlan.summary.axisCount, 8);
+    a.equal(syncPlan.summary.plannedWritesCount, 10);
+    const syncedLive = { ...syncLive };
+    for (const w of syncPlan.plannedWrites) syncedLive[w.path] = w.data;
+    const syncIdemp = buildAxisPublicPagesSyncPlan(syncedLive, {}, { projectId: 'demo-geapa-functions-local', now: now + 50, createDomain });
+    a.equal(syncIdemp.plannedWrites.length, 0);
+
+    const photoLive = {
+      'presentationCycles/GEAPA_2026': { id: 'GEAPA_2026', currentConfigRef: { kind: 'config', id: 'CFG1' } },
+      'presentationCycles/GEAPA_2026/configRevisions/CFG1': { parameters: { ordinaryMaterialRequirementRef: { kind: 'policy', id: 'REQ1' } } },
+      'presentationPolicyReferences/REQ1': { uploadPolicyRef: { kind: 'policy', id: 'UP1' } },
+      'presentationPolicyReferences/UP1': { id: 'UP1', photoPolicyRef: null, workspace: { enabled: true, provider: 'GOOGLE_CLOUD_STORAGE', projectId: 'demo', bucket: 'demo.firebasestorage.app', prefix: 'act-dev/', maximumBytes: 15000000 } }
+    };
+    const photoPlan = buildPhotoPolicyPlan(photoLive, {}, { projectId: 'demo-geapa-functions-local', cycleId: 'GEAPA_2026', now });
+    a.equal(photoPlan.summary.plannedWritesCount, 3);
+    a.equal(photoPlan.summary.requiredForMembers, false);
+    a.equal(photoPlan.summary.allowMemberUpload, false);
+    a.equal(photoPlan.summary.allowBoardUpload, true);
+    const photoApplied = { ...photoLive };
+    for (const w of photoPlan.plannedWrites) photoApplied[w.path] = w.data;
+    const photoIdemp = buildPhotoPolicyPlan(photoApplied, {}, { projectId: 'demo-geapa-functions-local', cycleId: 'GEAPA_2026', now: now + 10 });
+    a.equal(photoIdemp.plannedWrites.length, 0);
+  }
+});
