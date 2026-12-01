@@ -14,10 +14,24 @@ function f4MemberEnrollmentCommands_(){
  function catalog(get,now){
   const c=get('memberOperationalConfig/enrollmentTerms');N(c?.schemaVersion==='member-enrollment-terms-v1'&&c.enabled===true&&C.rev(c.revision)&&c.revision>0&&C.id(c.normTermVersion)&&Array.isArray(c.normVersionIds)&&c.normVersionIds.length>0&&c.normVersionIds.length<=20&&c.normVersionIds.every(C.id),'ACCESS_REVOKED');
   N(new Set(c.normVersionIds).size===c.normVersionIds.length,'SCHEMA_INVALID');
+  const hash=v=>C.hash(F.encode(v));
+  const adopted=Array.isArray(c.adoptedNorms)?c.adoptedNorms:[];
+  N(adopted.length<=20,'SCHEMA_INVALID');
+  for(const item of adopted){C.exact(item,['versionId','sha256','approvalHash']);N(C.id(item.versionId)&&/^[a-f0-9]{64}$/.test(item.sha256)&&/^[a-f0-9]{64}$/.test(item.approvalHash),'SCHEMA_INVALID');}
   const norms=c.normVersionIds.map(id=>{
-   const v=get('institutionalNormVersions/'+id);N(v?.schemaVersion==='institutional-norm-version-v1'&&v.versionId===id&&v.status==='CURRENT'&&v.appliesToEnrollment===true&&C.id(v.approvalRef),'ACCESS_REVOKED');
-   const a=get('institutionalNormApprovals/'+v.approvalRef);N(a?.schemaVersion==='institutional-norm-approval-v1'&&a.active===true&&a.normId===v.id&&a.version===v.version&&a.approvedOn===v.approvedOn&&a.effectiveFrom===v.effectiveFrom&&a.immutableVersionRef===v.immutableVersionRef&&C.id(a.formalReference),'ACCESS_REVOKED');
-   N(C.civilStart(v.approvedOn)<=now&&C.civilStart(v.effectiveFrom)<=now,'ACCESS_REVOKED');return v;
+   const v=get('institutionalNormVersions/'+id);N(['institutional-norm-version-v1','institutional-norm-version-v2'].includes(v?.schemaVersion)&&v.versionId===id&&v.status==='CURRENT'&&C.id(v.approvalRef),'ACCESS_REVOKED');
+   const a=get('institutionalNormApprovals/'+v.approvalRef);N(['institutional-norm-approval-v1','institutional-norm-approval-v2'].includes(a?.schemaVersion)&&a.active===true&&a.normId===v.id&&a.version===v.version&&a.approvedOn===v.approvedOn&&a.effectiveFrom===v.effectiveFrom&&a.immutableVersionRef===v.immutableVersionRef&&C.id(a.formalReference),'ACCESS_REVOKED');
+   const adoptedByPolicy=v.schemaVersion==='institutional-norm-version-v2'&&adopted.some(x=>x.versionId===id&&x.sha256===hash(v)&&x.approvalHash===hash(a));
+   N(v.appliesToEnrollment===true||adoptedByPolicy,'ACCESS_REVOKED');
+   N(C.civilStart(v.approvedOn)<=now&&C.civilStart(v.effectiveFrom)<=now,'ACCESS_REVOKED');
+   if(typeof f4InstitutionalNormManagement_==='function'){
+    const resolved=f4InstitutionalNormManagement_().resolveVersionStatus(get,id,now);
+    if(resolved.managedByInstrument){
+     N(!resolved.revoked&&!resolved.future,'ACCESS_REVOKED');
+     if(v.schemaVersion==='institutional-norm-version-v2'&&resolved.superseded)N(c.allowSupersededTransitional===true,'ACCESS_REVOKED');
+    }
+   }
+   return adoptedByPolicy?{...v,appliesToEnrollment:true}:v;
   });
   // This also rejects drafts and validates the immutable version references.
   E.normReceipt({personId:'VALIDATE',enrollmentId:'0'.repeat(32),uid:'VALIDATE',catalog:norms,accepted:true,now,termVersion:c.normTermVersion});

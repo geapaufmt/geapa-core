@@ -32,4 +32,25 @@ for (const [environment, name] of [['DEV', 'geapaCommandDevPilot'], ['PROD', 'ge
       }
     }
   });
+
+  test(environment + ' shares BoardConsequences scheduler when both automations are enabled and isolates NormPublication only when standalone', () => {
+    const inspect = (board, norm) => JSON.parse(execFileSync(process.execPath, ['-e', [
+      "const functions = require('./src/index.cjs');",
+      "const endpoints = Object.entries(functions).map(([name, fn]) => [name, fn.__endpoint]);",
+      "process.stdout.write(JSON.stringify(Object.fromEntries(endpoints)));"
+    ].join('\n')], {
+      cwd: path.resolve(__dirname, '..'),
+      env: { ...process.env, GEAPA_TARGET_ENVIRONMENT: environment, GEAPA_BOARD_AUTOMATION_ENABLED: board, GEAPA_NORM_AUTOMATION_ENABLED: norm },
+      encoding: 'utf8'
+    }));
+    // Both enabled -> single shared scheduled function (no duplicate Cloud Function!)
+    assert.deepEqual(Object.keys(inspect('true', 'true')).sort(), [name, name + 'BoardConsequences']);
+    // Norm-only enabled -> standalone NormPublication fallback
+    const standalone = inspect('false', 'true');
+    assert.deepEqual(Object.keys(standalone).sort(), [name, name + 'NormPublication']);
+    assert.equal(standalone[name + 'NormPublication'].scheduleTrigger.schedule, 'every 5 minutes');
+    assert.equal(standalone[name + 'NormPublication'].httpsTrigger, undefined);
+    // Both disabled -> zero schedulers exported
+    assert.deepEqual(Object.keys(inspect('false', 'false')).sort(), [name]);
+  });
 }
