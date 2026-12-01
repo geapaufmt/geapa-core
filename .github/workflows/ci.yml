@@ -24,7 +24,7 @@ jobs:
         with:
           repository: ${{ steps.portal-fixture.outputs.repo }}
           ref: ${{ steps.portal-fixture.outputs.commit }}
-          path: ../geapa-portal-fixture
+          path: .ci/geapa-portal-fixture
           persist-credentials: false
           token: ${{ secrets.PORTAL_READ_TOKEN || github.token }}
       - uses: actions/setup-node@v4
@@ -34,7 +34,7 @@ jobs:
           cache-dependency-path: backend/functions-node/package-lock.json
       - run: npm ci
       - name: Build paired Portal fixture for integrated Core-Portal emulator test
-        working-directory: ../geapa-portal-fixture
+        working-directory: .ci/geapa-portal-fixture
         run: |
           npm ci
           npm run build
@@ -51,7 +51,7 @@ jobs:
           GEAPA_ATTENDANCE_EMULATOR_TEST: '1'
           GEAPA_AXIS_FIRESTORE_EMULATOR_TEST: '1'
           GEAPA_AXIS_PORTAL_REQUIRED: '1'
-          GEAPA_AXIS_PORTAL_ROOT: ${{ github.workspace }}/../geapa-portal-fixture
+          GEAPA_AXIS_PORTAL_ROOT: ${{ github.workspace }}/.ci/geapa-portal-fixture
           GEAPA_BINDING_EMULATOR_TEST: '1'
           GEAPA_CAPACITY_SCANNER_EMULATOR_TEST: '1'
           GEAPA_COMMAND_LEASES_EMULATOR_TEST: '1'
