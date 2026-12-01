@@ -505,3 +505,133 @@ test('Problema 2 & Complemento: v1->v2 compatibility with sealed historical vers
   a.equal(resolvedOld.isCurrent, false);
   a.equal(resolvedOld.superseded, true);
 });
+
+test('Core: saneamento editorial dos 8 eixos remove secoes de planilha, preserva historico e permite edicao/remocao editorial de complementaryInfo', async () => {
+  const vm = require('node:vm');
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const { createDomain } = require('../src/domain.cjs');
+  const domain = createDomain(() => { throw Error('UNEXPECTED_EXTERNAL_IO'); });
+  vm.runInContext(fs.readFileSync(path.resolve(__dirname, '../../../activities/v2/199_act_axis_content.gs'), 'utf8'), domain.context);
+  const run = (fn, x) => JSON.parse(domain.run(fn, x));
+
+  // Build 8-axis v1-compatible catalog without complementaryInfo (as in PROD EIXOS_20261102)
+  const items = Array.from({ length: 8 }, (_, i) => ({
+    code: 'EIXO_0' + (i + 1),
+    order: i + 1,
+    roman: ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII'][i],
+    name: 'Eixo ' + (i + 1),
+    shortName: 'Eixo ' + (i + 1),
+    formLabel: (i + 1) + ' - Eixo',
+    summary: 'Resumo do eixo ' + (i + 1),
+    active: true,
+    documentedUpdatedAt: '2026-04-12T13:08:04-04:00',
+    examples: ['Exemplo planilha ' + (i + 1)],
+    keywords: ['palavra_planilha_' + (i + 1)],
+    disciplines: ['Disciplina planilha ' + (i + 1)],
+    guide: {
+      scope: 'Abrangência do eixo ' + (i + 1),
+      examples: ['Exemplo canônico ' + (i + 1)],
+      keywords: ['palavra_' + (i + 1)],
+      disciplines: ['Disciplina ' + (i + 1)]
+    },
+    administrativeNotes: 'NOTA_PRIVADA_' + (i + 1),
+    reference: { path: 'presentationPolicyReferences/EIXO_0' + (i + 1), revision: 1 }
+  }));
+
+  const docs = {
+    'canonicalEditorial/EIXOS_1': {
+      schemaVersion: 'axis-content-v1', id: 'EIXOS_1', revision: 1, nature: 'ORIENTATIVE',
+      documentedUpdatedAt: '2026-04-12T13:08:04-04:00',
+      sources: [{ id: 'SRC_1', title: 'Planilha Histórica' }],
+      items
+    },
+    'canonicalEditorial/EIXOS_DRAFT': { schemaVersion: 'axis-content-draft-v2', revision: 0, state: 'CLOSED' }
+  };
+  docs['canonicalEditorial/EIXOS_1'].contentHash = run('v=>f4Core_().hash(v)', docs['canonicalEditorial/EIXOS_1']);
+  docs['canonicalEditorial/EIXOS_CURRENT'] = {
+    schemaVersion: 'axis-publication-v1', contentId: 'EIXOS_1', revision: 1, contentHash: docs['canonicalEditorial/EIXOS_1'].contentHash
+  };
+  for (const item of items) {
+    docs[item.reference.path] = { id: item.code, usage: 'THEMATIC_AXIS', approved: true, active: true, revision: 1, name: item.name, description: item.summary };
+  }
+
+  const execCmd = (cmd, payload) => {
+    const res = run(`x => {
+      const store = x.docs;
+      const cmds = f4AxisContentCommands_({
+        p: x.payload, now: x.now, operationId: x.opId,
+        actor: { personId: 'PES_ADMIN' }, principal: { uid: 'UID_ADMIN' },
+        options: { config: { executor: 'CANONICAL_READ_ONLY' } },
+        get: p => store[p] || null,
+        set: (p, v) => { store[p] = v; }
+      });
+      const out = cmds[x.cmd]();
+      return { out, store };
+    }`, { cmd, payload, now: 1796160000000, opId: 'op_' + Math.random().toString(16).slice(2, 10), docs });
+    for (const k of Object.keys(docs)) delete docs[k];
+    Object.assign(docs, res.store);
+    return res.out;
+  };
+
+  // 1) Add complementaryInfo on EIXO_01 -> must classify as EDITORIAL (no voting required)
+  const { documentedUpdatedAt: _d, reference: _r, ...editableFirst } = items[0];
+  const draft1 = execCmd('AXIS_CONTENT_SAVE', {
+    action: 'DRAFT_SAVE', expectedRevision: 1, expectedDraftRevision: 0,
+    items: [{ ...editableFirst, complementaryInfo: 'Informação complementar atualizada do Eixo I.' }]
+  });
+  a.equal(draft1.state, 'DRAFT_SAVED');
+  a.equal(draft1.changeType, 'EDITORIAL');
+  a.deepEqual(draft1.details, []);
+
+  const pub1 = execCmd('AXIS_CONTENT_PUBLISH', {
+    action: 'PUBLISH', expectedRevision: 1, expectedDraftRevision: draft1.revision,
+    contentHash: draft1.contentHash, materiality: 'EDITORIAL', basis: 'Inclusão de informação complementar', minutesRef: ''
+  });
+  a.equal(pub1.revision, 2);
+  const page0Rev2 = docs['publicPages/EIXOS_1_EIXO_01'];
+  a.equal(page0Rev2.sections.length, 6);
+  a.equal(page0Rev2.sections[5].id, 'complementary-info');
+  a.equal(page0Rev2.sections[5].text, 'Informação complementar atualizada do Eixo I.');
+  a(!JSON.stringify(page0Rev2).includes('Exemplos da planilha'));
+  a(!JSON.stringify(page0Rev2).includes('Classifica'));
+  a(!JSON.stringify(page0Rev2).includes('EIXOS_TEMATICOS_OFICIAIS'));
+  // Original spreadsheet provenance fields remain preserved in canonical doc
+  a.deepEqual(docs['canonicalEditorial/EIXOS_2'].items[0].examples, ['Exemplo planilha 1']);
+  a.deepEqual(docs['canonicalEditorial/EIXOS_2'].sources, [{ id: 'SRC_1', title: 'Planilha Histórica' }]);
+  // Version history preserved
+  a(docs['canonicalEditorial/EIXOS_REV_1']);
+  a.equal(docs['canonicalEditorial/EIXOS_REV_2'].reason, 'Inclusão de informação complementar');
+
+  // 2) Remove complementaryInfo completely -> stays EDITORIAL, section disappears permanently
+  const draft2 = execCmd('AXIS_CONTENT_SAVE', {
+    action: 'DRAFT_SAVE', expectedRevision: 2, expectedDraftRevision: draft1.revision + 1,
+    items: [{ ...editableFirst, complementaryInfo: '   ' }]
+  });
+  a.equal(draft2.changeType, 'EDITORIAL');
+  const pub2 = execCmd('AXIS_CONTENT_PUBLISH', {
+    action: 'PUBLISH', expectedRevision: 2, expectedDraftRevision: draft2.revision,
+    contentHash: draft2.contentHash, materiality: 'EDITORIAL', basis: 'Remoção de informação complementar desatualizada', minutesRef: ''
+  });
+  a.equal(pub2.revision, 3);
+  a.equal(docs['canonicalEditorial/EIXOS_3'].items[0].complementaryInfo, '');
+  const page0Rev3 = docs['publicPages/EIXOS_1_EIXO_01'];
+  a.equal(page0Rev3.sections.length, 5);
+  a(!page0Rev3.sections.some(s => s.id === 'complementary-info'));
+  a(!JSON.stringify(page0Rev3).includes('Informação complementar atualizada'));
+
+  // 3) Structural edit still classifies as STRUCTURAL, rejects EDITORIAL publish, and requires approved deliberation for STRUCTURAL publish
+  const draft3 = execCmd('AXIS_CONTENT_SAVE', {
+    action: 'DRAFT_SAVE', expectedRevision: 3, expectedDraftRevision: draft2.revision + 1,
+    items: [{ ...editableFirst, shortName: 'Outro Nome Curto', complementaryInfo: '' }]
+  });
+  a.equal(draft3.changeType, 'STRUCTURAL');
+  a.throws(() => execCmd('AXIS_CONTENT_PUBLISH', {
+    action: 'PUBLISH', expectedRevision: 3, expectedDraftRevision: draft3.revision,
+    contentHash: draft3.contentHash, materiality: 'EDITORIAL', basis: 'Tentativa indevida', minutesRef: ''
+  }), /VALIDATION_ERROR/);
+  a.throws(() => execCmd('AXIS_CONTENT_PUBLISH', {
+    action: 'PUBLISH', expectedRevision: 3, expectedDraftRevision: draft3.revision,
+    contentHash: draft3.contentHash, materiality: 'STRUCTURAL', basis: 'Tentativa sem votação', minutesRef: ''
+  }), /HUMAN_DECISION_REQUIRED/);
+});

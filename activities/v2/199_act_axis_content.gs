@@ -11,17 +11,18 @@ function f4AxisContent_(){
    seenCodes.add(x.code);seenOrders.add(x.order);
    for(const k of ['name','shortName','formLabel','summary','roman','documentedUpdatedAt'])N(typeof x[k]==='string'&&x[k].length>0&&x[k].length<=1000,'SCHEMA_INVALID');
    N(typeof x.guide?.scope==='string'&&x.guide.scope.length>0&&x.guide.scope.length<=8000&&typeof x.administrativeNotes==='string','SCHEMA_INVALID');
+   N(x.complementaryInfo===undefined||(typeof x.complementaryInfo==='string'&&x.complementaryInfo.length<=4000&&!/[<>]/.test(x.complementaryInfo)),'SCHEMA_INVALID');
    for(const y of [x,x.guide])for(const k of ['examples','keywords','disciplines'])N(Array.isArray(y[k])&&y[k].length>0&&y[k].length<=40&&y[k].every(s=>typeof s==='string'&&s.length>0&&s.length<=1000),'SCHEMA_INVALID');
   });
   return v;
  }
  // Explicit allowlist: notes, policy contents, operation IDs and source ACLs do not leave this boundary.
- function publicItem(x){return {code:x.code,order:x.order,roman:x.roman,name:x.name,shortName:x.shortName,formLabel:x.formLabel,summary:x.summary,active:x.active,examples:[...x.examples],keywords:[...x.keywords],disciplines:[...x.disciplines],documentedUpdatedAt:x.documentedUpdatedAt,guide:{scope:x.guide.scope,examples:[...x.guide.examples],keywords:[...x.guide.keywords],disciplines:[...x.guide.disciplines]}};}
+ function publicItem(x){return {code:x.code,order:x.order,roman:x.roman,name:x.name,shortName:x.shortName,formLabel:x.formLabel,summary:x.summary,active:x.active,examples:[...x.examples],keywords:[...x.keywords],disciplines:[...x.disciplines],documentedUpdatedAt:x.documentedUpdatedAt,complementaryInfo:typeof x.complementaryInfo==='string'?x.complementaryInfo.replace(/\r\n?/g,'\n').trim():'',guide:{scope:x.guide.scope,examples:[...x.guide.examples],keywords:[...x.guide.keywords],disciplines:[...x.guide.disciplines]}};}
  function publish(v,approval,at){
   validate(v);C.exact(approval,['contentHash','revision']);N(approval.contentHash===v.contentHash&&approval.revision===v.revision,'REVISION_CONFLICT');N(Number.isFinite(Date.parse(at)),'SCHEMA_INVALID');
   const section=(id,title,text,order,subtitle='')=>({id,type:'TEXT',title,subtitle,text,imageUrl:'',buttonText:'',buttonUrl:'',order,published:true});
   const page=(id,title,subtitle,sections)=>f4Projections_().publicPages({sourceRevision:v.revision,data:{id,schemaVersion:'geapa-public-v2.1',published:true,sanitized:true,title,subtitle,sections,sourceHash:v.contentHash,sourceUpdatedAt:v.documentedUpdatedAt,updatedAt:at,revision:v.revision}}).dto;
-  const pages=v.items.map(x=>{const y=publicItem(x),sections=[section('identity','Identificação',[y.code,y.roman,y.shortName,y.formLabel,y.active?'Ativo':'Inativo',y.documentedUpdatedAt].join('\n'),0),section('scope','O que abrange',y.guide.scope,1),section('guide-examples','Exemplos do guia',y.guide.examples.join('\n'),2),section('examples','Exemplos da planilha',y.examples.join('\n'),3),section('keywords','Palavras-chave da planilha',y.keywords.join('\n'),4),section('guide-keywords','Palavras-chave do guia',y.guide.keywords.join('\n'),5),section('disciplines','Disciplinas da planilha',y.disciplines.join('\n'),6),section('guide-disciplines','Disciplinas do guia',y.guide.disciplines.join('\n'),7),section('provenance','Proveniência','Guia de Eixos Temáticos GEAPA (2025); planilha EIXOS_TEMATICOS_OFICIAIS. Conteúdo orientativo, sem valor normativo. '+(v.guideReference||''),8)];return page((v.pagePrefix||v.id)+'_'+x.code,y.name,y.summary,sections);});
+  const pages=v.items.map(x=>{const y=publicItem(x),sections=[section('identity','Identificação',[y.code,y.roman,y.shortName,y.formLabel,y.active?'Ativo':'Inativo',y.documentedUpdatedAt].join('\n'),0),section('scope','O que abrange',y.guide.scope,1),section('guide-examples','Exemplos de temas',y.guide.examples.join('\n'),2),section('guide-keywords','Palavras-chave',y.guide.keywords.join('\n'),3),section('guide-disciplines','Disciplinas relacionadas',y.guide.disciplines.join('\n'),4),...(y.complementaryInfo?[section('complementary-info','Informações complementares',y.complementaryInfo,5)]:[])];return page((v.pagePrefix||v.id)+'_'+x.code,y.name,y.summary,sections);});
   const index=page('eixos-tematicos','Eixos temáticos','Guia orientativo, sem valor normativo.',v.items.map((x,i)=>section(pages[i].id,x.roman+' — '+x.name,x.summary,x.order,x.code)));
   return {index,pages};
  }
@@ -114,13 +115,15 @@ function f4AxisContentCommands_(x){
  }
  function closed(revision){return {schemaVersion:'axis-content-draft-v2',revision,state:'CLOSED',operationId:x.operationId};}
  function updated(item,previous){
-  C.exact(item,['code','order','roman','name','shortName','formLabel','summary','active','examples','keywords','disciplines','guide','administrativeNotes']);
+  C.exact(item,['code','order','roman','name','shortName','formLabel','summary','active','examples','keywords','disciplines','guide','administrativeNotes',...('complementaryInfo'in item?['complementaryInfo']:[])]);
   C.exact(item.guide,['scope','examples','keywords','disciplines']);
   const inline=value=>typeof value==='string'&&value.trim()===value&&!/[<>\r\n]/.test(value);
   N(['name','shortName','formLabel','roman'].every(key=>inline(item[key]))&&item.name.length<=240&&item.summary.length<=600&&item.roman.length+item.name.length+3<=240,'VALIDATION_ERROR','AXIS_DISPLAY_TEXT');
   N([item,item.guide].every(group=>['examples','keywords','disciplines'].every(key=>Array.isArray(group[key])&&group[key].every(inline)&&group[key].join('\n').length<=8000)),'VALIDATION_ERROR','AXIS_LIST_TEXT');
   N(/^EIXO_[A-Z0-9_]{1,27}$/.test(item.code)&&!/_V\d+$/.test(item.code)&&typeof item.administrativeNotes==='string'&&item.administrativeNotes.length<=4000,'VALIDATION_ERROR');
-  return {...item,documentedUpdatedAt:stamp().slice(0,10),reference:previous?.reference||{path:'presentationPolicyReferences/'+item.code,revision:1}};
+  if('complementaryInfo'in item)N(typeof item.complementaryInfo==='string'&&item.complementaryInfo.length<=4000&&!/[<>]/.test(item.complementaryInfo),'VALIDATION_ERROR');
+  const complementary='complementaryInfo'in item?{complementaryInfo:item.complementaryInfo.replace(/\r\n?/g,'\n').trim()}:{};
+  return {...item,...complementary,documentedUpdatedAt:stamp().slice(0,10),reference:previous?.reference||{path:'presentationPolicyReferences/'+item.code,revision:1}};
  }
  function validatePublic(v){
   const signed={...v,contentHash:C.hash(v)};
