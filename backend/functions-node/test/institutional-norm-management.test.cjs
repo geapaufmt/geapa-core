@@ -246,7 +246,7 @@ async function execNorm(db,uid,input,now,provider){
  return {preview:prev.result,execute:exec.result,request:prev.result.request};
 }
 
-test('1. Business-day calendar (America/Cuiaba) skips weekends and holidays, never uses 72h',()=>{
+test('1. Business-day calendar (America/Cuiaba): weekdays, weekends, holidays, consecutive recesses, month/year transitions, boundary ms, and immutability',()=>{
  const domain=createDomain(()=>'null');
  // Friday 2026-11-27 10:00 Cuiaba -> Day 1 Mon 11-30, Day 2 Tue 12-01, Day 3 Wed 12-02 23:59:59.999 (exclusive Thu 12-03 00:00-04:00)
  const fri=Date.parse('2026-11-27T10:00:00-04:00');
@@ -254,15 +254,57 @@ test('1. Business-day calendar (America/Cuiaba) skips weekends and holidays, nev
  a.equal(d1.startCivilDate,'2026-11-27');
  a.equal(d1.endCivilDate,'2026-12-02');
  a.equal(d1.endsAt,Date.parse('2026-12-03T00:00:00-04:00'));
- a(d1.endsAt-fri>72*3600000); // Not 72h!
- // With holiday on 2026-12-01 (Tuesday) -> shifts to Thu 2026-12-03
- const d2=JSON.parse(domain.run('(x)=>f4NormBusinessCalendar_().computeDeadline(x.ms,3,["2026-12-01"])',{ms:fri}));
- a.equal(d2.endCivilDate,'2026-12-03');
- a.equal(d2.endsAt,Date.parse('2026-12-04T00:00:00-04:00'));
+ a.equal(d1.closingAtInclusive,d1.endsAt-1);
+ a.equal(d1.closingConvention,'END_OF_NTH_BUSINESS_DAY_CUIABA_235959');
+ a(d1.endsAt-fri>72*3600000); // Never 72 running hours!
+
+ // Submission on Saturday -> Day 0 Sat 11-28; Day 1 Mon 11-30, Day 2 Tue 12-01, Day 3 Wed 12-02
+ const sat=Date.parse('2026-11-28T15:30:00-04:00');
+ const dSat=JSON.parse(domain.run('(x)=>f4NormBusinessCalendar_().computeDeadline(x.ms,3,[])',{ms:sat}));
+ a.equal(dSat.startCivilDate,'2026-11-28');
+ a.equal(dSat.endCivilDate,'2026-12-02');
+
+ // Submission on Sunday -> same 3 business days Mon/Tue/Wed
+ const sun=Date.parse('2026-11-29T23:59:00-04:00');
+ const dSun=JSON.parse(domain.run('(x)=>f4NormBusinessCalendar_().computeDeadline(x.ms,3,[])',{ms:sun}));
+ a.equal(dSun.startCivilDate,'2026-11-29');
+ a.equal(dSun.endCivilDate,'2026-12-02');
+
+ // Submission ON a holiday (Tue 2026-12-01 holiday) -> Day 0 Tue; Day 1 Wed 12-02, Day 2 Thu 12-03, Day 3 Fri 12-04
+ const hol=Date.parse('2026-12-01T09:00:00-04:00');
+ const dHol=JSON.parse(domain.run('(x)=>f4NormBusinessCalendar_().computeDeadline(x.ms,3,[{date:"2026-12-01",scope:"MUNICIPAL",label:"Feriado sintético"}])',{ms:hol}));
+ a.equal(dHol.endCivilDate,'2026-12-04');
+
+ // Consecutive holidays & institutional recesses (Carnaval/UFMT recess: Mon 2027-02-08, Tue 02-09, Wed 02-10)
+ // Submitted Fri 2027-02-05 -> skips Sat/Sun + Mon/Tue/Wed -> Day 1 Thu 02-11, Day 2 Fri 02-12, Day 3 Mon 02-15
+ const preRecess=Date.parse('2027-02-05T14:00:00-04:00');
+ const recess=[
+  {date:'2027-02-08',scope:'INSTITUTIONAL_RECESS',label:'Recesso UFMT'},
+  {date:'2027-02-09',scope:'NATIONAL',label:'Carnaval'},
+  {date:'2027-02-10',scope:'STATE',label:'Quarta-feira de Cinzas'}
+ ];
+ const dRec=JSON.parse(domain.run('(x)=>f4NormBusinessCalendar_().computeDeadline(x.ms,3,x.h,{controlRevision:7,calendarVersion:"2027-v1"})',{ms:preRecess,h:recess}));
+ a.equal(dRec.endCivilDate,'2027-02-15');
+ a.deepEqual(dRec.calendarRef.skippedHolidays,['2027-02-08','2027-02-09','2027-02-10']);
+ a.equal(dRec.calendarRef.calendarVersion,'2027-v1');
+ a(/^[a-f0-9]{64}$/.test(dRec.calendarRef.calendarHash));
+
+ // Month transition (Feb 2028 leap year: Fri 2028-02-25 -> Mon 28, Tue 29, Wed Mar 01)
+ const leap=Date.parse('2028-02-25T10:00:00-04:00');
+ const dLeap=JSON.parse(domain.run('(x)=>f4NormBusinessCalendar_().computeDeadline(x.ms,3,[])',{ms:leap}));
+ a.equal(dLeap.endCivilDate,'2028-03-01');
+
+ // Year transition with consecutive year-end recesses & Jan 1 holiday:
+ // Submitted Tue 2026-12-29 -> Wed 12-30 (Day 1), Thu 12-31 (recess), Fri 2027-01-01 (national), Sat/Sun, Mon 01-04 (Day 2), Tue 01-05 (Day 3)
+ const yearEnd=Date.parse('2026-12-29T18:00:00-04:00');
+ const dYear=JSON.parse(domain.run('(x)=>f4NormBusinessCalendar_().computeDeadline(x.ms,3,["2026-12-31","2027-01-01"])',{ms:yearEnd}));
+ a.equal(dYear.endCivilDate,'2027-01-05');
+ a.equal(dYear.endsAt,Date.parse('2027-01-06T00:00:00-04:00'));
 });
 
-test('2. Editorial update: valid without Ata, preserves version & effectiveFrom, auto-publishes, no member ack required',async()=>{
+test('2. Editorial update: valid without Ata, preserves sealed v1 version hash & effectiveFrom, auto-publishes, no member ack required',async()=>{
  const f=makeFixture(),db=makeMemoryDb(f.docs);
+ const originalV2Snapshot=JSON.stringify(f.docs['institutionalNormVersions/REGIMENTO_2026_OFICIAL_20260514']);
  const pdf=makePdf('REGIMENTO_V2_REV2_EDITORIAL');
  const sub=await execNorm(db,'UID_ADMIN',{
   action:'NORM_UPDATE_SUBMIT',boardId:f.boardId,instrumentId:'REGIMENTO_GEAPA',expectedInstrumentRevision:1,
@@ -278,8 +320,8 @@ test('2. Editorial update: valid without Ata, preserves version & effectiveFrom,
  a(f.docs['memberNotificationIndexes/PES_RH']?.unreadCount===1);
  a.equal(f.docs['memberNotificationIndexes/PES_ADMIN'],undefined);
 
- // Before deadline -> WAITING
- const early=await runUpdate({db,updateId:sub.execute.updateId,hooks:{clock:()=>sub.execute.conferenceEndsAt-1000}});
+ // Before deadline (exact inclusive closing ms 23:59:59.999) -> WAITING
+ const early=await runUpdate({db,updateId:sub.execute.updateId,hooks:{clock:()=>sub.execute.conferenceEndsAt-1}});
  a.equal(early.published.result.state,'WAITING');
 
  // After deadline -> automatic publication
@@ -287,20 +329,21 @@ test('2. Editorial update: valid without Ata, preserves version & effectiveFrom,
  a.equal(pub.published.result.state,'COMPLETED');
  a.equal(pub.published.result.publishedVersionId,'REGIMENTO_2026_OFICIAL_20260514');
  a.equal(pub.published.result.publishedEditorialRevision,2);
- // Version identity and effectiveFrom preserved; prior editorial revision archived immutably
- const ver=f.docs['institutionalNormVersions/REGIMENTO_2026_OFICIAL_20260514'];
- a.equal(ver.version,'V2');
- a.equal(ver.effectiveFrom,'2026-05-14');
- a.equal(ver.editorialRevision,2);
- a.equal(ver.editorialRevisions.length,1);
- a.equal(ver.editorialRevisions[0].editorialRevision,1);
+ // Sealed institutionalNormVersions/{id} document stays 100% immutable (zero hash drift for legacy consumers!)
+ a.equal(JSON.stringify(f.docs['institutionalNormVersions/REGIMENTO_2026_OFICIAL_20260514']),originalV2Snapshot);
+ // Editorial revision & prior snapshot preserved cleanly in instrument editorialOverlays
+ const ov=f.docs['institutionalNormInstruments/REGIMENTO_GEAPA'].editorialOverlays['REGIMENTO_2026_OFICIAL_20260514'];
+ a.equal(ov.editorialRevision,2);
+ a.equal(ov.editorialRevisions.length,1);
+ a.equal(ov.editorialRevisions[0].editorialRevision,1);
  // NO member acknowledgment notice created for editorial update!
  a.equal(f.docs['institutionalNormNoticeIndex/active'],undefined);
- // Public projection updated cleanly
+ // Public projection updated cleanly with Core-verified SHA-256!
  const pubDoc=f.docs['publicDocuments/REGIMENTO_GEAPA'];
  a.equal(pubDoc.status,'VIGENTE');
  a.equal(pubDoc.editorialRevision,2);
  a.equal(pubDoc.publicUrl,'https://drive.google.com/file/d/SYN_REG_V2_R2/view');
+ a.equal(pubDoc.officialSha256,pdf.sha256);
  // Operational parameters untouched
  a.equal(f.docs['institutionalOperationalParameters/ATIVIDADES_DESTACAR_PROXIMA'].revision,3);
 });
@@ -445,10 +488,14 @@ test('5. Full normative lifecycle: retroactive effectiveFrom (Regimento 26/11), 
  a.equal(v3.effectiveFrom,'2026-11-26'); // NOT artificially altered to publication date!
  a(v3.publishedAt>Date.parse('2026-11-26T23:59:59-04:00')); // Vigencia anterior a publicacao!
  a.equal(v3.operationalIntegration.integrated,false); // No auto business-rule activation!
- a.equal(f.docs['institutionalNormVersions/REGIMENTO_2026_OFICIAL_20260514'].status,'SUPERSEDED'); // Historical preserved!
+ a.equal(v3.appliesToEnrollment,false); // Documentary publication never auto-activates enrollment!
+ // Sealed historical version document remains 100% immutable; succession tracked on instrument!
+ a.equal(f.docs['institutionalNormVersions/REGIMENTO_2026_OFICIAL_20260514'].status,'CURRENT');
+ a.equal(f.docs['institutionalNormInstruments/REGIMENTO_GEAPA'].supersededVersions['REGIMENTO_2026_OFICIAL_20260514'].supersededByVersionId,publishedVerId);
  const pubDoc=f.docs['publicDocuments/REGIMENTO_GEAPA'];
  a.equal(pubDoc.status,'VIGENTE');
  a.equal(pubDoc.versionLabel,'V3');
+ a.equal(pubDoc.pendingEffectiveUpdate,null);
  a.equal(pubDoc.historicalVersions.length,1);
  a.equal(pubDoc.historicalVersions[0].versionId,'REGIMENTO_2026_OFICIAL_20260514');
  // Public projection NEVER leaks private contestations or Ata!
@@ -609,4 +656,340 @@ test('7. Native Firestore Emulator: real concurrency between contestation and au
  a.equal((await fetch(root+'/institutionalNormUpdates/'+updateId)).status,403);
  a.equal((await fetch(root+'/institutionalNormVersions/REGIMENTO_GEAPA_V3_20261126')).status,403);
  a.equal((await fetch(root+'/institutionalNormUpdateControl/current')).status,403);
+});
+
+test('8. Consumer compatibility: sealed v1 hashes survive editorial + normative updates for Enrollment, Board Effects, and Documentary Links; v2 opt-in works without auto-activation',async()=>{
+ const f=makeFixture(),db=makeMemoryDb(f.docs);
+ // Upgrade fixture's v1 baseline to exact production v1 shape consumed by 107_member_enrollment_commands & 108_member_board_effects
+ const v1Norm={
+  schemaVersion:'institutional-norm-version-v1',
+  id:'REGIMENTO_2026_OFICIAL_20260514',versionId:'REGIMENTO_2026_OFICIAL_20260514',
+  instrumentId:'REGIMENTO_GEAPA',revision:1,version:'V2',
+  officialDenomination:'2ª Versão Promulgada em: 14/05/2026',
+  status:'CURRENT',appliesToEnrollment:true,
+  approvedOn:'2026-05-14',effectiveFrom:'2026-05-14',
+  approvalRef:'APR_REG_20260514',immutableVersionRef:'REF_REG_20260514',
+  pdfUrl:'https://drive.google.com/file/d/SYN_REG_V2/view',
+  publicUrl:'https://drive.google.com/file/d/SYN_REG_V2/view',
+  officialFile:f.docs['institutionalNormVersions/REGIMENTO_2026_OFICIAL_20260514'].officialFile
+ };
+ const v1Approval={
+  schemaVersion:'institutional-norm-approval-v1',
+  id:'APR_REG_20260514',normId:'REGIMENTO_2026_OFICIAL_20260514',
+  version:'V2',active:true,approvedOn:'2026-05-14',effectiveFrom:'2026-05-14',
+  immutableVersionRef:'REF_REG_20260514',formalReference:'ATA_20260514_V2'
+ };
+ f.docs['institutionalNormVersions/REGIMENTO_2026_OFICIAL_20260514']=v1Norm;
+ f.docs['institutionalNormApprovals/APR_REG_20260514']=v1Approval;
+ f.docs['memberOperationalConfig/enrollmentTerms']={
+  schemaVersion:'member-enrollment-terms-v1',enabled:true,revision:1,
+  normTermVersion:'TERM_2026_V1',normVersionIds:['REGIMENTO_2026_OFICIAL_20260514']
+ };
+
+ const domain=createDomain(raw=>{const x=JSON.parse(raw);return x.kind==='pilotConfig'?JSON.stringify({root:'',shared:true,executor:EXECUTOR,settings:{commands:[],policyIds:[],jobs:[]}}):'null';});
+ const hashOf=v=>JSON.parse(domain.run('(v)=>f4Core_().hash(f4Firestore_().encode(v))',v));
+ const v1HashBefore=hashOf(v1Norm),appHashBefore=hashOf(v1Approval);
+
+ // Seed a sealed member-board-effect-basis-v1 pinning exact v1 norm & approval hashes (as in 108_member_board_effects.gs)
+ const basis={
+  schemaVersion:'member-board-effect-basis-v1',boardId:f.boardId,types:['DIRECTOR_APPOINTMENT'],
+  normativeReferences:[{path:'institutionalNormVersions/REGIMENTO_2026_OFICIAL_20260514',sha256:v1HashBefore,approvalHash:appHashBefore}],
+  termUnits:[{termId:'TERM_SYN_2026',semesterUnits:2}],allowedRoleIds:['ROLE_ADMIN'],
+  advisorRoleByScope:{ADMINISTRACAO:'ROLE_ADV',TEMPORARY_SCOPE:'EVENTOS'},
+  electronicProcedureEnabled:true,exceptionProcedureHashes:[],communicationProcedureHashes:[],sourceHash:'a'.repeat(64)
+ };
+ const basisHash=JSON.parse(domain.run('(x)=>f4Core_().hash(x)',basis));
+ f.docs['memberEvidenceContents/'+basisHash]=basis;
+ f.docs['memberEvidenceAttestations/EV_BASIS_SYN']={
+  schemaVersion:'member-evidence-attestation-v13',id:'EV_BASIS_SYN',revision:1,active:true,
+  kind:'BOARD_DECISION',holderId:f.boardId,linkId:null,effect:'BOARD_PROCEDURE_BASIS',
+  effectiveDate:'2026-01-01',issuerRef:'SYN_ISSUER',approvalRef:'SYN_APPROVAL',
+  targetResourceIds:['memberGovernanceBoards/'+f.boardId],contentHash:basisHash,
+  verifiedAt:Timestamp.fromMillis(f.now-10000),expiresAt:Timestamp.fromMillis(f.now+90*86400000)
+ };
+
+ // 1) Run Editorial Update on REGIMENTO_GEAPA -> auto-publish
+ const pdfEd=makePdf('COMPAT_EDITORIAL_R2');
+ const subEd=await execNorm(db,'UID_ADMIN',{
+  action:'NORM_UPDATE_SUBMIT',boardId:f.boardId,instrumentId:'REGIMENTO_GEAPA',expectedInstrumentRevision:1,
+  nature:'EDITORIAL',operationKind:'EDITORIAL_UPDATE',baseVersionId:'REGIMENTO_2026_OFICIAL_20260514',
+  targetVersionLabel:'',summary:'Ajuste editorial compatível com consumidores legados.',
+  approvedOn:null,effectiveFrom:null,officialPdf:{name:pdfEd.name,mime:pdfEd.mime,base64:pdfEd.base64,sha256:pdfEd.sha256,origin:pdfEd.origin,caption:'Ed'},
+  minutesEvidence:null,publicUrl:'https://drive.google.com/file/d/SYN_COMPAT_ED2/view'
+ },f.now,f.provider);
+ await runUpdate({db,updateId:subEd.execute.updateId,hooks:{clock:()=>subEd.execute.conferenceEndsAt+1000}});
+
+ // 2) Run Normative Update preserving official denomination "2ª Versão Promulgada em: 14/05/2026 · Última Atualização em: 26/11/2026"
+ const pdfNov=makePdf('REGIMENTO_OFICIAL_20261126'),ataNov=makePdf('ATA_OFICIAL_20261126');
+ const officialDenom='2ª Versão Promulgada em: 14/05/2026 · Última Atualização em: 26/11/2026';
+ const subNov=await execNorm(db,'UID_PRES',{
+  action:'NORM_UPDATE_SUBMIT',boardId:f.boardId,instrumentId:'REGIMENTO_GEAPA',
+  expectedInstrumentRevision:f.docs['institutionalNormInstruments/REGIMENTO_GEAPA'].revision,
+  nature:'NORMATIVE',operationKind:'NORMATIVE_UPDATE',baseVersionId:'REGIMENTO_2026_OFICIAL_20260514',
+  targetVersionLabel:'V2_20261126',officialDenomination:officialDenom,
+  summary:'Incorporação das alterações regimentais aprovadas em Assembleia Extraordinária de 26/11/2026.',
+  approvedOn:'2026-11-26',effectiveFrom:'2026-11-26',
+  officialPdf:{name:pdfNov.name,mime:pdfNov.mime,base64:pdfNov.base64,sha256:pdfNov.sha256,origin:pdfNov.origin,caption:'Regimento 26/11/2026'},
+  minutesEvidence:{mode:'UPLOADED_ATTACHMENT',file:{name:ataNov.name,mime:ataNov.mime,base64:ataNov.base64,sha256:ataNov.sha256,origin:ataNov.origin,caption:'Ata 26/11/2026'},accessLevel:'BOARD_RESTRICTED'},
+  publicUrl:'https://drive.google.com/file/d/SYN_REG_20261126/view'
+ },f.now+5000,f.provider);
+ // While in conference, superseded May edition MUST NOT be shown as unequivocally current on publicDocuments!
+ const pubDuringConf=f.docs['publicDocuments/REGIMENTO_GEAPA'];
+ a(pubDuringConf.pendingEffectiveUpdate);
+ a.equal(pubDuringConf.pendingEffectiveUpdate.effectiveFrom,'2026-11-26');
+ a.equal(pubDuringConf.pendingEffectiveUpdate.officialDenomination,officialDenom);
+ // Auto-publish after deadline
+ const pubNov=await runUpdate({db,updateId:subNov.execute.updateId,hooks:{clock:()=>subNov.execute.conferenceEndsAt+1000}});
+ const newVerId=pubNov.published.result.publishedVersionId;
+ a.equal(newVerId,'REGIMENTO_GEAPA_V2_20261126_20261126');
+ // Official denomination preserved verbatim without auto-renumbering to "3ª Versão"!
+ a.equal(f.docs['institutionalNormVersions/'+newVerId].officialDenomination,officialDenom);
+ a.equal(f.docs['publicDocuments/REGIMENTO_GEAPA'].officialDenomination,officialDenom);
+ a.equal(f.docs['publicDocuments/REGIMENTO_GEAPA'].officialSha256,pdfNov.sha256);
+ a.equal(f.docs['publicDocuments/REGIMENTO_GEAPA'].pendingEffectiveUpdate,null);
+
+ // 3) PROVE sealed v1 hash did NOT drift after BOTH editorial and normative updates!
+ a.equal(hashOf(f.docs['institutionalNormVersions/REGIMENTO_2026_OFICIAL_20260514']),v1HashBefore);
+ a.equal(hashOf(f.docs['institutionalNormApprovals/APR_REG_20260514']),appHashBefore);
+
+ // 4) PROVE 107_member_enrollment_commands.catalog STILL PASSES on v1 AND rejects default v2 (appliesToEnrollment:false) AND succeeds when v2 is explicitly opted-in!
+ const memDomain=createDomain(raw=>{
+  const x=JSON.parse(raw);
+  if(x.kind==='pilotConfig')return JSON.stringify({root:'',shared:true,executor:EXECUTOR,settings:{commands:[],policyIds:[],jobs:[]}});
+  return 'null';
+ });
+ const runWithDocs=(expr,arg)=>{
+  const plainDocs={};
+  for(const [k,v] of Object.entries(f.docs)){
+   plainDocs[k]=v;
+  }
+  const serialize=(v)=>{
+   if(v&&typeof v==='object'&&typeof v.toMillis==='function')return {__ts:v.toMillis()};
+   if(Array.isArray(v))return v.map(serialize);
+   if(v&&typeof v==='object')return Object.fromEntries(Object.entries(v).map(([k,x])=>[k,serialize(x)]));
+   return v;
+  };
+  return JSON.parse(memDomain.run('(p)=>{const rev=v=>{if(v&&typeof v==="object"&&!Array.isArray(v)&&Object.keys(v).length===1&&Number.isSafeInteger(v.__ts))return f4Firestore_().Timestamp.fromMillis(v.__ts);if(Array.isArray(v))return v.map(rev);if(v&&typeof v==="object"){const o={};for(const [k,x] of Object.entries(v))o[k]=rev(x);return o;}return v;};const docs=rev(p.docs);const get=path=>docs[path]||null;return ('+expr+')(get,p.arg);}',{docs:serialize(plainDocs),arg}));
+ };
+ const enrollV1=runWithDocs('(get,x)=>f4MemberEnrollmentCommands_().catalog(get,x.now)',{now:f.now+10000});
+ a.equal(enrollV1.norms.length,1);
+ a.equal(enrollV1.norms[0].versionId,'REGIMENTO_2026_OFICIAL_20260514');
+
+ // Pointing enrollmentTerms to newly published v2 WITHOUT explicit appliesToEnrollment=true FAILS CLOSED!
+ f.docs['memberOperationalConfig/enrollmentTerms']={...f.docs['memberOperationalConfig/enrollmentTerms'],normVersionIds:[newVerId]};
+ a.throws(()=>runWithDocs('(get,x)=>f4MemberEnrollmentCommands_().catalog(get,x.now)',{now:f.now+10000}),/ACCESS_REVOKED/);
+ // Once explicitly enabled for enrollment (separate operational decision), v2 works seamlessly with 107!
+ f.docs['institutionalNormVersions/'+newVerId]={...f.docs['institutionalNormVersions/'+newVerId],appliesToEnrollment:true};
+ const enrollV2=runWithDocs('(get,x)=>f4MemberEnrollmentCommands_().catalog(get,x.now)',{now:f.now+10000});
+ a.equal(enrollV2.norms[0].versionId,newVerId);
+
+ // 5) PROVE 108_member_board_effects.basis STILL PASSES with sealed v1 reference after editorial + normative succession!
+ const boardEffects=runWithDocs('(get,x)=>f4MemberBoardEffects_().basis(get,{boardProcedures:{effectEvidenceByType:{DIRECTOR_APPOINTMENT:"EV_BASIS_SYN"}}},{type:"DIRECTOR_APPOINTMENT",boardId:x.boardId,rule:"SIMPLE"},x.now)',{boardId:f.boardId,now:f.now+10000});
+ a.equal(boardEffects.ref,'EV_BASIS_SYN');
+ a.equal(boardEffects.contentHash,basisHash);
+});
+
+test('9. Mandatory member communication derived by Core, PUBLIC_URL_CORRESPONDENCE_CONFLICT, calendar immutability, and contestation resolution invariants',async()=>{
+ const f=makeFixture(),db=makeMemoryDb(f.docs);
+ const pdf1=makePdf('NORM_PDF_1'),ata1=makePdf('NORM_ATA_1');
+
+ // Reject operator trying to suppress mandatory member communication on a normative update!
+ await a.rejects(execNorm(db,'UID_PRES',{
+  action:'NORM_UPDATE_SUBMIT',boardId:f.boardId,instrumentId:'REGIMENTO_GEAPA',expectedInstrumentRevision:1,
+  nature:'NORMATIVE',operationKind:'NORMATIVE_UPDATE',baseVersionId:'REGIMENTO_2026_OFICIAL_20260514',
+  targetVersionLabel:'V3',summary:'Tentativa de omitir comunicação obrigatória aos membros.',
+  approvedOn:'2026-11-26',effectiveFrom:'2026-11-26',
+  officialPdf:{name:pdf1.name,mime:pdf1.mime,base64:pdf1.base64,sha256:pdf1.sha256,origin:pdf1.origin,caption:'PDF'},
+  minutesEvidence:{mode:'UPLOADED_ATTACHMENT',file:{name:ata1.name,mime:ata1.mime,base64:ata1.base64,sha256:ata1.sha256,origin:ata1.origin,caption:'Ata'},accessLevel:'BOARD_RESTRICTED'},
+  publicUrl:'https://drive.google.com/file/d/SYN_NEW_PDF/view',requiresMemberAcknowledgment:false
+ },f.now,f.provider),e=>e.code==='COMMAND_PAYLOAD_INVALID');
+
+ // Reject operator trying to force member acknowledgment on an editorial update!
+ await a.rejects(execNorm(db,'UID_ADMIN',{
+  action:'NORM_UPDATE_SUBMIT',boardId:f.boardId,instrumentId:'REGIMENTO_GEAPA',expectedInstrumentRevision:1,
+  nature:'EDITORIAL',operationKind:'EDITORIAL_UPDATE',baseVersionId:'REGIMENTO_2026_OFICIAL_20260514',
+  targetVersionLabel:'',summary:'Ajuste editorial não deve exigir ciência dos membros.',
+  approvedOn:null,effectiveFrom:null,
+  officialPdf:{name:pdf1.name,mime:pdf1.mime,base64:pdf1.base64,sha256:pdf1.sha256,origin:pdf1.origin,caption:'PDF'},
+  minutesEvidence:null,publicUrl:'https://drive.google.com/file/d/SYN_ED_NEW/view',requiresMemberAcknowledgment:true
+ },f.now,f.provider),e=>e.code==='COMMAND_PAYLOAD_INVALID');
+
+ // Reject reusing the exact same external publicUrl when the official PDF bytes changed!
+ await a.rejects(execNorm(db,'UID_PRES',{
+  action:'NORM_UPDATE_SUBMIT',boardId:f.boardId,instrumentId:'REGIMENTO_GEAPA',expectedInstrumentRevision:1,
+  nature:'NORMATIVE',operationKind:'NORMATIVE_UPDATE',baseVersionId:'REGIMENTO_2026_OFICIAL_20260514',
+  targetVersionLabel:'V3',summary:'Novo PDF reutilizando erroneamente a URL da versão anterior.',
+  approvedOn:'2026-11-26',effectiveFrom:'2026-11-26',
+  officialPdf:{name:pdf1.name,mime:pdf1.mime,base64:pdf1.base64,sha256:pdf1.sha256,origin:pdf1.origin,caption:'PDF'},
+  minutesEvidence:{mode:'UPLOADED_ATTACHMENT',file:{name:ata1.name,mime:ata1.mime,base64:ata1.base64,sha256:ata1.sha256,origin:ata1.origin,caption:'Ata'},accessLevel:'BOARD_RESTRICTED'},
+  publicUrl:'https://drive.google.com/file/d/SYN_REG_V2/view'
+ },f.now,f.provider),e=>e.code==='PUBLIC_URL_CORRESPONDENCE_CONFLICT');
+
+ // Submit validly omitting requiresMemberAcknowledgment -> Core derives true automatically!
+ const sub=await execNorm(db,'UID_PRES',{
+  action:'NORM_UPDATE_SUBMIT',boardId:f.boardId,instrumentId:'REGIMENTO_GEAPA',expectedInstrumentRevision:1,
+  nature:'NORMATIVE',operationKind:'NORMATIVE_UPDATE',baseVersionId:'REGIMENTO_2026_OFICIAL_20260514',
+  targetVersionLabel:'V2_20261126',officialDenomination:'2ª Versão Promulgada em: 14/05/2026 · Última Atualização em: 26/11/2026',
+  summary:'Submissão com comunicação derivada pelo Core e preservação do calendário.',
+  approvedOn:'2026-11-26',effectiveFrom:'2026-11-26',
+  officialPdf:{name:pdf1.name,mime:pdf1.mime,base64:pdf1.base64,sha256:pdf1.sha256,origin:pdf1.origin,caption:'PDF'},
+  minutesEvidence:{mode:'UPLOADED_ATTACHMENT',file:{name:ata1.name,mime:ata1.mime,base64:ata1.base64,sha256:ata1.sha256,origin:ata1.origin,caption:'Ata'},accessLevel:'BOARD_RESTRICTED'},
+  publicUrl:'https://drive.google.com/file/d/SYN_CORRESP_OK/view'
+ },f.now,f.provider);
+ const updId=sub.execute.updateId;
+ const origDeadline=f.docs['institutionalNormUpdates/'+updId].conference.endsAt;
+ const origCalHash=f.docs['institutionalNormUpdates/'+updId].conference.calendarRef.calendarHash;
+ a.equal(f.docs['institutionalNormUpdates/'+updId].requiresMemberAcknowledgment,true);
+
+ // Mutate holidays in control AFTER submission -> MUST NOT silently alter in-flight conference deadline!
+ f.docs['institutionalNormUpdateControl/current'].holidays=['2026-12-01','2026-12-02','2026-12-03'];
+ f.docs['institutionalNormUpdateControl/current'].revision+=1;
+ // Auto-publish at exact original deadline STILL triggers despite later calendar change!
+ const waitBefore=await runUpdate({db,updateId:updId,hooks:{clock:()=>origDeadline-1}});
+ a.equal(waitBefore.published.result.state,'WAITING');
+ a.equal(f.docs['institutionalNormUpdates/'+updId].conference.endsAt,origDeadline);
+ a.equal(f.docs['institutionalNormUpdates/'+updId].conference.calendarRef.calendarHash,origCalHash);
+
+ // Contest & resolve WITHOUT content change -> archives conferenceHistory, preserves file hash & proposalRevision=1, restarts full 3 business days using NEW calendar!
+ const uCont=f.docs['institutionalNormUpdates/'+updId];
+ await execNorm(db,'UID_RH',{action:'NORM_UPDATE_CONTEST',boardId:f.boardId,updateId:updId,expectedUpdateRevision:uCont.revision,contentHash:uCont.contentHash,reason:'Conferência de dispositivo na ata.'},f.now+1000,f.provider);
+ const uAfterCont=f.docs['institutionalNormUpdates/'+updId];
+ // REVISE_CONTENT with zero content changes is rejected!
+ await a.rejects(execNorm(db,'UID_PRES',{
+  action:'NORM_UPDATE_RESOLVE',boardId:f.boardId,updateId:updId,expectedUpdateRevision:uAfterCont.revision,
+  resolutionMode:'REVISE_CONTENT',basis:'Ata reunião',rationale:'Sem alteração real de conteúdo.',
+  summary:uAfterCont.summary,officialPdf:null,minutesEvidence:null,approvedOn:uAfterCont.approvedOn,effectiveFrom:uAfterCont.effectiveFrom,targetVersionLabel:uAfterCont.targetVersionLabel,officialDenomination:uAfterCont.officialDenomination,publicUrl:uAfterCont.publicUrl
+ },f.now+2000,f.provider),e=>e.code==='COMMAND_PAYLOAD_INVALID');
+
+ const resSame=await execNorm(db,'UID_PRES',{
+  action:'NORM_UPDATE_RESOLVE',boardId:f.boardId,updateId:updId,expectedUpdateRevision:uAfterCont.revision,
+  resolutionMode:'RESUME_WITHOUT_CONTENT_CHANGE',basis:'Deliberação da Diretoria de 30/11/2026',rationale:'Texto original conferido integralmente com a ata assinada.'
+ },f.now+3000,f.provider);
+ const uRes=f.docs['institutionalNormUpdates/'+updId];
+ a.equal(uRes.proposalRevision,1); // NOT bumped into a fake new revision!
+ a.equal(uRes.officialFile.sha256,pdf1.sha256); // Original file hash preserved!
+ a.equal(uRes.conferenceHistory.length,1); // Prior conference preserved!
+ a.equal(uRes.conference.cycle,2);
+ a(uRes.conference.endsAt>origDeadline); // Restarted full 3 business days honoring new holidays!
+ a.equal(uRes.contestations[0].resolution.meaning,'INSTITUTIONAL_RESOLUTION_RECORD_NOT_NORMATIVE_APPROVAL');
+});
+
+test('10. Automatic transition VIGENCIA_FUTURA -> VIGENTE, future REPLACEMENT & REVOCATION, newly seated director sync, and disabled-flag fail-closed',async()=>{
+ const f=makeFixture(),db=makeMemoryDb(f.docs);
+ const ncPdf=makePdf('NC_FUTURE_V1'),ncAta=makePdf('ATA_NC_FUTURE'),repPdf=makePdf('NC_REPL_V1'),repAta=makePdf('ATA_NC_REPL'),revAta=makePdf('ATA_NC_FUT_REV');
+ // Extend control window, board, terms, functions, states, and policies to 2028 for future validity transitions
+ const exp2028=Date.parse('2028-01-01T00:00:00-04:00');
+ f.docs['institutionalNormUpdateControl/current'].expiresAt=exp2028;
+ f.docs['memberGovernanceBoards/'+f.boardId].endDate='2028-12-31';
+ for(const k of Object.keys(f.docs)){
+  if(k.startsWith('memberFunctions/'))f.docs[k].endDatePlanned='2028-12-31';
+  if(k.startsWith('memberGovernanceTerms/')||k.startsWith('memberGovernanceBoardTerms/'))f.docs[k].endDate='2028-12-31';
+  if(k.startsWith('memberAuthzPolicies/'))f.docs[k].expiresAt=Timestamp.fromMillis(exp2028);
+  if(k.startsWith('memberCurrentStates/'))f.docs[k].validUntil=Timestamp.fromMillis(exp2028);
+ }
+ f.docs['memberAuthorityControl/MEMBERS'].selfReadPolicy.expiresAt=Timestamp.fromMillis(exp2028);
+
+ // 1) Register NC_04_2026 with FUTURE effectiveFrom = 2027-03-01
+ const reg=await execNorm(db,'UID_ADMIN',{
+  action:'NORM_INSTRUMENT_REGISTER',boardId:f.boardId,instrumentId:'NC_04_2026',kind:'NORMA_COMPLEMENTAR',
+  code:'NC-04/2026',title:'Norma Complementar nº 04/2026',description:'Norma com vigência futura programada.',
+  publicAccess:'PUBLIC',publicOrder:4,targetVersionLabel:'V1',officialDenomination:'1ª Versão (Vigência 01/03/2027)',
+  summary:'Criação de norma com início de vigência futuro.',approvedOn:'2026-11-30',effectiveFrom:'2027-03-01',
+  officialPdf:{name:ncPdf.name,mime:ncPdf.mime,base64:ncPdf.base64,sha256:ncPdf.sha256,origin:ncPdf.origin,caption:'NC04'},
+  minutesEvidence:{mode:'UPLOADED_ATTACHMENT',file:{name:ncAta.name,mime:ncAta.mime,base64:ncAta.base64,sha256:ncAta.sha256,origin:ncAta.origin,caption:'Ata'},accessLevel:'BOARD_RESTRICTED'},
+  publicUrl:'https://drive.google.com/file/d/SYN_NC04_V1/view'
+ },f.now,f.provider);
+
+ // 2) Seat a NEW director (PES_NEW_DIR) while NC_04_2026 is IN_CONFERENCE -> runDue notifies them WITHOUT changing endsAt!
+ const origEndsAt=reg.execute.conferenceEndsAt;
+ f.docs['memberIdentities/PES_NEW_DIR']={...f.docs['memberIdentities/PES_RH'],id:'PES_NEW_DIR',idPessoa:'PES_NEW_DIR',displayName:'Novo Diretor Sintético'};
+ f.docs['memberLinks/LNK_PES_NEW_DIR']={...f.docs['memberLinks/LNK_PES_RH'],id:'LNK_PES_NEW_DIR',idPessoa:'PES_NEW_DIR'};
+ f.docs['memberFunctions/FN_PES_NEW_DIR']={...f.docs['memberFunctions/FN_PES_RH'],id:'FN_PES_NEW_DIR',idPessoa:'PES_NEW_DIR',idVinculo:'LNK_PES_NEW_DIR',idCargo:'ROLE_COM',scopeKey:'COMUNICACAO',startDate:'2026-11-30'};
+ f.docs['memberAggregateHeads/PES_NEW_DIR']={...f.docs['memberAggregateHeads/PES_RH'],id:'PES_NEW_DIR',paths:['memberIdentities/PES_NEW_DIR','memberLinks/LNK_PES_NEW_DIR','memberFunctions/FN_PES_NEW_DIR']};
+ f.docs['memberAuthzSubjects/PES_NEW_DIR']={...f.docs['memberAuthzSubjects/PES_RH'],idPessoa:'PES_NEW_DIR'};
+ f.docs['memberCurrentStates/PES_NEW_DIR']={...f.docs['memberCurrentStates/PES_RH'],idPessoa:'PES_NEW_DIR'};
+ const syncRes=await runDue({db,hooks:{clock:()=>f.now+3600000}});
+ a(syncRes.some(r=>r.kind==='SYNC_DIRECTORS'&&r.state==='COMPLETED'&&r.notified.includes('PES_NEW_DIR')),'syncRes='+JSON.stringify(syncRes));
+ a(f.docs['memberNotificationIndexes/PES_NEW_DIR']?.unreadCount===1);
+ a.equal(f.docs['institutionalNormUpdates/'+reg.execute.updateId].conference.endsAt,origEndsAt);
+
+ // 3) Auto-publish on deadline (2026-12-04) -> published as VIGENCIA_FUTURA!
+ await runDue({db,hooks:{clock:()=>origEndsAt+1000}});
+ a.equal(f.docs['publicDocuments/NC_04_2026'].status,'VIGENCIA_FUTURA');
+ a.equal(f.docs['institutionalNormInstruments/NC_04_2026'].currentVersionId,null);
+ // Mandatory member notice created even for future-effective initial registration!
+ a(f.docs['institutionalNormNoticeIndex/active'].noticeIds.length===1);
+
+ // 4) Advance clock to 2027-03-01 (effectiveFrom) -> runDue AUTOMATICALLY transitions VIGENCIA_FUTURA -> VIGENTE with ZERO human intervention!
+ const effectiveDay=Date.parse('2027-03-01T08:00:00-04:00');
+ const trans=await runDue({db,hooks:{clock:()=>effectiveDay}});
+ a(trans.some(r=>r.kind==='VALIDITY'&&r.instrumentId==='NC_04_2026'&&r.state==='COMPLETED'));
+ a.equal(f.docs['publicDocuments/NC_04_2026'].status,'VIGENTE');
+ a.equal(f.docs['institutionalNormInstruments/NC_04_2026'].currentVersionId,'NC_04_2026_V1_20270301');
+ // Idempotent on subsequent runDue ticks!
+ const trans2=await runDue({db,hooks:{clock:()=>effectiveDay+60000}});
+ a(!trans2.some(r=>r.kind==='VALIDITY'&&r.instrumentId==='NC_04_2026'));
+
+ // 5) Future REPLACEMENT of NC_04_2026 by REGIMENTO_GEAPA? No, register NC_05_2027 then submit REPLACEMENT targeting NC_04_2026 with future effectiveFrom 2027-06-01!
+ const nc5=await execNorm(db,'UID_ADMIN',{
+  action:'NORM_INSTRUMENT_REGISTER',boardId:f.boardId,instrumentId:'NC_05_2027',kind:'NORMA_COMPLEMENTAR',
+  code:'NC-05/2027',title:'Norma Complementar nº 05/2027',description:'Substitui NC 04/2026.',
+  publicAccess:'PUBLIC',publicOrder:5,targetVersionLabel:'V1',
+  summary:'Registro inicial da NC 05/2027.',approvedOn:'2027-03-01',effectiveFrom:'2027-03-01',
+  officialPdf:{name:repPdf.name,mime:repPdf.mime,base64:repPdf.base64,sha256:repPdf.sha256,origin:repPdf.origin,caption:'NC05'},
+  minutesEvidence:{mode:'UPLOADED_ATTACHMENT',file:{name:repAta.name,mime:repAta.mime,base64:repAta.base64,sha256:repAta.sha256,origin:repAta.origin,caption:'Ata'},accessLevel:'BOARD_RESTRICTED'},
+  publicUrl:'https://drive.google.com/file/d/SYN_NC05_V1/view'
+ },effectiveDay+120000,f.provider);
+ await runDue({db,hooks:{clock:()=>nc5.execute.conferenceEndsAt+1000}});
+
+ const repPdf2=makePdf('NC_05_V2_REPLACES_NC04');
+ const repSub=await execNorm(db,'UID_PRES',{
+  action:'NORM_UPDATE_SUBMIT',boardId:f.boardId,instrumentId:'NC_05_2027',
+  expectedInstrumentRevision:f.docs['institutionalNormInstruments/NC_05_2027'].revision,
+  nature:'NORMATIVE',operationKind:'REPLACEMENT',baseVersionId:'NC_05_2027_V1_20270301',
+  replacementTargetId:'NC_04_2026',targetVersionLabel:'V2',
+  summary:'Substitui integralmente a NC 04/2026 a partir de 01/06/2027.',
+  approvedOn:'2027-03-10',effectiveFrom:'2027-06-01',
+  officialPdf:{name:repPdf2.name,mime:repPdf2.mime,base64:repPdf2.base64,sha256:repPdf2.sha256,origin:repPdf2.origin,caption:'NC05 V2'},
+  minutesEvidence:{mode:'UPLOADED_ATTACHMENT',file:{name:repAta.name,mime:repAta.mime,base64:repAta.base64,sha256:repAta.sha256,origin:repAta.origin,caption:'Ata'},accessLevel:'BOARD_RESTRICTED'},
+  publicUrl:'https://drive.google.com/file/d/SYN_NC05_V2/view'
+ },Date.parse('2027-03-10T10:00:00-04:00'),f.provider);
+ await runDue({db,hooks:{clock:()=>repSub.execute.conferenceEndsAt+1000}});
+ // Before 2027-06-01: NC_04_2026 is STILL ACTIVE & VIGENTE!
+ a.equal(f.docs['institutionalNormInstruments/NC_04_2026'].lifecycleState,'ACTIVE');
+ a.equal(f.docs['publicDocuments/NC_04_2026'].status,'VIGENTE');
+ // On 2027-06-01: automatic validity transition moves NC_04_2026 -> REPLACED (SUBSTITUIDA, published:false) AND promotes NC_05_2027 V2 -> VIGENTE with replacedInstruments lineage!
+ await runDue({db,hooks:{clock:()=>Date.parse('2027-06-01T08:00:00-04:00')}});
+ a.equal(f.docs['institutionalNormInstruments/NC_04_2026'].lifecycleState,'REPLACED');
+ a.equal(f.docs['publicDocuments/NC_04_2026'].status,'SUBSTITUIDA');
+ a.equal(f.docs['publicDocuments/NC_04_2026'].published,false);
+ a.equal(f.docs['publicDocuments/NC_05_2027'].versionLabel,'V2');
+ a.equal(f.docs['publicDocuments/NC_05_2027'].replacedInstruments[0].instrumentId,'NC_04_2026');
+
+ // 6) Future REVOCATION of NC_05_2027 (effective 2027-09-01) -> stays VIGENTE before date, transitions to REVOGADA automatically on date!
+ const futRev=await execNorm(db,'UID_PRES',{
+  action:'NORM_INSTRUMENT_REVOKE',boardId:f.boardId,instrumentId:'NC_05_2027',
+  expectedInstrumentRevision:f.docs['institutionalNormInstruments/NC_05_2027'].revision,
+  summary:'Revogação programada da NC 05/2027 a partir de 01/09/2027.',
+  approvedOn:'2027-06-10',effectiveFrom:'2027-09-01',
+  minutesEvidence:{mode:'UPLOADED_ATTACHMENT',file:{name:revAta.name,mime:revAta.mime,base64:revAta.base64,sha256:revAta.sha256,origin:revAta.origin,caption:'Ata Rev'},accessLevel:'BOARD_RESTRICTED'}
+ },Date.parse('2027-06-10T10:00:00-04:00'),f.provider);
+ await runDue({db,hooks:{clock:()=>futRev.execute.conferenceEndsAt+1000}});
+ a.equal(f.docs['institutionalNormInstruments/NC_05_2027'].lifecycleState,'ACTIVE');
+ a.equal(f.docs['publicDocuments/NC_05_2027'].status,'VIGENTE');
+ await runDue({db,hooks:{clock:()=>Date.parse('2027-09-01T08:00:00-04:00')}});
+ a.equal(f.docs['institutionalNormInstruments/NC_05_2027'].lifecycleState,'REVOKED');
+ a.equal(f.docs['publicDocuments/NC_05_2027'].status,'REVOGADA');
+ a.equal(f.docs['publicDocuments/NC_05_2027'].published,false);
+
+ // 7) Disabled control flags fail closed!
+ f.docs['institutionalNormUpdateControl/current'].autoPublicationEnabled=false;
+ await a.rejects(runDue({db,hooks:{clock:()=>Date.parse('2027-09-02T08:00:00-04:00')}}),e=>e.code==='ACCESS_REVOKED');
+ f.docs['institutionalNormUpdateControl/current'].enabled=false;
+ await a.rejects(execNorm(db,'UID_PRES',{
+  action:'NORM_UPDATE_SUBMIT',boardId:f.boardId,instrumentId:'REGIMENTO_GEAPA',expectedInstrumentRevision:1,
+  nature:'EDITORIAL',operationKind:'EDITORIAL_UPDATE',baseVersionId:'REGIMENTO_2026_OFICIAL_20260514',
+  targetVersionLabel:'',summary:'Deve falhar fechado quando desabilitado.',approvedOn:null,effectiveFrom:null,
+  officialPdf:{name:ncPdf.name,mime:ncPdf.mime,base64:ncPdf.base64,sha256:ncPdf.sha256,origin:ncPdf.origin,caption:'PDF'},minutesEvidence:null,publicUrl:''
+ },f.now,f.provider),e=>e.code==='PILOT_DISABLED');
 });

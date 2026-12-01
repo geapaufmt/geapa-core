@@ -22,14 +22,30 @@ exports[require('./runtime-profile.cjs').profile.functionName]=onRequest({region
 
 // Separate authenticated scheduler, absent unless explicitly enabled in the
 // deployment manifest. Browser credentials cannot invoke this system executor.
-if(process.env.GEAPA_BOARD_AUTOMATION_ENABLED==='true'){
+// When both Board and Norm automations are enabled, they share the same
+// scheduled trigger while preserving strict domain, store, control, and lease isolation.
+const boardAutomationEnabled=process.env.GEAPA_BOARD_AUTOMATION_ENABLED==='true';
+const normAutomationEnabled=process.env.GEAPA_NORM_AUTOMATION_ENABLED==='true';
+if(boardAutomationEnabled){
  const {onSchedule}=require('firebase-functions/v2/scheduler');
  exports[require('./runtime-profile.cjs').profile.functionName+'BoardConsequences']=onSchedule({schedule:'every 1 minutes',region:'southamerica-east1',memory:'512MiB',cpu:1,maxInstances:1,concurrency:1,timeoutSeconds:120,serviceAccount:SERVICE_ACCOUNT,retryCount:0},async()=>{
-  const results=await require('./board-automation.cjs').runDue(await runtime());
-  console.info(JSON.stringify({event:'BOARD_AUTOMATIC_CYCLE',checked:results.length,blocked:results.filter(r=>r.state==='BLOCKED').map(r=>r.code)}));
+  const deps=await runtime();
+  try{
+   const results=await require('./board-automation.cjs').runDue(deps);
+   console.info(JSON.stringify({event:'BOARD_AUTOMATIC_CYCLE',checked:results.length,blocked:results.filter(r=>r.state==='BLOCKED').map(r=>r.code)}));
+  }catch(e){
+   console.error(JSON.stringify({event:'BOARD_AUTOMATIC_CYCLE_ERROR',code:/^[A-Z0-9_]{3,80}$/.test(e.code||'')?e.code:'INTERNAL_ERROR'}));
+  }
+  if(normAutomationEnabled){
+   try{
+    const normResults=await require('./norm-automation.cjs').runDue(deps);
+    console.info(JSON.stringify({event:'NORM_AUTOMATIC_PUBLICATION_CYCLE',checked:normResults.length,blocked:normResults.filter(r=>r.state==='BLOCKED').map(r=>r.code)}));
+   }catch(e){
+    console.error(JSON.stringify({event:'NORM_AUTOMATIC_PUBLICATION_ERROR',code:/^[A-Z0-9_]{3,80}$/.test(e.code||'')?e.code:'INTERNAL_ERROR'}));
+   }
+  }
  });
-}
-if(process.env.GEAPA_NORM_AUTOMATION_ENABLED==='true'){
+}else if(normAutomationEnabled){
  const {onSchedule}=require('firebase-functions/v2/scheduler');
  exports[require('./runtime-profile.cjs').profile.functionName+'NormPublication']=onSchedule({schedule:'every 5 minutes',region:'southamerica-east1',memory:'512MiB',cpu:1,maxInstances:1,concurrency:1,timeoutSeconds:120,serviceAccount:SERVICE_ACCOUNT,retryCount:0},async()=>{
   const results=await require('./norm-automation.cjs').runDue(await runtime());
