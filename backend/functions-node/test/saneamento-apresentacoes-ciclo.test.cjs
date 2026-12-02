@@ -805,24 +805,34 @@ test('32. f4ActivityPortalDto_ normaliza status REALIZED/desconhecido sem SCHEMA
   }`);
   a.deepEqual(dtoOut, { statusR: 'REALIZADA', statusU: 'NAO_INFORMADO', encodedR: true, encodedU: true });
 
-  // Validate listProjection on activity with presentationSessionRef omits diagnosticoRegularizacao while detail preserves it
-  const sessActId = Object.keys(h.s.docs)
-    .filter(k => k.startsWith('canonicalActivities/'))
-    .map(k => h.s.docs[k])
-    .find(act => act && act.presentationSessionRef)?.id;
-  a.ok(sessActId, 'Fixture deve possuir atividade com presentationSessionRef');
+  // Validate listProjection on pure presentationSessionRef activity returns lean pendencias + qtdApresentacoes while detail preserves full diagnosticoRegularizacao
+  h.s.docs['presentationSessions/SES_SYN_PURE'] = {
+    ...clone(h.s.docs['presentationSessions/SES_SYN_0025']),
+    id: 'SES_SYN_PURE',
+    activityRef: ref('activity', 'ATV-SYN-SESS-PURE')
+  };
+  h.s.docs['canonicalActivities/ATV-SYN-SESS-PURE'] = {
+    ...clone(h.s.docs['canonicalActivities/ATV-SYN-0025']),
+    id: 'ATV-SYN-SESS-PURE',
+    historicalPresentationRefs: [],
+    presentationSessionRef: ref('session', 'SES_SYN_PURE')
+  };
+  h.s.docs['memberAuthzPolicies/CF_DEV_ACT_BOARD_POLICY'].targets.allowedResources.push(
+    'canonicalActivities/ATV-SYN-SESS-PURE',
+    'presentationSessions/SES_SYN_PURE'
+  );
   const listRel = h.run(`(x)=>{
     const docs=Object.fromEntries(x.docs.map(([p,d])=>[p,codec.decode(d)]));
     const db={get:p=>docs[p],getMany:ps=>ps.map(p=>docs[p]),query:()=>[]};
     const o={config:nodeConfig,identity:x.identity,settings:x.settings,clock:()=>x.now};
     o.ports=f4ActivitiesFunctionalPorts_({...o,db});
-    const act=db.get('canonicalActivities/'+x.id);
+    const act=db.get('canonicalActivities/ATV-SYN-SESS-PURE');
     return f4ActivitiesPresentationCompat_(o).activityRelations(act, { listProjection: true });
-  }`, { id: sessActId });
+  }`);
   a.ok(Array.isArray(listRel.pendencias) && Array.isArray(listRel.apresentacoes));
   a.ok(listRel.qtdApresentacoes >= 1);
   a.equal(listRel.apresentacoes.length, 0);
 
-  const detailRel = h.readDetail(sessActId);
+  const detailRel = h.readDetail('ATV-SYN-SESS-PURE');
   a.ok(detailRel?.data?.apresentacoes?.[0]?.diagnosticoRegularizacao, 'Detalhe deve preservar diagnóstico completo');
 });
