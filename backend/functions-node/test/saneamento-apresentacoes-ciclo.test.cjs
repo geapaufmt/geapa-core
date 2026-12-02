@@ -777,3 +777,49 @@ test('Optional PHOTO upload under cycleIds, complementary vs mandatory distincti
   a.equal(rel2024.diagnosticoRegularizacao.elegivel, false);
   a.throws(() => h.prepareReg('APR-SYN-2024H', { observacoes: 'Nao deve', motivo: 'Ciclo fechado', confirmed: true }, { unitRevision: 1, thematicRevision: 0 }), /AUTHORIZATION_DENIED|UNRESOLVED_DEPENDENCY/);
 });
+
+test('32. f4ActivityPortalDto_ normaliza status REALIZED/desconhecido sem SCHEMA_INVALID e listProjection evita fan-out preservando detalhe', () => {
+  const h = buildCycleAuditFixture();
+  h.s.docs['canonicalActivities/ATV-SYN-REALIZED'] = {
+    ...clone(h.s.docs['canonicalActivities/ATV-SYN-0023']),
+    id: 'ATV-SYN-REALIZED',
+    status: 'REALIZED',
+    publicationStatus: 'PUBLICADO',
+    publishedVisibility: 'PUBLIC'
+  };
+  h.s.docs['canonicalActivities/ATV-SYN-UNKNOWN'] = {
+    ...clone(h.s.docs['canonicalActivities/ATV-SYN-0023']),
+    id: 'ATV-SYN-UNKNOWN',
+    status: 'CUSTOM_LEGACY_STATUS',
+    publicationStatus: 'PUBLICADO',
+    publishedVisibility: 'PUBLIC'
+  };
+  const dtoOut = h.run(`(x)=>{
+    const makeGet = p => x.docs[p] ? decode(x.docs[p]) : undefined;
+    const actR = makeGet('canonicalActivities/ATV-SYN-REALIZED');
+    const actU = makeGet('canonicalActivities/ATV-SYN-UNKNOWN');
+    const dtoR = f4ActivityPortalDto_(actR, undefined, false, () => x.now, [], makeGet);
+    const dtoU = f4ActivityPortalDto_(actU, undefined, false, () => x.now, [], makeGet);
+    return { statusR: dtoR.statusOperacional, statusU: dtoU.statusOperacional, encodedR: !!encode(dtoR), encodedU: !!encode(dtoU) };
+  }`, { docs: Object.entries(h.s.docs).map(([p, d]) => [p, encode(d)]) });
+  a.deepEqual(dtoOut, { statusR: 'REALIZADA', statusU: 'NAO_INFORMADO', encodedR: true, encodedU: true });
+
+  // Validate listProjection on activity with presentationSessionRef omits diagnosticoRegularizacao while detail preserves it
+  const sessActId = Object.keys(h.s.docs)
+    .filter(k => k.startsWith('canonicalActivities/'))
+    .map(k => h.s.docs[k])
+    .find(act => act && act.presentationSessionRef)?.id;
+  a.ok(sessActId, 'Fixture deve possuir atividade com presentationSessionRef');
+  const listRel = h.run(`(x)=>{
+    const db={get:p=>x.docs[p]?decode(x.docs[p]):undefined,getMany:ps=>ps.map(p=>x.docs[p]?decode(x.docs[p]):undefined),query:()=>[]};
+    const o={config:nodeConfig,identity:x.identity,settings:x.settings,clock:()=>x.now};
+    o.ports=f4ActivitiesFunctionalPorts_({...o,db});
+    const act=db.get('canonicalActivities/'+x.id);
+    return f4ActivitiesPresentationCompat_(o).activityRelations(act, { listProjection: true });
+  }`, { id: sessActId, docs: Object.entries(h.s.docs).map(([p, d]) => [p, encode(d)]) });
+  a.ok(Array.isArray(listRel.pendencias) && Array.isArray(listRel.apresentacoes));
+  a.equal(listRel.apresentacoes[0]?.diagnosticoRegularizacao, undefined);
+
+  const detailRel = h.readDetail(sessActId);
+  a.ok(detailRel?.data?.apresentacoes?.[0]?.diagnosticoRegularizacao, 'Detalhe deve preservar diagnóstico completo');
+});
