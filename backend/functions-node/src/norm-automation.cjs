@@ -76,7 +76,8 @@ async function releaseLease(db,leaseKey,owner,now){
 async function deliverOutbox({db,operationId,hooks={}}){
  const env=fence();if(!env.emulator&&Object.keys(hooks).length)fail('DESTINATION_INVALID');
  if(!/^[a-f0-9]{32}$/.test(operationId))fail('COMMAND_PAYLOAD_INVALID');
- const clock=hooks.clock||Date.now,clockExpr=hooks.clock?'()=>'+Number(hooks.clock()):'Date.now';
+ const clock=hooks.clock||Date.now,fixedNow=Number(clock()),clockExpr='()=>'+fixedNow;
+ if(!Number.isSafeInteger(fixedNow))fail('COMMAND_PAYLOAD_INVALID');
  const store=new NormAutomationStore(db,{uid:ACTOR}),domain=createDomain(raw=>store.io(raw));
  store.phase='OUTBOX';store.clock=clock;store.specializedReaders=true;
  store.beforeCommit=async()=>{await hooks.beforeOutboxCommit?.();};
@@ -90,10 +91,11 @@ async function deliverOutbox({db,operationId,hooks={}}){
 async function runUpdate({db,updateId,hooks={}}){
  const env=fence();if(!env.emulator&&Object.keys(hooks).length)fail('DESTINATION_INVALID');
  if(!/^[A-Za-z0-9_-]{1,48}$/.test(updateId))fail('COMMAND_PAYLOAD_INVALID');
- const clock=hooks.clock||Date.now,clockExpr=hooks.clock?'()=>'+Number(hooks.clock()):'Date.now';
+ const clock=hooks.clock||Date.now,fixedNow=Number(clock()),clockExpr='()=>'+fixedNow;
+ if(!Number.isSafeInteger(fixedNow))fail('COMMAND_PAYLOAD_INVALID');
  const leaseKey='normpub_'+crypto.createHash('sha256').update(updateId).digest('hex').slice(0,24);
  const owner='worker_'+crypto.randomUUID().replaceAll('-','').slice(0,16);
- const acquired=await acquireLease(db,leaseKey,owner,clock());
+ const acquired=await acquireLease(db,leaseKey,owner,fixedNow);
  if(!acquired)return {published:{result:{state:'LEASE_BUSY',updateId}},outbox:null};
  try{
   const store=new NormAutomationStore(db,{uid:ACTOR}),domain=createDomain(raw=>store.io(raw));
@@ -120,10 +122,11 @@ async function runUpdate({db,updateId,hooks={}}){
 async function runValidityReconcile({db,instrumentId,hooks={}}){
  const env=fence();if(!env.emulator&&Object.keys(hooks).length)fail('DESTINATION_INVALID');
  if(!/^[A-Za-z0-9_-]{1,48}$/.test(instrumentId))fail('COMMAND_PAYLOAD_INVALID');
- const clock=hooks.clock||Date.now,clockExpr=hooks.clock?'()=>'+Number(hooks.clock()):'Date.now';
+ const clock=hooks.clock||Date.now,fixedNow=Number(clock()),clockExpr='()=>'+fixedNow;
+ if(!Number.isSafeInteger(fixedNow))fail('COMMAND_PAYLOAD_INVALID');
  const leaseKey='normval_'+crypto.createHash('sha256').update(instrumentId).digest('hex').slice(0,24);
  const owner='worker_'+crypto.randomUUID().replaceAll('-','').slice(0,16);
- const acquired=await acquireLease(db,leaseKey,owner,clock());
+ const acquired=await acquireLease(db,leaseKey,owner,fixedNow);
  if(!acquired)return {result:{state:'LEASE_BUSY',instrumentId}};
  try{
   const store=new NormAutomationStore(db,{uid:ACTOR}),domain=createDomain(raw=>store.io(raw));
@@ -145,10 +148,11 @@ async function runValidityReconcile({db,instrumentId,hooks={}}){
 async function runDirectorSync({db,updateId,hooks={}}){
  const env=fence();if(!env.emulator&&Object.keys(hooks).length)fail('DESTINATION_INVALID');
  if(!/^[A-Za-z0-9_-]{1,48}$/.test(updateId))fail('COMMAND_PAYLOAD_INVALID');
- const clock=hooks.clock||Date.now,clockExpr=hooks.clock?'()=>'+Number(hooks.clock()):'Date.now';
+ const clock=hooks.clock||Date.now,fixedNow=Number(clock()),clockExpr='()=>'+fixedNow;
+ if(!Number.isSafeInteger(fixedNow))fail('COMMAND_PAYLOAD_INVALID');
  const leaseKey='normsyn_'+crypto.createHash('sha256').update(updateId).digest('hex').slice(0,24);
  const owner='worker_'+crypto.randomUUID().replaceAll('-','').slice(0,16);
- const acquired=await acquireLease(db,leaseKey,owner,clock());
+ const acquired=await acquireLease(db,leaseKey,owner,fixedNow);
  if(!acquired)return {result:{state:'LEASE_BUSY',updateId}};
  try{
   const store=new NormAutomationStore(db,{uid:ACTOR}),domain=createDomain(raw=>store.io(raw));
@@ -167,7 +171,8 @@ async function runDirectorSync({db,updateId,hooks={}}){
 }
 
 async function runDue({db,hooks={}}){
- const clock=hooks.clock||Date.now,clockExpr=hooks.clock?'()=>'+Number(hooks.clock()):'Date.now';
+ const clock=hooks.clock||Date.now,fixedNow=Number(clock()),clockExpr='()=>'+fixedNow;
+ if(!Number.isSafeInteger(fixedNow))fail('COMMAND_PAYLOAD_INVALID');
  const store=new NormAutomationStore(db,{uid:ACTOR}),domain=createDomain(raw=>store.io(raw));
  store.clock=clock;
  const due=await store.read(()=>JSON.parse(domain.run('()=>{const M=f4InstitutionalNormManagement_(),A=f4InstitutionalNormAutomation_(),get=p=>nodeTx.get(p).data(),now=('+clockExpr+')();M.validateControl(get(M.CONTROL),nodeConfig,now,true,false);const idx=get(M.INDEX)||{instrumentIds:[],updateIds:[]};const updates=[],openUpdates=[],pendingOutbox=[],validityInstruments=[];for(const id of idx.updateIds||[]){const u=get("institutionalNormUpdates/"+id);if(!u)continue;if(u.state==="IN_CONFERENCE"&&now>=u.conference.endsAt)updates.push(u.id);else if(u.state==="IN_CONFERENCE"&&now<u.conference.endsAt)openUpdates.push(u.id);else if(u.state==="PUBLISHED"&&u.publication?.operationId){const ob=get("normPublicationOutbox/"+u.publication.operationId);if(ob?.state==="PENDING")pendingOutbox.push(ob.operationId);}}for(const instId of idx.instrumentIds||[]){if(A.needsValidityReconcile(get,{config:nodeConfig,clock:()=>now},instId))validityInstruments.push(instId);}return {updates,openUpdates,pendingOutbox,validityInstruments};}',{})));
