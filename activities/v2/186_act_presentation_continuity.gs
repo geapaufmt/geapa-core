@@ -17,6 +17,22 @@ function f4PresentationContinuity_(){
   N(matches[0].recordMode==='HISTORICAL_PARTIAL'&&!matches[0].unitRef&&!matches[0].continuity,'CONFLICT','IMPORTED_PRESENTATION_ALREADY_CONNECTED');
   return true;
  }
+ function describe(readiness){
+  const stateLabels={BLOCKED:'Continuidade pré-realização bloqueada',CONNECTED:'Continuidade operacional vinculada',PLANNING_REFERENCE_REQUIRED:'Aguardando conclusão do planejamento para vinculação'};
+  const catalog={
+   ACTIVITY_PROMOTION_REQUIRED:{label:'Atividade histórica não promovida',reason:'A atividade associada ainda não foi promovida para o fluxo operacional atual.',procedure:'Promover a atividade histórica elegível ou concluir seu reconhecimento documental.',competence:'Presidente, Vice-Presidente ou Diretor Administrativo'},
+   FUTURE_SCHEDULED_ACTIVITY_REQUIRED:{label:'Atividade planejada com data já ocorrida ou realização já iniciada',reason:'A vinculação pré-realização só se aplica a atividades futuras ainda não realizadas. Como a data já passou, a continuidade prévia não pode ser conectada.',procedure:'Confirme se a atividade ocorreu por meio de "Registrar realização" para habilitar o fluxo pós-realização.',competence:'Presidente, Vice-Presidente ou Diretor Administrativo'},
+   IMPORTED_PRESENTATION_LINK_REQUIRED:{label:'Vínculo da apresentação importada ausente',reason:'A referência cruzada entre a atividade e a apresentação histórica não está íntegra.',procedure:'Conferir os vínculos históricos da atividade antes de prosseguir.',competence:'Diretor Administrativo'},
+   CYCLE_OPEN_DECISION_REQUIRED:{label:'Ciclo encerrado ou sem abertura vigente',reason:'O ciclo da apresentação não está aberto para continuidade operacional.',procedure:'Apenas ciclos abertos admitem vinculação operacional.',competence:'Somente consulta'},
+   APPROVED_CURRENT_CONFIG_REQUIRED:{label:'Configuração do ciclo não aprovada ou pendente de revisão',reason:'A configuração vigente do ciclo exige aprovação ou revisão operacional.',procedure:'Aprovar e concluir a revisão da configuração do ciclo.',competence:'Presidente, Vice-Presidente ou Diretor Administrativo'},
+   PLANNING_CONFIG_APPROVAL_REQUIRED:{label:'Configuração plena de planejamento ainda não aprovada',reason:'A configuração atual do ciclo cobre apenas catálogo de eixos e recursos fechados.',procedure:'Aprovar a configuração operacional de planejamento do ciclo.',competence:'Presidente, Vice-Presidente ou Diretor Administrativo'},
+   APPROVED_MATERIAL_TEMPLATE_REQUIRED:{label:'Modelo de exigência de material ausente',reason:'O ciclo não possui política/modelo ordinário de entrega de material aprovado.',procedure:'Configurar e aprovar o modelo de exigência de material do ciclo.',competence:'Presidente, Vice-Presidente ou Diretor Administrativo'},
+   CURRENT_CAPACITY_ASSESSMENT_REQUIRED:{label:'Avaliação técnica de capacidade desatualizada ou expirada',reason:'A avaliação de capacidade do ciclo expirou ou está defasada em relação ao cadastro vigente de membros.',procedure:'Selar uma nova avaliação técnica de capacidade para o ciclo (quando aplicável a atividades futuras).',competence:'Diretor Administrativo'},
+   CANONICAL_SESSION_REQUIRED:{label:'Sessão canônica de apresentação divergente ou ausente',reason:'A atividade não possui sessão canônica alinhada à data e ao ciclo.',procedure:'Configurar a sessão da atividade com data e ciclo consistentes.',competence:'Presidente, Vice-Presidente ou Diretor Administrativo'}
+  };
+  const blockers=(readiness?.blockers||[]).map(code=>({code,...(catalog[code]||{label:code,reason:'Condição operacional impeditiva: '+code,procedure:'Conferir configuração e estado canônico da atividade.',competence:'Diretor Administrativo'})}));
+  return {state:readiness?.state||'BLOCKED',stateLabel:stateLabels[readiness?.state]||'Continuidade bloqueada',blockers};
+ }
  function inspect(activity,pr,get,now){
   const reasons=[],add=(ok,code)=>{if(!ok)reasons.push(code);};
   add(activity?.recordMode==='NEW_V2'&&activity.promotion?.fromMode==='HISTORICAL_PARTIAL','ACTIVITY_PROMOTION_REQUIRED');
@@ -32,7 +48,9 @@ function f4PresentationContinuity_(){
   add(head?.state==='SEALED'&&head.synchronizedMembersEpoch===registry?.membersEpoch&&head.synchronizedCycleRegistryEpoch===registry?.cycleRegistryEpoch&&M.ms(head.validUntil)>now,'CURRENT_CAPACITY_ASSESSMENT_REQUIRED');
   const s=activity?.presentationSessionRef&&get(M.path(activity.presentationSessionRef));
   add(s?.activityRef?.id===activity?.id&&s?.civilDate===activity?.civilDate&&eq(s?.cycleRef,activity?.cycleRef),'CANONICAL_SESSION_REQUIRED');
-  return {schemaVersion:'presentation-continuity-readiness-v1',activityId:activity?.id,presentationId:pr?.id,cycleId:cycle?.id||null,cycleState:cycle?.status||null,reviewState:activity?.administrativeReview?.state||null,state:pr?.continuity?'CONNECTED':reasons.length?'BLOCKED':'PLANNING_REFERENCE_REQUIRED',blockers:reasons,grantsAuthority:false};
+  const base={schemaVersion:'presentation-continuity-readiness-v1',activityId:activity?.id,presentationId:pr?.id,cycleId:cycle?.id||null,cycleState:cycle?.status||null,reviewState:activity?.administrativeReview?.state||null,state:pr?.continuity?'CONNECTED':reasons.length?'BLOCKED':'PLANNING_REFERENCE_REQUIRED',blockers:reasons,grantsAuthority:false};
+  const described=describe(base);
+  return {...base,stateLabel:described.stateLabel,blockerDetails:described.blockers};
  }
  function connect(x){
   const {p,load,get,config,capacity,revision,event,now,actor,operationId}=x;
@@ -55,6 +73,6 @@ function f4PresentationContinuity_(){
   event('history',{action:'PRESENTATION_CONTINUITY_CONNECTED',subjectRef:p.presentationRef,activityRef:p.activityRef,ownerPersonRef:u.personRef.id,visibility:'BOARD',summary:p.reason.trim(),occurredAt:M.stamp(now)});
   return {activityRef:p.activityRef,presentationRef:p.presentationRef,unitRef:p.unitRef,reviewState:a.administrativeReview?.state,planningCreated:false,realizationCreated:false};
  }
- return {source,sourceForActivity,deferMaterialization,inspect,connect};
+ return {source,sourceForActivity,deferMaterialization,inspect,describe,connect};
 }
 function f4PresentationContinuityCommands_(x){return {PRESENTATION_CONTINUITY_CONNECT:()=>f4PresentationContinuity_().connect(x)};}

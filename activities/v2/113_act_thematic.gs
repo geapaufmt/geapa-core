@@ -113,9 +113,10 @@ function f4ActivitiesThemeExtraordinary_(x){
    const rr=!v.historicalPresentation&&(u.thematicRequestRef||M.ref('thematic',M.hash({unit:u.id,cycle:u.cycleRef.id}).slice(0,32))),old=rr?load(rr,true,true):null;
    let before;
    if(v.historicalPresentation){
-    const ev=v.pr.provenanceHead&&x.get(M.path(v.pr.provenanceHead)),lit=ev?.literal||{},lt=k=>typeof lit[k]==='string'?lit[k].trim():'',ext=v.pr.documentaryTheme||{};
+    const ev=v.pr.provenanceHead&&x.get(M.path(v.pr.provenanceHead)),lit=ev?.literal||{},lt=k=>typeof lit[k]==='string'?lit[k].trim():'',ext=v.pr.documentaryTheme||{},linked=f4HistoricalLinkedPreagendaTheme_(v.pr,v.activity,x.get).docTheme||{};
     before={};
-    const vals={titleOrObject:v.pr.title||lt('TITULO_APRESENTACAO')||ext.titleOrObject,summary:ext.summary,principalAxisRef:ext.principalAxisRef||(lt('EIXO_TEMATICO_PRINCIPAL')?{kind:'legacyAxis',id:lt('EIXO_TEMATICO_PRINCIPAL')}:undefined),secondaryAxisRef:ext.secondaryAxisRef||(lt('EIXO_TEMATICO_SECUNDARIO')?{kind:'legacyAxis',id:lt('EIXO_TEMATICO_SECUNDARIO')}:undefined)};
+    const prTitle=f4HistoricalPlaceholderTitle_(v.pr,lit)?'':v.pr.title;
+    const vals={titleOrObject:linked.titleOrObject||ext.titleOrObject||prTitle||lt('TITULO_APRESENTACAO'),summary:linked.summary||ext.summary,principalAxisRef:linked.principalAxisRef||ext.principalAxisRef||(lt('EIXO_TEMATICO_PRINCIPAL')?{kind:'legacyAxis',id:lt('EIXO_TEMATICO_PRINCIPAL')}:undefined),secondaryAxisRef:linked.secondaryAxisRef||ext.secondaryAxisRef||(lt('EIXO_TEMATICO_SECUNDARIO')?{kind:'legacyAxis',id:lt('EIXO_TEMATICO_SECUNDARIO')}:undefined)};
     for(const [k,val] of Object.entries(vals))if(val&&val.kind!=='NONE')before[k]=val;
    }else{
     before=f4ActivitiesDocumentaryTheme_(u,old,v.pr);
@@ -163,6 +164,29 @@ function f4ActivitiesThemeExtraordinary_(x){
   const t={...old,id:rr.id,unitRef:p.unitRef,personRef:u.personRef,cycleRef:u.cycleRef,principalAxisRef:old?.principalAxisRef||p.principalAxisRef,submittedRevisionRef:{kind:'thematicRevision',id:rr.id,number:(old?.revision||0)+1},workflowState:'ANALYSIS',completeness:'COMPLETE',candidate:{...content,completeAt:M.stamp(now),materiality:old?'UNDECIDED':'INITIAL'},priorityBasis:old?.priorityBasis||{completeAt:M.stamp(now),operationId:x.operationId},priorityCompleteAt:old?.priorityBasis?.completeAt||M.stamp(now),manualDecisionEpoch:(old?.manualDecisionEpoch||0)+1,analysisClock:{state:'MANUAL_ONLY'},clockState:'MANUAL_ONLY',extraordinarySubmission:{mode:v.mode,recordedAt:M.stamp(now),recordRef:recorded,...grantRef}};delete t.nextEvaluationAt;revision(rr,t);save(p.unitRef,{...u,thematicRequestRef:rr,...closed});x.themeQueue?.(t);return {requestRef:rr,state:'ANALYSIS',...grantResult};
  }
  return {THEME_EXTRAORDINARY_AUTHORIZE:authorize,THEME_EXTRAORDINARY_REVOKE:revoke,THEME_REGULARIZE:()=>submit(false),THEME_REGULARIZE_ADMIN:()=>submit(true)};
+}
+
+function f4HistoricalPlaceholderTitle_(pr,literal){
+ const lt=typeof literal?.TITULO_APRESENTACAO==='string'?literal.TITULO_APRESENTACAO.trim():'';
+ if(lt)return false;
+ const t=typeof pr?.title==='string'?pr.title.trim():'';
+ if(!t)return false;
+ return t.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'')==='apresentacao de membro';
+}
+function f4HistoricalLinkedPreagendaTheme_(pr,activity,get){
+ if(!pr||!activity?.presentationSessionRef||!get)return {};
+ const M=f4ActivitiesModel_(),s=get(M.path(activity.presentationSessionRef));
+ if(!s||!Array.isArray(s.slots))return {};
+ const prPersonId=pr.personRef?.resolution==='RESOLVED'?pr.personRef.ref?.id:null;
+ for(const sl of s.slots){
+  const u=sl?.unitRef&&get(M.path(sl.unitRef));
+  if(!u||u.presentationRef)continue;
+  const b=u.preAgendaBasisRef&&get(M.path(u.preAgendaBasisRef));
+  if(!(b?.kind==='HISTORICAL_PREAGENDA'&&b.presentationRef?.id===pr.id||prPersonId&&u.personRef?.id===prPersonId))continue;
+  const t=u.thematicRequestRef&&get(M.path(u.thematicRequestRef));
+  return {unit:u,theme:t,docTheme:f4ActivitiesDocumentaryTheme_(u,t,null)};
+ }
+ return {};
 }
 
 // Documentary complements fill gaps only; accepted/presented content wins.

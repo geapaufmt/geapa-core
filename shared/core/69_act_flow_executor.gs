@@ -26,14 +26,15 @@ function f4ActFlowExecutor_(){
    // Canonical revision/validation children inherit the explicitly scoped
    // aggregate, matching the write adapter. Other aggregates remain excluded.
    const scopedChild=p.split('/').length===4&&s.resourcePaths.includes(p.split('/').slice(0,2).join('/'));
-   N(!d||sharedFence||(s.resourcePaths.includes(p)||scopedChild||s.operational&&f4ActCycleBoundary_().contains(get,p,s.operational,true)),'SCOPE_INVALID');
-   N(d?.recordMode!=='HISTORICAL_PARTIAL'||r.commandType==='ACT.ACTIVITY_IMPORT_RECOGNIZE'&&['activity','attendanceCollection'].includes(ref.kind)&&ref.id===r.payload.activityRef.id&&s.resourcePaths.includes(p)||['ACT.PRESENTATION_CONTINUITY_CONNECT','ACT.HISTORICAL_PREAGENDA_RECOGNIZE'].includes(r.commandType)&&ref.kind==='presentation'&&ref.id===r.payload.presentationRef.id&&s.resourcePaths.includes(p)||['ACT.ACTIVITY_ADMIN_REVIEW','ACT.ACTIVITY_PROMOTE_OPERATIONAL'].includes(r.commandType)&&ref.kind==='activity'&&ref.id===r.payload.activityRef.id&&s.resourcePaths.includes(p)&&d.administrativeReview,'PILOT_RESOURCE_DENIED');
+   const histPrAllowed=r.commandType==='ACT.THEME_REGULARIZE_ADMIN'&&!!s.operational&&f4ActCycleBoundary_().containsHistoricalPresentation(get,p,s.operational);
+   N(!d||sharedFence||(s.resourcePaths.includes(p)||scopedChild||histPrAllowed||s.operational&&f4ActCycleBoundary_().contains(get,p,s.operational,true)),'SCOPE_INVALID');
+   N(d?.recordMode!=='HISTORICAL_PARTIAL'||r.commandType==='ACT.ACTIVITY_IMPORT_RECOGNIZE'&&['activity','attendanceCollection'].includes(ref.kind)&&ref.id===r.payload.activityRef.id&&s.resourcePaths.includes(p)||['ACT.PRESENTATION_CONTINUITY_CONNECT','ACT.HISTORICAL_PREAGENDA_RECOGNIZE'].includes(r.commandType)&&ref.kind==='presentation'&&ref.id===r.payload.presentationRef.id&&s.resourcePaths.includes(p)||r.commandType==='ACT.THEME_REGULARIZE_ADMIN'&&ref.kind==='presentation'&&ref.id===r.payload.presentationRef?.id&&(s.resourcePaths.includes(p)||histPrAllowed)||['ACT.ACTIVITY_ADMIN_REVIEW','ACT.ACTIVITY_PROMOTE_OPERATIONAL'].includes(r.commandType)&&ref.kind==='activity'&&ref.id===r.payload.activityRef.id&&s.resourcePaths.includes(p)&&d.administrativeReview,'PILOT_RESOURCE_DENIED');
   }
   // An original model without attendance has no existing policy anchor. A
   // protected, explicit opt-in permits only its operation-derived new output;
   // institutional authoring permission and all canonical validators still run.
   const originalOutput=s.originalModelCreation===true&&r.commandType==='ACT.ACTIVITY_MODEL_DRAFT_SAVE'&&r.payload.typeRef?.kind==='activityType'&&r.payload.typeRef.id==='cfg_'+r.operationId&&!get(path(r.payload.typeRef))&&expected.some(e=>e.kind==='activityType'&&e.id===r.payload.typeRef.id&&e.exists===false)&&r.target.scope.targetRefs.length===1&&path(r.target.scope.targetRefs[0])===path(r.payload.typeRef);
-  N(originalOutput||r.target.scope.targetRefs.some(ref=>s.resourcePaths.includes(path(ref))||s.operational&&f4ActCycleBoundary_().contains(get,path(ref),s.operational,false)),'PILOT_RESOURCE_DENIED');
+  N(originalOutput||r.target.scope.targetRefs.some(ref=>s.resourcePaths.includes(path(ref))||s.operational&&(f4ActCycleBoundary_().contains(get,path(ref),s.operational,false)||r.commandType==='ACT.THEME_REGULARIZE_ADMIN'&&f4ActCycleBoundary_().containsHistoricalPresentation(get,path(ref),s.operational))),'PILOT_RESOURCE_DENIED');
  }
  function select(get,r,config){if(!supports(r))return null;if(['ACT.ACTIVITY_SAVE','ACT.ACTIVITY_PUBLICATION_SET','ACT.ACTIVITY_REALIZE'].includes(r.commandType)&&!get('canonicalActivities/'+r.payload?.activityRef?.id)?.presentationSessionRef)return null;const id='ACT_FLOW_'+r.commandType.slice(4);if(!get('commandExecutorRoutes/'+id))return null;const v=route(get,config,id);fields(get,r,v);return id;}
  function resource(r){return C.hash({commandType:r.commandType,scope:r.target.scope}).slice(0,32);}
@@ -72,7 +73,43 @@ function f4ActCycleBoundary_(){
   const result=ids.length&&new Set(ids).size===1?ids[0]:null;if(result)cache.set(path,result);return result;
  }
  function contains(get,path,s,readOnly){validate(s);if(readOnly&&s.originalModelUsage===true&&/^activityTypes\/[A-Za-z0-9_-]+$/.test(path)&&s.cycleIds.some(id=>f4OriginalModelUsage_(get,get(path),id)))return true;if(readOnly&&s.readOnlyPaths.includes(path))return !!get(path);if(s.readOnlyPaths.includes(path))return false;const id=cycle(get,path);return !!id&&s.cycleIds.includes(id)&&get('presentationCycles/'+id)?.recordMode!=='HISTORICAL_PARTIAL'&&get('presentationCycles/'+id)?.id===id;}
- function containsHistoricalPresentation(get,path,s){validate(s);const parts=M.validPath(path)?path.split('/'):[];const root=parts.length===2||(parts.length===4&&parts[2]==='revisions')?parts.slice(0,2).join('/'):'';if(!root.startsWith('canonicalPresentations/'))return false;const pr=get(root);if(!pr||pr.recordMode!=='HISTORICAL_PARTIAL'||pr.unitRef||pr.continuity||pr.activityRef?.resolution!=='RESOLVED'||pr.activityRef.ref?.kind!=='activity')return false;const a=get(M.path(pr.activityRef.ref));const id=a?.cycleRef?.kind==='cycle'&&C.id(a.cycleRef.id)?a.cycleRef.id:null;return !!id&&s.cycleIds.includes(id)&&get('presentationCycles/'+id)?.recordMode!=='HISTORICAL_PARTIAL'&&a.recordMode==='NEW_V2'&&a.status==='OCCURRED'&&!!a.realizationRef&&(a.historicalPresentationRefs||[]).some(r=>r.id===pr.id&&M.path(r)===root);}
+ function historicalPresentationCycle(get,path){
+  const parts=M.validPath(path)?path.split('/'):[],root=parts.length===2||(parts.length===4&&parts[2]==='revisions')?parts.slice(0,2).join('/'):'';
+  if(!root.startsWith('canonicalPresentations/'))return null;
+  const pr=get(root);if(!pr||pr.recordMode!=='HISTORICAL_PARTIAL'||pr.unitRef||pr.continuity||pr.activityRef?.resolution!=='RESOLVED'||pr.activityRef.ref?.kind!=='activity')return null;
+  const a=get(M.path(pr.activityRef.ref)),id=a?.cycleRef?.kind==='cycle'&&C.id(a.cycleRef.id)?a.cycleRef.id:null;
+  if(!id||get('presentationCycles/'+id)?.recordMode==='HISTORICAL_PARTIAL'||a.recordMode!=='NEW_V2'||a.status!=='OCCURRED'||!a.realizationRef)return null;
+  const rz=get(M.path(a.realizationRef));
+  return rz?.recognized===true&&rz.occurred===true&&(a.historicalPresentationRefs||[]).some(r=>r.id===pr.id&&M.path(r)===root)?id:null;
+ }
+ function containsHistoricalPresentation(get,path,s){
+  validate(s);
+  const direct=historicalPresentationCycle(get,path);
+  if(direct)return s.cycleIds.includes(direct);
+  if(!M.validPath(path))return false;
+  const parts=path.split('/'),[col]=parts,d=get(path);
+  if(!d||parts.length!==2)return false;
+  if(col==='presentationFlowCases'&&d.kind==='THEME_EXTRAORDINARY_SUBMITTED'&&d.presentationRef?.kind==='presentation'&&d.cycleRef?.kind==='cycle'){
+   const id=historicalPresentationCycle(get,M.path(d.presentationRef));
+   return !!id&&id===d.cycleRef.id&&s.cycleIds.includes(id);
+  }
+  if(col==='jobOutbox'&&d.details?.administrativeRegistration?.presentationRef?.kind==='presentation'&&d.targetRef?.kind==='presentation'&&d.targetRef.id===d.details.administrativeRegistration.presentationRef.id){
+   const id=historicalPresentationCycle(get,M.path(d.targetRef));
+   return !!id&&s.cycleIds.includes(id);
+  }
+  if(col==='presentationArtifacts'&&d.recordMode==='NEW_V2'&&d.presentationRef?.kind==='presentation'){
+   const id=historicalPresentationCycle(get,M.path(d.presentationRef));
+   return !!id&&s.cycleIds.includes(id);
+  }
+  if(col==='commandReconciliation'&&C.id(d.effectId)){
+   const out=get('jobOutbox/'+d.effectId);
+   if(out?.details?.administrativeRegistration?.presentationRef?.kind==='presentation'&&out.targetRef?.kind==='presentation'&&out.targetRef.id===out.details.administrativeRegistration.presentationRef.id){
+    const id=historicalPresentationCycle(get,M.path(out.targetRef));
+    return !!id&&s.cycleIds.includes(id);
+   }
+  }
+  return false;
+ }
  return {validate,cycle,contains,containsHistoricalPresentation};
 }
 
