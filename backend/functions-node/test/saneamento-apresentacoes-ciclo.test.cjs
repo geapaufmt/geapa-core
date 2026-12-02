@@ -822,3 +822,74 @@ test('32. f4ActivityPortalDto_ normaliza status REALIZED/desconhecido sem SCHEMA
   const detailRel = h.readDetail('ATV-SYN-0025');
   a.ok(detailRel?.data?.apresentacoes?.[0]?.diagnosticoRegularizacao, 'Detalhe deve preservar diagnóstico completo');
 });
+
+test('33. listProjection preserva pendência FOTO obrigatória com tema e material aprovados e omite quando opcional', () => {
+  const h = buildCycleAuditFixture();
+  delete h.s.docs['canonicalActivities/ATV-SYN-0025'].historicalPresentationRefs;
+  h.s.docs['presentationThematicRequests/THM_SYN_0025_OK'] = {
+    id: 'THM_SYN_0025_OK', revision: 1, recordMode: 'NEW_V2', workflowState: 'APPROVED',
+    cycleRef: ref('cycle', 'SYN_2026'), unitRef: ref('unit', 'UNIT_SYN_0025')
+  };
+  h.s.docs['presentationMaterialRequirements/MRQ_SYN_0025_OK'] = {
+    id: 'MRQ_SYN_0025_OK', revision: 1, recordMode: 'NEW_V2',
+    cycleRef: ref('cycle', 'SYN_2026'), presentationRef: ref('presentation', 'PR_SYN_0025_OK'),
+    currentRegularizationRef: ref('evidence', 'SRC_APR_0025'), openCorrectionCount: 0
+  };
+  h.s.docs['canonicalPresentations/PR_SYN_0025_OK'] = {
+    id: 'PR_SYN_0025_OK', revision: 1, recordMode: 'NEW_V2',
+    cycleRef: ref('cycle', 'SYN_2026'), unitRef: ref('unit', 'UNIT_SYN_0025'),
+    materialRequirementRef: ref('requirement', 'MRQ_SYN_0025_OK')
+  };
+  h.s.docs['presentationUnitHeads/UNIT_SYN_0025'].thematicRequestRef = ref('thematic', 'THM_SYN_0025_OK');
+  h.s.docs['presentationUnitHeads/UNIT_SYN_0025'].presentationRef = ref('presentation', 'PR_SYN_0025_OK');
+  h.s.docs['presentationPolicyReferences/SYN_PHOTO_POL'].required = true;
+
+  const runList = () => h.run(`(x)=>{
+    const docs=Object.fromEntries(x.docs.map(([p,d])=>[p,codec.decode(d)]));
+    const db={get:p=>docs[p],getMany:ps=>ps.map(p=>docs[p]),query:()=>[]};
+    const o={config:nodeConfig,identity:x.identity,settings:x.settings,clock:()=>x.now};
+    o.ports=f4ActivitiesFunctionalPorts_({...o,db});
+    const act=db.get('canonicalActivities/ATV-SYN-0025');
+    return f4ActivitiesPresentationCompat_(o).activityRelations(act, { listProjection: true });
+  }`);
+
+  const relReq = runList();
+  a.deepEqual(relReq.pendencias, [{ idApresentacao: 'APU_UNIT_SYN_0025', tipo: 'FOTO', status: 'PENDENTE' }]);
+
+  h.s.docs['presentationPolicyReferences/SYN_PHOTO_POL'].required = false;
+  const relOpt = runList();
+  a.deepEqual(relOpt.pendencias, []);
+});
+
+test('34. auditConfig detecta CAPACITY_HEAD_EXPIRED_OR_STALE com Firestore Timestamp expirado mesmo com epoch sincronizado', () => {
+  const now = Date.parse('2026-12-02T18:00:00Z');
+  const baseCtx = {
+    targetCycle: 'SYN_2026',
+    now,
+    cycles: { SYN_2026: { currentConfigRef: { id: 'CFG_SYN_2026' } } },
+    configRevisions: { CFG_SYN_2026: { parameters: {} } },
+    policies: {},
+    scopes: {},
+    authzPolicies: {},
+    controlPolicyIds: [],
+    capacityHeads: {
+      registry: { membersEpoch: 38 },
+      SYN_2026: {
+        state: 'SEALED',
+        synchronizedMembersEpoch: 38,
+        validUntil: Timestamp.fromMillis(now - 1000)
+      }
+    }
+  };
+  const expiredIssues = auditConfig(baseCtx);
+  a.ok(expiredIssues.some(i => i.kind === 'CAPACITY_HEAD_EXPIRED_OR_STALE'));
+
+  const validIssues = auditConfig({
+    ...baseCtx,
+    capacityHeads: {
+      ...baseCtx.capacityHeads,
+      SYN_2026: { ...baseCtx.capacityHeads.SYN_2026, validUntil: Timestamp.fromMillis(now + 60000) }
+    }
+  });
+  a.equal(validIssues.some(i => i.kind === 'CAPACITY_HEAD_EXPIRED_OR_STALE'), false);
+});

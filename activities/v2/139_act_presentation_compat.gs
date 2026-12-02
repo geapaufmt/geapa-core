@@ -291,6 +291,11 @@ function f4ActivitiesPresentationCompat_(options){
     const t=doc(u.thematicRequestRef),pr=doc(u.presentationRef),rq=doc(pr?.materialRequirementRef);
     const stTema=titleStatus(t?.workflowState);if(stTema!=='APROVADO')pendencias.push({idApresentacao:'APU_'+u.id,tipo:'TITULO_EIXO',status:stTema});
     const stMat=rq?.currentRegularizationRef?'APROVADO':rq?.currentSubmissionRef?'RECEBIDO':'PENDENTE';if(stMat!=='APROVADO')pendencias.push({idApresentacao:'APU_'+u.id,tipo:'MATERIAL',status:stMat});
+    if(pr){
+     const {policy}=f4ActivitiesPhotoPolicy_(get,pr),photo=pr.photo,enabled=policy?.approved&&policy.active&&policy.usage==='PRESENTATION_PHOTO';
+     const stFoto=!enabled?'NAO_SE_APLICA':photo?({SUBMITTED:'RECEBIDO',CORRECTION_REQUESTED:'AJUSTE_SOLICITADO',APPROVED:'APROVADO',DISPENSED:'DISPENSADO'}[photo.state]||'PENDENTE'):(policy.required===true?'PENDENTE':'OPCIONAL');
+     if(enabled&&policy.required===true&&!['APROVADO','DISPENSADO'].includes(stFoto))pendencias.push({idApresentacao:'APU_'+u.id,tipo:'FOTO',status:stFoto});
+    }
    }
    consistent();f4SharedAuthz_().recheck(p=>db.get(p),auth.q,auth.proof,clock());return {apresentacoes:[],envolvidos:[],pendencias,qtdApresentacoes:units.length};
   }

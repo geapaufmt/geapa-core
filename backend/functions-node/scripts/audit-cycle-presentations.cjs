@@ -129,6 +129,15 @@ function classifyPresentation(pr, ctx) {
   };
 }
 
+function toEpochMs(value) {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : NaN;
+  if (!value) return NaN;
+  if (typeof value.toMillis === 'function') return value.toMillis();
+  if (typeof value.seconds === 'number') return (value.seconds * 1000) + Math.floor((value.nanoseconds || 0) / 1e6);
+  if (typeof value._seconds === 'number') return (value._seconds * 1000) + Math.floor((value._nanoseconds || 0) / 1e6);
+  return Date.parse(value);
+}
+
 function auditConfig(ctx) {
   const cyc = ctx.cycles[ctx.targetCycle];
   const cfgRefId = cyc?.currentConfigRef?.id;
@@ -157,7 +166,7 @@ function auditConfig(ctx) {
       }
     }
   }
-  if (!capHead || capHead.state !== 'SEALED' || capHead.synchronizedMembersEpoch !== registry?.membersEpoch || (capHead.validUntil && Date.parse(capHead.validUntil) <= ctx.now)) {
+  if (!capHead || capHead.state !== 'SEALED' || capHead.synchronizedMembersEpoch !== registry?.membersEpoch || (capHead.validUntil && !(toEpochMs(capHead.validUntil) > ctx.now))) {
     issues.push({ kind: 'CAPACITY_HEAD_EXPIRED_OR_STALE', target: `presentationCapacityHeads/${ctx.targetCycle}`, deterministic: true });
   }
   return issues;
