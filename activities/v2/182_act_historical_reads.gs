@@ -23,6 +23,16 @@ function f4ActivityHistoricalFilePlan_(options,request){
   const pr=get('canonicalPresentations/'+id),original=f4PresentationContinuity_().source(pr),activity=original?.activityRef?.resolution==='RESOLVED'&&get('canonicalActivities/'+original.activityRef.ref.id);
   N(original&&f4ActivityHasHistoricalRelations_(activity)&&activity.sourceSnapshotState!=='ABSENT_FROM_CURRENT_SNAPSHOT','UNRESOLVED_DEPENDENCY');
   const auth=options.ports.readAuthority(['canonicalActivities/'+activity.id],false,'ACTIVITY_BOARD_READ');
+  const canonicalFile=kind==='SLIDE_APRESENTACAO'?pr?.documentaryMaterial:pr?.photo;
+  if(!request.params.idArquivo&&canonicalFile?.artifactRef&&canonicalFile?.effectRef){
+   const art=get(M.path(canonicalFile.artifactRef)),out=get(M.path(canonicalFile.effectRef)),policy=out?.policyRef&&get(M.path(out.policyRef));
+   N(f4ActivitiesFileStorage_().isArtifact(art)&&art.targetKind==='FILE'&&art.accessClass==='PRIVATE'&&art.presentationRef?.id===pr.id&&out?.status==='CONFIRMED'&&out.artifactRef?.id===art.id&&out.targetRef?.id===pr.id&&art.objectId===out.workspaceReservation?.fileId&&(kind==='SLIDE_APRESENTACAO'?out.documentaryMaterialSubmitted===true:out.photoSubmitted===true&&out.details?.purpose==='PRESENTATION_PHOTO'),'UNRESOLVED_DEPENDENCY','CANONICAL_HISTORICAL_FILE_PROVENANCE');
+   N(policy?.approved&&policy.active&&policy.workspace?.enabled===true,'CONFIG_CAPABILITY_DISABLED');
+   const desc=out.workspaceReservation?.descriptor;
+   N(desc&&art.sha256===desc.sha256&&art.md5===desc.md5&&art.size===desc.size&&art.mime===desc.mime,'UNRESOLVED_DEPENDENCY');
+   check([auth]);
+   return {historical:false,settings:{provider:policy.workspace.provider,bucket:policy.workspace.bucket},request:{effectId:out.id,fileId:art.objectId,descriptor:desc},version:art.versionId};
+  }
   const control=get('actHistoricalFileControl/current');N(f4ExecutionEnvironment_().destination(options.config)&&control?.projectId===options.config.projectId&&control.enabled===true&&control.bucket===f4ExecutionEnvironment_().project+'.firebasestorage.app','CONFIG_CAPABILITY_DISABLED');
   N(Array.isArray(control.files)&&control.files.length<=67,'SCOPE_TOO_LARGE');const matches=control.files.filter(f=>f.presentationId===id&&f.kind===kind&&(!request.params.idArquivo||f.artifactId===request.params.idArquivo)).sort((a,b)=>a.artifactId<b.artifactId?-1:a.artifactId>b.artifactId?1:0);N(matches.length>0&&(!request.params.idArquivo||matches.length===1),'UNRESOLVED_DEPENDENCY');const artifactId=matches[0].artifactId;N(typeof artifactId==='string'&&M.id(artifactId),'UNRESOLVED_DEPENDENCY');
   const art=get('presentationArtifacts/'+artifactId),binding=get('actHistoricalFileBindings/'+artifactId),copy=binding&&get('actHistoricalFileCopies/'+binding.copyId),r=copy?.receipt;

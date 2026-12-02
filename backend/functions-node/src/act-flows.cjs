@@ -139,8 +139,9 @@ class FlowStore extends ActivityStore{
     const prior=this.hostRead(root);if(s.missing.size)return;
     const readBefore=prior?allowed(w.path):true,readAfter=allowed(w.path,true);
     if(s.missing.size)return;
-    const allowHistoricalPr=this.routeId==='ACT_FLOW_THEME_REGULARIZE_ADMIN'&&col==='canonicalPresentations'&&v.recordMode==='HISTORICAL_PARTIAL'&&!v.unitRef&&!v.continuity;
-    if(!readBefore||!readAfter||v.recordMode==='HISTORICAL_PARTIAL'&&!allowHistoricalPr||!prior&&col!=='activityAgendaViews'&&(v.operationId!==this.operationId||v.originRef?.kind!=='CORE_COMMAND'||v.originRef.operationId!==this.operationId)&&!(this.preparation&&['activityAttendanceRosters','presentationCapacityAssessments'].includes(col)&&d.state==='SEALED'&&d.complete===true))fail('PILOT_RESOURCE_DENIED');
+    const allowHistoricalPr=this.routeId==='ACT_FLOW_THEME_REGULARIZE_ADMIN'&&(col==='canonicalPresentations'&&v.recordMode==='HISTORICAL_PARTIAL'&&!v.unitRef&&!v.continuity||col==='jobOutbox'&&d.details?.administrativeRegistration?.presentationRef?.kind==='presentation');
+    const histRevision=allowHistoricalPr&&col==='canonicalPresentations'&&w.path.split('/').length===4&&w.path.split('/')[2]==='revisions'&&d.operationId===this.operationId&&v.operationId===this.operationId;
+    if(!readBefore||!readAfter||v.recordMode==='HISTORICAL_PARTIAL'&&!allowHistoricalPr||!prior&&col!=='activityAgendaViews'&&!histRevision&&(v.operationId!==this.operationId||v.originRef?.kind!=='CORE_COMMAND'||v.originRef.operationId!==this.operationId)&&!(this.preparation&&['activityAttendanceRosters','presentationCapacityAssessments'].includes(col)&&d.state==='SEALED'&&d.complete===true))fail('PILOT_RESOURCE_DENIED');
     continue;
    }
    if(scope.modelCreateOnly){const prior=this.hostRead(root);if(s.missing.size)return;if(this.routeId!=='ACT_FLOW_ACTIVITY_TYPE_SAVE'||!(col==='activityTypes'&&id==='cfg_'+this.operationId||col==='activityHistory'&&v.action==='ACTIVITY_TYPE_CREATED'&&v.subjectRef?.kind==='activityType'&&v.subjectRef.id==='cfg_'+this.operationId)||prior||v.operationId!==this.operationId||v.originRef?.operationId!==this.operationId||v.originRef?.kind!=='CORE_COMMAND')fail('PILOT_WRITE_DENIED');continue;}
