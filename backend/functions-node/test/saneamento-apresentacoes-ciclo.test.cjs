@@ -677,3 +677,94 @@ test('Case 0016 placeholder title, regularized, cancelled, rescheduled, multi-pr
   a(cfgIssues.some(i => i.kind === 'AUTHZ_POLICY_MISSING_PHOTO_POLICY'));
   a(cfgIssues.some(i => i.kind === 'CAPACITY_HEAD_EXPIRED_OR_STALE'));
 });
+
+test('Optional PHOTO upload under cycleIds, complementary vs mandatory distinction, closed cycle protection, and invariant preservation', () => {
+  const h = buildCycleAuditFixture();
+  const descPhoto = { name: 'reuniao-0017.png', mime: 'image/png', size: 1024, sha256: 'f'.repeat(64) };
+
+  // 1. Optional photo absent is never an irregularity or impediment even if allowBoardUpload is false
+  const hNoBoardPhoto = buildCycleAuditFixture();
+  hNoBoardPhoto.s.docs['presentationPolicyReferences/SYN_PHOTO_POL'].allowBoardUpload = false;
+  const relNoBoard = hNoBoardPhoto.readRelations('ATV-SYN-0017').apresentacoes[0];
+  a(!relNoBoard.diagnosticoRegularizacao.impedimentos.some(i => i.codigo === 'POLITICA_FOTO_INDISPONIVEL'));
+  a(relNoBoard.diagnosticoRegularizacao.opcionais.some(t => t.includes('opcional')));
+
+  // 2. Administrative PHOTO upload (2-step) + f4ActivityHistoricalFilePlan_ GCS resolution + negative rejection when omitted from scope
+  const phReq = h.applyReg('APR-SYN-0017', {
+    section: 'PHOTO', fileRevision: 0, fileDescriptor: descPhoto,
+    motivo: 'Foto opcional enviada pela diretoria', confirmed: true,
+    institutionalEvidence: { reference: 'Registro fotografico 0017', receivedAt: h.now - 3600000 }
+  }, { unitRevision: h.s.docs['canonicalPresentations/APR-SYN-0017'].revision, thematicRevision: 0 });
+  const effRef = phReq.out.response.result.effectRef;
+  const outDoc = h.s.docs['jobOutbox/' + effRef.id];
+  const reservedObjectId = h.env.prefix + effRef.id;
+  Object.assign(outDoc, {
+    status: 'CONFIRMED', revision: 2,
+    artifactRef: ref('artifact', 'ART_PHOTO_0017'),
+    workspaceReservation: { provider: 'GOOGLE_CLOUD_STORAGE', bucket: h.bucket, fileId: reservedObjectId, descriptor: { ...descPhoto, md5: '22222222222222222222222222222222' } }
+  });
+  h.s.docs['presentationArtifacts/ART_PHOTO_0017'] = {
+    id: 'ART_PHOTO_0017', revision: 1, recordMode: 'NEW_V2', provider: 'GOOGLE_CLOUD_STORAGE', accessClass: 'PRIVATE',
+    presentationRef: outDoc.targetRef, bucket: h.bucket, objectId: reservedObjectId, targetKind: 'FILE', versionId: '7',
+    sha256: descPhoto.sha256, md5: '22222222222222222222222222222222', size: descPhoto.size, mime: descPhoto.mime
+  };
+  const beforePrRev = h.s.docs['canonicalPresentations/APR-SYN-0017'].revision;
+  h.applyReg('APR-SYN-0017', {
+    section: 'PHOTO', fileRevision: 0, effectRef: effRef,
+    motivo: 'Foto opcional enviada pela diretoria', confirmed: true,
+    institutionalEvidence: { reference: 'Registro fotografico 0017', receivedAt: h.now - 3600000 }
+  }, { unitRevision: beforePrRev, thematicRevision: 0 });
+  a.equal(h.s.docs['canonicalPresentations/APR-SYN-0017'].revision, beforePrRev + 1);
+  a.equal(h.s.docs['canonicalPresentations/APR-SYN-0017'].photo.state, 'SUBMITTED');
+
+  const photoPlan = h.run(`(x)=>{const docs=Object.fromEntries(x.docs.map(([p,d])=>[p,codec.decode(d)]));const db={get:p=>docs[p],getMany:ps=>ps.map(p=>docs[p]),query:()=>[]};const o={config:nodeConfig,identity:x.identity,settings:x.settings,clock:()=>x.now};o.ports=f4ActivitiesFunctionalPorts_({...o,db});return f4ActivityHistoricalFilePlan_(o,{route:'/v2/apresentacoes/foto/arquivo',params:{idApresentacao:'APR-SYN-0017'}});}`);
+  a.equal(photoPlan.historical, false);
+  a.equal(photoPlan.request.fileId, reservedObjectId);
+
+  // If POL_PHOTO is omitted from allowedResources, preparing PHOTO fails closed with AUTHORIZATION_DENIED / ACCESS_REVOKED
+  const hOmit = buildCycleAuditFixture({ omitPhotoFromScope: true });
+  const omitPrep = hOmit.prepareReg('APR-SYN-0017', {
+    section: 'PHOTO', fileRevision: 0, fileDescriptor: descPhoto,
+    motivo: 'Sem policy de foto no escopo', confirmed: true,
+    institutionalEvidence: { reference: 'Ref 0017', receivedAt: hOmit.now - 1000 }
+  }, { unitRevision: 1, thematicRevision: 0 });
+  a.throws(() => {
+    hOmit.s.domain.run(x => {
+      const docs = Object.fromEntries(x.docs.map(([p, v]) => [p, codec.decode(v)]));
+      const get = p => docs[p];
+      const q = f4ActivitiesPipeline_().authorization(get, x.req, x.identity, x.now, x.identity.expiresAt)[0];
+      return f4SharedAuthz_().authorize(get, q, x.now);
+    }, { docs: Object.entries(hOmit.s.docs).map(([p, d]) => [p, encode(d)]), req: omitPrep, identity: { uid: 'CF_ADMIN', expiresAt: hOmit.now + 60000 }, now: hOmit.now });
+  }, /AUTHORIZATION_DENIED|ACCESS_REVOKED/);
+
+  // 3. Documentary completeness vs eligibility: 0014 with title + axes + legacy slide, missing ONLY summary + optional photo
+  h.s.docs['canonicalPresentations/APR-SYN-0014'].documentaryTheme = { titleOrObject: 'Apresentação Regularizada', principalAxisRef: ref('policy', 'SYN_AXIS'), secondaryAxisRef: ref('policy', 'SYN_AXIS_2') };
+  delete h.s.docs['canonicalPresentations/APR-SYN-0014'].photo;
+  const rel14Comp = h.readRelations('ATV-SYN-0014').apresentacoes[0];
+  a.equal(rel14Comp.diagnosticoRegularizacao.pendencias.length, 0);
+  a.equal(rel14Comp.diagnosticoRegularizacao.complementares.length, 1);
+  a.equal(rel14Comp.diagnosticoRegularizacao.estadoDocumental, 'COMPLEMENTAR');
+  a.equal(rel14Comp.diagnosticoRegularizacao.elegivel, true);
+
+  // 4. Closed historical cycle (SYN_2024) is read-only (CICLO_HISTORICO_SOMENTE_LEITURA / ENCERRADA) and rejects writes
+  h.s.docs['presentationCycles/SYN_2024'] = { id: 'SYN_2024', revision: 1, schemaVersion: 'act-v2-candidate', recordMode: 'HISTORICAL_PARTIAL', status: 'CLOSED', cycleLabel: 'Ciclo Histórico 2024' };
+  h.s.docs['canonicalActivities/ATV-SYN-2024H'] = {
+    id: 'ATV-SYN-2024H', revision: 1, schemaVersion: 'act-v2-candidate', recordMode: 'HISTORICAL_PARTIAL',
+    status: 'OCCURRED', legacyStatus: 'REALIZADA', civilDate: '2024-08-10',
+    title: 'Apresentação 2024', cycleId: 'SYN_2024', cycleRef: ref('cycle', 'SYN_2024'),
+    historicalPresentationRefs: [ref('presentation', 'APR-SYN-2024H')], provenanceHead: ref('evidence', 'SRC_ATV_2024H')
+  };
+  h.s.docs['canonicalPresentations/APR-SYN-2024H'] = {
+    id: 'APR-SYN-2024H', revision: 1, recordMode: 'HISTORICAL_PARTIAL', unitRef: null, assignmentRef: null,
+    activityRef: { resolution: 'RESOLVED', ref: ref('activity', 'ATV-SYN-2024H') },
+    personRef: { resolution: 'RESOLVED', ref: ref('person', 'PES-900005') },
+    legacyStatus: 'REALIZADA', title: 'Apresentação 2024', provenanceHead: ref('evidence', 'SRC_APR_2024H'), evidenceScope: ['MIGRATION']
+  };
+  h.s.docs['migrationEvidence/SRC_ATV_2024H'] = { id: 'SRC_ATV_2024H', schemaVersion: 'act-migration-assertion-v1', literal: { ID_ATIVIDADE: 'ATV-SYN-2024H', CICLO: 'SYN_2024' } };
+  h.s.docs['migrationEvidence/SRC_APR_2024H'] = { id: 'SRC_APR_2024H', schemaVersion: 'act-migration-assertion-v1', literal: { ID_APRESENTACAO: 'APR-SYN-2024H', ID_ATIVIDADE: 'ATV-SYN-2024H', TITULO_APRESENTACAO: 'Apresentação 2024' } };
+  const rel2024 = h.readRelations('ATV-SYN-2024H').apresentacoes[0];
+  a.equal(rel2024.diagnosticoRegularizacao.estadoDocumental, 'ENCERRADA');
+  a.equal(rel2024.diagnosticoRegularizacao.impedimentos[0].codigo, 'CICLO_HISTORICO_SOMENTE_LEITURA');
+  a.equal(rel2024.diagnosticoRegularizacao.elegivel, false);
+  a.throws(() => h.prepareReg('APR-SYN-2024H', { observacoes: 'Nao deve', motivo: 'Ciclo fechado', confirmed: true }, { unitRevision: 1, thematicRevision: 0 }), /AUTHORIZATION_DENIED|UNRESOLVED_DEPENDENCY/);
+});

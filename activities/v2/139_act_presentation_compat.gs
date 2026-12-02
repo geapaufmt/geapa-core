@@ -293,101 +293,105 @@ function f4ActivitiesPresentationCompat_(options){
 function activityAttendanceCollectionsPath(id){return 'activityAttendanceCollections/'+id;}
 
 // Single canonical evaluator shared by presentation lists, activity details and context actions.
-function f4PresentationRegularizationDiagnostic_(ctx){
- const M=f4ActivitiesModel_(),doc=r=>r?.kind&&r.kind!=='NONE'?ctx.get(M.path(r)):null,get=ctx.get,clock=ctx.clock,nowDay=M.day(clock());
- const pendencias=[],naoReconstruidos=[],opcionais=[],regularizados=[],impedimentos=[];
- const pushUnique=(arr,val)=>{if(val&&!arr.includes(val))arr.push(val);};
- const addImp=imp=>{if(imp&&!impedimentos.some(x=>x.codigo===imp.codigo))impedimentos.push(imp);};
- if(ctx.kind==='historical'){
-  const pr=ctx.pr,activity=ctx.activity,ev=pr.provenanceHead&&doc(pr.provenanceHead),literal=ev?.literal||{},text=k=>typeof literal[k]==='string'?literal[k].trim():'';
-  const cycRef=activity?.cycleRef?.kind==='cycle'?activity.cycleRef:null,c=cycRef&&doc(cycRef),cfg=c&&f4CycleEffectiveConfiguration_(doc(c.currentConfigRef),get);
-  const rz=activity?.realizationRef&&doc(activity.realizationRef),att=activity?.id?get('activityAttendanceCollections/'+activity.id):null;
-  const linked=ctx.preAgendaUnit?{unit:ctx.preAgendaUnit,theme:ctx.preAgendaUnit.thematicRequestRef&&doc(ctx.preAgendaUnit.thematicRequestRef),docTheme:f4ActivitiesDocumentaryTheme_(ctx.preAgendaUnit,ctx.preAgendaUnit.thematicRequestRef&&doc(ctx.preAgendaUnit.thematicRequestRef),null)}:f4HistoricalLinkedPreagendaTheme_(pr,activity,get);
-  const ext=pr.documentaryTheme||{},lt=linked.docTheme||{};
-  const axis=lt.principalAxisRef||(ext.principalAxisRef?.kind&&ext.principalAxisRef.kind!=='NONE'?ext.principalAxisRef:null);
-  const secondary=lt.secondaryAxisRef||(ext.secondaryAxisRef?.kind&&ext.secondaryAxisRef.kind!=='NONE'?ext.secondaryAxisRef:null);
-  const principalLabel=axis?(doc(axis)?.label||doc(axis)?.name||axis.id):text('EIXO_TEMATICO_PRINCIPAL'),secondaryLabel=secondary?(doc(secondary)?.label||doc(secondary)?.name||secondary.id):text('EIXO_TEMATICO_SECUNDARIO');
-  const tituloPlaceholder=f4HistoricalPlaceholderTitle_(pr,literal);
-  const title=lt.titleOrObject||ext.titleOrObject||(tituloPlaceholder?'':pr.title)||text('TITULO_APRESENTACAO'),summary=lt.summary||ext.summary||'';
-  const principalReq=!f4CycleParameters_().isManaged(cfg?.parameters)||cfg?.parameters?.principalAxisRequired!==false,secAllowed=!f4CycleParameters_().isManaged(cfg?.parameters)||cfg?.parameters?.secondaryAxisEnabled===true;
-  const missingTema=!title||!summary||!principalLabel&&principalReq||secAllowed&&!secondaryLabel;
-  const links={};for(const file of ctx.artifacts||[]){const e=file.provenanceHead&&doc(file.provenanceHead),k=e?.literal?.TIPO_ARQUIVO_ATIVIDADE;if(k&&file.link&&!links[k])links[k]=file.link;}
-  const hasMaterial=!!(pr.documentaryMaterial?.artifactRef||links.SLIDE_APRESENTACAO||text('LINK_MATERIAL_APRESENTACAO'));
-  const cfgReq=cfg?.parameters?.ordinaryMaterialRequirementRef&&doc(cfg.parameters.ordinaryMaterialRequirementRef),upPol=cfgReq?.uploadPolicyRef&&doc(cfgReq.uploadPolicyRef),matPolOk=upPol?.approved===true&&upPol.active===true&&upPol.workspace?.enabled===true;
-  const photoPol=cycRef&&f4ActivitiesPhotoPolicy_(get,pr,cycRef).policy,photoEnabled=!!photoPol&&photoPol.usage==='PRESENTATION_PHOTO'&&photoPol.approved===true&&photoPol.active===true;
-  const photoBoardOk=photoEnabled&&photoPol.allowBoardUpload===true&&photoPol.workspace?.enabled===true,hasPhoto=!!(pr.photo||links.FOTO_REUNIAO);
-  if(!title)pushUnique(pendencias,tituloPlaceholder?'Título real da apresentação pendente (registro com marcador genérico "Apresentação de Membro")':'Título da apresentação pendente');
-  if(!summary)pushUnique(pendencias,'Resumo do tema pendente');
-  if(!principalLabel&&principalReq)pushUnique(pendencias,'Eixo temático principal pendente');
-  if(secAllowed&&!secondaryLabel)pushUnique(pendencias,'Eixo temático secundário pendente');
-  if(!missingTema)pushUnique(regularizados,linked.theme?.workflowState==='APPROVED'?'Tema, resumo e eixos já aprovados':'Tema, resumo e eixos já informados');
-  if(hasMaterial)pushUnique(regularizados,'Slide/material já registrado');else pushUnique(pendencias,'Slide/material pendente');
-  if(hasPhoto)pushUnique(regularizados,'Foto da reunião já registrada');
-  else if(!photoEnabled){pushUnique(naoReconstruidos,'Foto da reunião não reconstruída na migração histórica');pushUnique(opcionais,'Foto da reunião sem política ativa de obrigatoriedade neste ciclo');}
-  else if(photoPol.required===true)pushUnique(pendencias,'Foto da reunião pendente (obrigatória)');
-  else pushUnique(opcionais,'Foto da reunião opcional neste ciclo (ainda não enviada)');
-  const eligibleRealized=!!activity&&activity.recordMode==='NEW_V2'&&activity.status==='OCCURRED'&&activity.sourceSnapshotState!=='ABSENT_FROM_CURRENT_SNAPSHOT'&&!!rz?.recognized&&!!rz.occurred&&!!c&&c.recordMode!=='HISTORICAL_PARTIAL'&&(activity.historicalPresentationRefs||[]).some(r=>r.id===pr.id);
-  const realizacaoAtividadePendente=!!activity&&activity.recordMode==='NEW_V2'&&activity.status==='SCHEDULED'&&!rz?.recognized&&!!activity.civilDate&&activity.civilDate<=nowDay;
-  if(!eligibleRealized){
-   if(activity?.status==='CANCELLED'||activity?.legacyStatus==='CANCELADA'||activity?.historicalResolution?.kind==='HISTORICAL_CANCELLED')addImp({codigo:'ATIVIDADE_CANCELADA',titulo:'Atividade cancelada',motivo:'Esta apresentação pertence a uma atividade cancelada.',procedimento:'Atividades canceladas não admitem realização nem regularização documental.',competencia:'Nenhuma ação aplicável',acaoDireta:null});
-   else if(!c||c.recordMode==='HISTORICAL_PARTIAL'||c.status==='CLOSED')addImp({codigo:'CICLO_HISTORICO_SOMENTE_LEITURA',titulo:'Registro histórico de ciclo encerrado',motivo:'O ciclo '+(c?.cycleLabel||c?.id||'anterior')+' está encerrado e é somente leitura.',procedimento:'Consulte os dados preservados; regularizações extraordinárias valem apenas para o ciclo operacional vigente.',competencia:'Somente consulta',acaoDireta:null});
-   else if(activity?.recordMode==='HISTORICAL_RECOGNIZED'){
-    if(activity.historicalResolution?.kind==='HISTORICAL_RESCHEDULE')addImp({codigo:'HISTORICO_REAGENDADO_SEM_OPERACAO',titulo:'Reagendamento histórico sem sessão operacional',motivo:'A atividade consta como reagendamento histórico para '+(activity.civilDate||'data não informada')+', sem sessão operacional nem realização reconhecida.',procedimento:'Conferir institucionalmente se a atividade ocorreu ou deve ser cancelada antes de qualquer registro documental.',competencia:'Presidente, Vice-Presidente ou Diretor Administrativo',acaoDireta:null});
-    else addImp({codigo:'HISTORICO_TERMINAL_SOMENTE_LEITURA',titulo:'Registro histórico definitivo',motivo:'A atividade foi encerrada em regime histórico definitivo somente leitura.',procedimento:'Regularização extraordinária indisponível para registros históricos definitivos.',competencia:'Somente consulta',acaoDireta:null});
-   }else if(realizacaoAtividadePendente){
-    const chamadaFechada=att?.state==='CLOSED'&&!!att?.lastFinalizedAt;
-    addImp({codigo:'REALIZACAO_ATIVIDADE_PENDENTE',titulo:'Realização da atividade ainda não reconhecida',motivo:'A atividade está planejada para '+activity.civilDate+(chamadaFechada?' (com chamada finalizada)':'')+', mas ainda não possui reconhecimento de realização.',procedimento:'Execute "Registrar realização" na atividade para confirmar oficialmente que a atividade ocorreu e liberar o registro administrativo extraordinário.',competencia:'Presidente, Vice-Presidente ou Diretor Administrativo',acaoDireta:'realize'});
-   }else if(activity?.status==='SCHEDULED')addImp({codigo:'ATIVIDADE_FUTURA_PLANEJADA',titulo:'Atividade agendada para data futura',motivo:'A atividade está planejada para '+(activity.civilDate||'data futura')+' e ainda não ocorreu.',procedimento:'Aguarde a ocorrência da atividade ou utilize o fluxo ordinário de envio pelo apresentador.',competencia:'Apresentador ou Diretoria',acaoDireta:null});
-   else if(activity?.status==='NOT_OCCURRED')addImp({codigo:'ATIVIDADE_NAO_OCORREU',titulo:'Atividade reconhecida como não ocorrida',motivo:'A atividade foi marcada como não ocorrida.',procedimento:'Apresentações de atividades não ocorridas não admitem regularização.',competencia:'Nenhuma ação aplicável',acaoDireta:null});
-   else addImp({codigo:'ATIVIDADE_HISTORICA_NAO_PROMOVIDA',titulo:'Atividade histórica sem reconhecimento operacional',motivo:'A atividade ainda não possui reconhecimento operacional no ciclo atual.',procedimento:'Conclua o reconhecimento da atividade antes de operar apresentações.',competencia:'Presidente, Vice-Presidente ou Diretor Administrativo',acaoDireta:null});
-   if(ctx.continuityReadiness?.state==='BLOCKED')for(const b of ctx.continuityReadiness.blockerDetails||[])if(b.code!=='FUTURE_SCHEDULED_ACTIVITY_REQUIRED')addImp({codigo:'CONTINUIDADE_'+b.code,titulo:b.label,motivo:b.reason,procedimento:b.procedure,competencia:b.competence,acaoDireta:null});
-  }else{
-   if(!hasMaterial&&!matPolOk)addImp({codigo:'POLITICA_MATERIAL_INDISPONIVEL',titulo:'Política de envio de slide indisponível',motivo:'O slide está pendente, mas a política ordinária de upload do ciclo não está ativa/aprovada para envio privado.',procedimento:'Revisar e aprovar a política de upload de material do ciclo.',competencia:'Presidente, Vice-Presidente ou Diretor Administrativo',acaoDireta:'config'});
-   if(!hasPhoto&&photoEnabled&&!photoBoardOk)addImp({codigo:'POLITICA_FOTO_INDISPONIVEL',titulo:'Envio administrativo de foto não habilitado',motivo:'A política de foto do ciclo não habilita envio privado pela diretoria.',procedimento:'Habilitar envio pela diretoria na política de foto do ciclo ou manter foto como opcional.',competencia:'Presidente, Vice-Presidente ou Diretor Administrativo',acaoDireta:'config'});
-   if(ctx.board&&!ctx.ports.commandAccess('THEME_REGULARIZE_ADMIN',[M.ref('presentation',pr.id)]))addImp({codigo:'SEM_COMPETENCIA_DIRETOR_ADMINISTRATIVO',titulo:'Competência de Diretor Administrativo exigida',motivo:'O registro administrativo extraordinário é privativo de Diretor Administrativo com função vigente e escopo no ciclo.',procedimento:'Solicite a atuação do Diretor Administrativo ou verifique a política/escopo de acesso.',competencia:'Diretor Administrativo',acaoDireta:null});
+ function f4PresentationRegularizationDiagnostic_(ctx){
+  const M=f4ActivitiesModel_(),doc=r=>r?.kind&&r.kind!=='NONE'?ctx.get(M.path(r)):null,get=ctx.get,clock=ctx.clock,nowDay=M.day(clock());
+  const pendencias=[],complementares=[],naoReconstruidos=[],opcionais=[],regularizados=[],impedimentos=[];
+  const pushUnique=(arr,val)=>{if(val&&!arr.includes(val))arr.push(val);};
+  const addImp=imp=>{if(imp&&!impedimentos.some(x=>x.codigo===imp.codigo))impedimentos.push(imp);};
+  if(ctx.kind==='historical'){
+   const pr=ctx.pr,activity=ctx.activity,ev=pr.provenanceHead&&doc(pr.provenanceHead),literal=ev?.literal||{},text=k=>typeof literal[k]==='string'?literal[k].trim():'';
+   const cycRef=activity?.cycleRef?.kind==='cycle'?activity.cycleRef:null,c=cycRef&&doc(cycRef),cfg=c&&f4CycleEffectiveConfiguration_(doc(c.currentConfigRef),get);
+   const rz=activity?.realizationRef&&doc(activity.realizationRef),att=activity?.id?get('activityAttendanceCollections/'+activity.id):null;
+   const linked=ctx.preAgendaUnit?{unit:ctx.preAgendaUnit,theme:ctx.preAgendaUnit.thematicRequestRef&&doc(ctx.preAgendaUnit.thematicRequestRef),docTheme:f4ActivitiesDocumentaryTheme_(ctx.preAgendaUnit,ctx.preAgendaUnit.thematicRequestRef&&doc(ctx.preAgendaUnit.thematicRequestRef),null)}:f4HistoricalLinkedPreagendaTheme_(pr,activity,get);
+   const ext=pr.documentaryTheme||{},lt=linked.docTheme||{};
+   const axis=lt.principalAxisRef||(ext.principalAxisRef?.kind&&ext.principalAxisRef.kind!=='NONE'?ext.principalAxisRef:null);
+   const secondary=lt.secondaryAxisRef||(ext.secondaryAxisRef?.kind&&ext.secondaryAxisRef.kind!=='NONE'?ext.secondaryAxisRef:null);
+   const principalLabel=axis?(doc(axis)?.label||doc(axis)?.name||axis.id):text('EIXO_TEMATICO_PRINCIPAL'),secondaryLabel=secondary?(doc(secondary)?.label||doc(secondary)?.name||secondary.id):text('EIXO_TEMATICO_SECUNDARIO');
+   const tituloPlaceholder=f4HistoricalPlaceholderTitle_(pr,literal);
+   const title=lt.titleOrObject||ext.titleOrObject||(tituloPlaceholder?'':pr.title)||text('TITULO_APRESENTACAO'),summary=lt.summary||ext.summary||'';
+   const principalReq=!f4CycleParameters_().isManaged(cfg?.parameters)||cfg?.parameters?.principalAxisRequired!==false,secAllowed=!f4CycleParameters_().isManaged(cfg?.parameters)||cfg?.parameters?.secondaryAxisEnabled===true;
+   const missingRequiredTema=!title||!principalLabel&&principalReq||secAllowed&&!secondaryLabel;
+   const missingTema=missingRequiredTema||!summary;
+   const links={};for(const file of ctx.artifacts||[]){const e=file.provenanceHead&&doc(file.provenanceHead),k=e?.literal?.TIPO_ARQUIVO_ATIVIDADE;if(k&&file.link&&!links[k])links[k]=file.link;}
+   const hasMaterial=!!(pr.documentaryMaterial?.artifactRef||links.SLIDE_APRESENTACAO||text('LINK_MATERIAL_APRESENTACAO'));
+   const cfgReq=cfg?.parameters?.ordinaryMaterialRequirementRef&&doc(cfg.parameters.ordinaryMaterialRequirementRef),upPol=cfgReq?.uploadPolicyRef&&doc(cfgReq.uploadPolicyRef),matPolOk=upPol?.approved===true&&upPol.active===true&&upPol.workspace?.enabled===true;
+   const photoPol=cycRef&&f4ActivitiesPhotoPolicy_(get,pr,cycRef).policy,photoEnabled=!!photoPol&&photoPol.usage==='PRESENTATION_PHOTO'&&photoPol.approved===true&&photoPol.active===true;
+   const photoBoardOk=photoEnabled&&photoPol.allowBoardUpload===true&&photoPol.workspace?.enabled===true,hasPhoto=!!(pr.photo||links.FOTO_REUNIAO);
+   if(!title)pushUnique(pendencias,tituloPlaceholder?'Título real da apresentação pendente (registro com marcador genérico "Apresentação de Membro")':'Título da apresentação pendente');
+   if(!principalLabel&&principalReq)pushUnique(pendencias,'Eixo temático principal pendente');
+   if(secAllowed&&!secondaryLabel)pushUnique(pendencias,'Eixo temático secundário pendente');
+   if(!summary)pushUnique(complementares,'Resumo do tema complementar ainda não informado');
+   if(!missingRequiredTema)pushUnique(regularizados,linked.theme?.workflowState==='APPROVED'?'Título e eixos já aprovados':'Título e eixos já informados');
+   if(summary)pushUnique(regularizados,'Resumo do tema já informado');
+   if(hasMaterial)pushUnique(regularizados,'Slide/material já registrado');else pushUnique(pendencias,'Slide/material pendente');
+   if(hasPhoto)pushUnique(regularizados,'Foto da reunião já registrada');
+   else if(!photoEnabled){pushUnique(naoReconstruidos,'Foto da reunião não reconstruída na migração histórica');pushUnique(opcionais,'Foto da reunião sem política ativa de obrigatoriedade neste ciclo');}
+   else if(photoPol.required===true)pushUnique(pendencias,'Foto da reunião pendente (obrigatória)');
+   else pushUnique(opcionais,'Foto da reunião opcional neste ciclo (ainda não enviada)');
+   const eligibleRealized=!!activity&&activity.recordMode==='NEW_V2'&&activity.status==='OCCURRED'&&activity.sourceSnapshotState!=='ABSENT_FROM_CURRENT_SNAPSHOT'&&!!rz?.recognized&&!!rz.occurred&&!!c&&c.recordMode!=='HISTORICAL_PARTIAL'&&(activity.historicalPresentationRefs||[]).some(r=>r.id===pr.id);
+   const realizacaoAtividadePendente=!!activity&&activity.recordMode==='NEW_V2'&&activity.status==='SCHEDULED'&&!rz?.recognized&&!!activity.civilDate&&activity.civilDate<=nowDay;
+   if(!eligibleRealized){
+    if(activity?.status==='CANCELLED'||activity?.legacyStatus==='CANCELADA'||activity?.historicalResolution?.kind==='HISTORICAL_CANCELLED')addImp({codigo:'ATIVIDADE_CANCELADA',titulo:'Atividade cancelada',motivo:'Esta apresentação pertence a uma atividade cancelada.',procedimento:'Atividades canceladas não admitem realização nem regularização documental.',competencia:'Nenhuma ação aplicável',acaoDireta:null});
+    else if(!c||c.recordMode==='HISTORICAL_PARTIAL'||c.status==='CLOSED')addImp({codigo:'CICLO_HISTORICO_SOMENTE_LEITURA',titulo:'Registro histórico de ciclo encerrado',motivo:'O ciclo '+(c?.cycleLabel||c?.id||'anterior')+' está encerrado e é somente leitura.',procedimento:'Consulte os dados preservados; regularizações extraordinárias valem apenas para o ciclo operacional vigente.',competencia:'Somente consulta',acaoDireta:null});
+    else if(activity?.recordMode==='HISTORICAL_RECOGNIZED'){
+     if(activity.historicalResolution?.kind==='HISTORICAL_RESCHEDULE')addImp({codigo:'HISTORICO_REAGENDADO_SEM_OPERACAO',titulo:'Reagendamento histórico sem sessão operacional',motivo:'A atividade consta como reagendamento histórico para '+(activity.civilDate||'data não informada')+', sem sessão operacional nem realização reconhecida.',procedimento:'Conferir institucionalmente se a atividade ocorreu ou deve ser cancelada antes de qualquer registro documental.',competencia:'Presidente, Vice-Presidente ou Diretor Administrativo',acaoDireta:null});
+     else addImp({codigo:'HISTORICO_TERMINAL_SOMENTE_LEITURA',titulo:'Registro histórico definitivo',motivo:'A atividade foi encerrada em regime histórico definitivo somente leitura.',procedimento:'Regularização extraordinária indisponível para registros históricos definitivos.',competencia:'Somente consulta',acaoDireta:null});
+    }else if(realizacaoAtividadePendente){
+     const chamadaFechada=att?.state==='CLOSED'&&!!att?.lastFinalizedAt;
+     addImp({codigo:'REALIZACAO_ATIVIDADE_PENDENTE',titulo:'Realização da atividade ainda não reconhecida',motivo:'A atividade está planejada para '+activity.civilDate+(chamadaFechada?' (com chamada finalizada)':'')+', mas ainda não possui reconhecimento de realização.',procedimento:'Execute "Registrar realização" na atividade para confirmar oficialmente que a atividade ocorreu e liberar o registro administrativo extraordinário.',competencia:'Presidente, Vice-Presidente ou Diretor Administrativo',acaoDireta:'realize'});
+    }else if(activity?.status==='SCHEDULED')addImp({codigo:'ATIVIDADE_FUTURA_PLANEJADA',titulo:'Atividade agendada para data futura',motivo:'A atividade está planejada para '+(activity.civilDate||'data futura')+' e ainda não ocorreu.',procedimento:'Aguarde a ocorrência da atividade ou utilize o fluxo ordinário de envio pelo apresentador.',competencia:'Apresentador ou Diretoria',acaoDireta:null});
+    else if(activity?.status==='NOT_OCCURRED')addImp({codigo:'ATIVIDADE_NAO_OCORREU',titulo:'Atividade reconhecida como não ocorrida',motivo:'A atividade foi marcada como não ocorrida.',procedimento:'Apresentações de atividades não ocorridas não admitem regularização.',competencia:'Nenhuma ação aplicável',acaoDireta:null});
+    else addImp({codigo:'ATIVIDADE_HISTORICA_NAO_PROMOVIDA',titulo:'Atividade histórica sem reconhecimento operacional',motivo:'A atividade ainda não possui reconhecimento operacional no ciclo atual.',procedimento:'Conclua o reconhecimento da atividade antes de operar apresentações.',competencia:'Presidente, Vice-Presidente ou Diretor Administrativo',acaoDireta:null});
+    if(ctx.continuityReadiness?.state==='BLOCKED')for(const b of ctx.continuityReadiness.blockerDetails||[])if(b.code!=='FUTURE_SCHEDULED_ACTIVITY_REQUIRED')addImp({codigo:'CONTINUIDADE_'+b.code,titulo:b.label,motivo:b.reason,procedimento:b.procedure,competencia:b.competence,acaoDireta:null});
+   }else{
+    if(!hasMaterial&&!matPolOk)addImp({codigo:'POLITICA_MATERIAL_INDISPONIVEL',titulo:'Política de envio de slide indisponível',motivo:'O slide está pendente, mas a política ordinária de upload do ciclo não está ativa/aprovada para envio privado.',procedimento:'Revisar e aprovar a política de upload de material do ciclo.',competencia:'Presidente, Vice-Presidente ou Diretor Administrativo',acaoDireta:'config'});
+    if(!hasPhoto&&photoEnabled&&photoPol.required===true&&!photoBoardOk)addImp({codigo:'POLITICA_FOTO_INDISPONIVEL',titulo:'Envio administrativo de foto não habilitado',motivo:'A política de foto obrigatória do ciclo não habilita envio privado pela diretoria.',procedimento:'Habilitar envio pela diretoria na política de foto do ciclo ou tornar a foto opcional.',competencia:'Presidente, Vice-Presidente ou Diretor Administrativo',acaoDireta:'config'});
+    if(ctx.board&&!ctx.ports.commandAccess('THEME_REGULARIZE_ADMIN',[M.ref('presentation',pr.id)]))addImp({codigo:'SEM_COMPETENCIA_DIRETOR_ADMINISTRATIVO',titulo:'Competência de Diretor Administrativo exigida',motivo:'O registro administrativo extraordinário é privativo de Diretor Administrativo com função vigente e escopo no ciclo.',procedimento:'Solicite a atuação do Diretor Administrativo ou verifique a política/escopo de acesso.',competencia:'Diretor Administrativo',acaoDireta:null});
+   }
+   const secoes={tema:missingTema,material:!pr.documentaryMaterial&&!hasMaterial&&matPolOk,foto:!pr.photo&&!links.FOTO_REUNIAO&&photoBoardOk};
+   const elegivel=!!(eligibleRealized&&Object.values(secoes).some(Boolean)&&(!ctx.board||ctx.ports.commandAccess('THEME_REGULARIZE_ADMIN',[M.ref('presentation',pr.id)])));
+   const estadoDocumental=impedimentos.some(i=>['ATIVIDADE_CANCELADA','CICLO_HISTORICO_SOMENTE_LEITURA','HISTORICO_TERMINAL_SOMENTE_LEITURA'].includes(i.codigo))?'ENCERRADA':impedimentos.length&&!elegivel?'BLOQUEADA':(!pendencias.length&&!complementares.length)?'REGULARIZADA':naoReconstruidos.length&&regularizados.length?'PARCIALMENTE_RECONSTRUIDA':pendencias.length?'PENDENTE':'COMPLEMENTAR';
+   const resumoBloqueio=impedimentos[0]?impedimentos[0].motivo+' '+impedimentos[0].procedimento:((!pendencias.length&&!complementares.length)?'Todas as pendências documentais desta apresentação já estão regularizadas.':!pendencias.length&&complementares.length?'Os itens obrigatórios estão completos; apenas informações complementares ou opcionais permanecem disponíveis para registro.':!Object.values(secoes).some(Boolean)?'Nenhuma seção documental disponível para regularização nesta apresentação.':'');
+   return {elegivel,estadoDocumental,tituloPlaceholder,realizacaoAtividadePendente,secoes,pendencias,complementares,naoReconstruidos,opcionais,regularizados,impedimentos,resumoBloqueio};
   }
-  const secoes={tema:missingTema,material:!pr.documentaryMaterial&&!hasMaterial&&matPolOk,foto:!pr.photo&&!links.FOTO_REUNIAO&&photoBoardOk};
-  const elegivel=!!(eligibleRealized&&Object.values(secoes).some(Boolean)&&(!ctx.board||ctx.ports.commandAccess('THEME_REGULARIZE_ADMIN',[M.ref('presentation',pr.id)])));
-  const estadoDocumental=impedimentos.some(i=>['ATIVIDADE_CANCELADA','CICLO_HISTORICO_SOMENTE_LEITURA','HISTORICO_TERMINAL_SOMENTE_LEITURA'].includes(i.codigo))?'ENCERRADA':impedimentos.length&&!elegivel?'BLOQUEADA':!pendencias.length?'REGULARIZADA':naoReconstruidos.length&&regularizados.length?'PARCIALMENTE_RECONSTRUIDA':'PENDENTE';
-  const resumoBloqueio=impedimentos[0]?impedimentos[0].motivo+' '+impedimentos[0].procedimento:(!pendencias.length?'Todas as pendências documentais desta apresentação já estão regularizadas.':'Nenhuma seção documental disponível para regularização nesta apresentação.');
-  return {elegivel,estadoDocumental,tituloPlaceholder,realizacaoAtividadePendente,secoes,pendencias,naoReconstruidos,opcionais,regularizados,impedimentos,resumoBloqueio};
- }
- const u=ctx.u,c=doc(u.cycleRef),cfg=f4CycleEffectiveConfiguration_(doc(c?.currentConfigRef),get),a=doc(u.assignmentRef),s=ctx.session||doc(a?.sessionRef),t=doc(u.thematicRequestRef),pr=doc(u.presentationRef),rz=doc(pr?.realizationRef),rq=doc(pr?.materialRequirementRef),activity=ctx.activity||(s?.activityRef&&doc(s.activityRef)),actRz=activity?.realizationRef&&doc(activity.realizationRef),att=activity?.id?get('activityAttendanceCollections/'+activity.id):null;
- const content=u.documentaryTheme?f4ActivitiesDocumentaryTheme_(u,t,pr):t?.candidate||{},axis=content.principalAxisRef||t?.principalAxisRef,secondary=content.secondaryAxisRef||t?.secondaryAxisRef;
- const scheduled=a&&['ACTIVE','CONFIRMED'].includes(a.status),inTime=!scheduled||s&&(f4CycleParameters_().dateAvailable(cfg?.parameters,'thematicMinimumDays',nowDay,s.civilDate)||f4ActivitiesPreagenda_().availableDeadline({get,now:clock()},s,'THEME',u));
- const currentTitle=pr&&f4ActivitiesTitleIsCurrent_(pr,t,doc(pr.finalConfirmationRef))?pr.title:content.titleOrObject||'';
- const principalReq=!f4CycleParameters_().isManaged(cfg?.parameters)||cfg?.parameters?.principalAxisRequired!==false,secAllowed=!f4CycleParameters_().isManaged(cfg?.parameters)||cfg?.parameters?.secondaryAxisEnabled===true;
- const themeMode=rz?.recognized&&rz.occurred?'REALIZED':a?.status==='CONFIRMED'&&s?.civilDate>=nowDay?'SCHEDULED':null;
- const upPol=doc(rq?.uploadPolicyRef),matPolOk=!!rq&&upPol?.active===true&&upPol?.approved===true&&upPol?.workspace?.enabled===true&&!rq.currentSubmissionRef&&!rq.currentRegularizationRef&&!rq.openCorrectionCount&&!(rq.receiptRefs||[]).length;
- const phPol=pr&&!pr.photo&&f4ActivitiesPhotoPolicy_(get,pr,u.cycleRef).policy,photoOk=!!phPol&&phPol.usage==='PRESENTATION_PHOTO'&&phPol.approved===true&&phPol.active===true&&phPol.allowBoardUpload===true&&phPol.workspace?.enabled===true;
- const missingTemaFields=!currentTitle||!content.summary||(!axis||axis.kind==='NONE')&&principalReq||secAllowed&&(!secondary||secondary.kind==='NONE');
- if(!currentTitle)pushUnique(pendencias,'Título da apresentação pendente');
- if(!content.summary)pushUnique(pendencias,'Resumo do tema pendente');
- if((!axis||axis.kind==='NONE')&&principalReq)pushUnique(pendencias,'Eixo temático principal pendente');
- if(secAllowed&&(!secondary||secondary.kind==='NONE'))pushUnique(pendencias,'Eixo temático secundário pendente');
- if(!missingTemaFields)pushUnique(regularizados,t?.workflowState==='APPROVED'?'Tema, resumo e eixos já aprovados':'Tema, resumo e eixos já informados');
- if(rq?.currentRegularizationRef||rq?.currentSubmissionRef)pushUnique(regularizados,'Slide/material já submetido ou regularizado');else pushUnique(pendencias,'Slide/material pendente');
- if(pr?.photo)pushUnique(regularizados,'Foto da reunião já registrada');else if(!pr)pushUnique(naoReconstruidos,'Foto da reunião não reconstruída (apresentação ainda não materializada)');else if(phPol?.required===true)pushUnique(pendencias,'Foto da reunião pendente (obrigatória)');else pushUnique(opcionais,'Foto da reunião opcional neste ciclo');
- const realizacaoAtividadePendente=!!activity&&activity.recordMode==='NEW_V2'&&activity.status==='SCHEDULED'&&!actRz?.recognized&&!!(s?.civilDate||activity.civilDate)&&(s?.civilDate||activity.civilDate)<=nowDay;
- if(!themeMode){
-  if(realizacaoAtividadePendente){
-   const chamadaFechada=att?.state==='CLOSED'&&!!att?.lastFinalizedAt;
-   addImp({codigo:'REALIZACAO_ATIVIDADE_PENDENTE',titulo:'Realização da atividade ainda não reconhecida',motivo:'A atividade está planejada para '+(s?.civilDate||activity.civilDate)+(chamadaFechada?' (com chamada finalizada)':'')+', mas ainda não possui reconhecimento oficial de realização.',procedimento:'Acesse "Registrar realização" na atividade para confirmar se ela ocorreu. Em seguida, as pendências da apresentação ficarão disponíveis para registro administrativo.',competencia:'Presidente, Vice-Presidente ou Diretor Administrativo',acaoDireta:'realize'});
-  }else if(a?.status==='CONFIRMED'&&!s)addImp({codigo:'SESSAO_AUSENTE',titulo:'Sessão da apresentação ausente',motivo:'A alocação não está vinculada a uma sessão operacional válida.',procedimento:'Configurar a sessão da apresentação.',competencia:'Presidente, Vice-Presidente ou Diretor Administrativo',acaoDireta:null});
-  else addImp({codigo:'REALIZACAO_APRESENTACAO_PENDENTE',titulo:'Apresentação sem realização reconhecida',motivo:'A apresentação ainda não foi reconhecida como realizada.',procedimento:'Reconhecer a realização antes do registro extraordinário pós-realização.',competencia:'Presidente, Vice-Presidente ou Diretor Administrativo',acaoDireta:null});
- }else if(themeMode!=='REALIZED'&&u.membershipExit){
-  addImp({codigo:'VINCULO_ENCERRADO',titulo:'Vínculo do apresentador encerrado',motivo:'O apresentador teve desligamento antes da realização da apresentação.',procedimento:'Apenas apresentações efetivamente realizadas admitem complemento após desligamento.',competencia:'Diretor Administrativo',acaoDireta:null});
- }else if(themeMode==='SCHEDULED'&&inTime&&missingTemaFields){
-  addImp({codigo:'PRAZO_ORDINARIO_ABERTO',titulo:'Prazo ordinário ainda aberto',motivo:'O prazo ordinário para o apresentador enviar título e eixos ainda está aberto.',procedimento:'O apresentador pode enviar diretamente pelo Portal; o registro extraordinário aplica-se quando o prazo ordinário expirou ou após realização.',competencia:'Apresentador',acaoDireta:null});
- }
- if(ctx.board&&themeMode&&(themeMode==='REALIZED'||!u.membershipExit)&&!ctx.ports.commandAccess('THEME_REGULARIZE_ADMIN',[M.ref('unit',u.id)])){
-  addImp({codigo:'SEM_COMPETENCIA_DIRETOR_ADMINISTRATIVO',titulo:'Competência de Diretor Administrativo exigida',motivo:'O registro administrativo extraordinário exige função vigente de Diretor Administrativo.',procedimento:'Solicite a operação a um Diretor Administrativo autorizado.',competencia:'Diretor Administrativo',acaoDireta:null});
- }
- const secoes={tema:(themeMode==='REALIZED'||!inTime)&&missingTemaFields,material:matPolOk,foto:photoOk};
- const elegivel=!!(themeMode&&(themeMode==='REALIZED'||!u.membershipExit)&&Object.values(secoes).some(Boolean)&&(!ctx.board||ctx.ports.commandAccess('THEME_REGULARIZE_ADMIN',[M.ref('unit',u.id)])));
- const estadoDocumental=impedimentos.length&&!elegivel?'BLOQUEADA':!pendencias.length?'REGULARIZADA':naoReconstruidos.length&&regularizados.length?'PARCIALMENTE_RECONSTRUIDA':'PENDENTE';
- const resumoBloqueio=impedimentos[0]?impedimentos[0].motivo+' '+impedimentos[0].procedimento:(!pendencias.length?'Todas as pendências documentais desta apresentação já estão regularizadas.':'Nenhuma seção documental disponível para regularização nesta apresentação.');
- return {elegivel,estadoDocumental,tituloPlaceholder:false,realizacaoAtividadePendente,secoes,pendencias,naoReconstruidos,opcionais,regularizados,impedimentos,resumoBloqueio};
+  const u=ctx.u,c=doc(u.cycleRef),cfg=f4CycleEffectiveConfiguration_(doc(c?.currentConfigRef),get),a=doc(u.assignmentRef),s=ctx.session||doc(a?.sessionRef),t=doc(u.thematicRequestRef),pr=doc(u.presentationRef),rz=doc(pr?.realizationRef),rq=doc(pr?.materialRequirementRef),activity=ctx.activity||(s?.activityRef&&doc(s.activityRef)),actRz=activity?.realizationRef&&doc(activity.realizationRef),att=activity?.id?get('activityAttendanceCollections/'+activity.id):null;
+  const content=u.documentaryTheme?f4ActivitiesDocumentaryTheme_(u,t,pr):t?.candidate||{},axis=content.principalAxisRef||t?.principalAxisRef,secondary=content.secondaryAxisRef||t?.secondaryAxisRef;
+  const scheduled=a&&['ACTIVE','CONFIRMED'].includes(a.status),inTime=!scheduled||s&&(f4CycleParameters_().dateAvailable(cfg?.parameters,'thematicMinimumDays',nowDay,s.civilDate)||f4ActivitiesPreagenda_().availableDeadline({get,now:clock()},s,'THEME',u));
+  const currentTitle=pr&&f4ActivitiesTitleIsCurrent_(pr,t,doc(pr.finalConfirmationRef))?pr.title:content.titleOrObject||'';
+  const principalReq=!f4CycleParameters_().isManaged(cfg?.parameters)||cfg?.parameters?.principalAxisRequired!==false,secAllowed=!f4CycleParameters_().isManaged(cfg?.parameters)||cfg?.parameters?.secondaryAxisEnabled===true;
+  const themeMode=rz?.recognized&&rz.occurred?'REALIZED':a?.status==='CONFIRMED'&&s?.civilDate>=nowDay?'SCHEDULED':null;
+  const upPol=doc(rq?.uploadPolicyRef),matPolOk=!!rq&&upPol?.active===true&&upPol?.approved===true&&upPol?.workspace?.enabled===true&&!rq.currentSubmissionRef&&!rq.currentRegularizationRef&&!rq.openCorrectionCount&&!(rq.receiptRefs||[]).length;
+  const phPol=pr&&!pr.photo&&f4ActivitiesPhotoPolicy_(get,pr,u.cycleRef).policy,photoOk=!!phPol&&phPol.usage==='PRESENTATION_PHOTO'&&phPol.approved===true&&phPol.active===true&&phPol.allowBoardUpload===true&&phPol.workspace?.enabled===true;
+  const missingReqUnitTema=!currentTitle||(!axis||axis.kind==='NONE')&&principalReq||secAllowed&&(!secondary||secondary.kind==='NONE');
+  const missingTemaFields=missingReqUnitTema||!content.summary;
+  if(!currentTitle)pushUnique(pendencias,'Título da apresentação pendente');
+  if((!axis||axis.kind==='NONE')&&principalReq)pushUnique(pendencias,'Eixo temático principal pendente');
+  if(secAllowed&&(!secondary||secondary.kind==='NONE'))pushUnique(pendencias,'Eixo temático secundário pendente');
+  if(!content.summary)pushUnique(complementares,'Resumo do tema complementar ainda não informado');
+  if(!missingReqUnitTema)pushUnique(regularizados,t?.workflowState==='APPROVED'?'Título e eixos já aprovados':'Título e eixos já informados');
+  if(content.summary)pushUnique(regularizados,'Resumo do tema já informado');
+  if(rq?.currentRegularizationRef||rq?.currentSubmissionRef)pushUnique(regularizados,'Slide/material já submetido ou regularizado');else pushUnique(pendencias,'Slide/material pendente');
+  if(pr?.photo)pushUnique(regularizados,'Foto da reunião já registrada');else if(!pr)pushUnique(naoReconstruidos,'Foto da reunião não reconstruída (apresentação ainda não materializada)');else if(phPol?.required===true)pushUnique(pendencias,'Foto da reunião pendente (obrigatória)');else pushUnique(opcionais,'Foto da reunião opcional neste ciclo');
+  const realizacaoAtividadePendente=!!activity&&activity.recordMode==='NEW_V2'&&activity.status==='SCHEDULED'&&!actRz?.recognized&&!!(s?.civilDate||activity.civilDate)&&(s?.civilDate||activity.civilDate)<=nowDay;
+  if(!themeMode){
+   if(realizacaoAtividadePendente){
+    const chamadaFechada=att?.state==='CLOSED'&&!!att?.lastFinalizedAt;
+    addImp({codigo:'REALIZACAO_ATIVIDADE_PENDENTE',titulo:'Realização da atividade ainda não reconhecida',motivo:'A atividade está planejada para '+(s?.civilDate||activity.civilDate)+(chamadaFechada?' (com chamada finalizada)':'')+', mas ainda não possui reconhecimento oficial de realização.',procedimento:'Acesse "Registrar realização" na atividade para confirmar se ela ocorreu. Em seguida, as pendências da apresentação ficarão disponíveis para registro administrativo.',competencia:'Presidente, Vice-Presidente ou Diretor Administrativo',acaoDireta:'realize'});
+   }else if(a?.status==='CONFIRMED'&&!s)addImp({codigo:'SESSAO_AUSENTE',titulo:'Sessão da apresentação ausente',motivo:'A alocação não está vinculada a uma sessão operacional válida.',procedimento:'Configurar a sessão da apresentação.',competencia:'Presidente, Vice-Presidente ou Diretor Administrativo',acaoDireta:null});
+   else addImp({codigo:'REALIZACAO_APRESENTACAO_PENDENTE',titulo:'Apresentação sem realização reconhecida',motivo:'A apresentação ainda não foi reconhecida como realizada.',procedimento:'Reconhecer a realização antes do registro extraordinário pós-realização.',competencia:'Presidente, Vice-Presidente ou Diretor Administrativo',acaoDireta:null});
+  }else if(themeMode!=='REALIZED'&&u.membershipExit){
+   addImp({codigo:'VINCULO_ENCERRADO',titulo:'Vínculo do apresentador encerrado',motivo:'O apresentador teve desligamento antes da realização da apresentação.',procedimento:'Apenas apresentações efetivamente realizadas admitem complemento após desligamento.',competencia:'Diretor Administrativo',acaoDireta:null});
+  }else if(themeMode==='SCHEDULED'&&inTime&&missingTemaFields){
+   addImp({codigo:'PRAZO_ORDINARIO_ABERTO',titulo:'Prazo ordinário ainda aberto',motivo:'O prazo ordinário para o apresentador enviar título e eixos ainda está aberto.',procedimento:'O apresentador pode enviar diretamente pelo Portal; o registro extraordinário aplica-se quando o prazo ordinário expirou ou após realização.',competencia:'Apresentador',acaoDireta:null});
+  }
+  if(ctx.board&&themeMode&&(themeMode==='REALIZED'||!u.membershipExit)&&!ctx.ports.commandAccess('THEME_REGULARIZE_ADMIN',[M.ref('unit',u.id)])){
+   addImp({codigo:'SEM_COMPETENCIA_DIRETOR_ADMINISTRATIVO',titulo:'Competência de Diretor Administrativo exigida',motivo:'O registro administrativo extraordinário exige função vigente de Diretor Administrativo.',procedimento:'Solicite a operação a um Diretor Administrativo autorizado.',competencia:'Diretor Administrativo',acaoDireta:null});
+  }
+  const secoes={tema:(themeMode==='REALIZED'||!inTime)&&missingTemaFields,material:matPolOk,foto:photoOk};
+  const elegivel=!!(themeMode&&(themeMode==='REALIZED'||!u.membershipExit)&&Object.values(secoes).some(Boolean)&&(!ctx.board||ctx.ports.commandAccess('THEME_REGULARIZE_ADMIN',[M.ref('unit',u.id)])));
+  const estadoDocumental=impedimentos.length&&!elegivel?'BLOQUEADA':(!pendencias.length&&!complementares.length)?'REGULARIZADA':naoReconstruidos.length&&regularizados.length?'PARCIALMENTE_RECONSTRUIDA':pendencias.length?'PENDENTE':'COMPLEMENTAR';
+  const resumoBloqueio=impedimentos[0]?impedimentos[0].motivo+' '+impedimentos[0].procedimento:((!pendencias.length&&!complementares.length)?'Todas as pendências documentais desta apresentação já estão regularizadas.':!pendencias.length&&complementares.length?'Os itens obrigatórios estão completos; apenas informações complementares ou opcionais permanecem disponíveis para registro.':'Nenhuma seção documental disponível para regularização nesta apresentação.');
+  return {elegivel,estadoDocumental,tituloPlaceholder:false,realizacaoAtividadePendente,secoes,pendencias,complementares,naoReconstruidos,opcionais,regularizados,impedimentos,resumoBloqueio};
 }
 
 function f4ActivitiesOwnPresentationPage_({db,config,personId,fence,cursor,includeHistorical=false}){
