@@ -806,33 +806,19 @@ test('32. f4ActivityPortalDto_ normaliza status REALIZED/desconhecido sem SCHEMA
   a.deepEqual(dtoOut, { statusR: 'REALIZADA', statusU: 'NAO_INFORMADO', encodedR: true, encodedU: true });
 
   // Validate listProjection on pure presentationSessionRef activity returns lean pendencias + qtdApresentacoes while detail preserves full diagnosticoRegularizacao
-  h.s.docs['presentationSessions/SES_SYN_PURE'] = {
-    ...clone(h.s.docs['presentationSessions/SES_SYN_0025']),
-    id: 'SES_SYN_PURE',
-    activityRef: ref('activity', 'ATV-SYN-SESS-PURE')
-  };
-  h.s.docs['canonicalActivities/ATV-SYN-SESS-PURE'] = {
-    ...clone(h.s.docs['canonicalActivities/ATV-SYN-0025']),
-    id: 'ATV-SYN-SESS-PURE',
-    historicalPresentationRefs: [],
-    presentationSessionRef: ref('session', 'SES_SYN_PURE')
-  };
-  h.s.docs['memberAuthzPolicies/CF_DEV_ACT_BOARD_POLICY'].targets.allowedResources.push(
-    'canonicalActivities/ATV-SYN-SESS-PURE',
-    'presentationSessions/SES_SYN_PURE'
-  );
+  delete h.s.docs['canonicalActivities/ATV-SYN-0025'].historicalPresentationRefs;
   const listRel = h.run(`(x)=>{
     const docs=Object.fromEntries(x.docs.map(([p,d])=>[p,codec.decode(d)]));
     const db={get:p=>docs[p],getMany:ps=>ps.map(p=>docs[p]),query:()=>[]};
     const o={config:nodeConfig,identity:x.identity,settings:x.settings,clock:()=>x.now};
     o.ports=f4ActivitiesFunctionalPorts_({...o,db});
-    const act=db.get('canonicalActivities/ATV-SYN-SESS-PURE');
+    const act=db.get('canonicalActivities/ATV-SYN-0025');
     return f4ActivitiesPresentationCompat_(o).activityRelations(act, { listProjection: true });
   }`);
   a.ok(Array.isArray(listRel.pendencias) && Array.isArray(listRel.apresentacoes));
   a.ok(listRel.qtdApresentacoes >= 1);
   a.equal(listRel.apresentacoes.length, 0);
 
-  const detailRel = h.readDetail('ATV-SYN-SESS-PURE');
+  const detailRel = h.readDetail('ATV-SYN-0025');
   a.ok(detailRel?.data?.apresentacoes?.[0]?.diagnosticoRegularizacao, 'Detalhe deve preservar diagnóstico completo');
 });
