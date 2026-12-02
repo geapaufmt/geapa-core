@@ -2,27 +2,30 @@
 const { test } = require('node:test');
 const a = require('node:assert/strict');
 const crypto = require('node:crypto');
-const { encode, decode, Timestamp } = require('../src/firestore.cjs');
+const { Timestamp } = require('@google-cloud/firestore');
+const { encode, decode } = require('../src/firestore.cjs');
 const { fixture: extraordinaryFixture } = require('./theme-extraordinary-pipeline.test.cjs');
 const ref = (kind, id) => ({ kind, id });
 const nodeConfig = { environment: 'DEV', projectId: 'demo-geapa-functions-local', database: '(default)', host: 'firestore.googleapis.com', port: 443 };
 const { createContains } = require('../src/act-cycle-scope.cjs');
 const { CATEGORIES, classifyPresentation, auditConfig } = require('../scripts/audit-cycle-presentations.cjs');
 
-const clone = v => JSON.parse(JSON.stringify(v));
+const clone = v => (v === undefined ? undefined : decode(encode(v)));
 
 function buildCycleAuditFixture(opts = {}) {
   const s = extraordinaryFixture(false);
   const cycId = 'SYN_2026';
-  const now = Date.parse('2026-12-01T15:00:00-04:00');
-  s.now = now;
+  const now = s.now;
+  const env = JSON.parse(s.domain.run('() => f4ExecutionEnvironment_()', {}));
+  const bucket = env.project + '.firebasestorage.app';
+  const dayOffset = d => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Cuiaba', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(now + d * 86400000));
 
   // Cycle SYN_2026 (mirroring PROD GEAPA_2026 structure)
   const cfgId = 'CFG_SYN_2026';
   s.docs['presentationCycles/' + cycId] = {
     id: cycId, revision: 2, schemaVersion: 'act-v2-candidate', recordMode: 'NEW_V2',
     status: 'OPEN', cycleLabel: 'Ciclo Sintético 2026',
-    civilStart: '2026-03-23', civilEnd: '2026-12-11',
+    civilStart: dayOffset(-240), civilEnd: dayOffset(10),
     currentConfigRef: { kind: 'config', id: cfgId, parent: cycId }
   };
   s.docs['presentationCycles/' + cycId + '/configRevisions/' + cfgId] = {
@@ -51,7 +54,7 @@ function buildCycleAuditFixture(opts = {}) {
   s.docs['presentationPolicyReferences/SYN_MAT_TEMPLATE'] = {
     id: 'SYN_MAT_TEMPLATE', revision: 1, approved: true, active: true, usage: 'MATERIAL_REQUIREMENT',
     cycleRef: ref('cycle', cycId),
-    finalEndExclusive: Timestamp.fromMillis(Date.parse('2026-12-12T04:00:00Z')),
+    finalEndExclusive: Timestamp.fromMillis(now + 11 * 86400000),
     uploadPolicyRef: ref('policy', 'SYN_MAT_UPLOAD'),
     items: [{ itemId: 'SLIDES', label: 'Arquivo completo', required: true }]
   };
@@ -59,14 +62,14 @@ function buildCycleAuditFixture(opts = {}) {
     id: 'SYN_MAT_UPLOAD', revision: 1, approved: true, active: true, usage: 'MATERIAL_UPLOAD',
     cycleRef: ref('cycle', cycId),
     photoPolicyRef: opts.noPhotoPolicy ? null : ref('policy', 'SYN_PHOTO_POL'),
-    workspace: { enabled: true, provider: 'GOOGLE_CLOUD_STORAGE', bucket: 'demo-geapa-functions-local.firebasestorage.app', maximumBytes: 15728640, mimeTypes: ['application/pdf', 'application/vnd.openxmlformats-officedocument.presentationml.presentation'] }
+    workspace: { enabled: true, provider: 'GOOGLE_CLOUD_STORAGE', projectId: env.project, bucket, prefix: env.prefix, maximumBytes: 15728640, mimeTypes: ['application/pdf', 'application/vnd.openxmlformats-officedocument.presentationml.presentation'] }
   };
   if (!opts.noPhotoPolicy) {
     s.docs['presentationPolicyReferences/SYN_PHOTO_POL'] = {
       id: 'SYN_PHOTO_POL', revision: 1, approved: true, active: true, usage: 'PRESENTATION_PHOTO',
       cycleRef: ref('cycle', cycId), allowBoardUpload: true, allowMemberUpload: false, allowBoardReview: true,
       required: opts.photoRequired === true,
-      workspace: { enabled: true, provider: 'GOOGLE_CLOUD_STORAGE', bucket: 'demo-geapa-functions-local.firebasestorage.app', maximumBytes: 10485760, mimeTypes: ['image/png', 'image/jpeg'] }
+      workspace: { enabled: true, provider: 'GOOGLE_CLOUD_STORAGE', projectId: env.project, bucket, prefix: env.prefix, maximumBytes: 10485760, mimeTypes: ['image/png', 'image/jpeg'] }
     };
   }
 
@@ -76,7 +79,7 @@ function buildCycleAuditFixture(opts = {}) {
     id: cycId, kind: 'CYCLE', revision: 5, state: 'SEALED',
     cycleRef: ref('cycle', cycId),
     synchronizedMembersEpoch: 1, synchronizedCycleRegistryEpoch: 2,
-    validUntil: Timestamp.fromMillis(Date.parse('2026-10-26T17:19:22Z'))
+    validUntil: Timestamp.fromMillis(now - 35 * 86400000)
   };
 
   // Synthetic members (anonymous)
@@ -97,23 +100,23 @@ function buildCycleAuditFixture(opts = {}) {
   s.docs['presentationPolicyReferences/SYN_PREAGENDA'] = {
     id: 'SYN_PREAGENDA', revision: 1, approved: true, active: true, usage: 'HISTORICAL_PREAGENDA',
     cycleRef: ref('cycle', cycId),
-    validFrom: Timestamp.fromMillis(Date.parse('2026-10-26T16:00:00Z')),
-    validUntil: Timestamp.fromMillis(Date.parse('2026-12-12T04:00:00Z')),
+    validFrom: Timestamp.fromMillis(now - 36 * 86400000),
+    validUntil: Timestamp.fromMillis(now + 11 * 86400000),
     decisionBasis: { reason: 'Pre-agendas sintéticas', evidenceRef: 'EV_PREAGENDA' },
     items: [
       {
         activityRef: ref('activity', 'ATV-SYN-0025'),
         presentationRef: ref('presentation', 'APR-SYN-0025'),
         personRef: ref('person', 'PES-900001'),
-        civilDate: '2026-11-19',
-        deadlineDecisions: [{ stage: 'CALENDAR', basis: 'PREEXISTING_SCHEDULE', reason: 'Agendamento pré-existente', evidenceRef: 'EV', until: Date.parse('2026-11-19T04:00:00Z') }]
+        civilDate: dayOffset(-12),
+        deadlineDecisions: [{ stage: 'CALENDAR', basis: 'PREEXISTING_SCHEDULE', reason: 'Agendamento pré-existente', evidenceRef: 'EV', until: now - 12 * 86400000 }]
       },
       {
         activityRef: ref('activity', 'ATV-SYN-0024'),
         presentationRef: ref('presentation', 'APR-SYN-0024'),
         personRef: ref('person', 'PES-900002'),
-        civilDate: '2026-11-12',
-        deadlineDecisions: [{ stage: 'CALENDAR', basis: 'PREEXISTING_SCHEDULE', reason: 'Agendamento pré-existente', evidenceRef: 'EV', until: Date.parse('2026-11-12T04:00:00Z') }]
+        civilDate: dayOffset(-19),
+        deadlineDecisions: [{ stage: 'CALENDAR', basis: 'PREEXISTING_SCHEDULE', reason: 'Agendamento pré-existente', evidenceRef: 'EV', until: now - 19 * 86400000 }]
       }
     ]
   };
@@ -121,7 +124,7 @@ function buildCycleAuditFixture(opts = {}) {
   // 1) Past SCHEDULED activity with closed attendance, unit, and HISTORICAL_PARTIAL APR (Case 0025)
   s.docs['canonicalActivities/ATV-SYN-0025'] = {
     id: 'ATV-SYN-0025', revision: 6, schemaVersion: 'act-v2-candidate', recordMode: 'NEW_V2',
-    status: 'SCHEDULED', legacyStatus: 'PLANEJADA', civilDate: '2026-11-19',
+    status: 'SCHEDULED', legacyStatus: 'PLANEJADA', civilDate: dayOffset(-12),
     title: 'Apresentação de Membro', location: 'Sala A', format: 'PRESENCIAL',
     cycleId: cycId, cycleRef: ref('cycle', cycId),
     personRef: ref('person', 'PES-900001'),
@@ -133,11 +136,11 @@ function buildCycleAuditFixture(opts = {}) {
   };
   s.docs['activityAttendanceCollections/ATV-SYN-0025'] = {
     id: 'ATV-SYN-0025', revision: 3, state: 'CLOSED', activityRef: ref('activity', 'ATV-SYN-0025'),
-    lastFinalizedAt: Timestamp.fromMillis(Date.parse('2026-11-19T23:01:00Z')), recordedFactCount: 21
+    lastFinalizedAt: Timestamp.fromMillis(now - 12 * 86400000), recordedFactCount: 21
   };
   s.docs['presentationSessions/SES_SYN_0025'] = {
     id: 'SES_SYN_0025', revision: 2, recordMode: 'NEW_V2', cycleRef: ref('cycle', cycId),
-    activityRef: ref('activity', 'ATV-SYN-0025'), civilDate: '2026-11-19',
+    activityRef: ref('activity', 'ATV-SYN-0025'), civilDate: dayOffset(-12),
     config: { capacity: 1, destination: 'ORDINARY' },
     slots: [{ unitRef: ref('unit', 'UNIT_SYN_0025'), assignmentRef: ref('assignment', 'ASG_SYN_0025') }]
   };
@@ -173,7 +176,7 @@ function buildCycleAuditFixture(opts = {}) {
   // 2) Past SCHEDULED activity WITH APPROVED thematic request on preAgendaUnit (Case 0024)
   s.docs['canonicalActivities/ATV-SYN-0024'] = {
     id: 'ATV-SYN-0024', revision: 6, schemaVersion: 'act-v2-candidate', recordMode: 'NEW_V2',
-    status: 'SCHEDULED', legacyStatus: 'PLANEJADA', civilDate: '2026-11-12',
+    status: 'SCHEDULED', legacyStatus: 'PLANEJADA', civilDate: dayOffset(-19),
     title: 'Apresentação de Membro', location: 'Sala A', format: 'PRESENCIAL',
     cycleId: cycId, cycleRef: ref('cycle', cycId),
     personRef: ref('person', 'PES-900002'),
@@ -185,7 +188,7 @@ function buildCycleAuditFixture(opts = {}) {
   };
   s.docs['presentationSessions/SES_SYN_0024'] = {
     id: 'SES_SYN_0024', revision: 2, recordMode: 'NEW_V2', cycleRef: ref('cycle', cycId),
-    activityRef: ref('activity', 'ATV-SYN-0024'), civilDate: '2026-11-12',
+    activityRef: ref('activity', 'ATV-SYN-0024'), civilDate: dayOffset(-19),
     config: { capacity: 1, destination: 'ORDINARY' },
     slots: [{ unitRef: ref('unit', 'UNIT_SYN_0024'), assignmentRef: ref('assignment', 'ASG_SYN_0024') }]
   };
@@ -229,7 +232,7 @@ function buildCycleAuditFixture(opts = {}) {
   // 3) Realized OCCURRED activity with HISTORICAL_PARTIAL presentation (Case 0017)
   s.docs['canonicalActivities/ATV-SYN-0017'] = {
     id: 'ATV-SYN-0017', revision: 4, schemaVersion: 'act-v2-candidate', recordMode: 'NEW_V2',
-    status: 'OCCURRED', legacyStatus: 'REALIZADA', civilDate: '2026-09-10',
+    status: 'OCCURRED', legacyStatus: 'REALIZADA', civilDate: dayOffset(-82),
     title: 'Estudo Sintético 0017', cycleId: cycId, cycleRef: ref('cycle', cycId),
     realizationRef: ref('activityRealization', 'RZ_SYN_0017'),
     historicalPresentationRefs: [ref('presentation', 'APR-SYN-0017')],
@@ -238,7 +241,7 @@ function buildCycleAuditFixture(opts = {}) {
   };
   s.docs['activityRealizations/RZ_SYN_0017'] = {
     id: 'RZ_SYN_0017', revision: 1, recognized: true, occurred: true, activityRef: ref('activity', 'ATV-SYN-0017'),
-    occurrenceTemporalObject: { precision: 'DAY', civilDate: '2026-09-10' }
+    occurrenceTemporalObject: { precision: 'DAY', civilDate: dayOffset(-82) }
   };
   s.docs['canonicalPresentations/APR-SYN-0017'] = {
     id: 'APR-SYN-0017', revision: 1, recordMode: 'HISTORICAL_PARTIAL',
@@ -257,7 +260,7 @@ function buildCycleAuditFixture(opts = {}) {
   // 4) Realized OCCURRED activity with placeholder title "Apresentação de Membro" (Case 0016)
   s.docs['canonicalActivities/ATV-SYN-0016'] = {
     id: 'ATV-SYN-0016', revision: 4, schemaVersion: 'act-v2-candidate', recordMode: 'NEW_V2',
-    status: 'OCCURRED', legacyStatus: 'REALIZADA', civilDate: '2026-09-03',
+    status: 'OCCURRED', legacyStatus: 'REALIZADA', civilDate: dayOffset(-89),
     title: 'Apresentação de Membro', cycleId: cycId, cycleRef: ref('cycle', cycId),
     realizationRef: ref('activityRealization', 'RZ_SYN_0016'),
     historicalPresentationRefs: [ref('presentation', 'APR-SYN-0016')],
@@ -282,7 +285,7 @@ function buildCycleAuditFixture(opts = {}) {
   // 5) Already regularized presentation (Case 0014 regularized)
   s.docs['canonicalActivities/ATV-SYN-0014'] = {
     id: 'ATV-SYN-0014', revision: 4, schemaVersion: 'act-v2-candidate', recordMode: 'NEW_V2',
-    status: 'OCCURRED', legacyStatus: 'REALIZADA', civilDate: '2026-08-20',
+    status: 'OCCURRED', legacyStatus: 'REALIZADA', civilDate: dayOffset(-103),
     title: 'Apresentação Regularizada', cycleId: cycId, cycleRef: ref('cycle', cycId),
     realizationRef: ref('activityRealization', 'RZ_SYN_0014'),
     historicalPresentationRefs: [ref('presentation', 'APR-SYN-0014')],
@@ -310,7 +313,7 @@ function buildCycleAuditFixture(opts = {}) {
   // 6) Cancelled activity (Case 0019)
   s.docs['canonicalActivities/ATV-SYN-0019'] = {
     id: 'ATV-SYN-0019', revision: 2, schemaVersion: 'act-v2-candidate', recordMode: 'HISTORICAL_RECOGNIZED',
-    status: 'CANCELLED', legacyStatus: 'CANCELADA', civilDate: '2026-10-01',
+    status: 'CANCELLED', legacyStatus: 'CANCELADA', civilDate: dayOffset(-61),
     title: 'Apresentação Cancelada', cycleId: cycId, cycleRef: ref('cycle', cycId),
     historicalPresentationRefs: [ref('presentation', 'APR-SYN-0019')],
     provenanceHead: ref('evidence', 'SRC_ATV_0019'),
@@ -330,7 +333,7 @@ function buildCycleAuditFixture(opts = {}) {
   // 7) Past HISTORICAL_RESCHEDULE without session/realization (Case 0015)
   s.docs['canonicalActivities/ATV-SYN-0015'] = {
     id: 'ATV-SYN-0015', revision: 3, schemaVersion: 'act-v2-candidate', recordMode: 'HISTORICAL_RECOGNIZED',
-    status: 'SCHEDULED', legacyStatus: 'PLANEJADA', civilDate: '2026-11-26',
+    status: 'SCHEDULED', legacyStatus: 'PLANEJADA', civilDate: dayOffset(-5),
     title: 'Apresentação Reagendada', cycleId: cycId, cycleRef: ref('cycle', cycId),
     historicalPresentationRefs: [ref('presentation', 'APR-SYN-0015')],
     provenanceHead: ref('evidence', 'SRC_ATV_0015'),
@@ -350,7 +353,7 @@ function buildCycleAuditFixture(opts = {}) {
   // 8) Activity with multiple presentations (one eligible + one already regularized)
   s.docs['canonicalActivities/ATV-SYN-MULTI'] = {
     id: 'ATV-SYN-MULTI', revision: 2, schemaVersion: 'act-v2-candidate', recordMode: 'NEW_V2',
-    status: 'OCCURRED', legacyStatus: 'REALIZADA', civilDate: '2026-09-17',
+    status: 'OCCURRED', legacyStatus: 'REALIZADA', civilDate: dayOffset(-75),
     title: 'Sessão Dupla Sintética', cycleId: cycId, cycleRef: ref('cycle', cycId),
     realizationRef: ref('activityRealization', 'RZ_SYN_MULTI'),
     historicalPresentationRefs: [ref('presentation', 'APR-SYN-M1'), ref('presentation', 'APR-SYN-M2')],
@@ -383,6 +386,7 @@ function buildCycleAuditFixture(opts = {}) {
   s.policy(true);
   const readOnlyPaths = [
     'presentationCapacityHeads/registry',
+    'activityAttendanceRegistry/current',
     'presentationPolicyReferences/SYN_AXIS',
     'presentationPolicyReferences/SYN_AXIS_2',
     'presentationPolicyReferences/SYN_CLOCK',
@@ -391,6 +395,7 @@ function buildCycleAuditFixture(opts = {}) {
     'presentationPolicyReferences/SYN_MAT_UPLOAD',
     ...(opts.noPhotoPolicy || opts.omitPhotoFromScope ? [] : ['presentationPolicyReferences/SYN_PHOTO_POL'])
   ];
+  s.docs['activityAttendanceRegistry/current'] = s.docs['activityAttendanceRegistry/current'] || { id: 'current', epoch: 1 };
   const basePresPolicy = s.docs['memberAuthzPolicies/CF_DEV_ACT_POLICY'];
   basePresPolicy.capabilities = ['PRESENTATION_BOARD_READ', 'PRESENTATION_THEME_REVIEW', 'PRESENTATION_PLAN_MANAGE', 'PRESENTATION_REALIZATION_RECOGNIZE'];
   basePresPolicy.fieldMasks = Object.fromEntries(basePresPolicy.capabilities.map(c => [c, []]));
@@ -449,7 +454,7 @@ function buildCycleAuditFixture(opts = {}) {
     readOnlyPaths,
     commands: ['ACT.THEME_REGULARIZE_ADMIN', 'ACT.ACTIVITY_REALIZE']
   };
-  return { s, cycId, now, run, readPendencias, readDetail, readRelations, readContext, prepareReg, applyReg, operationalBoundary, nextOp };
+  return { s, cycId, now, env, bucket, today: dayOffset(0), run, readPendencias, readDetail, readRelations, readContext, prepareReg, applyReg, operationalBoundary, nextOp };
 }
 
 test('Case 0025 & 0024: past SCHEDULED activity blocks extraordinary registration with Portuguese diagnostic and direct realize action, then unblocks after ACTIVITY_REALIZE preserving approved theme and avoiding duplicates', () => {
@@ -505,11 +510,14 @@ test('Case 0025 & 0024: past SCHEDULED activity blocks extraordinary registratio
   a.equal(apr24.acoesGestao.podeRegistrarRegularizacaoTema, true);
 
   // - Attempting to overwrite theme on APR-SYN-0024 is rejected (approved theme preserved!)
-  a.throws(() => h.prepareReg('APR-SYN-0024', {
+  const denied24 = h.s.plan(h.prepareReg('APR-SYN-0024', {
     tituloApresentacao: 'Outro Título',
     motivo: 'Tentativa indevida',
     confirmed: true
   }, { unitRevision: h.s.docs['canonicalPresentations/APR-SYN-0024'].revision, thematicRevision: 0 }));
+  a.equal(denied24.response.businessState, 'REJECTED');
+  a.equal(denied24.writes.length, 0);
+  a.equal(h.s.docs['presentationThematicRequests/TH_SYN_0024'].candidate.titleOrObject, 'Tema Aprovado Sintético 0024');
 });
 
 test('Case 0017 under PROD cycleIds scope: boundary, storage-scope, THEME_REGULARIZE_ADMIN writes and canonical file plan work end-to-end', () => {
@@ -567,14 +575,15 @@ test('Case 0017 under PROD cycleIds scope: boundary, storage-scope, THEME_REGULA
   a.deepEqual(flowChecks, { pr: true, outbox: true });
 
   // Confirm material & verify f4ActivityHistoricalFilePlan_ resolves canonical GCS file
+  const reservedObjectId = h.env.prefix + effRef.id;
   Object.assign(outDoc, {
     status: 'CONFIRMED', revision: 2,
     artifactRef: ref('artifact', 'ART_SYN_0017'),
-    workspaceReservation: { fileId: 'act-prod/' + effRef.id, descriptor: { ...descMat, md5: '11111111111111111111111111111111' } }
+    workspaceReservation: { provider: 'GOOGLE_CLOUD_STORAGE', bucket: h.bucket, fileId: reservedObjectId, descriptor: { ...descMat, md5: '11111111111111111111111111111111' } }
   });
   h.s.docs['presentationArtifacts/ART_SYN_0017'] = {
     id: 'ART_SYN_0017', revision: 1, recordMode: 'NEW_V2', provider: 'GOOGLE_CLOUD_STORAGE', accessClass: 'PRIVATE',
-    presentationRef: outDoc.targetRef, objectId: 'act-prod/' + effRef.id, targetKind: 'FILE', versionId: '42',
+    presentationRef: outDoc.targetRef, bucket: h.bucket, objectId: reservedObjectId, targetKind: 'FILE', versionId: '42',
     sha256: descMat.sha256, md5: '11111111111111111111111111111111', size: descMat.size, mime: descMat.mime
   };
   h.applyReg('APR-SYN-0017', {
@@ -586,7 +595,7 @@ test('Case 0017 under PROD cycleIds scope: boundary, storage-scope, THEME_REGULA
   const filePlan = h.run(`(x)=>{const docs=Object.fromEntries(x.docs.map(([p,d])=>[p,codec.decode(d)]));const db={get:p=>docs[p],getMany:ps=>ps.map(p=>docs[p]),query:()=>[]};const o={config:nodeConfig,identity:x.identity,settings:x.settings,clock:()=>x.now};o.ports=f4ActivitiesFunctionalPorts_({...o,db});return f4ActivityHistoricalFilePlan_(o,{route:'/v2/apresentacoes/material/arquivo',params:{idApresentacao:'APR-SYN-0017'}});}`);
   a.equal(filePlan.historical, false);
   a.equal(filePlan.settings.provider, 'GOOGLE_CLOUD_STORAGE');
-  a.equal(filePlan.request.fileId, 'act-prod/' + effRef.id);
+  a.equal(filePlan.request.fileId, reservedObjectId);
 });
 
 test('Case 0016 placeholder title, regularized, cancelled, rescheduled, multi-presentation, role authorization and preservation invariants', () => {
@@ -632,6 +641,7 @@ test('Case 0016 placeholder title, regularized, cancelled, rescheduled, multi-pr
   h.s.docs['memberRoleCatalog/CARGO-001'].roleKey = 'PRESIDENTE';
   h.s.docs['memberFunctions/VIG-001'].scopeKey = 'PRESIDENCIA';
   h.s.docs['memberAuthzPolicies/CF_DEV_ACT_POLICY'].actorSelector = { kind: 'ROLE', roleKey: 'PRESIDENTE', group: 'DIRETORIA', actorScope: 'PRESIDENCIA' };
+  h.s.docs['memberAuthzPolicies/CF_DEV_ACT_BOARD_POLICY'].actorSelector = { kind: 'ROLE', roleKey: 'PRESIDENTE', group: 'DIRETORIA', actorScope: 'PRESIDENCIA' };
   const ctxPres = h.readContext('ATV-SYN-0017').data.actions;
   a(!ctxPres.some(x => x.id === 'presentation-regularize'));
   a.throws(() => h.prepareReg('APR-SYN-0017', { observacoes: 'X', motivo: 'Y', confirmed: true }, { unitRevision: 1, thematicRevision: 0 }), /AUTHORIZATION_DENIED/);
@@ -639,7 +649,7 @@ test('Case 0016 placeholder title, regularized, cancelled, rescheduled, multi-pr
   // Audit script classification & config check
   const ctx = {
     targetCycle: h.cycId,
-    today: '2026-12-01',
+    today: h.today,
     now: h.now,
     cycles: { [h.cycId]: h.s.docs['presentationCycles/' + h.cycId] },
     activities: Object.fromEntries(Object.entries(h.s.docs).filter(([k]) => k.startsWith('canonicalActivities/')).map(([, v]) => [v.id, v])),
