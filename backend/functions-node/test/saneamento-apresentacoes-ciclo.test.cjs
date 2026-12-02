@@ -769,7 +769,8 @@ test('Optional PHOTO upload under cycleIds, complementary vs mandatory distincti
   h.s.docs['migrationEvidence/SRC_ATV_2024H'] = { id: 'SRC_ATV_2024H', schemaVersion: 'act-migration-assertion-v1', literal: { ID_ATIVIDADE: 'ATV-SYN-2024H', CICLO: 'SYN_2024' } };
   h.s.docs['migrationEvidence/SRC_APR_2024H'] = { id: 'SRC_APR_2024H', schemaVersion: 'act-migration-assertion-v1', literal: { ID_APRESENTACAO: 'APR-SYN-2024H', ID_ATIVIDADE: 'ATV-SYN-2024H', TITULO_APRESENTACAO: 'Apresentação 2024' } };
   a.throws(() => h.readRelations('ATV-SYN-2024H'), /AUTHORIZATION_DENIED/);
-  h.s.docs['memberAuthzPolicies/CF_DEV_ACT_BOARD_POLICY'].targets.resourceScope.cycleIds = [h.cycId, 'SYN_2024'];
+  delete h.s.docs['memberAuthzPolicies/CF_DEV_ACT_BOARD_POLICY'].targets.resourceScope;
+  h.s.docs['memberAuthzPolicies/CF_DEV_ACT_BOARD_POLICY'].targets.allowedResources.push('canonicalActivities/ATV-SYN-2024H');
   const rel2024 = h.readRelations('ATV-SYN-2024H').apresentacoes[0];
   a.equal(rel2024.diagnosticoRegularizacao.estadoDocumental, 'ENCERRADA');
   a.equal(rel2024.diagnosticoRegularizacao.impedimentos[0].codigo, 'CICLO_HISTORICO_SOMENTE_LEITURA');
