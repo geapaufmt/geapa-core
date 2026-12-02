@@ -328,6 +328,12 @@ function f4InstitutionalNormManagement_(){
  function publicDocumentProjection(get,instrument,now){
   if(instrument.publicAccess!=='PUBLIC')return null;
   const todayDate=Cal.civilDate(now);
+  const existingPub=get('publicDocuments/'+instrument.id)||null;
+  const resolvePublishedAt=(versionObj,existingNode)=>{
+   if(Number.isSafeInteger(versionObj?.publishedAt)&&versionObj.publishedAt>0)return versionObj.publishedAt;
+   if(existingNode&&existingNode.versionId===versionObj?.id&&Number.isSafeInteger(existingNode.publishedAt)&&existingNode.publishedAt>0)return existingNode.publishedAt;
+   return 0;
+  };
   const versions=instrumentVersions(get,instrument);
   if(!versions.length)return null;
   const enriched=versions.map(v=>({v,state:versionValidityState(v,versions,instrument,todayDate)}));
@@ -418,7 +424,7 @@ function f4InstitutionalNormManagement_(){
    editorialRevision:primary.v.editorialRevision||1,
    approvedOn:primary.v.approvedOn||null,
    effectiveFrom:primary.v.effectiveFrom,
-   publishedAt:primary.v.publishedAt||now,
+   publishedAt:resolvePublishedAt(primary.v,existingPub),
    officialSha256:primarySha,
    officialFileIntegrity:versionIntegrity(primary.v),
    pendingEffectiveUpdate,
@@ -430,7 +436,7 @@ function f4InstitutionalNormManagement_(){
     summary:upcoming.v.publicSummary||upcoming.v.summary||'',
     approvedOn:upcoming.v.approvedOn||null,
     effectiveFrom:upcoming.v.effectiveFrom,
-    publishedAt:upcoming.v.publishedAt||now,
+    publishedAt:resolvePublishedAt(upcoming.v,existingPub?.upcomingVersion||null),
     publicUrl:upcoming.v.publicUrl||upcoming.v.pdfUrl,
     officialSha256:custodiedSha(upcoming.v),
     status:'VIGENCIA_FUTURA'
@@ -917,7 +923,8 @@ function f4InstitutionalNormManagement_(){
    const postGet=path=>overlay.has(path)?overlay.get(path):get(path);
    const currentPub=get('publicDocuments/'+touchedInstrument.id);
    const nextPub=publicDocumentProjection(postGet,touchedInstrument,now);
-   if(nextPub&&(currentPub||nextPub.pendingEffectiveUpdate)&&JSON.stringify(currentPub||null)!==JSON.stringify(nextPub)){
+   const pubDiffers=nextPub&&(!currentPub||C.hash(currentPub)!==C.hash(nextPub));
+   if(pubDiffers&&(currentPub||nextPub.pendingEffectiveUpdate)){
     projectionWrites.push({path:'publicDocuments/'+touchedInstrument.id,kind:'set',data:nextPub});
    }
   }
@@ -1377,7 +1384,8 @@ function f4InstitutionalNormAutomation_(){
   const nextInst={...clone(instrument),lifecycleState:expectedLifecycle,currentVersionId:expectedCurrentVersionId};
   const expectedPub=c.publicProjectionEnabled!==false&&instrument.publicAccess==='PUBLIC'?M.publicDocumentProjection(p=>p==='institutionalNormInstruments/'+instrument.id?nextInst:get(p),nextInst,now):null;
   const currentPub=get('publicDocuments/'+instrument.id)||null;
-  const changed=instrument.lifecycleState!==expectedLifecycle||instrument.currentVersionId!==expectedCurrentVersionId||(expectedPub&&JSON.stringify(currentPub)!==JSON.stringify(expectedPub));
+  const pubChanged=expectedPub?(!currentPub||C.hash(currentPub)!==C.hash(expectedPub)):false;
+  const changed=instrument.lifecycleState!==expectedLifecycle||instrument.currentVersionId!==expectedCurrentVersionId||pubChanged;
   return {changed,expectedLifecycle,expectedCurrentVersionId,nextInst,expectedPub,currentPub,todayDate};
  }
 

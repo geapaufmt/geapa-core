@@ -7,7 +7,8 @@ after(()=>{for(const [k,v] of Object.entries(savedEnv)){if(v===undefined)delete 
 const {Firestore}=require('@google-cloud/firestore');
 const {Timestamp}=require('firebase-admin/firestore');
 const {manageNorms}=require('../src/institutional-norms.cjs');
-const {runUpdate,deliverOutbox,runDue}=require('../src/norm-automation.cjs');
+const {runUpdate,deliverOutbox,runValidityReconcile,runDue}=require('../src/norm-automation.cjs');
+const {runDue:runBoardDue}=require('../src/board-automation.cjs');
 const {readAct}=require('../src/act-readers.cjs');
 const {EditorialStore}=require('../src/editorial-commands.cjs');
 const {createDomain}=require('../src/domain.cjs');
@@ -657,6 +658,32 @@ test('7. Native Firestore Emulator: real concurrency between contestation and au
  a.equal((await fetch(root+'/institutionalNormUpdates/'+updateId)).status,403);
  a.equal((await fetch(root+'/institutionalNormVersions/REGIMENTO_GEAPA_V3_20261126')).status,403);
  a.equal((await fetch(root+'/institutionalNormUpdateControl/current')).status,403);
+
+ // Reconcile historical v1 version without publishedAt under real Firestore Store.evaluate + live Date.now() (must not trigger READ_DISCOVERY_LIMIT).
+ await Promise.all([
+  db.doc('institutionalNormVersions/NC01_SYN_V1').set({
+   schemaVersion:'institutional-norm-version-v1',id:'NC01_SYN_V1',instrumentId:'NC01_SYN',
+   revision:1,version:'OFICIAL_20251002',status:'CURRENT',approvedOn:'2025-10-02',effectiveFrom:'2025-10-02',
+   approvalRef:'APR_REG_20260514',publicUrl:'https://drive.google.com/file/d/SYN_NC01_EMU/view',publicSummary:'NC01 histórica sem publishedAt.'
+  }),
+  db.doc('institutionalNormInstruments/NC01_SYN').set({
+   schemaVersion:'institutional-norm-instrument-v1',id:'NC01_SYN',revision:1,kind:'NORMA_COMPLEMENTAR',code:'NC-01/2025',
+   number:'01',year:2025,officialDenomination:'Norma Complementar nº 01/2025',title:'Norma Complementar nº 01/2025 — Frequência e vínculo',
+   shortName:'Norma Complementar nº 01/2025 — Frequência e vínculo',description:'NC01.',publicAccess:'PUBLIC',publicOrder:2,lifecycleState:'ACTIVE',
+   currentVersionId:'NC01_SYN_V1',latestPublishedVersionId:'NC01_SYN_V1',versionIds:['NC01_SYN_V1'],activeUpdateId:null,
+   editorialOverlays:{},supersededVersions:{},replacedInstrumentIds:[],metadataHistory:[],replacedByInstrumentId:null,replacement:null,revocation:null,
+   createdAt:Date.now()-10000,updatedAt:Date.now()-10000
+  }),
+  db.doc('institutionalNormInstruments/index').set({schemaVersion:'institutional-norm-instrument-index-v1',revision:9,instrumentIds:['REGIMENTO_GEAPA','NC01_SYN'],updateIds:[]})
+ ]);
+ const emuNow=Date.now();
+ await db.doc('institutionalNormUpdateControl/current').update({startsAt:emuNow-60000,expiresAt:emuNow+3600000});
+ const emuDue1=await runDue({db});
+ a.equal(emuDue1.find(r=>r.instrumentId==='NC01_SYN')?.state,'COMPLETED');
+ const emuNcPub=(await db.doc('publicDocuments/NC01_SYN').get()).data();
+ a.equal(emuNcPub.publishedAt,0);
+ const emuDue2=await runDue({db});
+ a.deepEqual(emuDue2,[]);
 });
 
 test('8. Consumer compatibility: sealed v1 hashes survive editorial + normative updates for Enrollment, Board Effects, and Documentary Links; v2 opt-in works without auto-activation',async()=>{
@@ -1046,4 +1073,97 @@ test('10. Automatic transition VIGENCIA_FUTURA -> VIGENTE, future REPLACEMENT & 
   targetVersionLabel:'',summary:'Deve falhar fechado quando desabilitado.',approvedOn:null,effectiveFrom:null,
   officialPdf:{name:ncPdf.name,mime:ncPdf.mime,base64:ncPdf.base64,sha256:ncPdf.sha256,origin:ncPdf.origin,caption:'PDF'},minutesEvidence:null,publicUrl:''
  },f.now,f.provider),e=>e.code==='PILOT_DISABLED');
+});
+
+test('11. HOTFIX2: historical v1 versions without publishedAt and out-of-order Firestore keys run zero-write cycles without READ_DISCOVERY_LIMIT while preserving real conferences and board automation',async()=>{
+ const f=makeFixture({now:Date.parse('2026-12-01T19:00:00-04:00')});
+ // Replace sealed v1 versions removing publishedAt and officialFile (exact PROD v1 shape).
+ const regV1={...f.docs['institutionalNormVersions/REGIMENTO_2026_OFICIAL_20260514']};
+ delete regV1.publishedAt;delete regV1.officialFile;
+ f.docs['institutionalNormVersions/REGIMENTO_2026_OFICIAL_20260514']=regV1;
+ f.docs['institutionalNormVersions/NC01_2025_OFICIAL_20251002']={
+  schemaVersion:'institutional-norm-version-v1',id:'NC01_2025_OFICIAL_20251002',instrumentId:'NC01_2025',
+  revision:1,version:'OFICIAL_20251002',status:'CURRENT',approvedOn:'2025-10-02',effectiveFrom:'2025-10-02',
+  approvalRef:'APR_NC01_2025',publicUrl:'https://drive.google.com/file/d/SYN_NC01_V1/view',
+  publicSummary:'Norma Complementar nº 01/2025 sobre frequência e vínculo.'
+ };
+ f.docs['institutionalNormApprovals/APR_NC01_2025']={schemaVersion:'institutional-norm-approval-v1',id:'APR_NC01_2025',normId:'NC01_2025_OFICIAL_20251002',instrumentId:'NC01_2025',active:true,approvedOn:'2025-10-02'};
+ f.docs['institutionalNormInstruments/REGIMENTO_GEAPA']={
+  schemaVersion:'institutional-norm-instrument-v1',id:'REGIMENTO_GEAPA',revision:1,kind:'REGIMENTO',code:'REGIMENTO',
+  officialDenomination:'Regimento Interno',title:'Regimento Interno do GEAPA',shortName:'Regimento Interno',
+  description:'Instrumento normativo principal do GEAPA.',publicAccess:'PUBLIC',publicOrder:1,lifecycleState:'ACTIVE',
+  currentVersionId:'REGIMENTO_2026_OFICIAL_20260514',latestPublishedVersionId:'REGIMENTO_2026_OFICIAL_20260514',
+  versionIds:['REGIMENTO_2026_OFICIAL_20260514'],activeUpdateId:null,
+  pendingDocumentUpdate:{operationKind:'NORMATIVE_UPDATE',effectiveFrom:'2026-11-26',approvedOn:'2026-11-26',appliesToVersionId:'REGIMENTO_2026_OFICIAL_20260514',officialDenomination:'Atualização regimental de 26/11/2026 (aguardando registro documental)',notice:'Atualização vigente aguardando registro documental.'},
+  editorialOverlays:{},supersededVersions:{},replacedInstrumentIds:[],metadataHistory:[],replacedByInstrumentId:null,replacement:null,revocation:null,
+  createdAt:f.now-10000,updatedAt:f.now-10000
+ };
+ f.docs['institutionalNormInstruments/NC01_2025']={
+  schemaVersion:'institutional-norm-instrument-v1',id:'NC01_2025',revision:1,kind:'NORMA_COMPLEMENTAR',code:'NC-01/2025',
+  number:'01',year:2025,officialDenomination:'Norma Complementar nº 01/2025',title:'Norma Complementar nº 01/2025 — Frequência e vínculo',
+  shortName:'Norma Complementar nº 01/2025 — Frequência e vínculo',description:'Norma complementar sobre frequência e vínculo.',
+  publicAccess:'PUBLIC',publicOrder:2,lifecycleState:'ACTIVE',
+  currentVersionId:'NC01_2025_OFICIAL_20251002',latestPublishedVersionId:'NC01_2025_OFICIAL_20251002',
+  versionIds:['NC01_2025_OFICIAL_20251002'],activeUpdateId:null,
+  editorialOverlays:{},supersededVersions:{},replacedInstrumentIds:[],metadataHistory:[],replacedByInstrumentId:null,replacement:null,revocation:null,
+  createdAt:f.now-10000,updatedAt:f.now-10000
+ };
+ f.docs['institutionalNormInstruments/index']={schemaVersion:'institutional-norm-instrument-index-v1',revision:1,instrumentIds:['REGIMENTO_GEAPA','NC01_2025'],updateIds:[]};
+
+ // Seed publicDocuments matching initialized state with valid publishedAt on the same version AND shuffled key order (Firestore REST order).
+ const domain=createDomain(()=>'null');
+ const shuffleKeys=v=>{
+  if(Array.isArray(v))return v.map(shuffleKeys);
+  if(v&&typeof v==='object'&&Object.getPrototypeOf(v)===Object.prototype){
+   return Object.fromEntries(Object.keys(v).sort().reverse().map(k=>[k,shuffleKeys(v[k])]));
+  }
+  return v;
+ };
+ const seededRegPub=JSON.parse(domain.run('(x)=>{const M=f4InstitutionalNormManagement_();const get=p=>x.docs[p];return M.publicDocumentProjection(get,x.docs["institutionalNormInstruments/REGIMENTO_GEAPA"],x.now);}',{docs:f.docs,now:f.now}));
+ seededRegPub.publishedAt=f.now-50000;
+ f.docs['publicDocuments/REGIMENTO_GEAPA']=shuffleKeys(seededRegPub);
+
+ // NC01 starts without publicDocuments/NC01_2025 to verify deterministic fallback publishedAt=0 under advancing clock.
+ const db=makeMemoryDb(f.docs);
+ let advancingTick=f.now;
+ const advancingClock=()=>++advancingTick;
+
+ // 1) Reconcile with advancing clock (each Store discovery round sees a different ms if clock were not frozen) must NOT hit READ_DISCOVERY_LIMIT.
+ const r1=await runDue({db,hooks:{clock:advancingClock}});
+ a(!r1.some(x=>x.instrumentId==='REGIMENTO_GEAPA'));
+ a(r1.some(x=>x.kind==='VALIDITY'&&x.instrumentId==='NC01_2025'&&x.state==='COMPLETED'));
+ a.equal(f.docs['publicDocuments/REGIMENTO_GEAPA'].publishedAt,f.now-50000,'Preserves valid existing publishedAt for historical v1 without publishedAt');
+ a.equal(f.docs['publicDocuments/NC01_2025'].publishedAt,0,'Uses deterministic fallback 0 without inventing publication date');
+
+ // 2) Shuffle keys in NC01_2025 publicDocument and run multiple consecutive ticks -> ZERO writes and ZERO READ_DISCOVERY_LIMIT.
+ f.docs['publicDocuments/NC01_2025']=shuffleKeys(f.docs['publicDocuments/NC01_2025']);
+ for(let tick=0;tick<4;tick++){
+  const res=await runDue({db,hooks:{clock:()=>f.now+(tick+1)*60000}});
+  a.deepEqual(res,[]);
+ }
+
+ // 3) Active IN_CONFERENCE Regimento submission preserves conference & endsAt across cycles until expiry.
+ const regPdf3=makePdf('REG_V3_2611');
+ const ataPdf=makePdf('ATA_2611');
+ const sub=await execNorm(db,'UID_ADMIN',{
+  action:'NORM_UPDATE_SUBMIT',boardId:f.boardId,instrumentId:'REGIMENTO_GEAPA',
+  expectedInstrumentRevision:f.docs['institutionalNormInstruments/REGIMENTO_GEAPA'].revision,
+  nature:'NORMATIVE',operationKind:'NORMATIVE_UPDATE',baseVersionId:'REGIMENTO_2026_OFICIAL_20260514',
+  targetVersionLabel:'V3',officialDenomination:'3ª Versão do Regimento Interno do GEAPA.',
+  summary:'Atualização aprovada em 26/11/2026.',approvedOn:'2026-11-26',effectiveFrom:'2026-11-26',
+  officialPdf:{name:regPdf3.name,mime:regPdf3.mime,base64:regPdf3.base64,sha256:regPdf3.sha256,origin:regPdf3.origin,caption:'Regimento V3'},
+  minutesEvidence:{mode:'UPLOADED_ATTACHMENT',file:{name:ataPdf.name,mime:ataPdf.mime,base64:ataPdf.base64,sha256:ataPdf.sha256,origin:ataPdf.origin,caption:'Ata'},accessLevel:'BOARD_RESTRICTED'},
+  publicUrl:'https://drive.google.com/file/d/SYN_REG_V3/view'
+ },f.now+300000,f.provider);
+ const updateId=sub.execute.updateId;
+ const origEndsAt=sub.execute.conferenceEndsAt;
+ const midCycle=await runDue({db,hooks:{clock:()=>origEndsAt-60000}});
+ a(!midCycle.some(x=>x.kind==='PUBLISH'||x.kind==='VALIDITY'));
+ a.equal(f.docs['institutionalNormUpdates/'+updateId].state,'IN_CONFERENCE');
+ a.equal(f.docs['institutionalNormUpdates/'+updateId].conference.endsAt,origEndsAt);
+
+ // 4) Direct runValidityReconcile on already-synced v1 returns UNCHANGED without READ_DISCOVERY_LIMIT.
+ const direct=await runValidityReconcile({db,instrumentId:'NC01_2025',hooks:{clock:advancingClock}});
+ a.equal(direct.result.state,'UNCHANGED');
+ a.equal(typeof runBoardDue,'function');
 });
