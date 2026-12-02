@@ -282,7 +282,19 @@ function f4ActivitiesPresentationCompat_(options){
   if(!activity.presentationSessionRef)return {apresentacoes:[],envolvidos:[],pendencias:[]};
   const session=doc(activity.presentationSessionRef);N(session?.activityRef?.id===activity.id&&session.slots.length<=2,'UNRESOLVED_DEPENDENCY','ACTIVITY_SESSION_DRIFT');
   const auth=ports.readAuthority([M.path(activity.presentationSessionRef)],false,'PRESENTATION_BOARD_READ','PRESC_'+session.cycleRef.id);
-  const units=session.slots.map(slot=>doc(slot.unitRef));N(units.every(u=>u&&u.cycleRef.id===session.cycleRef.id),'UNRESOLVED_DEPENDENCY');hydrate(units,true);
+  const units=session.slots.map(slot=>doc(slot.unitRef));N(units.every(u=>u&&u.cycleRef.id===session.cycleRef.id),'UNRESOLVED_DEPENDENCY');
+  if(opts.listProjection){
+   prefetch(units.flatMap(u=>[u.thematicRequestRef,u.presentationRef].filter(Boolean).map(M.path)));
+   prefetch(units.flatMap(u=>[doc(u.presentationRef)?.materialRequirementRef].filter(Boolean).map(M.path)));
+   const pendencias=[];
+   for(const u of units){
+    const t=doc(u.thematicRequestRef),pr=doc(u.presentationRef),rq=doc(pr?.materialRequirementRef);
+    const stTema=titleStatus(t?.workflowState);if(stTema!=='APROVADO')pendencias.push({idApresentacao:'APU_'+u.id,tipo:'TITULO_EIXO',status:stTema});
+    const stMat=rq?.currentRegularizationRef?'APROVADO':rq?.currentSubmissionRef?'RECEBIDO':'PENDENTE';if(stMat!=='APROVADO')pendencias.push({idApresentacao:'APU_'+u.id,tipo:'MATERIAL',status:stMat});
+   }
+   consistent();f4SharedAuthz_().recheck(p=>db.get(p),auth.q,auth.proof,clock());return {apresentacoes:[],envolvidos:[],pendencias,qtdApresentacoes:units.length};
+  }
+  hydrate(units,true);
   const apresentacoes=units.map(u=>row(u,true,opts)),envolvidos=apresentacoes.map(p=>({idPessoa:p.idPessoaPrincipal,nome:p.nomeApresentador,papel:'APRESENTADOR'})),pendencias=[];
   for(const p of apresentacoes){if(p.fotoReuniaoObrigatoria&&!['APROVADO','DISPENSADO'].includes(p.statusFotoReuniao))pendencias.push({idApresentacao:p.idApresentacao,tipo:'FOTO',status:p.statusFotoReuniao});if(p.statusTituloEixo!=='APROVADO')pendencias.push({idApresentacao:p.idApresentacao,tipo:'TITULO_EIXO',status:p.statusTituloEixo});if(!['APROVADO','DISPENSADO'].includes(p.statusMaterial))pendencias.push({idApresentacao:p.idApresentacao,tipo:'MATERIAL',status:p.statusMaterial});}
   consistent();f4SharedAuthz_().recheck(p=>db.get(p),auth.q,auth.proof,clock());return {apresentacoes,envolvidos,pendencias};
