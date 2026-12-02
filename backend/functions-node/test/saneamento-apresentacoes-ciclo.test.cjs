@@ -721,21 +721,27 @@ test('Optional PHOTO upload under cycleIds, complementary vs mandatory distincti
   a.equal(photoPlan.historical, false);
   a.equal(photoPlan.request.fileId, reservedObjectId);
 
-  // If POL_PHOTO is omitted from allowedResources, preparing PHOTO fails closed with AUTHORIZATION_DENIED / ACCESS_REVOKED
+  // If POL_PHOTO is omitted from scope resourcePaths/readOnlyPaths, cycle boundary rejects reading SYN_PHOTO_POL
   const hOmit = buildCycleAuditFixture({ omitPhotoFromScope: true });
   const omitPrep = hOmit.prepareReg('APR-SYN-0017', {
     section: 'PHOTO', fileRevision: 0, fileDescriptor: descPhoto,
     motivo: 'Sem policy de foto no escopo', confirmed: true,
     institutionalEvidence: { reference: 'Ref 0017', receivedAt: hOmit.now - 1000 }
   }, { unitRevision: 1, thematicRevision: 0 });
-  a.throws(() => {
-    hOmit.s.domain.run(x => {
-      const docs = Object.fromEntries(x.docs.map(([p, v]) => [p, codec.decode(v)]));
-      const get = p => docs[p];
-      const q = f4ActivitiesPipeline_().authorization(get, x.req, x.identity, x.now, x.identity.expiresAt)[0];
-      return f4SharedAuthz_().authorize(get, q, x.now);
-    }, { docs: Object.entries(hOmit.s.docs).map(([p, d]) => [p, encode(d)]), req: omitPrep, identity: { uid: 'CF_ADMIN', expiresAt: hOmit.now + 60000 }, now: hOmit.now });
-  }, /AUTHORIZATION_DENIED|ACCESS_REVOKED/);
+  a(omitPrep.target.expected.some(e => e.kind === 'policy' && e.id === 'SYN_PHOTO_POL'));
+  const boundaryPhotoCheck = JSON.parse(hOmit.s.domain.run(x => {
+    const docs = Object.fromEntries(x.docs.map(([p, v]) => [p, codec.decode(v)]));
+    const get = p => docs[p];
+    return {
+      withoutPhotoScope: f4ActCycleBoundary_().contains(get, 'presentationPolicyReferences/SYN_PHOTO_POL', x.withoutBoundary, true),
+      withPhotoScope: f4ActCycleBoundary_().contains(get, 'presentationPolicyReferences/SYN_PHOTO_POL', x.withBoundary, true)
+    };
+  }, {
+    docs: Object.entries(hOmit.s.docs).map(([p, d]) => [p, encode(d)]),
+    withoutBoundary: hOmit.operationalBoundary,
+    withBoundary: h.operationalBoundary
+  }));
+  a.deepEqual(boundaryPhotoCheck, { withoutPhotoScope: false, withPhotoScope: true });
 
   // 3. Documentary completeness vs eligibility: 0014 with title + axes + legacy slide, missing ONLY summary + optional photo
   h.s.docs['canonicalPresentations/APR-SYN-0014'].documentaryTheme = { titleOrObject: 'Apresentação Regularizada', principalAxisRef: ref('policy', 'SYN_AXIS'), secondaryAxisRef: ref('policy', 'SYN_AXIS_2') };
@@ -762,6 +768,8 @@ test('Optional PHOTO upload under cycleIds, complementary vs mandatory distincti
   };
   h.s.docs['migrationEvidence/SRC_ATV_2024H'] = { id: 'SRC_ATV_2024H', schemaVersion: 'act-migration-assertion-v1', literal: { ID_ATIVIDADE: 'ATV-SYN-2024H', CICLO: 'SYN_2024' } };
   h.s.docs['migrationEvidence/SRC_APR_2024H'] = { id: 'SRC_APR_2024H', schemaVersion: 'act-migration-assertion-v1', literal: { ID_APRESENTACAO: 'APR-SYN-2024H', ID_ATIVIDADE: 'ATV-SYN-2024H', TITULO_APRESENTACAO: 'Apresentação 2024' } };
+  a.throws(() => h.readRelations('ATV-SYN-2024H'), /AUTHORIZATION_DENIED/);
+  h.s.docs['memberAuthzPolicies/CF_DEV_ACT_BOARD_POLICY'].targets.resourceScope.cycleIds = [h.cycId, 'SYN_2024'];
   const rel2024 = h.readRelations('ATV-SYN-2024H').apresentacoes[0];
   a.equal(rel2024.diagnosticoRegularizacao.estadoDocumental, 'ENCERRADA');
   a.equal(rel2024.diagnosticoRegularizacao.impedimentos[0].codigo, 'CICLO_HISTORICO_SOMENTE_LEITURA');
