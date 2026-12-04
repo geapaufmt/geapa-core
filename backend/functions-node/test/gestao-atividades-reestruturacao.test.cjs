@@ -33,39 +33,34 @@ function createHarness(customize = () => {}) {
 
   const put = (col, id, data) => { docs[col + '/' + id] = { id, revision: 1, schemaVersion: 'act-v2-candidate', recordMode: 'NEW_V2', ...data }; };
 
-  // Governance board + 3 actors: Director Admin (PES-000001 / CF_ADMIN), President (PES-000002 / CF_PRES), Vice-President (PES-000003 / CF_VICE)
-  docs['memberGovernanceBoards/DIR_2026'] = { id: 'DIR_2026', revision: 1, name: 'Diretoria 2026', startDate: '2026-01-01', endDate: '2026-12-31' };
-  docs['memberBoardHeads/DIR_2026'] = { id: 'DIR_2026', revision: 1, kind: 'BOARD', paths: ['memberGovernanceBoards/DIR_2026'] };
-  docs['memberRoleCatalog/CARGO_PRES'] = { id: 'CARGO_PRES', roleKey: 'PRESIDENTE', scopeKey: 'PRESIDENCIA', name: 'Presidente' };
-  docs['memberRoleCatalog/CARGO_VICE'] = { id: 'CARGO_VICE', roleKey: 'VICE_PRESIDENTE', scopeKey: 'PRESIDENCIA', name: 'Vice-Presidente' };
-  docs['memberRoleCatalog/CARGO_ADM'] = { id: 'CARGO_ADM', roleKey: 'DIRETOR_ADMINISTRATIVO', scopeKey: 'ADMINISTRACAO', name: 'Diretor Administrativo' };
-  docs['memberRoleCatalog/CARGO_RH'] = { id: 'CARGO_RH', roleKey: 'DIRETOR_RECURSOS_HUMANOS', scopeKey: 'RECURSOS_HUMANOS', name: 'Diretor de RH' };
+  // Keep valid M13 member graph cloned from seed() for PES-000001 (CF_ADMIN), PES-000002 (CF_PRES), PES-000003 (CF_VICE)
+  docs['memberRoleCatalog/CARGO_PRES'] = { ...clone(docs['memberRoleCatalog/CARGO-001']), id: 'CARGO_PRES', roleKey: 'PRESIDENTE', group: 'DIRETORIA' };
+  docs['memberRoleCatalog/CARGO_VICE'] = { ...clone(docs['memberRoleCatalog/CARGO-001']), id: 'CARGO_VICE', roleKey: 'VICE_PRESIDENTE', group: 'DIRETORIA' };
 
-  function seedMember({ uid, personId, name, funcId, cargoId, scopeKey, linkId }) {
-    docs['memberIdentities/' + personId] = { schemaVersion: 'm1-memberIdentities-v1', id: personId, revision: 1, origin: 'SYNTHETIC_M1', idPessoa: personId, displayName: name, technicalAccount: false, active: true };
-    docs['memberLinks/' + linkId] = { schemaVersion: 'm1-memberLinks-v1', id: linkId, revision: 1, origin: 'SYNTHETIC_M1', idPessoa: personId, type: 'MEMBRO_EFETIVO', startDate: '2026-01-01', endDate: null, exitDate: null };
-    docs['memberCurrentStates/' + personId] = { schemaVersion: 'member-current-state-v1', id: personId, idPessoa: personId, state: 'MEMBRO_EFETIVO', blocked: false, suspended: false, revision: 1 };
-    docs['memberAuthBindings/' + uid] = { schemaVersion: 'binding-v1', id: uid, revision: 1, origin: 'SYNTHETIC_M1', uid, idPessoa: personId, active: true, bindingVersion: 1, policyVersion: 1 };
-    docs['memberAuthzSubjects/' + personId] = { schemaVersion: 'authz-subject-v1', id: personId, idPessoa: personId, authzEpoch: 1, revision: 1 };
-    docs['memberFunctions/' + funcId] = { schemaVersion: 'm1-memberFunctions-v1', id: funcId, revision: 1, idPessoa: personId, idDiretoria: 'DIR_2026', idCargo: cargoId, scopeKey, startDate: '2026-01-01', endDatePlanned: '2026-12-31', endDateReal: null };
-    docs['memberAggregateHeads/' + personId] = { id: personId, revision: 1, kind: 'PERSON', paths: ['memberIdentities/' + personId, 'memberLinks/' + linkId, 'memberFunctions/' + funcId] };
+  function cloneSeedMember(targetPid, targetUid, name, targetFuncId, cargoId, scopeKey, targetLinkId) {
+    docs['memberIdentities/' + targetPid] = { ...clone(docs['memberIdentities/PES-000001']), id: targetPid, idPessoa: targetPid, displayName: name };
+    docs['memberLinks/' + targetLinkId] = { ...clone(docs['memberLinks/VINC-001']), id: targetLinkId, idPessoa: targetPid };
+    docs['memberPrivateProfiles/' + targetPid] = { ...clone(docs['memberPrivateProfiles/PES-000001']), id: targetPid, idPessoa: targetPid };
+    docs['memberCurrentStates/' + targetPid] = { ...clone(docs['memberCurrentStates/PES-000001']), idPessoa: targetPid };
+    docs['memberPortalProfiles/' + targetPid] = { ...clone(docs['memberPortalProfiles/PES-000001']), idPessoa: targetPid, displayLabel: name };
+    docs['memberAuthBindings/' + targetUid] = { ...clone(docs['memberAuthBindings/CF_ADMIN']), id: targetUid, uid: targetUid, idPessoa: targetPid };
+    docs['memberAuthzSubjects/' + targetPid] = { ...clone(docs['memberAuthzSubjects/PES-000001']), idPessoa: targetPid };
+    docs['memberFunctions/' + targetFuncId] = { ...clone(docs['memberFunctions/VIG-001']), id: targetFuncId, idPessoa: targetPid, idVinculo: targetLinkId, idCargo: cargoId, scopeKey };
+    docs['memberAggregateHeads/' + targetPid] = { ...clone(docs['memberAggregateHeads/PES-000001']), id: targetPid, paths: ['memberIdentities/' + targetPid, 'memberLinks/' + targetLinkId, 'memberFunctions/' + targetFuncId, 'memberPrivateProfiles/' + targetPid] };
   }
 
-  seedMember({ uid: 'CF_ADMIN', personId: 'PES-000001', name: 'Diretor Admin Sintético', funcId: 'VIG-001', cargoId: 'CARGO_ADM', scopeKey: 'ADMINISTRACAO', linkId: 'VINC-001' });
-  seedMember({ uid: 'CF_PRES', personId: 'PES-000002', name: 'Presidente Sintético', funcId: 'VIG-002', cargoId: 'CARGO_PRES', scopeKey: 'PRESIDENCIA', linkId: 'VINC-002' });
-  seedMember({ uid: 'CF_VICE', personId: 'PES-000003', name: 'Vice-Presidente Sintético', funcId: 'VIG-003', cargoId: 'CARGO_VICE', scopeKey: 'PRESIDENCIA', linkId: 'VINC-003' });
+  cloneSeedMember('PES-000002', 'CF_PRES', 'Presidente Sintético', 'VIG-002', 'CARGO_PRES', 'PRESIDENCIA', 'VINC-002');
+  cloneSeedMember('PES-000003', 'CF_VICE', 'Vice-Presidente Sintético', 'VIG-003', 'CARGO_VICE', 'PRESIDENCIA', 'VINC-003');
 
   docs['memberAuthzPolicies/CF_DEV_ACT_POLICY'] = {
-    schemaVersion: 'act-authz-policy-v13', id: 'CF_DEV_ACT_POLICY', revision: 1, active: true,
-    origin: 'ACT_CANONICAL_APPROVAL', approvalRef: 'APP_1', issuedAt: now - 10000, expiresAt: now + 3600000,
-    proofKind: 'ROLE', actorSelector: { kind: 'ROLE', roleKey: 'DIRETOR_ADMINISTRATIVO', group: 'DIRETORIA', actorScope: 'ADMINISTRACAO' },
+    ...clone(docs['memberAuthzPolicies/CF_DEV_ACT_POLICY']),
     capabilities: ['ACTIVITY_BOARD_READ', 'ACTIVITY_MANAGE', 'ACTIVITY_REALIZATION_MANAGE', 'PRESENTATION_BOARD_READ'],
     fieldMasks: { ACTIVITY_BOARD_READ: [], ACTIVITY_MANAGE: [], ACTIVITY_REALIZATION_MANAGE: [], PRESENTATION_BOARD_READ: [] },
     targets: { ownPerson: false, allowedTargetScopes: ['ACTIVITIES', 'PRESC_SYN_CYC'], allowedBoards: [], allowedRoles: [], allowedPersons: ['PES-000001'], allowedResources: [] }
   };
   docs['memberAuthzPolicies/POL_PRES_ACT'] = {
     schemaVersion: 'act-authz-policy-v13', id: 'POL_PRES_ACT', revision: 1, active: true,
-    origin: 'ACT_CANONICAL_APPROVAL', approvalRef: 'APP_1', issuedAt: now - 10000, expiresAt: now + 3600000,
+    origin: 'ACT_CANONICAL_APPROVAL', approvalRef: 'SYN_APPROVAL', issuedAt: now - 10000, expiresAt: now + 3600000,
     proofKind: 'ROLE', actorSelector: { kind: 'ROLE', roleKey: 'PRESIDENTE', group: 'DIRETORIA', actorScope: 'PRESIDENCIA' },
     capabilities: ['ACTIVITY_BOARD_READ', 'ACTIVITY_MANAGE', 'ACTIVITY_REALIZATION_MANAGE', 'ACTIVITY_ATTENDANCE_MANAGE', 'ACTIVITY_RECTIFICATION_AUTHORIZE'],
     fieldMasks: { ACTIVITY_BOARD_READ: [], ACTIVITY_MANAGE: [], ACTIVITY_REALIZATION_MANAGE: [], ACTIVITY_ATTENDANCE_MANAGE: [], ACTIVITY_RECTIFICATION_AUTHORIZE: [] },
@@ -73,7 +68,7 @@ function createHarness(customize = () => {}) {
   };
   docs['memberAuthzPolicies/POL_VICE_ACT'] = {
     schemaVersion: 'act-authz-policy-v13', id: 'POL_VICE_ACT', revision: 1, active: true,
-    origin: 'ACT_CANONICAL_APPROVAL', approvalRef: 'APP_1', issuedAt: now - 10000, expiresAt: now + 3600000,
+    origin: 'ACT_CANONICAL_APPROVAL', approvalRef: 'SYN_APPROVAL', issuedAt: now - 10000, expiresAt: now + 3600000,
     proofKind: 'ROLE', actorSelector: { kind: 'ROLE', roleKey: 'VICE_PRESIDENTE', group: 'DIRETORIA', actorScope: 'PRESIDENCIA' },
     capabilities: ['ACTIVITY_BOARD_READ', 'ACTIVITY_MANAGE', 'ACTIVITY_RECTIFICATION_AUTHORIZE'],
     fieldMasks: { ACTIVITY_BOARD_READ: [], ACTIVITY_MANAGE: [], ACTIVITY_RECTIFICATION_AUTHORIZE: [] },
@@ -246,26 +241,36 @@ function createHarness(customize = () => {}) {
 }
 
 test('[S01] http handler preserves ACT error codes including PROPOSAL_INVALIDATED (409) and LEVELS/LOCKED', async () => {
-  for (const [code, expectedStatus] of [
-    ['INVALID_STATE_TRANSITION', 403],
-    ['LEVEL3_AUTHORIZATION_REQUIRED', 403],
-    ['FIELD_PROTECTED_LEVEL4', 403],
-    ['PROPOSAL_INVALIDATED', 409],
-    ['DOMAIN_STATE_INVALID', 403]
-  ]) {
-    const fn = handler({
-      runtime: async () => ({}),
-      execute: async () => { throw Object.assign(new Error(code), { code }); },
-      actions: ['prepare'],
-      log: () => {}
-    });
-    let statusCode = 0, bodyJson = null;
-    await fn(
-      { method: 'POST', headers: { origin: ORIGIN, 'content-type': 'application/json', authorization: 'Bearer tok' }, body: { action: 'prepare', request: {} } },
-      { set() {}, status(s) { statusCode = s; return { send() {}, json(j) { bodyJson = j; } }; }, json(j) { bodyJson = j; } }
-    );
-    a.equal(statusCode, expectedStatus);
-    a.equal(bodyJson.error.code, code);
+  const prevEnv = { ...process.env };
+  Object.assign(process.env, {
+    GEAPA_RUNTIME: 'EMULATOR', GCLOUD_PROJECT: 'demo-geapa-functions-local',
+    FUNCTIONS_EMULATOR: 'true', FIRESTORE_EMULATOR_HOST: '127.0.0.1:8187', FIREBASE_AUTH_EMULATOR_HOST: '127.0.0.1:9197'
+  });
+  try {
+    for (const [code, expectedStatus] of [
+      ['INVALID_STATE_TRANSITION', 403],
+      ['LEVEL3_AUTHORIZATION_REQUIRED', 403],
+      ['FIELD_PROTECTED_LEVEL4', 403],
+      ['PROPOSAL_INVALIDATED', 409],
+      ['DOMAIN_STATE_INVALID', 403]
+    ]) {
+      const fn = handler({
+        runtime: async () => ({}),
+        execute: async () => { throw Object.assign(new Error(code), { code }); },
+        actions: ['prepare'],
+        log: () => {}
+      });
+      let statusCode = 0, bodyJson = null;
+      await fn(
+        { method: 'POST', headers: { origin: ORIGIN, 'content-type': 'application/json', authorization: 'Bearer tok' }, body: { action: 'prepare', request: {} } },
+        { set() {}, status(s) { statusCode = s; return { send() {}, json(j) { bodyJson = j; } }; }, json(j) { bodyJson = j; } }
+      );
+      a.equal(statusCode, expectedStatus);
+      a.equal(bodyJson.error.code, code);
+    }
+  } finally {
+    for (const k of Object.keys(process.env)) if (!(k in prevEnv)) delete process.env[k];
+    Object.assign(process.env, prevEnv);
   }
 });
 
@@ -275,10 +280,10 @@ test('[S02] nodeActivityRoute routes non-CREATE ACT edits/realize/finalizeAttend
     docs['commandExecutorRoutes/ACT_FLOW_ACTIVITY_REALIZE'] = { schemaVersion: 'geapa-act-flow-route-v1', projectId: 'demo-geapa-functions-local', routeId: 'ACT_FLOW_ACTIVITY_REALIZE', commandType: 'ACT.ACTIVITY_REALIZE', state: 'ACTIVE', executor: 'CLOUD_RUN_NODE', scopeId: 'SC_1', actorUids: ['CF_ADMIN'], epoch: 1, revision: 1, operationIds: [], availabilityMode: 'OPEN', maxOperationsPerHour: 20, startsAt: Date.now() - 1000, expiresAt: Date.now() + 3600000 };
     docs['actFlowExecutorScopes/SC_1'] = { id: 'SC_1', projectId: 'demo-geapa-functions-local', synthetic: true, revision: 1, resourcePaths: ['canonicalActivities/ATV_PLAN'] };
   });
-  const editRoute = JSON.parse(h.domain.run(arg => nodeActivityRoute({ route: '/admin/atividades/salvar', payload: { idAtividade: 'ATV_PLAN' } }), {}));
+  const editRoute = JSON.parse(h.domain.run(arg => { nodeIdentity({ uid: 'CF_ADMIN', expiresAt: arg.now + 60000 }); return nodeActivityRoute({ route: '/admin/atividades/salvar', payload: { idAtividade: 'ATV_PLAN' } }); }, { now: h.now }));
   a.equal(editRoute.lane, 'FLOW');
   a.equal(editRoute.routeId, 'ACT_FLOW_ACTIVITY_SAVE');
-  const finRoute = JSON.parse(h.domain.run(() => nodeActivityRoute({ route: '/admin/atividades/realizacao', payload: { idAtividade: 'ATV_PLAN', finalizarChamada: true } }), {}));
+  const finRoute = JSON.parse(h.domain.run(arg => { nodeIdentity({ uid: 'CF_ADMIN', expiresAt: arg.now + 60000 }); return nodeActivityRoute({ route: '/admin/atividades/realizacao', payload: { idAtividade: 'ATV_PLAN', finalizarChamada: true } }); }, { now: h.now }));
   a.equal(finRoute.lane, 'FLOW');
   a.equal(finRoute.routeId, 'ACT_FLOW_ACTIVITY_REALIZE');
 });
@@ -560,12 +565,12 @@ test('[S20][S21][S22][S23] Presidential substitution & vacancy rules for Vice-Pr
   a.equal(viceNoSub.response.error.reasonCode, 'PRESIDENTIAL_AUTHORITY_REQUIRED');
 
   // S23: Expired substitution -> still DENIED
-  h.docs['institutionalPresidentialSubstitutions/current'] = { active: true, personId: 'PES-000003', functionId: 'VIG-003', boardId: 'DIR_2026', startsAt: h.now - 10000, endsAt: h.now - 100 };
+  h.docs['institutionalPresidentialSubstitutions/current'] = { active: true, personId: 'PES-000003', functionId: 'VIG-003', boardId: 'DIR-001', startsAt: h.now - 10000, endsAt: h.now - 100 };
   const viceExpired = h.execRoute('/admin/atividades/retificacao/decidir', { idProposta: propId, decisao: 'APPROVE', motivo: 'Substituição expirada' }, 'CF_VICE', false);
   a.equal(viceExpired.response.businessState, 'REJECTED');
 
   // S22a: Active substitution grants Presidential competence to Vice-President
-  h.docs['institutionalPresidentialSubstitutions/current'] = { active: true, personId: 'PES-000003', functionId: 'VIG-003', boardId: 'DIR_2026', startsAt: h.now - 1000, endsAt: h.now + 60000 };
+  h.docs['institutionalPresidentialSubstitutions/current'] = { active: true, personId: 'PES-000003', functionId: 'VIG-003', boardId: 'DIR-001', startsAt: h.now - 1000, endsAt: h.now + 60000 };
   a.equal(h.read('/admin/atividades/detalhe', { idAtividade: 'ATV_REALIZED' }, 'CF_VICE').data.politicaEdicao.podeDecidirRetificacaoNivel3, true);
   const viceActiveOut = h.execRoute('/admin/atividades/retificacao/decidir', { idProposta: propId, decisao: 'APPROVE', motivo: 'Aprovado em substituição formal' }, 'CF_VICE', true);
   a.equal(viceActiveOut.response.businessState, 'COMMIT_APPLIED', JSON.stringify(viceActiveOut.response));
