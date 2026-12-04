@@ -154,12 +154,12 @@ function f4ActivityExecutorRoutes_(){
   const p=r.payload;
   if(op==='PUBLISH'&&v.publicationVisibilities)publication(v.publicationVisibilities,p.visibility||a?.publishedVisibility||'BOARD');
   if(op==='EDIT'){
-   editFields(r,a);
+   editFields(r,a,v);
   }else if(op==='CREATE'){
    N(p.decision?.reasonCode==='PORTAL_MODEL_CREATION'&&Object.keys(p).every(k=>['activityRef','typeRef','cycleRef','academicSemesterRef','attendancePolicyRef','title','location','startsAt','endsAt','status','details','modelContent','decision'].includes(k))&&p.status==='SCHEDULED','COMMAND_PAYLOAD_INVALID');
   }
  }
- function editFields(r,a){const p=r.payload,allowed=['activityRef','typeRef','title','location','startsAt','endsAt','status','details','decision','attendancePolicyRef','academicSemesterRef','cycleRef','modelContent','guestParticipants','durationMinutes','countsAttendance','countsAbsence','allowsJustification','editReason','confirmed',...(a?.presentationSessionRef?['sessionRef','calendarAssessmentRef']:[])];N(p.decision?.reasonCode==='PORTAL_ADMIN_EDIT'&&Object.keys(p).every(k=>allowed.includes(k))&&(!a?.realizationRef||p.typeRef?.id===a?.typeRef?.id)&&p.status===a?.status,'COMMAND_PAYLOAD_INVALID');}
+ function editFields(r,a,v){const p=r.payload;if(v?.routeId?.startsWith('ACTIVITY_REAL_')){N(p.decision?.reasonCode==='PORTAL_ADMIN_EDIT'&&Object.keys(p).every(k=>['activityRef','typeRef','title','location','startsAt','endsAt','status','details','decision'].includes(k))&&p.typeRef?.id===a?.typeRef?.id&&p.status===a?.status,'COMMAND_PAYLOAD_INVALID');return;}const allowed=['activityRef','typeRef','title','location','startsAt','endsAt','status','details','decision','attendancePolicyRef','academicSemesterRef','cycleRef','modelContent','guestParticipants','durationMinutes','countsAttendance','countsAbsence','allowsJustification','editReason','confirmed',...(a?.presentationSessionRef?['sessionRef','calendarAssessmentRef']:[])];N(p.decision?.reasonCode==='PORTAL_ADMIN_EDIT'&&Object.keys(p).every(k=>allowed.includes(k))&&(!p.cycleRef||p.cycleRef?.id===a?.cycleRef?.id)&&(!a?.realizationRef||p.typeRef?.id===a?.typeRef?.id)&&p.status===a?.status,'COMMAND_PAYLOAD_INVALID');}
  function publication(list,visibility){N(Array.isArray(list)&&list.length>0&&list.length<=3&&new Set(list).size===list.length&&list.every(v=>['BOARD','MEMBERS','PUBLIC'].includes(v))&&list.includes(visibility),'ACCESS_REVOKED');}
  return Object.freeze({operation,route,select,fields,editFields,publication,ids});
 }
