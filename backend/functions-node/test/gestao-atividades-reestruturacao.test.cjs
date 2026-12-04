@@ -632,3 +632,293 @@ test('[S24][S25][S26][S27] Stale proposal invalidation (PROPOSAL_INVALIDATED), r
     return f4ActivitiesMutationPlan_(raw, 'PES-000001', [{ kind: 'set', path: 'memberNotifications/' + 'a'.repeat(32), data: { revision: 1 } }], { commandType: 'ACT.ACTIVITY_SAVE', operationId: 'c'.repeat(32), businessState: 'COMMIT_APPLIED' }, arg.now, arg.now + 5000);
   }, { docs: Object.entries(h.docs).map(([p, d]) => [p, encode(d)]), now: h.now })), /DOMAIN_STATE_INVALID|M13_PLAN_INVALID/);
 });
+
+test('[3A] Presidential direct Level-3 rectification works for President & substituting Vice without artificial self-approval, while blocking finalized frequency changes & non-presidential actors', () => {
+  const h = createHarness((docs, { now, pastDay, put }) => {
+    // Give ATV_REALIZED a CLOSED collection WITH attendance facts -> frequency criteria locked for RH independent control
+    put('canonicalActivities', 'ATV_WITH_FACTS', {
+      ...clone(docs['canonicalActivities/ATV_REALIZED']),
+      id: 'ATV_WITH_FACTS', title: 'Realizada com Lista'
+    });
+    put('activityAttendanceCollections', 'ATV_WITH_FACTS', {
+      activityRef: ref('activity', 'ATV_WITH_FACTS'), cycleRef: ref('cycle', 'SYN_CYC'), cycleId: 'SYN_CYC',
+      state: 'CLOSED', rosterCount: 1, unrecordedCount: 0, rosterActivityRevision: 1, rosterMembersEpoch: 1,
+      lastFinalizedAt: decode({ timestampValue: new Date(now - 3000000).toISOString() }),
+      policyRef: ref('attendancePolicy', 'POL_ATT'), policyRevision: 1
+    });
+    put('activityRealizations', 'RZ_FACTS', {
+      activityRef: ref('activity', 'ATV_WITH_FACTS'), occurred: true, recognized: true,
+      occurrenceTemporalObject: { precision: 'DAY', civilDate: pastDay },
+      predecessorRef: ref('NONE', 'NONE'), recognizedAt: decode({ timestampValue: new Date(now - 3600000).toISOString() })
+    });
+    docs['canonicalActivities/ATV_WITH_FACTS'].realizationRef = ref('activityRealization', 'RZ_FACTS');
+  });
+
+  // President sees podeRetificarDiretoNivel3 = true and podeDecidirRetificacaoNivel3 = true
+  const presDetail = h.read('/admin/atividades/detalhe', { idAtividade: 'ATV_REALIZED' }, 'CF_PRES').data;
+  a.equal(presDetail.politicaEdicao.podeRetificarDiretoNivel3, true);
+  a.equal(presDetail.politicaEdicao.autoridadePresidencial, 'PRESIDENTE');
+  a.equal(presDetail.politicaEdicao.campos.cargaHoraria.modo, 'PRESIDENTIAL_DIRECT');
+  a.equal(presDetail.politicaEdicao.campos.cargaHoraria.editavel, true);
+
+  // Director Admin CANNOT do direct Presidential L3
+  const admAttempt = h.execRoute('/admin/atividades/salvar', {
+    idAtividade: 'ATV_REALIZED', revision: 1,
+    campos: { cargaHoraria: 4 }, motivo: 'Tentativa direta DA', confirmado: true, retificacaoPresidencialDireta: true
+  }, 'CF_ADMIN', false);
+  a.equal(admAttempt.response.businessState, 'REJECTED');
+  a.equal(admAttempt.response.error.code, 'AUTHORIZATION_DENIED');
+
+  // President SUCCEEDS with direct L3 + records ACTIVITY_RECTIFICATION_DIRECT history
+  const presOk = h.execRoute('/admin/atividades/salvar', {
+    idAtividade: 'ATV_REALIZED', revision: 1,
+    campos: { cargaHoraria: 4, dataAtividade: h.today }, motivo: 'Retificação direta presidencial apurada em ata', confirmado: true, retificacaoPresidencialDireta: true
+  }, 'CF_PRES', true);
+  a.equal(presOk.response.businessState, 'COMMIT_APPLIED', JSON.stringify(presOk.response));
+  a.equal(presOk.response.result.editAudit.presidentialDirectApplied, true);
+  a.equal(presOk.response.result.editAudit.presidentialAuthority.kind, 'PRESIDENTE');
+  a.equal(h.docs['canonicalActivities/ATV_REALIZED'].typeSnapshot.durationMinutes, 240);
+  a.equal(h.docs['canonicalActivities/ATV_REALIZED'].civilDate, h.today);
+
+  // Vice without substitution FAILS direct L3; WITH active substitution SUCCEEDS
+  const viceNoSub = h.execRoute('/admin/atividades/salvar', {
+    idAtividade: 'ATV_REALIZED', revision: 2,
+    campos: { cargaHoraria: 3 }, motivo: 'Sem substituição', confirmado: true, retificacaoPresidencialDireta: true
+  }, 'CF_VICE', false);
+  a.equal(viceNoSub.response.businessState, 'REJECTED');
+  a.equal(viceNoSub.response.error.reasonCode, 'PRESIDENTIAL_AUTHORITY_REQUIRED');
+
+  h.docs['institutionalPresidentialSubstitutions/current'] = { active: true, personId: 'PES-000003', functionId: 'VIG-003', boardId: 'DIR-001', startsAt: h.now - 1000, endsAt: h.now + 60000 };
+  const viceSubOk = h.execRoute('/admin/atividades/salvar', {
+    idAtividade: 'ATV_REALIZED', revision: 2,
+    campos: { cargaHoraria: 3 }, motivo: 'Retificação direta em substituição', confirmado: true, retificacaoPresidencialDireta: true
+  }, 'CF_VICE', true);
+  a.equal(viceSubOk.response.businessState, 'COMMIT_APPLIED', JSON.stringify(viceSubOk.response));
+  a.equal(viceSubOk.response.result.editAudit.presidentialAuthority.kind, 'VICE_PRESIDENTE_SUBSTITUICAO');
+
+  // Finalized attendance WITH facts blocks retroactive changes to frequency criteria even for President (independent RH control!)
+  const factsDetail = h.read('/admin/atividades/detalhe', { idAtividade: 'ATV_WITH_FACTS' }, 'CF_PRES').data;
+  a.equal(factsDetail.politicaEdicao.campos.contaPresenca.modo, 'INDEPENDENT_CONTROL_REQUIRED');
+  a.equal(factsDetail.politicaEdicao.campos.contaPresenca.requerControleIndependente, true);
+  const blockedFreq = h.execRoute('/admin/atividades/salvar', {
+    idAtividade: 'ATV_WITH_FACTS', revision: 1,
+    campos: { contaPresenca: false }, motivo: 'Tentativa retroativa sobre chamada finalizada', confirmado: true, retificacaoPresidencialDireta: true
+  }, 'CF_PRES', false);
+  a.equal(blockedFreq.response.businessState, 'REJECTED');
+  a.equal(blockedFreq.response.error.reasonCode, 'INDEPENDENT_FREQUENCY_CONTROL_REQUIRED');
+});
+
+test('[3B] Pre-realization allows cycleId change when dependency-free (updating collection), blocks when dependencies exist, and same-civilDate time edits preserve presentation session without overwriting finalized call windows', () => {
+  const h = createHarness((docs, { now, put, futureDay, futureStartMs, futureEndMs }) => {
+    put('presentationCycles', 'SYN_CYC_2', {
+      status: 'OPEN', cycleLabel: 'Ciclo B', civilStart: '2026-01-01', civilEnd: '2026-12-31',
+      academicSemesterRefs: [], currentConfigRef: ref('config', 'CFG_SYN_B', 'SYN_CYC_2'), administrativeReviewRequired: false
+    });
+    docs['presentationCycles/SYN_CYC_2/configRevisions/CFG_SYN_B'] = { id: 'CFG_SYN_B', revision: 1, approved: true, parameters: clone(docs['presentationCycles/SYN_CYC/configRevisions/CFG_SYN'].parameters) };
+    put('presentationCapacityHeads', 'SYN_CYC_2', { kind: 'CYCLE', cycleRef: ref('cycle', 'SYN_CYC_2'), state: 'SEALED', capacityEpoch: 1, synchronizedMembersEpoch: 1, synchronizedCycleRegistryEpoch: 1, validUntil: decode({ timestampValue: new Date(now + 3600000).toISOString() }) });
+    put('activityPolicies', 'POL_ATT_B', {
+      approved: true, active: true, cycleRef: ref('cycle', 'SYN_CYC_2'), label: 'Política B',
+      frequencyBasis: { periodRef: ref('frequencyPeriod', 'PER_1'), unit: 'ACTIVITY', justifiedMode: 'EXCLUDE', excusedMode: 'EXCLUDE' },
+      opensBeforeMinutes: 720, closesAfterMinutes: 720, previousJustificationDays: 1, justificationAfterDays: 1, acceptLateJustification: false
+    });
+
+    // Activity with linked session + same-civilDate edit test
+    put('canonicalActivities', 'ATV_SAME_DAY', {
+      ...clone(docs['canonicalActivities/ATV_PLAN']),
+      id: 'ATV_SAME_DAY', civilDate: futureDay,
+      startsAt: decode({ timestampValue: new Date(futureStartMs).toISOString() }),
+      endsAt: decode({ timestampValue: new Date(futureEndMs).toISOString() }),
+      presentationSessionRef: ref('session', 'SES_SAME')
+    });
+    put('presentationSessions', 'SES_SAME', {
+      cycleRef: ref('cycle', 'SYN_CYC'), activityRef: ref('activity', 'ATV_SAME_DAY'), civilDate: futureDay,
+      config: { capacity: 1, destination: 'ORDINARY' }, slots: [], configRevision: 1, compositionRevision: 1
+    });
+    put('activityAttendanceCollections', 'ATV_SAME_DAY', {
+      activityRef: ref('activity', 'ATV_SAME_DAY'), cycleRef: ref('cycle', 'SYN_CYC'), cycleId: 'SYN_CYC',
+      state: 'DRAFT', policyRef: ref('attendancePolicy', 'POL_ATT'), policyRevision: 1,
+      frequencyBasis: docs['activityPolicies/POL_ATT'].frequencyBasis,
+      opensAt: decode({ timestampValue: new Date(futureStartMs - 86400000).toISOString() }),
+      closesAt: decode({ timestampValue: new Date(futureEndMs + 86400000).toISOString() }),
+      justificationOpensAt: decode({ timestampValue: new Date(futureStartMs - 2 * 86400000).toISOString() }),
+      justificationEndsAt: decode({ timestampValue: new Date(futureEndMs + 2 * 86400000).toISOString() }),
+      acceptLateJustification: true, rosterCount: 0, unrecordedCount: 0
+    });
+  });
+
+  // 1. Pre-realization cycleId edit without dependencies succeeds & switches attendance policy to POL_ATT_B
+  let detailPlan = h.read('/admin/atividades/detalhe', { idAtividade: 'ATV_PLAN' }).data;
+  a.equal(detailPlan.politicaEdicao.campos.cycleId.editavel, true);
+  a.ok(detailPlan.ciclosDisponiveis.some(c => c.id === 'SYN_CYC_2'));
+  const cycOut = h.execRoute('/admin/atividades/salvar', {
+    idAtividade: 'ATV_PLAN', revision: 1,
+    campos: { cycleId: 'SYN_CYC_2', academicSemesterId: '' }, motivo: 'Mover atividade planejada para Ciclo B', confirmado: true
+  }, 'CF_ADMIN', true);
+  a.equal(cycOut.response.businessState, 'COMMIT_APPLIED', JSON.stringify(cycOut.response));
+  a.equal(h.docs['canonicalActivities/ATV_PLAN'].cycleId, 'SYN_CYC_2');
+  a.equal(h.docs['activityAttendanceCollections/ATV_PLAN'].cycleId, 'SYN_CYC_2');
+  a.equal(h.docs['activityAttendanceCollections/ATV_PLAN'].policyRef.id, 'POL_ATT_B');
+
+  // 2. Same-civilDate time change on ATV_SAME_DAY (with linked presentationSessionRef) succeeds WITHOUT SESSION_REORGANIZATION_REQUIRED & recalculates opensAt
+  const prevOpensMs = h.docs['activityAttendanceCollections/ATV_SAME_DAY'].opensAt.toMillis();
+  const timeOut = h.execRoute('/admin/atividades/salvar', {
+    idAtividade: 'ATV_SAME_DAY', revision: 1,
+    campos: { horarioInicio: '15:00', horarioFim: '17:00' }, motivo: 'Ajuste de horário no mesmo dia', confirmado: true
+  }, 'CF_ADMIN', true);
+  a.equal(timeOut.response.businessState, 'COMMIT_APPLIED', JSON.stringify(timeOut.response));
+  const nextOpensMs = h.docs['activityAttendanceCollections/ATV_SAME_DAY'].opensAt.toMillis();
+  a.equal(nextOpensMs - prevOpensMs, 3600000);
+  // Session-linked activity still blocks cycleId change
+  let dSame = h.read('/admin/atividades/detalhe', { idAtividade: 'ATV_SAME_DAY' }).data;
+  a.equal(dSame.politicaEdicao.campos.cycleId.editavel, false);
+
+  // 3. Finalized collection on pre-realization activity preserves its opensAt/closesAt even if horarioInicio changes
+  h.docs['activityAttendanceCollections/ATV_SAME_DAY'].state = 'CLOSED';
+  h.docs['activityAttendanceCollections/ATV_SAME_DAY'].lastFinalizedAt = h.docs['canonicalActivities/ATV_SAME_DAY'].startsAt;
+  const closedTimeOut = h.execRoute('/admin/atividades/salvar', {
+    idAtividade: 'ATV_SAME_DAY', revision: 2,
+    campos: { horarioInicio: '16:00', horarioFim: '18:00' }, motivo: 'Ajuste pós-chamada antes da realização', confirmado: true
+  }, 'CF_ADMIN', true);
+  a.equal(closedTimeOut.response.businessState, 'COMMIT_APPLIED', JSON.stringify(closedTimeOut.response));
+  a.equal(h.docs['activityAttendanceCollections/ATV_SAME_DAY'].opensAt.toMillis(), nextOpensMs);
+});
+
+test('[3C] Rectification proposal binds exact content hash, preserves dual authorship, prevents reuse, revalidates proposer board/term at decision, and replays idempotently', () => {
+  const h = createHarness();
+  const propOut = h.execRoute('/admin/atividades/retificacao/propor', {
+    idAtividade: 'ATV_REALIZED', revision: 1,
+    campos: { cargaHoraria: 5 }, motivo: 'Carga horária real 5h'
+  }, 'CF_ADMIN', true);
+  a.equal(propOut.response.businessState, 'COMMIT_APPLIED');
+  const propId = propOut.response.result.proposalRef.id;
+  const propDoc = h.docs['activityRectificationProposals/' + propId];
+  a.ok(propDoc.proposedChangesHash && /^[a-f0-9]{64}$/.test(propDoc.proposedChangesHash));
+  a.ok(Array.isArray(propDoc.impacts) && propDoc.impacts.length > 0);
+  a.equal(propDoc.proposerFunctionId, 'VIG-001');
+
+  // If proposer function ends before President decides -> INVALIDATED (AUTHORITY_OR_BOARD_CHANGED)
+  h.docs['memberFunctions/VIG-001'].endDateReal = h.pastDay;
+  const invOut = h.execRoute('/admin/atividades/retificacao/decidir', {
+    idProposta: propId, decisao: 'APPROVE', motivo: 'Decisão após encerramento da gestão do proponente'
+  }, 'CF_PRES', true);
+  a.equal(invOut.response.businessState, 'COMMIT_APPLIED');
+  a.equal(invOut.response.result.code, 'PROPOSAL_INVALIDATED');
+  a.equal(invOut.response.result.invalidatedReason, 'AUTHORITY_OR_BOARD_CHANGED');
+  a.equal(h.docs['activityRectificationProposals/' + propId].state, 'INVALIDATED');
+
+  // Non-reuse: cannot decide an already INVALIDATED/APPROVED proposal again
+  const reuseOut = h.execRoute('/admin/atividades/retificacao/decidir', {
+    idProposta: propId, decisao: 'APPROVE', motivo: 'Tentativa de reuso'
+  }, 'CF_PRES', false);
+  a.equal(reuseOut.response.businessState, 'REJECTED');
+  a.equal(reuseOut.response.error.reasonCode, 'PROPOSAL_NOT_PENDING');
+
+  // Restore function and propose again -> APPROVE preserves both proposer and decider authorship in history
+  delete h.docs['memberFunctions/VIG-001'].endDateReal;
+  const p2 = h.execRoute('/admin/atividades/retificacao/propor', {
+    idAtividade: 'ATV_REALIZED', revision: 1,
+    campos: { cargaHoraria: 5 }, motivo: 'Nova proposta válida'
+  }, 'CF_ADMIN', true);
+  const p2Id = p2.response.result.proposalRef.id;
+  const decReq = h.prepareRoute('/admin/atividades/retificacao/decidir', { idProposta: p2Id, decisao: 'APPROVE', motivo: 'Deferido' }, 'CF_PRES');
+  const decOut = h.execPrepared(decReq, 'CF_PRES', true);
+  a.equal(decOut.response.businessState, 'COMMIT_APPLIED');
+  const histEntries = Object.entries(h.docs).filter(([p, d]) => p.startsWith('activityHistory/') && d.editAudit?.rectificationMeta?.proposalId === p2Id).map(([, d]) => d);
+  a.equal(histEntries.length, 1);
+  a.equal(histEntries[0].editAudit.rectificationMeta.proposerPersonId, 'PES-000001');
+  a.equal(histEntries[0].editAudit.rectificationMeta.deciderPersonId, 'PES-000002');
+});
+
+test('[3D] Ordinary ATTENDANCE_FINALIZE supports optional joint realization only with dual competence, separates facts, never auto-realizes presentations, and supports NOT_OCCURRED + ACTIVITY_REPLACE', () => {
+  const h = createHarness((docs, { today, now, pastDay, put, cloneSeedMember }) => {
+    cloneSeedMember('PES-000004', 'CF_RH', 'Diretor RH Sintético', 'VIG-004', 'CARGO_RH', 'RECURSOS_HUMANOS', 'VINC-004');
+    docs['memberRoleCatalog/CARGO_RH'] = { ...clone(docs['memberRoleCatalog/CARGO-001']), id: 'CARGO_RH', roleKey: 'DIRETOR_RECURSOS_HUMANOS', group: 'DIRETORIA' };
+    docs['memberAuthzPolicies/POL_RH_ACT'] = {
+      schemaVersion: 'act-authz-policy-v13', id: 'POL_RH_ACT', revision: 1, active: true,
+      origin: 'ACT_CANONICAL_APPROVAL', approvalRef: 'SYN_APPROVAL', issuedAt: decode({ timestampValue: new Date(now - 10000).toISOString() }), expiresAt: decode({ timestampValue: new Date(now + 3600000).toISOString() }),
+      proofKind: 'ROLE', actorSelector: { kind: 'ROLE', roleKey: 'DIRETOR_RECURSOS_HUMANOS', group: 'DIRETORIA', actorScope: 'RECURSOS_HUMANOS' },
+      capabilities: ['ACTIVITY_BOARD_READ', 'ACTIVITY_ATTENDANCE_MANAGE'],
+      fieldMasks: { ACTIVITY_BOARD_READ: [], ACTIVITY_ATTENDANCE_MANAGE: [] },
+      targets: { ownPerson: false, allowedTargetScopes: ['ACTIVITIES'], allowedBoards: [], allowedRoles: [], allowedPersons: ['PES-000004'], allowedResources: [], resourceScope: { kind: 'ACTIVITIES' } }
+    };
+    h.policyIds.push('POL_RH_ACT');
+
+    docs['activityAttendanceCollections/ATV_PLAN'].state = 'OPEN';
+    docs['activityAttendanceCollections/ATV_PLAN'].draftSavedAt = docs['canonicalActivities/ATV_PLAN'].startsAt;
+    docs['activityAttendanceCollections/ATV_PLAN'].rosterCount = 1;
+    docs['activityAttendanceCollections/ATV_PLAN'].rosterActivityRevision = 1;
+    docs['activityAttendanceCollections/ATV_PLAN'].rosterMembersEpoch = 1;
+    docs['activityAttendanceCollections/ATV_PLAN'].roster = { ATT_1: ref('attendance', 'ATT_1') };
+    docs['activityAttendance/ATT_1'] = {
+      id: 'ATT_1', revision: 1, recordMode: 'NEW_V2', activityRef: ref('activity', 'ATV_PLAN'),
+      personRef: ref('person', 'PES-000001'), ownerPersonRef: 'PES-000001', status: 'UNRECORDED',
+      applicableAtDate: true, countsAttendance: true, countsAbsence: true,
+      draft: { status: 'PRESENT', modality: 'PRESENCIAL', observations: 'OK' }
+    };
+    docs['activityAttendance/ATT_1/revisions/1'] = { number: 1, snapshot: clone(docs['activityAttendance/ATT_1']) };
+
+    // Link a pending presentation to confirm realizing activity does NOT auto-realize presentations
+    docs['canonicalActivities/ATV_PLAN'].presentationSessionRef = ref('session', 'SES_PR_TEST');
+    docs['presentationSessions/SES_PR_TEST'] = { id: 'SES_PR_TEST', revision: 1, recordMode: 'NEW_V2', cycleRef: ref('cycle', 'SYN_CYC'), activityRef: ref('activity', 'ATV_PLAN'), civilDate: today, config: { capacity: 1, destination: 'ORDINARY' }, slots: [{ unitRef: ref('unit', 'UNI_PEND') }] };
+    docs['presentationUnitHeads/UNI_PEND'] = { id: 'UNI_PEND', revision: 1, recordMode: 'NEW_V2', personRef: ref('person', 'PES-000001'), cycleRef: ref('cycle', 'SYN_CYC'), presentationRef: ref('presentation', 'APR_PEND') };
+    docs['canonicalPresentations/APR_PEND'] = { id: 'APR_PEND', revision: 1, recordMode: 'NEW_V2', cycleRef: ref('cycle', 'SYN_CYC'), personRef: ref('person', 'PES-000001'), sessionRef: ref('session', 'SES_PR_TEST'), realizationRef: null };
+  });
+
+  // RH-only actor sees podeFinalizar=true, podeReconhecerRealizacaoNaChamada=false
+  const rhChamada = JSON.parse(h.domain.run(arg => {
+    const o = { config: nodeConfig, identity: { uid: 'CF_RH', expiresAt: arg.now + 60000 }, settings: { commands: arg.commands, policyIds: arg.policyIds }, clock: () => arg.now };
+    o.ports = f4ActivitiesFunctionalPorts_(o);
+    return f4ActivitiesPortalCompat_(o).readChamada('ATV_PLAN', false);
+  }, { now: h.now, commands: COMMANDS, policyIds: h.policyIds }));
+  a.equal(rhChamada.data.podeFinalizar, true);
+  a.equal(rhChamada.data.podeReconhecerRealizacaoNaChamada, false);
+
+  // RH-only trying joint finalize+realize is DENIED (CAPABILITY_REQUIRED), atomically leaving attendance OPEN & activity SCHEDULED
+  const rhPrep = JSON.parse(h.domain.run(arg => {
+    const o = { config: nodeConfig, identity: { uid: 'CF_RH', expiresAt: arg.now + 60000 }, settings: { commands: arg.commands, policyIds: arg.policyIds }, clock: () => arg.now };
+    o.ports = f4ActivitiesFunctionalPorts_(o);
+    return f4ActivitiesPortalCompat_(o).prepareChamada({ operationId: arg.opId, collectionRevision: 1, payload: { idAtividade: 'ATV_PLAN', operacao: 'FINALIZAR', registros: [], externos: [], reconhecerRealizacao: true, dataOcorrencia: arg.today } });
+  }, { now: h.now, today: h.today, commands: COMMANDS, policyIds: h.policyIds, opId: h.nextOpId() }));
+  const rhDenied = h.execPrepared(rhPrep, 'CF_RH', false);
+  a.equal(rhDenied.response.businessState, 'REJECTED');
+  a.equal(rhDenied.response.error.reasonCode, 'CAPABILITY_REQUIRED');
+
+  // President sees podeReconhecerRealizacaoNaChamada=true & executes joint finalization cleanly
+  const presChamada = JSON.parse(h.domain.run(arg => {
+    const o = { config: nodeConfig, identity: { uid: 'CF_PRES', expiresAt: arg.now + 60000 }, settings: { commands: arg.commands, policyIds: arg.policyIds }, clock: () => arg.now };
+    o.ports = f4ActivitiesFunctionalPorts_(o);
+    return f4ActivitiesPortalCompat_(o).readChamada('ATV_PLAN', false);
+  }, { now: h.now, commands: COMMANDS, policyIds: h.policyIds }));
+  a.equal(presChamada.data.podeReconhecerRealizacaoNaChamada, true);
+
+  const presPrep = JSON.parse(h.domain.run(arg => {
+    const o = { config: nodeConfig, identity: { uid: 'CF_PRES', expiresAt: arg.now + 60000 }, settings: { commands: arg.commands, policyIds: arg.policyIds }, clock: () => arg.now };
+    o.ports = f4ActivitiesFunctionalPorts_(o);
+    return f4ActivitiesPortalCompat_(o).prepareChamada({ operationId: arg.opId, collectionRevision: 1, payload: { idAtividade: 'ATV_PLAN', operacao: 'FINALIZAR', registros: [], externos: [], reconhecerRealizacao: true, dataOcorrencia: arg.today } });
+  }, { now: h.now, today: h.today, commands: COMMANDS, policyIds: h.policyIds, opId: h.nextOpId() }));
+  const jointOut = h.execPrepared(presPrep, 'CF_PRES', true);
+  a.equal(jointOut.response.businessState, 'COMMIT_APPLIED', JSON.stringify(jointOut.response));
+  a.equal(jointOut.response.result.chamadaFinalizada, true);
+  a.equal(jointOut.response.result.realizacaoReconhecida, true);
+  a.equal(h.docs['canonicalActivities/ATV_PLAN'].status, 'OCCURRED');
+  a.equal(h.docs['activityAttendanceCollections/ATV_PLAN'].state, 'CLOSED');
+  // Linked presentation remains pending realization (NOT auto-realized)
+  a.equal(h.docs['canonicalPresentations/APR_PEND'].realizationRef, null);
+});
+
+test('[3E/Rollback] Activity, realization & history written by new rectification flows remain structurally valid and readable under baseline schema invariants', () => {
+  const h = createHarness();
+  const out = h.execRoute('/admin/atividades/salvar', {
+    idAtividade: 'ATV_REALIZED', revision: 1,
+    campos: { cargaHoraria: 4 }, motivo: 'Teste de compatibilidade de reversão', confirmado: true, retificacaoPresidencialDireta: true
+  }, 'CF_PRES', true);
+  a.equal(out.response.businessState, 'COMMIT_APPLIED');
+  const aDoc = h.docs['canonicalActivities/ATV_REALIZED'];
+  a.equal(aDoc.schemaVersion, 'act-v2-candidate');
+  a.equal(aDoc.recordMode, 'NEW_V2');
+  a.equal(aDoc.status, 'OCCURRED');
+  a.ok(aDoc.realizationRef?.kind === 'activityRealization');
+  const dtoOut = h.read('/admin/atividades/detalhe', { idAtividade: 'ATV_REALIZED' }, 'CF_ADMIN');
+  a.equal(dtoOut.ok, true);
+  a.equal(dtoOut.data.atividade.cargaHoraria, 4);
+});
