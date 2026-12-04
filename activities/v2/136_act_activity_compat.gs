@@ -142,12 +142,27 @@ function f4ActivitiesActivityCompat_(options){
 
 // Same filters and DTO shape for complete and directed publication.
 function f4ActivityProjectionAdminList_(rows){const values=key=>[...new Set(rows.map(item=>item[key]).filter(Boolean))].sort();return {atividades:rows,opcoesFiltros:{statusOperacionais:values('statusOperacional'),statusPublicacao:values('statusPublicacaoPortal'),visibilidades:values('visibilidadePortal'),ciclos:values('rotuloSemestre'),modelos:values('idConfigModelo'),tipos:values('tipoAtividade'),subtipos:values('subtipoAtividade')}};}
-// Keep absent calendar metadata and evidence references out of duplicated list
-// rows. Full metadata/provenance remains on the canonical detail producer.
-function f4ActivityProjectionCalendarRow_(row){const copy={...row};for(const key of ['academicSemesterId','cycleId','academicSemesterLabel','historicalSemesterLabel','historicalCycleId','rotuloSemestre'])if(copy[key]===null||copy[key]==='')delete copy[key];if(copy.semesterResolution==='UNDEFINED')delete copy.semesterResolution;delete copy.semesterProvenanceRef;
+// Keep absent calendar metadata, empty list boilerplate and non-admin operational
+// badges out of duplicated list rows so the projection fits its 700 KB budget.
+// Full metadata, dimensions and provenance remain on the canonical detail producer.
+function f4ActivityProjectionCalendarRow_(row,isAdmin=false){const copy={...row};for(const key of ['academicSemesterId','cycleId','academicSemesterLabel','historicalSemesterLabel','historicalCycleId','rotuloSemestre'])if(copy[key]===null||copy[key]==='')delete copy[key];if(copy.semesterResolution==='UNDEFINED')delete copy.semesterResolution;delete copy.semesterProvenanceRef;
+ for(const key of ['descricaoPublica','descricaoInterna','observacoes','responsavelInterno','responsavelEmail','publicoAlvo','local','formato','tipoAtividade','subtipoAtividade','chamadaDisponivelEm','chamadaEncerraEm','statusChamadaAtualizadoEm','ultimaAtualizacao','horarioInicio','horarioFim','horarioCompleto','dataHoraInicio','dataHoraFim','diaSemana','tituloConteudoPublico','nomeModeloPortal'])if(copy[key]==='')delete copy[key];
+ for(const key of ['envolvidos','pendencias','apresentacoes','apresentacoesPublicas'])if(Array.isArray(copy[key])&&!copy[key].length)delete copy[key];
+ if(!isAdmin){delete copy.dimensoesOperacionais;}
+ else{
+  delete copy.apresentacoesPublicas;
+  if(copy.dimensoesOperacionais&&typeof copy.dimensoesOperacionais==='object'){
+   const compact={};
+   for(const dimKey of ['planejamento','publicacao','realizacao','frequencia','documentacao']){
+    const dim=copy.dimensoesOperacionais[dimKey];
+    if(dim&&typeof dim==='object')compact[dimKey]={codigo:dim.codigo,rotulo:dim.rotulo};
+   }
+   copy.dimensoesOperacionais=compact;
+  }
+ }
  // Nested list presentations share their parent activity's calendar. Retain
  // the existing label contract, but avoid copying the full evidence envelope
  // into both private/public arrays. Standalone detail and SELF stay complete.
  for(const key of ['apresentacoes','apresentacoesPublicas'])if(Array.isArray(copy[key]))copy[key]=copy[key].map(p=>{const value={...p};for(const field of ['academicSemesterId','cycleId','cycleLabel','academicSemesterLabel','historicalSemesterLabel','historicalCycleId','semesterResolution','semesterProvenanceRef'])delete value[field];return value;});
  return copy;}
-function f4ActivityProjectionListPack_(rows,adminRows,now){f4ActivitiesModel_().need(rows.length<400,'SCOPE_TOO_LARGE','ACTIVITY_LIST_REQUIRES_PAGING');return {bundle:{ok:true,data:{calendario:rows.map(f4ActivityProjectionCalendarRow_),ultimaAtualizacao:new Date(now).toISOString()}},...(adminRows?{admin:{ok:true,data:f4ActivityProjectionAdminList_(adminRows.map(f4ActivityProjectionCalendarRow_))}}:{})};}
+function f4ActivityProjectionListPack_(rows,adminRows,now){f4ActivitiesModel_().need(rows.length<400,'SCOPE_TOO_LARGE','ACTIVITY_LIST_REQUIRES_PAGING');return {bundle:{ok:true,data:{calendario:rows.map(r=>f4ActivityProjectionCalendarRow_(r,false)),ultimaAtualizacao:new Date(now).toISOString()}},...(adminRows?{admin:{ok:true,data:f4ActivityProjectionAdminList_(adminRows.map(r=>f4ActivityProjectionCalendarRow_(r,true)))}}:{})};}

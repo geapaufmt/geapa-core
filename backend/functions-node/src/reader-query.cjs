@@ -4,7 +4,7 @@ const {PROJECT,ROOT,fail}=require('./environment.cjs');
 // Only plans emitted by the Core reader producers. Never exposed in HTTP.
 const material=['presentationMaterialSubmissions','presentationMaterialReviews','presentationMaterialReceipts','presentationCorrectionOpportunities','presentationMaterialRegularizations'];
 const shapes={
- memberGovernanceBoards:[[]],memberFunctions:[['idDiretoria']],commandExecutorRoutes:[[]],canonicalPresentations:[['personRef.ref.id'],['recordMode']],canonicalActivities:[[],['cycleRef']],memberAggregateHeads:[[]],activityTypes:[[]],activityPolicies:[[],['cycleRef']],activityAttachmentPolicies:[[]],
+ memberGovernanceBoards:[[]],memberFunctions:[['idDiretoria']],commandExecutorRoutes:[[]],canonicalPresentations:[['personRef.ref.id'],['recordMode']],canonicalActivities:[[],['cycleRef'],['status']],memberAggregateHeads:[[]],activityTypes:[[]],activityPolicies:[[],['cycleRef']],activityAttachmentPolicies:[[]],
  academicSemesters:[[]],activityExceptionalJustificationWindows:[[]],presentationCycles:[[]],memberAttendanceCases:[['cycleId']],
  presentationPolicyReferences:[[],['cycleRef'],['cycleRef','usage']],
  presentationSessions:[['cycleRef']],presentationObligations:[['cycleRef']],
@@ -32,6 +32,7 @@ function readerQuery(db,p,decode){
   else if(f.field==='ownerPersonRef'){if(typeof v!=='string'||!/^[A-Za-z0-9_-]{1,48}$/.test(v))fail('QUERY_NOT_IN_PILOT');}
   else if(f.field==='activityRef.id'){if(typeof v!=='string'||!/^[A-Za-z0-9_-]{1,128}$/.test(v))fail('QUERY_NOT_IN_PILOT');}
   else if(f.field==='state'){if(!['PREVIOUS','PENDING','CORRECTION_REQUESTED','APPROVED','EXCUSED','REJECTED','CLOSED_WITHOUT_ABSENCE','HISTORICAL_PARTIAL'].includes(v))fail('QUERY_NOT_IN_PILOT');}
+  else if(f.field==='status'){if(v!=='OCCURRED')fail('QUERY_NOT_IN_PILOT');}
   else if(f.field==='workflowState'){if(v!=='WAITING')fail('QUERY_NOT_IN_PILOT');}
   else if(f.field==='usage'){if(!['MATERIAL_PROVIDER','PRESENTATION_PHOTO'].includes(v))fail('QUERY_NOT_IN_PILOT');}
   else if(f.field==='recordMode'){if(v!=='HISTORICAL_PARTIAL')fail('QUERY_NOT_IN_PILOT');}

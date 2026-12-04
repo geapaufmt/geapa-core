@@ -922,3 +922,110 @@ test('[3E/Rollback] Activity, realization & history written by new rectification
   a.equal(dtoOut.ok, true);
   a.equal(dtoOut.data.atividade.cargaHoraria, 4);
 });
+
+test('[DEV-FIX-A][DEV-FIX-B][HOMOLOG-E2E] SCOPE_TOO_LARGE, projection compaction, OCCURRED readerQuery and authenticated DA flow', () => {
+  const h = createHarness(docs => {
+    const now = Date.now();
+    const base = docs['memberAuthzPolicies/CF_DEV_ACT_POLICY'];
+    docs['memberAuthzPolicies/POL_SELF_TEST'] = {
+      schemaVersion: 'act-authz-policy-v13', id: 'POL_SELF_TEST', revision: 1, active: true,
+      origin: 'ACT_CANONICAL_APPROVAL', approvalRef: 'SYN_APPROVAL', issuedAt: base.issuedAt, expiresAt: base.expiresAt,
+      proofKind: 'SELF', actorSelector: { kind: 'SELF' },
+      capabilities: ['ACTIVITY_AGENDA_READ_SELF'], fieldMasks: { ACTIVITY_AGENDA_READ_SELF: [] },
+      targets: { ownPerson: true, allowedTargetScopes: ['SELF'], allowedBoards: [], allowedRoles: [], allowedPersons: [], allowedResources: [], resourceScope: { kind: 'OWN_ATTENDANCE' } }
+    };
+    docs['memberAuthzPolicies/POL_PRES_BOARD_TEST'] = {
+      schemaVersion: 'act-authz-policy-v13', id: 'POL_PRES_BOARD_TEST', revision: 1, active: true,
+      origin: 'ACT_CANONICAL_APPROVAL', approvalRef: 'SYN_APPROVAL', issuedAt: base.issuedAt, expiresAt: base.expiresAt,
+      proofKind: 'ROLE', actorSelector: { kind: 'ROLE', roleKey: 'DIRETOR_ADMINISTRATIVO', group: 'DIRETORIA', actorScope: 'ADMINISTRACAO' },
+      capabilities: ['PRESENTATION_BOARD_READ', 'PRESENTATION_THEME_REVIEW', 'PRESENTATION_PLAN_MANAGE', 'PRESENTATION_REALIZATION_RECOGNIZE'],
+      fieldMasks: { PRESENTATION_BOARD_READ: [], PRESENTATION_THEME_REVIEW: [], PRESENTATION_PLAN_MANAGE: [], PRESENTATION_REALIZATION_RECOGNIZE: [] },
+      targets: { ownPerson: false, allowedTargetScopes: ['PRESC_SYN_CYC', 'PRESENTATIONS_PLAN'], allowedBoards: [], allowedRoles: [], allowedPersons: ['PES-000001'], allowedResources: [], resourceScope: { kind: 'PRESENTATIONS' } }
+    };
+  });
+  const testPolicyIds = [...h.policyIds, 'POL_SELF_TEST', 'POL_PRES_BOARD_TEST'];
+
+  // DEV-FIX-A1: SCOPE_TOO_LARGE is preserved by f4Core_().fail (never masked as DOMAIN_STATE_INVALID)
+  const coreErr = JSON.parse(h.domain.run(() => {
+    try { f4Core_().fail('SCOPE_TOO_LARGE'); return { ok: true }; }
+    catch (e) { return { ok: false, code: e.code }; }
+  }));
+  a.equal(coreErr.code, 'SCOPE_TOO_LARGE');
+
+  // DEV-FIX-A2: f4ActivityProjectionListPack_ omits dimensoesOperacionais & empty strings from calendario rows,
+  // and keeps compact { codigo, rotulo } in admin rows while shrinking encoded size
+  const packed = JSON.parse(h.domain.run(arg => {
+    const o = { config: nodeConfig, identity: { uid: 'CF_ADMIN', expiresAt: arg.now + 60000 }, settings: { commands: arg.commands, policyIds: arg.policyIds }, clock: () => arg.now };
+    o.ports = f4ActivitiesFunctionalPorts_(o);
+    const list = f4ActivitiesActivityCompat_(o).readProjectionList();
+    const rawRow = f4ActivitiesActivityCompat_(o).read('/admin/atividades', {}).data.atividades[0];
+    return {
+      calRow: list.bundle.data.calendario[0],
+      adminRow: list.admin.data.atividades[0],
+      rawKeys: Object.keys(rawRow),
+      adminKeys: Object.keys(list.admin.data.atividades[0])
+    };
+  }, { now: h.now, commands: COMMANDS, policyIds: testPolicyIds }));
+  a.equal('dimensoesOperacionais' in packed.calRow, false);
+  a.equal('apresentacoes' in packed.calRow, false);
+  a.equal(packed.adminRow.dimensoesOperacionais.planejamento.codigo, 'PLANEJADA');
+  a.equal(typeof packed.adminRow.dimensoesOperacionais.planejamento.rotulo, 'string');
+  a(!('apresentacoesPublicas' in packed.adminRow));
+  a(packed.adminKeys.length <= packed.rawKeys.length);
+
+  // DEV-FIX-B: readerQuery accepts canonicalActivities [status]=OCCURRED and rejects non-OCCURRED status
+  const hits = [];
+  const fakeDb = {
+    collection(col) {
+      return {
+        where(f, op, v) { hits.push([col, f, op, v]); return this; },
+        orderBy() { return this; },
+        limit() { return this; }
+      };
+    }
+  };
+  readerQuery(fakeDb, { collection: 'canonicalActivities', filters: [{ field: 'status', op: 'EQUAL', value: encode('OCCURRED') }], limit: 20, order: [{ field: '__name__', direction: 'ASCENDING' }] }, decode);
+  a.deepEqual(hits[0].slice(1), ['status', '==', 'OCCURRED']);
+  a.throws(() => readerQuery(fakeDb, { collection: 'canonicalActivities', filters: [{ field: 'status', op: 'EQUAL', value: encode('SCHEDULED') }], limit: 20, order: [{ field: '__name__', direction: 'ASCENDING' }] }, decode), /QUERY_NOT_IN_PILOT/);
+
+  // HOMOLOG-E2E: Diretor Administrativo reads lists & details, edits pre-realization activity, recognizes realization and re-reads state
+  const actList = h.read('/admin/atividades', {}, 'CF_ADMIN');
+  a.equal(actList.ok, true);
+  a(actList.data.atividades.some(x => x.idAtividade === 'ATV_PLAN'));
+
+  const detailBefore = h.read('/admin/atividades/detalhe', { idAtividade: 'ATV_PLAN' }, 'CF_ADMIN');
+  a.equal(detailBefore.ok, true);
+  a.equal(detailBefore.data.politicaEdicao.podeEditar, true);
+  a.equal(detailBefore.data.podeRegistrarRealizacao, true);
+
+  const editRes = h.execRoute('/admin/atividades/salvar', {
+    idAtividade: 'ATV_PLAN', revision: 1,
+    campos: { local: 'Auditório Central Bloco B' },
+    motivo: 'Atualização de local para homologação'
+  }, 'CF_ADMIN', true);
+  a.equal(editRes.response.businessState, 'COMMIT_APPLIED');
+  a.equal(h.docs['canonicalActivities/ATV_PLAN'].location, 'Auditório Central Bloco B');
+  a.equal(h.docs['canonicalActivities/ATV_PLAN'].revision, 2);
+
+  const realRes = h.execRoute('/admin/atividades/realizacao', {
+    idAtividade: 'ATV_PLAN', revision: 2,
+    ocorreu: true, dataOcorrencia: h.today, motivo: 'Homologação autenticada DA'
+  }, 'CF_ADMIN', true);
+  a.equal(realRes.response.businessState, 'COMMIT_APPLIED');
+  a.equal(h.docs['canonicalActivities/ATV_PLAN'].status, 'OCCURRED');
+  a(h.docs['canonicalActivities/ATV_PLAN'].realizationRef?.kind === 'activityRealization');
+
+  const detailAfter = h.read('/admin/atividades/detalhe', { idAtividade: 'ATV_PLAN' }, 'CF_ADMIN');
+  a.equal(detailAfter.ok, true);
+  a.equal(detailAfter.data.atividade.local, 'Auditório Central Bloco B');
+  a.equal(detailAfter.data.atividade.statusOperacional, 'REALIZADA');
+
+  // Check f4ActivitiesPresentationCompat_ pendencias reader returns valid structure for CF_ADMIN without overflow
+  const presPend = JSON.parse(h.domain.run(arg => {
+    const o = { config: nodeConfig, identity: { uid: 'CF_ADMIN', expiresAt: arg.now + 60000 }, settings: { commands: arg.commands, policyIds: arg.policyIds }, clock: () => arg.now };
+    o.ports = f4ActivitiesFunctionalPorts_(o);
+    return f4ActivitiesPresentationCompat_(o).read('/v2/apresentacoes/pendencias', {});
+  }, { now: h.now, commands: COMMANDS, policyIds: testPolicyIds }));
+  a.equal(presPend.ok, true);
+  a(Array.isArray(presPend.data.pendencias));
+});

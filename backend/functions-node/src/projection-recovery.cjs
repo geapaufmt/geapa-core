@@ -105,11 +105,25 @@ async function recoverProjection({db,auth,appCheck,token,appCheckToken,origin,bo
   await hooks.afterClaim?.();store.buildId=recoveryId;
   store.beforeCommit=async()=>{await verify();await hooks.beforePublish?.();validateControl(control);if(store.leaseDeadline<=Date.now())fail('OPERATION_CONFLICT');};
   const publishStarted=performance.now();
-  await store.transaction(()=>{
-   // Lease and the complete Core source/proof read set share the publish CAS.
-   run('(ids)=>nodeProject(ids)',[viewId]);
-   store.set(store.leasePath,{schemaVersion:'projection-recovery-lease-v1',ownerUid:identity.uid,viewId,recoveryId,state:'CURRENT',expiresAt:Date.now(),completedAt:Date.now()});
-  });
+  try{
+   await store.transaction(()=>{
+    // Lease and the complete Core source/proof read set share the publish CAS.
+    run('(ids)=>nodeProject(ids)',[viewId]);
+    store.set(store.leasePath,{schemaVersion:'projection-recovery-lease-v1',ownerUid:identity.uid,viewId,recoveryId,state:'CURRENT',expiresAt:Date.now(),completedAt:Date.now()});
+   });
+  }catch(publishErr){
+   try{
+    await db.runTransaction(async native=>{
+     const ref=store.ref(store.leasePath),snap=await native.get(ref);
+     if(!snap.exists)return;
+     const l=snap.data();
+     if(l?.ownerUid===identity.uid&&l.viewId===viewId&&l.recoveryId===recoveryId&&l.state==='REBUILDING'){
+      native.set(ref,{...l,expiresAt:Math.min(Number(l.expiresAt)||Date.now(),Date.now()-1)});
+     }
+    });
+   }catch{}
+   throw publishErr;
+  }
   timing.publishMs=performance.now()-publishStarted;
   await hooks.afterPublish?.();decision.state='CURRENT';
  }
