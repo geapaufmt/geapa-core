@@ -110,7 +110,7 @@ function f4ActivityEditPolicy_(){
      campos[field]={campo:field,rotulo:labels[field]||field,nivel:3,modo:needsConfirm?'JUSTIFIED_DIRECT':'DIRECT',editavel:canSave&&!blocked,exigeJustificativa:needsConfirm,exigeConfirmacao:needsConfirm,requerAutorizacaoPresidencial:false,podePropor:false,motivoBloqueio:blocked?(occupiedSession?'Há apresentações vinculadas à sessão desta data. Reorganize os agendamentos primeiro.':'Já existem registros na chamada para esta data.'):'',impactos:needsConfirm?['Recalcula automaticamente as janelas operacionais de chamada e justificativa.']:[]};
     }else{
      const timeOrSem=['horarioInicio','horarioFim','academicSemesterId'].includes(field);
-     const needsConfirm=timeOrSem&&!!(c?.rosterCount>0||a.presentationSessionRef);
+     const needsConfirm=timeOrSem&&!!(factsRecorded||c?.rosterCount>0||a.presentationSessionRef);
      campos[field]={campo:field,rotulo:labels[field]||field,nivel:lvl,modo:needsConfirm?'JUSTIFIED_DIRECT':'DIRECT',editavel:canSave,exigeJustificativa:needsConfirm,exigeConfirmacao:needsConfirm,requerAutorizacaoPresidencial:false,podePropor:false,motivoBloqueio:'',impactos:needsConfirm?['Atualiza a janela operacional de horário/período da atividade.']:[]};
     }
     continue;

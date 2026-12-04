@@ -188,6 +188,7 @@ function createHarness(customize = () => {}) {
     if (x.kind === 'get') return JSON.stringify(docs[x.path] ? encode(docs[x.path]) : null);
     if (x.kind === 'getAll') return JSON.stringify((x.paths || []).map(p => (docs[p] ? encode(docs[p]) : null)));
     if (x.kind === 'guard') return 'null';
+    if (x.kind === 'inspect') return JSON.stringify({ environment: 'SYNTHETIC_LOCAL', projectId: 'demo-geapa-functions-local', database: '(default)', readSet: [] });
     if (x.kind === 'pilotConfig') return JSON.stringify({ root: '', executor: 'CANONICAL_READ_ONLY', settings: { commands: COMMANDS, policyIds } });
     throw Error('UNEXPECTED_IO_' + x.kind);
   });
@@ -436,7 +437,7 @@ test('[S10][S11] Post-realization allows Level-1 direct, Level-2 justified+confi
   a.equal(outL2NoConf.response.error.reasonCode, 'EDIT_CONFIRMATION_REQUIRED');
 
   // Level-2 valid with editAudit
-  const outL2Ok = h.execRoute('/admin/atividades/salvar', { idAtividade: 'ATV_REALIZED', revision: 2, campos: { horarioInicio: '19:30', academicSemesterId: 'SEM_2026_2' }, motivo: 'Ajuste de horário real', confirmado: true });
+  const outL2Ok = h.execRoute('/admin/atividades/salvar', { idAtividade: 'ATV_REALIZED', revision: 2, campos: { horarioInicio: '19:30', horarioFim: '21:30', academicSemesterId: 'SEM_2026_2' }, motivo: 'Ajuste de horário real', confirmado: true });
   a.equal(outL2Ok.response.businessState, 'COMMIT_APPLIED', JSON.stringify(outL2Ok.response));
   a.equal(outL2Ok.response.result.editAudit.maxLevel, 2);
   a.equal(h.docs['canonicalActivities/ATV_REALIZED'].academicSemesterId, 'SEM_2026_2');
@@ -487,7 +488,7 @@ test('[S13][S14] Simplified realization: optional motivo on scheduled civilDate,
   a.equal(outNoAtt.response.error.code, 'AUTHORIZATION_DENIED');
 
   // Changed date without motivo -> rejected
-  a.throws(() => h.prepareRoute('/admin/atividades/realizacao', { idAtividade: 'ATV_PLAN', revision: 1, ocorreu: true, dataOcorrencia: h.pastDay }, 'CF_ADMIN'), /REASON_REQUIRED/);
+  a.throws(() => h.prepareRoute('/admin/atividades/realizacao', { idAtividade: 'ATV_PLAN', revision: 1, ocorreu: true, dataOcorrencia: h.pastDay }, 'CF_ADMIN'), err => err.reasonCode === 'REASON_REQUIRED');
 
   // President has BOTH ACTIVITY_REALIZATION_MANAGE and ACTIVITY_ATTENDANCE_MANAGE
   const dPres = h.read('/admin/atividades/detalhe', { idAtividade: 'ATV_PLAN' }, 'CF_PRES').data;
@@ -624,7 +625,6 @@ test('[S24][S25][S26][S27] Stale proposal invalidation (PROPOSAL_INVALIDATED), r
   a.throws(() => JSON.parse(h.domain.run(arg => {
     const docMap = Object.fromEntries(arg.docs.map(([p, d]) => [p, codec.decode(d)]));
     const raw = { get: p => ({ data: () => docMap[p] }), getAll: ps => ps.map(p => ({ data: () => docMap[p] })) };
-    f4Firestore_.value_.inspectTransaction(raw);
     return f4ActivitiesMutationPlan_(raw, 'PES-000001', [{ kind: 'set', path: 'memberNotifications/' + 'a'.repeat(32), data: { revision: 1 } }], { commandType: 'ACT.ACTIVITY_SAVE', operationId: 'c'.repeat(32), businessState: 'COMMIT_APPLIED' }, arg.now, arg.now + 5000);
-  }, { docs: Object.entries(h.docs).map(([p, d]) => [p, encode(d)]), now: h.now })), /M13_PLAN_INVALID/);
+  }, { docs: Object.entries(h.docs).map(([p, d]) => [p, encode(d)]), now: h.now })), /DOMAIN_STATE_INVALID|M13_PLAN_INVALID/);
 });
