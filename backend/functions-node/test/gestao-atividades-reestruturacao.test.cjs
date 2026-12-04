@@ -44,6 +44,7 @@ function createHarness(customize = () => {}) {
     docs['memberCurrentStates/' + targetPid] = { ...clone(docs['memberCurrentStates/PES-000001']), idPessoa: targetPid };
     docs['memberPortalProfiles/' + targetPid] = { ...clone(docs['memberPortalProfiles/PES-000001']), idPessoa: targetPid, displayLabel: name };
     docs['memberAuthBindings/' + targetUid] = { ...clone(docs['memberAuthBindings/CF_ADMIN']), id: targetUid, uid: targetUid, idPessoa: targetPid };
+    docs['portalUsers/' + targetUid] = { ...clone(docs['portalUsers/CF_ADMIN']), uid: targetUid, idPessoa: targetPid };
     docs['memberAuthzSubjects/' + targetPid] = { ...clone(docs['memberAuthzSubjects/PES-000001']), idPessoa: targetPid };
     docs['memberFunctions/' + targetFuncId] = { ...clone(docs['memberFunctions/VIG-001']), id: targetFuncId, idPessoa: targetPid, idVinculo: targetLinkId, idCargo: cargoId, scopeKey };
     docs['memberAggregateHeads/' + targetPid] = { ...clone(docs['memberAggregateHeads/PES-000001']), id: targetPid, paths: ['memberIdentities/' + targetPid, 'memberLinks/' + targetLinkId, 'memberFunctions/' + targetFuncId, 'memberPrivateProfiles/' + targetPid] };
@@ -392,7 +393,9 @@ test('[S09] Pre-realization edit policy permits Levels 1-3 without attendance fa
   // Switch model + duration pre-realization without attendance facts
   const out = h.execRoute('/admin/atividades/salvar', {
     idAtividade: 'ATV_PLAN', revision: 1,
-    campos: { idConfigModelo: 'TYP_ALT', cargaHoraria: 3, dataAtividade: h.futureDay }
+    campos: { idConfigModelo: 'TYP_ALT', cargaHoraria: 3, dataAtividade: h.futureDay },
+    motivo: 'Ajuste pré-realização sem fatos na chamada',
+    confirmado: true
   });
   a.equal(out.response.businessState, 'COMMIT_APPLIED', JSON.stringify(out.response));
   a.equal(h.docs['canonicalActivities/ATV_PLAN'].typeRef.id, 'TYP_ALT');
@@ -478,10 +481,10 @@ test('[S13][S14] Simplified realization: optional motivo on scheduled civilDate,
   // Director Admin does NOT have ACTIVITY_ATTENDANCE_MANAGE -> cannot finalize attendance atomically
   let dAdm = h.read('/admin/atividades/detalhe', { idAtividade: 'ATV_PLAN' }, 'CF_ADMIN').data;
   a.equal(dAdm.podeFinalizarChamadaNaRealizacao, false);
-  a.throws(() => {
-    const r = h.prepareRoute('/admin/atividades/realizacao', { idAtividade: 'ATV_PLAN', revision: 1, ocorreu: true, dataOcorrencia: h.today, finalizarChamada: true, collectionRevision: 1 }, 'CF_ADMIN');
-    return h.execPrepared(r, 'CF_ADMIN', false);
-  }, /AUTHORIZATION_DENIED/);
+  const rNoAtt = h.prepareRoute('/admin/atividades/realizacao', { idAtividade: 'ATV_PLAN', revision: 1, ocorreu: true, dataOcorrencia: h.today, finalizarChamada: true, collectionRevision: 1 }, 'CF_ADMIN');
+  const outNoAtt = h.execPrepared(rNoAtt, 'CF_ADMIN', false);
+  a.equal(outNoAtt.response.businessState, 'REJECTED');
+  a.equal(outNoAtt.response.error.code, 'AUTHORIZATION_DENIED');
 
   // Changed date without motivo -> rejected
   a.throws(() => h.prepareRoute('/admin/atividades/realizacao', { idAtividade: 'ATV_PLAN', revision: 1, ocorreu: true, dataOcorrencia: h.pastDay }, 'CF_ADMIN'), /REASON_REQUIRED/);
