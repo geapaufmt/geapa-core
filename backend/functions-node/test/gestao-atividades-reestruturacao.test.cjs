@@ -451,7 +451,7 @@ test('[S10][S11] Post-realization allows Level-1 direct, Level-2 justified+confi
   a.equal(outL3Direct.response.error.reasonCode, 'LEVEL3_AUTHORIZATION_REQUIRED');
 
   // Level-4 field blocked in compat prepare ('PROTECTED_MODEL_FIELDS')
-  a.throws(() => h.prepareRoute('/admin/atividades/salvar', { idAtividade: 'ATV_REALIZED', revision: 3, campos: { cycleId: 'OTHER' } }), /PROTECTED_MODEL_FIELDS/);
+  a.throws(() => h.prepareRoute('/admin/atividades/salvar', { idAtividade: 'ATV_REALIZED', revision: 3, campos: { cycleId: 'OTHER' } }), err => err.reasonCode === 'PROTECTED_MODEL_FIELDS');
 });
 
 test('[S12] PrepareActivityCalendar skips capacity/session check when civilDate is unchanged', () => {
