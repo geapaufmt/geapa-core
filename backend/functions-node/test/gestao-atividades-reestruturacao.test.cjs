@@ -61,7 +61,7 @@ function createHarness(customize = () => {}) {
   };
   docs['memberAuthzPolicies/POL_PRES_ACT'] = {
     schemaVersion: 'act-authz-policy-v13', id: 'POL_PRES_ACT', revision: 1, active: true,
-    origin: 'ACT_CANONICAL_APPROVAL', approvalRef: 'SYN_APPROVAL', issuedAt: now - 10000, expiresAt: now + 3600000,
+    origin: 'ACT_CANONICAL_APPROVAL', approvalRef: 'SYN_APPROVAL', issuedAt: decode({ timestampValue: new Date(now - 10000).toISOString() }), expiresAt: decode({ timestampValue: new Date(now + 3600000).toISOString() }),
     proofKind: 'ROLE', actorSelector: { kind: 'ROLE', roleKey: 'PRESIDENTE', group: 'DIRETORIA', actorScope: 'PRESIDENCIA' },
     capabilities: ['ACTIVITY_BOARD_READ', 'ACTIVITY_MANAGE', 'ACTIVITY_REALIZATION_MANAGE', 'ACTIVITY_ATTENDANCE_MANAGE', 'ACTIVITY_RECTIFICATION_AUTHORIZE'],
     fieldMasks: { ACTIVITY_BOARD_READ: [], ACTIVITY_MANAGE: [], ACTIVITY_REALIZATION_MANAGE: [], ACTIVITY_ATTENDANCE_MANAGE: [], ACTIVITY_RECTIFICATION_AUTHORIZE: [] },
@@ -69,7 +69,7 @@ function createHarness(customize = () => {}) {
   };
   docs['memberAuthzPolicies/POL_VICE_ACT'] = {
     schemaVersion: 'act-authz-policy-v13', id: 'POL_VICE_ACT', revision: 1, active: true,
-    origin: 'ACT_CANONICAL_APPROVAL', approvalRef: 'SYN_APPROVAL', issuedAt: now - 10000, expiresAt: now + 3600000,
+    origin: 'ACT_CANONICAL_APPROVAL', approvalRef: 'SYN_APPROVAL', issuedAt: decode({ timestampValue: new Date(now - 10000).toISOString() }), expiresAt: decode({ timestampValue: new Date(now + 3600000).toISOString() }),
     proofKind: 'ROLE', actorSelector: { kind: 'ROLE', roleKey: 'VICE_PRESIDENTE', group: 'DIRETORIA', actorScope: 'PRESIDENCIA' },
     capabilities: ['ACTIVITY_BOARD_READ', 'ACTIVITY_MANAGE', 'ACTIVITY_RECTIFICATION_AUTHORIZE'],
     fieldMasks: { ACTIVITY_BOARD_READ: [], ACTIVITY_MANAGE: [], ACTIVITY_RECTIFICATION_AUTHORIZE: [] },
@@ -222,7 +222,7 @@ function createHarness(customize = () => {}) {
       const access = f4SharedAuthz_().authorize(get, q, arg.now);
       const auth = {
         identity: () => ({ b: access.binding, h: access.actor.h, s: get('memberCurrentStates/' + access.binding.idPessoa), actor: { uid: identity.uid, personId: access.binding.idPessoa, personRef: M.ref('person', access.binding.idPessoa), bindingVersion: access.binding.bindingVersion }, authorityBasis: access.proof }),
-        ordinary: (g, u, scope, cap) => { f4SharedAuthz_().recheck(g, q, access.proof, arg.now); return { g: { entries: { [cap]: access.proof } } }; }
+        ordinary: (g, u, scope, cap) => { f4SharedAuthz_().recheck(g, q, access.proof, arg.now); return { g: { entries: { [cap]: { ...access.proof, sourceId: q.sourceId } } } }; }
       };
       const raw = { get: p => ({ data: () => get(p) }), getAll: ps => ps.map(p => ({ data: () => get(p) })) };
       return codec.encode(f4ActivitiesCreate_({ config: nodeConfig, db: { transaction: () => { throw Error('NO_REMOTE'); } }, clock: () => arg.now, authority: auth, principals: { resolve: () => ({ uid: identity.uid, kind: 'BOARD_ACTOR' }) }, executionGate: () => {} }).plan(raw, {}, f4ActivitiesPipeline_().command(arg.request)));

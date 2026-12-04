@@ -138,7 +138,7 @@ function f4ActivityEditPolicy_(){
    local:a.location||'',formato:a.format||details.formato||'',responsavelInterno:details.responsavelInterno||'',
    responsavelEmail:details.responsavelEmail||'',publicoAlvo:details.publicoAlvo||'',observacoes:details.observacoes||'',
    horarioInicio:hour(a.startsAt),horarioFim:hour(a.endsAt),academicSemesterId:a.academicSemesterId||null,
-   modelContent:a.modelContent||null,guestParticipants:a.guestParticipants||[],
+   modelContent:a.modelContent&&Object.keys(a.modelContent).length?a.modelContent:null,guestParticipants:a.guestParticipants||[],
    dataAtividade:a.civilDate||'',idConfigModelo:a.typeRef?.id||null,
    cargaHoraria:snap.durationMinutes!=null?snap.durationMinutes/60:(type?.durationMinutes!=null?type.durationMinutes/60:null),
    contaPresenca:snap.countsAttendance??null,contaFalta:snap.countsAbsence??null,permiteJustificativa:snap.allowsJustification??null
@@ -162,9 +162,12 @@ function f4ActivityEditPolicy_(){
    }
    N(rule.nivel<4,'AUTHORIZATION_DENIED','FIELD_PROTECTED_LEVEL4');
    if(rule.requerAutorizacaoPresidencial)N(false,'AUTHORIZATION_DENIED','LEVEL3_AUTHORIZATION_REQUIRED');
-   N(rule.editavel,'INVALID_STATE_TRANSITION',rule.motivoBloqueio||'FIELD_NOT_EDITABLE');
-   if(rule.exigeJustificativa){N(typeof p.editReason==='string'&&p.editReason.trim().length>0,'INCOMPLETE_REQUEST','REASON_REQUIRED');}
-   if(rule.exigeConfirmacao){N(p.confirmed===true,'HUMAN_DECISION_REQUIRED','EDIT_CONFIRMATION_REQUIRED');}
+   const derivedFromNewModel=policy.fase==='PRE_REALIZATION'&&['contaPresenca','contaFalta','permiteJustificativa'].includes(key)&&after.idConfigModelo!==before.idConfigModelo;
+   if(!derivedFromNewModel){
+    N(rule.editavel,'INVALID_STATE_TRANSITION',rule.motivoBloqueio||'FIELD_NOT_EDITABLE');
+    if(rule.exigeJustificativa){N(typeof p.editReason==='string'&&p.editReason.trim().length>0,'INCOMPLETE_REQUEST','REASON_REQUIRED');}
+    if(rule.exigeConfirmacao){N(p.confirmed===true,'HUMAN_DECISION_REQUIRED','EDIT_CONFIRMATION_REQUIRED');}
+   }
   }
   const maxLevel=changes.reduce((m,v)=>Math.max(m,v.nivel),1);
   return {fase:policy.fase,maxLevel,changedFields,changes};
