@@ -209,7 +209,8 @@ function f4AttendanceCommands_(x) {
    N(!old?.presentationSessionRef||p.status===old.status,'INVALID_STATE_TRANSITION','USE_ACTIVITY_CANCELLATION');
    const realizedOld=!!(old?.realizationRef||['OCCURRED','NOT_OCCURRED'].includes(old?.status));
    N(end>start&&end-start<=86400000,'VALIDATION_ERROR');N(['SCHEDULED','CANCELLED'].includes(p.status)||realizedOld&&p.status===old.status,'VALIDATION_ERROR');
-   const attendancePolicy=type.attendancePolicyRef?load(type.attendancePolicyRef):null,cycleContext=f4ActivityCycleContext_(x.get,p.cycleRef||old?.cycleRef||attendancePolicy?.cycleRef,p.academicSemesterRef||(old?.academicSemesterId?M.ref('academicSemester',old.academicSemesterId):null),M.day(start));
+   const keepOldSem=old?.academicSemesterId&&(!p.cycleRef||p.cycleRef.id===old.cycleId);
+   const attendancePolicy=type.attendancePolicyRef?load(type.attendancePolicyRef):null,cycleContext=f4ActivityCycleContext_(x.get,p.cycleRef||old?.cycleRef||attendancePolicy?.cycleRef,p.academicSemesterRef||(keepOldSem?M.ref('academicSemester',old.academicSemesterId):null),M.day(start));
    const cyclePolicy=(type.governance||type.attendancePolicyRef||p.attendancePolicyRef)&&(typeChanged||old.cycleId!==cycleContext.cycleId)?f4ActivityModelCyclePolicy_(x.get,type,cycleContext.cycleId,p.attendancePolicyRef):null;
    if(type.governance&&(typeChanged||old.cycleId!==cycleContext.cycleId))N(f4OriginalModelUsage_(x.get,type,cycleContext.cycleId),'AUTHORIZATION_DENIED','MODEL_USAGE_NOT_AUTHORIZED');
    const c=load(collectionRef(p.activityRef),false,true),structural=old&&(typeChanged||M.ms(old.startsAt)!==start||M.ms(old.endsAt)!==end||old.cycleId!==cycleContext.cycleId||(old.academicSemesterId||null)!==cycleContext.academicSemesterId);
