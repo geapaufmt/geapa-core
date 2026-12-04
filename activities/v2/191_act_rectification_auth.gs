@@ -76,7 +76,16 @@ function f4ActivitiesRectificationCommands_(x){
     }
    }
    N(changes.length>0,'INCOMPLETE_REQUEST','NO_EFFECTIVE_CHANGES');
+   for(const ch of changes){
+    if(policy.campos[ch.campo]?.requerControleIndependente)N(false,'INVALID_STATE_TRANSITION','INDEPENDENT_FREQUENCY_CONTROL_REQUIRED');
+   }
    N(!get(M.path(p.proposalRef)),'CONFLICT','PROPOSAL_EXISTS');
+   const propFnId=x.authorityBasis?.functionBasis?.functionId||null;
+   const propFn=propFnId?get('memberFunctions/'+propFnId):null;
+   const propBoardId=propFn?.idDiretoria||null;
+   const propAuthEpoch=get('memberAuthorityControl/MEMBERS')?.epoch||null;
+   const impacts=[...new Set(changes.flatMap(ch=>policy.campos[ch.campo]?.impactos||[]))];
+   const beforeSnapshot=Object.fromEntries(changes.map(ch=>[ch.campo,ch.antes]));
    const saved=revision(p.proposalRef,{
     schemaVersion:'activity-rectification-proposal-v1',
     activityRef:p.activityRef,
@@ -86,10 +95,18 @@ function f4ActivitiesRectificationCommands_(x){
     baseActivityRevision:activity.revision,
     proposerPersonId:actor.personId,
     proposerPersonRef:actor.personRef,
+    proposerAuthorityBasis:x.authorityBasis,
+    ...(propFnId?{proposerFunctionId:propFnId}:{}),
+    ...(propBoardId?{proposerBoardId:propBoardId}:{}),
+    ...(propAuthEpoch!==null?{proposerAuthorityEpoch:propAuthEpoch}:{}),
+    competentAuthority:'PRESIDENCIA',
     reason:reasonText,
     proposedChanges:proposed,
-    beforeSnapshot:Object.fromEntries(changes.map(ch=>[ch.campo,ch.antes])),
+    proposedChangesHash:M.hash(proposed),
+    beforeSnapshot,
+    beforeSnapshotHash:M.hash(beforeSnapshot),
     changes,
+    impacts,
     proposedAt:M.stamp(now)
    });
    recordHistory('ACTIVITY_RECTIFICATION_PROPOSED',p.activityRef,changes.map(ch=>ch.rotulo).join(', ')+' — '+reasonText,p.proposalRef.id+':PROPOSED');
@@ -105,19 +122,29 @@ function f4ActivitiesRectificationCommands_(x){
    N(proposal.state==='PENDING','INVALID_STATE_TRANSITION','PROPOSAL_NOT_PENDING');
    const activity=load(proposal.activityRef,true);
    const config=x.options?.config;
-   N(P.hasPresidentialAuthority(get,actor.personId,()=>now,config),'AUTHORIZATION_DENIED','PRESIDENTIAL_AUTHORITY_REQUIRED');
+   const presInfo=P.presidentialAuthorityInfo(get,actor.personId,()=>now,config);
+   N(presInfo.authorized,'AUTHORIZATION_DENIED','PRESIDENTIAL_AUTHORITY_REQUIRED');
    N(proposal.proposerPersonId!==actor.personId,'AUTHORIZATION_DENIED','SELF_APPROVAL_FORBIDDEN');
    const reasonText=text(p.reason);
-   if(p.decision==='APPROVE'&&activity.revision!==proposal.baseActivityRevision){
-    const invalidated=revision(p.proposalRef,{...proposal,state:'INVALIDATED',invalidatedReason:'ACTIVITY_REVISION_CHANGED',decidedBy:actor.personRef,decidedByPersonId:actor.personId,decidedAt:M.stamp(now),decisionReason:reasonText});
-    recordHistory('ACTIVITY_RECTIFICATION_INVALIDATED',proposal.activityRef,'Proposta invalidada por alteração concorrente da atividade',p.proposalRef.id+':INVALIDATED');
-    if(proposal.proposerPersonId&&proposal.proposerPersonId!==actor.personId){
-     notifyRecipients([proposal.proposerPersonId],'ACTIVITY_RECTIFICATION_REVOKED','Proposta de retificação invalidada','A atividade "'+(activity.title||activity.id)+'" sofreu alteração concorrente; a proposta pendente foi invalidada sem modificar o registro.',{activityId:activity.id,proposalId:p.proposalRef.id,eventAction:'INVALIDATED'});
+   if(proposal.proposedChangesHash)N(M.hash(proposal.proposedChanges||{})===proposal.proposedChangesHash,'INVALID_STATE_TRANSITION','PROPOSAL_CONTENT_MISMATCH');
+   if(p.decision==='APPROVE'){
+    const today=M.day(now);
+    const fn=proposal.proposerFunctionId?get('memberFunctions/'+proposal.proposerFunctionId):null;
+    const brd=proposal.proposerBoardId?get('memberGovernanceBoards/'+proposal.proposerBoardId):null;
+    const fnInvalid=!!(proposal.proposerFunctionId&&(!fn||fn.endDateReal||(fn.endDatePlanned&&today>fn.endDatePlanned)));
+    const brdInvalid=!!(proposal.proposerBoardId&&brd&&brd.endDate&&today>brd.endDate);
+    if(activity.revision!==proposal.baseActivityRevision||fnInvalid||brdInvalid){
+     const invalidReason=activity.revision!==proposal.baseActivityRevision?'ACTIVITY_REVISION_CHANGED':'AUTHORITY_OR_BOARD_CHANGED';
+     const invalidated=revision(p.proposalRef,{...proposal,state:'INVALIDATED',invalidatedReason:invalidReason,decidedBy:actor.personRef,decidedByPersonId:actor.personId,presidentialAuthority:presInfo.kind,decidedAt:M.stamp(now),decisionReason:reasonText});
+     recordHistory('ACTIVITY_RECTIFICATION_INVALIDATED',proposal.activityRef,invalidReason==='ACTIVITY_REVISION_CHANGED'?'Proposta invalidada por alteração concorrente da atividade':'Proposta invalidada por mudança de gestão ou vigência institucional',p.proposalRef.id+':INVALIDATED');
+     if(proposal.proposerPersonId&&proposal.proposerPersonId!==actor.personId){
+      notifyRecipients([proposal.proposerPersonId],'ACTIVITY_RECTIFICATION_REVOKED','Proposta de retificação invalidada','A atividade "'+(activity.title||activity.id)+'" sofreu alteração incompatível ou mudança institucional; a proposta pendente foi invalidada sem modificar o registro.',{activityId:activity.id,proposalId:p.proposalRef.id,eventAction:'INVALIDATED',invalidatedReason:invalidReason});
+     }
+     return {proposalRef:p.proposalRef,state:invalidated.state,code:'PROPOSAL_INVALIDATED',invalidatedReason:invalidReason,applied:false};
     }
-    return {proposalRef:p.proposalRef,state:invalidated.state,code:'PROPOSAL_INVALIDATED',applied:false};
    }
    if(p.decision==='REJECT'){
-    const rejected=revision(p.proposalRef,{...proposal,state:'REJECTED',decidedBy:actor.personRef,decidedByPersonId:actor.personId,decidedAt:M.stamp(now),decisionReason:reasonText});
+    const rejected=revision(p.proposalRef,{...proposal,state:'REJECTED',decidedBy:actor.personRef,decidedByPersonId:actor.personId,presidentialAuthority:presInfo.kind,decidedAt:M.stamp(now),decisionReason:reasonText});
     recordHistory('ACTIVITY_RECTIFICATION_REJECTED',proposal.activityRef,reasonText,p.proposalRef.id+':REJECTED');
     if(proposal.proposerPersonId&&proposal.proposerPersonId!==actor.personId){
      notifyRecipients([proposal.proposerPersonId],'ACTIVITY_RECTIFICATION_REJECTED','Proposta de retificação indeferida','Sua proposta de retificação Nível 3 na atividade "'+(activity.title||activity.id)+'" foi indeferida: '+reasonText,{activityId:activity.id,proposalId:p.proposalRef.id,eventAction:'REJECTED'});
@@ -155,8 +182,9 @@ function f4ActivitiesRectificationCommands_(x){
     rectificationRef:p.proposalRef,
     decision:{reasonCode:'PRESIDENTIAL_RECTIFICATION_APPROVED',reason:reasonText}
    };
-   const saveRes=f4AttendanceCommands_({...x,p:savePayload,cmd:'ACTIVITY_SAVE',rectificationApplied:true}).ACTIVITY_SAVE();
-   const approved=revision(p.proposalRef,{...proposal,state:'APPROVED',appliedActivityRevision:activity.revision+1,decidedBy:actor.personRef,decidedByPersonId:actor.personId,decidedAt:M.stamp(now),decisionReason:reasonText});
+   const rectificationMeta={proposalId:p.proposalRef.id,proposerPersonRef:proposal.proposerPersonRef,proposerPersonId:proposal.proposerPersonId,deciderPersonRef:actor.personRef,deciderPersonId:actor.personId,presidentialAuthority:presInfo.kind};
+   const saveRes=f4AttendanceCommands_({...x,p:savePayload,cmd:'ACTIVITY_SAVE',rectificationApplied:true,rectificationMeta}).ACTIVITY_SAVE();
+   const approved=revision(p.proposalRef,{...proposal,state:'APPROVED',appliedActivityRevision:activity.revision+1,decidedBy:actor.personRef,decidedByPersonId:actor.personId,presidentialAuthority:presInfo.kind,decidedAt:M.stamp(now),decisionReason:reasonText});
    recordHistory('ACTIVITY_RECTIFICATION_APPROVED',proposal.activityRef,reasonText,p.proposalRef.id+':APPROVED');
    if(proposal.proposerPersonId&&proposal.proposerPersonId!==actor.personId){
     notifyRecipients([proposal.proposerPersonId],'ACTIVITY_RECTIFICATION_APPROVED','Retificação Nível 3 aprovada e aplicada','Sua proposta de retificação na atividade "'+(activity.title||activity.id)+'" foi aprovada pela Presidência e aplicada.',{activityId:activity.id,proposalId:p.proposalRef.id,eventAction:'APPROVED',decidedAt:stampIso(now)});

@@ -213,23 +213,24 @@ function f4AttendanceCommands_(x) {
    const cyclePolicy=(type.governance||type.attendancePolicyRef||p.attendancePolicyRef)&&(typeChanged||old.cycleId!==cycleContext.cycleId)?f4ActivityModelCyclePolicy_(x.get,type,cycleContext.cycleId,p.attendancePolicyRef):null;
    if(type.governance&&(typeChanged||old.cycleId!==cycleContext.cycleId))N(f4OriginalModelUsage_(x.get,type,cycleContext.cycleId),'AUTHORIZATION_DENIED','MODEL_USAGE_NOT_AUTHORIZED');
    const c=load(collectionRef(p.activityRef),false,true),structural=old&&(typeChanged||M.ms(old.startsAt)!==start||M.ms(old.endsAt)!==end||old.cycleId!==cycleContext.cycleId||(old.academicSemesterId||null)!==cycleContext.academicSemesterId);
-   N(!old||!c||old.cycleId===cycleContext.cycleId,'INVALID_STATE_TRANSITION','CHANGE_CYCLE_REQUIRES_NEW_ACTIVITY');
+   const canChangeCycle=!realizedOld&&!old?.presentationSessionRef&&!(old?.historicalPresentationRefs?.length)&&(!c||(c.state==='DRAFT'&&!c.lastFinalizedAt&&!c.draftSavedAt&&(c.rosterCount||0)===0&&!(c.preRosterFactCount>0)));
+   N(!old||old.cycleId===cycleContext.cycleId||canChangeCycle,'INVALID_STATE_TRANSITION','CHANGE_CYCLE_REQUIRES_NEW_ACTIVITY');
    const details=p.details?f4ActivityPortalDetails_(p.details):old?.details||{},appliedModel=old&&!typeChanged?old.typeSnapshot.portalModel:type.portalModel,rawModelContent=p.modelContent===undefined&&old?.modelContent?old.modelContent:appliedModel?f4ActivityContent_(appliedModel,p.modelContent||old?.modelContent,x.get,start,x.memberPresentationCreation===true):null,modelContent=rawModelContent&&Object.keys(rawModelContent).length===0?(old?.modelContent||null):rawModelContent;
    const baseSnapshot=old&&!typeChanged?old.typeSnapshot:f4ActivityOperationalSnapshot_(type,start,end);
    let nextSnapshot={...baseSnapshot};
    if(p.durationMinutes!==undefined){N(Number.isSafeInteger(p.durationMinutes)&&p.durationMinutes>0&&p.durationMinutes<=1440,'VALIDATION_ERROR');nextSnapshot={...nextSnapshot,durationMinutes:p.durationMinutes};}
-   if(x.rectificationApplied===true){if(p.countsAttendance!==undefined){N(typeof p.countsAttendance==='boolean','VALIDATION_ERROR');nextSnapshot={...nextSnapshot,countsAttendance:p.countsAttendance};}if(p.countsAbsence!==undefined){N(typeof p.countsAbsence==='boolean','VALIDATION_ERROR');nextSnapshot={...nextSnapshot,countsAbsence:p.countsAbsence};}if(p.allowsJustification!==undefined){N(typeof p.allowsJustification==='boolean','VALIDATION_ERROR');nextSnapshot={...nextSnapshot,allowsJustification:p.allowsJustification};}}
+   if(x.rectificationApplied===true||p.presidentialDirectRectification===true){if(p.countsAttendance!==undefined){N(typeof p.countsAttendance==='boolean','VALIDATION_ERROR');nextSnapshot={...nextSnapshot,countsAttendance:p.countsAttendance};}if(p.countsAbsence!==undefined){N(typeof p.countsAbsence==='boolean','VALIDATION_ERROR');nextSnapshot={...nextSnapshot,countsAbsence:p.countsAbsence};}if(p.allowsJustification!==undefined){N(typeof p.allowsJustification==='boolean','VALIDATION_ERROR');nextSnapshot={...nextSnapshot,allowsJustification:p.allowsJustification};}}
    const guestParticipants=p.guestParticipants===undefined?old?.guestParticipants||[]:p.guestParticipants;
    const hhmm=ms=>Utilities.formatDate(new Date(ms),'America/Cuiaba','HH:mm');
    let editAudit=null;
    if(old){
-    const proposed={tituloPublico:text(p.title,240),descricaoPublica:details.descricaoPublica||'',descricaoInterna:details.descricaoInterna||'',local:text(p.location,240),formato:details.formato||old.format||'',responsavelInterno:details.responsavelInterno||'',responsavelEmail:details.responsavelEmail||'',publicoAlvo:details.publicoAlvo||'',observacoes:details.observacoes||'',horarioInicio:hhmm(start),horarioFim:hhmm(end),academicSemesterId:cycleContext.academicSemesterId||null,modelContent:modelContent||null,guestParticipants,dataAtividade:M.day(start),idConfigModelo:p.typeRef.id,cargaHoraria:nextSnapshot.durationMinutes!=null?nextSnapshot.durationMinutes/60:null,contaPresenca:nextSnapshot.countsAttendance??null,contaFalta:nextSnapshot.countsAbsence??null,permiteJustificativa:nextSnapshot.allowsJustification??null};
-    editAudit=f4ActivityEditPolicy_().diffAndValidateSave({a:old,c,get:x.get,proposed,p,rectificationApplied:x.rectificationApplied===true});
+    const proposed={tituloPublico:text(p.title,240),descricaoPublica:details.descricaoPublica||'',descricaoInterna:details.descricaoInterna||'',local:text(p.location,240),formato:details.formato||old.format||'',responsavelInterno:details.responsavelInterno||'',responsavelEmail:details.responsavelEmail||'',publicoAlvo:details.publicoAlvo||'',observacoes:details.observacoes||'',horarioInicio:hhmm(start),horarioFim:hhmm(end),academicSemesterId:cycleContext.academicSemesterId||null,modelContent:modelContent||null,guestParticipants,dataAtividade:M.day(start),idConfigModelo:p.typeRef.id,cargaHoraria:nextSnapshot.durationMinutes!=null?nextSnapshot.durationMinutes/60:null,contaPresenca:nextSnapshot.countsAttendance??null,contaFalta:nextSnapshot.countsAbsence??null,permiteJustificativa:nextSnapshot.allowsJustification??null,cycleId:cycleContext.cycleId};
+    editAudit=f4ActivityEditPolicy_().diffAndValidateSave({a:old,c,get:x.get,proposed,p,rectificationApplied:x.rectificationApplied===true,actorPersonId:actor.personId,clock:()=>now,config:x.options?.config,authorizeCapability:x.authorizeCapability});
    }
-   if(!old?.realizationRef&&old?.presentationSessionRef&&(M.ms(old.startsAt)!==start||M.ms(old.endsAt)!==end))f4ActivitiesApplyActivityCalendar_(x,old);
+   if(!old?.realizationRef&&old?.presentationSessionRef&&old.civilDate!==M.day(start))f4ActivitiesApplyActivityCalendar_(x,old);
    if(old&&structural&&c){
-    if(!old.realizationRef){
-     if(!typeChanged){
+    if(!old.realizationRef&&!c.lastFinalizedAt&&c.state!=='CLOSED'){
+     if(!typeChanged&&old.cycleId===cycleContext.cycleId){
       N(c.policyRef,'UNRESOLVED_DEPENDENCY','ATTENDANCE_RESCHEDULE_POLICY_REQUIRED');
       const head=load(c.policyRef),policy=head.revision===c.policyRevision?head:x.get(M.path(c.policyRef)+'/revisions/'+c.policyRevision)?.snapshot,period=c.periodRef?load(c.periodRef):null;
       N(policy?.approved&&policy.revision===c.policyRevision&&(!period||period.approved),'CONFIG_CAPABILITY_DISABLED','ATTENDANCE_RESCHEDULE_POLICY_REQUIRED');
@@ -242,7 +243,7 @@ function f4AttendanceCommands_(x) {
      }else{
       revision(collectionRef(p.activityRef),{...c,...cycleContext});
      }
-    }else if((old.academicSemesterId||null)!==cycleContext.academicSemesterId){
+    }else if((old.academicSemesterId||null)!==cycleContext.academicSemesterId||old.cycleId!==cycleContext.cycleId){
      revision(collectionRef(p.activityRef),{...c,...cycleContext});
     }
    }
@@ -259,7 +260,7 @@ function f4AttendanceCommands_(x) {
     N(closesAt>opensAt&&justificationEndsAt>=end,'VALIDATION_ERROR');
     revision(collectionRef(p.activityRef),{...(policy.proofUploadPolicyRef?{proofUploadPolicyRef:policy.proofUploadPolicyRef}:{}),activityRef:p.activityRef,...cycleContext,state:'DRAFT',opensAt:M.stamp(opensAt),closesAt:M.stamp(closesAt),justificationOpensAt:M.stamp(f4ActivityJustificationWindow_(policy,start,end).opensAt),justificationEndsAt:M.stamp(justificationEndsAt),acceptLateJustification:policy.acceptLateJustification,rosterCount:0,unrecordedCount:0,frequencyBasis,policyRef:appliedPolicyRef,policyRevision:policy.revision});
    }
-   fence();history(p.status==='CANCELLED'?'ACTIVITY_CANCELLED':'ACTIVITY_SAVED',p.activityRef,null,p.title,null,editAudit?{editAudit:{fase:editAudit.fase,maxLevel:editAudit.maxLevel,changedFields:editAudit.changedFields,changes:editAudit.changes,...(p.editReason?{editReason:p.editReason}:{}),...(p.rectificationRef?{rectificationRef:p.rectificationRef}:{})}}:null);
+   fence();history(p.status==='CANCELLED'?'ACTIVITY_CANCELLED':editAudit?.presidentialDirectApplied?'ACTIVITY_RECTIFICATION_DIRECT':'ACTIVITY_SAVED',p.activityRef,null,p.title,null,editAudit?{editAudit:{fase:editAudit.fase,maxLevel:editAudit.maxLevel,changedFields:editAudit.changedFields,changes:editAudit.changes,...(editAudit.presidentialDirectApplied?{presidentialDirectApplied:true,presidentialAuthority:editAudit.presidentialAuthority}:{}),...(x.rectificationMeta?{rectificationMeta:x.rectificationMeta}:{}),...(p.editReason?{editReason:p.editReason}:{}),...(p.rectificationRef?{rectificationRef:p.rectificationRef}:{})}}:null);
    return {activityRef:p.activityRef,...(editAudit?{editAudit}:{}),atividade:{idAtividade:p.activityRef.id,tituloPublico:p.title,dataAtividade:M.day(start),statusOperacional:p.status==='CANCELLED'?'CANCELADA':p.status==='OCCURRED'?'REALIZADA':p.status==='NOT_OCCURRED'?'NAO_REALIZADA':'PLANEJADA',statusPublicacaoPortal:old?.publicationStatus==='PUBLICADO'?'PUBLICADA':old?.publicationStatus||'RASCUNHO',visibilidadePortal:{PUBLIC:'PUBLICA',MEMBERS:'MEMBROS',BOARD:'DIRETORIA',HIDDEN:'OCULTA'}[old?.publishedVisibility||'BOARD']}};
   },
   ACTIVITY_PUBLICATION_SET(){
@@ -336,7 +337,20 @@ function f4AttendanceCommands_(x) {
    revision(collectionRef(p.activityRef),{...c,roster,rosterCount:refs.length,unrecordedCount:unrecorded,rosterActivityRevision:activity.revision,rosterMembersEpoch:members.membersEpoch,rosterSourceRef:p.rosterRef});fence();history('ATTENDANCE_ROSTER_UPDATED',p.activityRef,null,'Lista de chamada atualizada');return {rosterCount:refs.length};
   },
   ATTENDANCE_SAVE_DRAFT(){return sheet(false);},
-  ATTENDANCE_FINALIZE(){return sheet(true);},
+  ATTENDANCE_FINALIZE(){
+   if(p.recognizeRealization!==true)return sheet(true);
+   x.authorizeCapability('ACTIVITY_REALIZATION_MANAGE');
+   const activity=load(p.activityRef,true);
+   N(!activity.realizationRef&&activity.status==='SCHEDULED'&&!activity.replacedByRef&&!['HISTORICAL_PARTIAL','HISTORICAL_RECOGNIZED'].includes(activity.recordMode),'INVALID_STATE_TRANSITION');
+   const temporal=p.occurrenceTemporalObject;N(temporal&&['DAY','INSTANT'].includes(temporal.precision),'VALIDATION_ERROR');M.civil(temporal.civilDate);N(M.gap(temporal.civilDate,M.day(now))>=0,'VALIDATION_ERROR','FUTURE_OCCURRENCE');
+   if(temporal.precision==='INSTANT')N(instant(temporal.instant)<=now&&M.day(temporal.instant)===temporal.civilDate,'VALIDATION_ERROR');
+   const basis=decision(p.realizationBasis);
+   const attRes=sheet(true,{previousActivityRevision:activity.revision,nextActivityRevision:activity.revision+1,records:p.records||{}});
+   const rzRef=event('activityRealization',{activityRef:p.activityRef,occurred:true,recognized:true,occurrenceTemporalObject:temporal,basis,predecessorRef:{kind:'NONE'},recognizedAt:M.stamp(now)});
+   revision(p.activityRef,{...activity,status:'OCCURRED',realizationRef:rzRef});
+   history('ACTIVITY_RECOGNIZED',p.activityRef,null,'Ocorreu',p.activityRef.id+':realize');
+   return {...attRes,realizationRef:rzRef,realizacaoReconhecida:true};
+  },
   ATTENDANCE_REOPEN(){const c=collection(p.activityRef);N(actor.kind==='BOARD_ACTOR'&&c.revision===p.collectionRevision,'STALE_REVISION');N(c.state==='CLOSED','INVALID_STATE_TRANSITION');revision(collectionRef(p.activityRef),{...c,state:'REOPENED',reopenedAt:M.stamp(now),reopenedBy:actor.personRef});history('ATTENDANCE_REOPENED',p.activityRef,null,'Chamada reaberta');return {collectionRevision:c.revision+1,statusChamada:'REABERTA',chamadaFinalizada:false};},
   ATTENDANCE_OPEN(){const c=collection(p.activityRef),activity=load(p.activityRef,true);N(c.state==='DRAFT'&&c.rosterCount>0&&activity.status!=='CANCELLED','INVALID_STATE_TRANSITION');N(f4AttendanceOperationalWindow_(activity,c,now),'DEADLINE_VIOLATION');revision(collectionRef(p.activityRef),{...c,state:'OPEN'});return {state:'OPEN'};},
   ATTENDANCE_CLOSE(){const c=collection(p.activityRef);extraordinaryRoster(load(p.activityRef,true),c);N(c.state==='OPEN'&&c.unrecordedCount===0,'INCOMPLETE_REQUEST','UNRECORDED_ATTENDANCE');revision(collectionRef(p.activityRef),{...c,...consumed(c),state:'CLOSED',closedAt:M.stamp(now),closingDecision:decision(p.decision)});fence();history('ATTENDANCE_CLOSED',p.activityRef,null,'Coleta encerrada');return {state:'CLOSED'};},

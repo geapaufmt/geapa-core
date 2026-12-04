@@ -29,7 +29,7 @@ class FlowStore extends ActivityStore{
     return JSON.stringify(rows);
    }
   }
-  if(input.kind==='query'&&['memberFunctions','memberGovernanceBoards'].includes(input.plan?.collection)&&['ACT_FLOW_AXIS_CONTENT_SAVE','ACT_FLOW_AXIS_CONTENT_PUBLISH','ACT_FLOW_AXIS_CONTENT_VOTE','ACT_FLOW_ACTIVITY_RECTIFICATION_PROPOSE','ACT_FLOW_ACTIVITY_RECTIFICATION_DECIDE','ACT_FLOW_ACTIVITY_RECTIFICATION_REVOKE'].includes(this.routeId)){
+  if(input.kind==='query'&&['memberFunctions','memberGovernanceBoards'].includes(input.plan?.collection)&&['ACT_FLOW_AXIS_CONTENT_SAVE','ACT_FLOW_AXIS_CONTENT_PUBLISH','ACT_FLOW_AXIS_CONTENT_VOTE','ACT_FLOW_ACTIVITY_SAVE','ACT_FLOW_ACTIVITY_RECTIFICATION_PROPOSE','ACT_FLOW_ACTIVITY_RECTIFICATION_DECIDE','ACT_FLOW_ACTIVITY_RECTIFICATION_REVOKE'].includes(this.routeId)){
    const prior=this.specializedReaders;this.specializedReaders=true;
    try{return super.io(raw);}finally{this.specializedReaders=prior;}
   }
