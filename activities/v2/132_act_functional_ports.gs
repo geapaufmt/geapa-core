@@ -221,6 +221,7 @@ function f4ActivitiesFunctionalPorts_(options){
   const contract=f4ActivitiesContracts_()[command],payload={},activity=targetRefs.find(r=>r.kind==='activity'),window=targetRefs.find(r=>r.kind==='exceptionalWindow');
   for(const field of contract.fields.filter(f=>!f.startsWith('?')))payload[field]={};
   for(const ref of targetRefs){const field=ref.kind+'Ref';if(Object.hasOwn(payload,field)||contract.fields.includes('?'+field))payload[field]=ref;}
+  if('proposalRef'in payload&&command.startsWith('ACTIVITY_RECTIFICATION_')&&targetRefs.every(r=>r.kind!=='rectification'))payload.proposalRef=M.ref('rectification','probe_'+(activity?.id||'0'));
   if(activity){if('activityRef'in payload||contract.fields.includes('?activityRef'))payload.activityRef=activity;if('activityRefs'in payload)payload.activityRefs=[activity];if('typeRef'in payload){const type=get(M.path(activity))?.typeRef;
    // Imported records can legitimately have no operational model. Do not build
    // an invalid command probe or invent a model just to render their read menu.

@@ -56,7 +56,7 @@ function createHarness(customize = () => {}) {
     ...clone(docs['memberAuthzPolicies/CF_DEV_ACT_POLICY']),
     capabilities: ['ACTIVITY_BOARD_READ', 'ACTIVITY_MANAGE', 'ACTIVITY_REALIZATION_MANAGE', 'PRESENTATION_BOARD_READ'],
     fieldMasks: { ACTIVITY_BOARD_READ: [], ACTIVITY_MANAGE: [], ACTIVITY_REALIZATION_MANAGE: [], PRESENTATION_BOARD_READ: [] },
-    targets: { ownPerson: false, allowedTargetScopes: ['ACTIVITIES', 'PRESC_SYN_CYC'], allowedBoards: [], allowedRoles: [], allowedPersons: ['PES-000001'], allowedResources: [] }
+    targets: { ownPerson: false, allowedTargetScopes: ['ACTIVITIES'], allowedBoards: [], allowedRoles: [], allowedPersons: ['PES-000001'], allowedResources: [], resourceScope: { kind: 'ACTIVITIES' } }
   };
   docs['memberAuthzPolicies/POL_PRES_ACT'] = {
     schemaVersion: 'act-authz-policy-v13', id: 'POL_PRES_ACT', revision: 1, active: true,
@@ -64,7 +64,7 @@ function createHarness(customize = () => {}) {
     proofKind: 'ROLE', actorSelector: { kind: 'ROLE', roleKey: 'PRESIDENTE', group: 'DIRETORIA', actorScope: 'PRESIDENCIA' },
     capabilities: ['ACTIVITY_BOARD_READ', 'ACTIVITY_MANAGE', 'ACTIVITY_REALIZATION_MANAGE', 'ACTIVITY_ATTENDANCE_MANAGE', 'ACTIVITY_RECTIFICATION_AUTHORIZE'],
     fieldMasks: { ACTIVITY_BOARD_READ: [], ACTIVITY_MANAGE: [], ACTIVITY_REALIZATION_MANAGE: [], ACTIVITY_ATTENDANCE_MANAGE: [], ACTIVITY_RECTIFICATION_AUTHORIZE: [] },
-    targets: { ownPerson: false, allowedTargetScopes: ['ACTIVITIES', 'PRESC_SYN_CYC'], allowedBoards: [], allowedRoles: [], allowedPersons: ['PES-000002'], allowedResources: [] }
+    targets: { ownPerson: false, allowedTargetScopes: ['ACTIVITIES'], allowedBoards: [], allowedRoles: [], allowedPersons: ['PES-000002'], allowedResources: [], resourceScope: { kind: 'ACTIVITIES' } }
   };
   docs['memberAuthzPolicies/POL_VICE_ACT'] = {
     schemaVersion: 'act-authz-policy-v13', id: 'POL_VICE_ACT', revision: 1, active: true,
@@ -72,7 +72,7 @@ function createHarness(customize = () => {}) {
     proofKind: 'ROLE', actorSelector: { kind: 'ROLE', roleKey: 'VICE_PRESIDENTE', group: 'DIRETORIA', actorScope: 'PRESIDENCIA' },
     capabilities: ['ACTIVITY_BOARD_READ', 'ACTIVITY_MANAGE', 'ACTIVITY_RECTIFICATION_AUTHORIZE'],
     fieldMasks: { ACTIVITY_BOARD_READ: [], ACTIVITY_MANAGE: [], ACTIVITY_RECTIFICATION_AUTHORIZE: [] },
-    targets: { ownPerson: false, allowedTargetScopes: ['ACTIVITIES', 'PRESC_SYN_CYC'], allowedBoards: [], allowedRoles: [], allowedPersons: ['PES-000003'], allowedResources: [] }
+    targets: { ownPerson: false, allowedTargetScopes: ['ACTIVITIES'], allowedBoards: [], allowedRoles: [], allowedPersons: ['PES-000003'], allowedResources: [], resourceScope: { kind: 'ACTIVITIES' } }
   };
 
   const policyIds = ['CF_DEV_ACT_POLICY', 'POL_PRES_ACT', 'POL_VICE_ACT'];
@@ -172,7 +172,7 @@ function createHarness(customize = () => {}) {
     policyRef: ref('attendancePolicy', 'POL_ATT'), policyRevision: 1
   });
 
-  customize(docs, { now, today, futureDay, pastDay, startMs, endMs, futureStartMs, futureEndMs, put, seedMember });
+  customize(docs, { now, today, futureDay, pastDay, startMs, endMs, futureStartMs, futureEndMs, put, cloneSeedMember });
 
   const resolveField = (obj, path) => path.split('.').reduce((acc, k) => (acc == null ? undefined : acc[k]), obj);
   const domain = createDomain(raw => {
@@ -185,7 +185,7 @@ function createHarness(customize = () => {}) {
       return JSON.stringify(rows.slice(0, x.plan.limit).map(([path, data]) => ({ path, data: encode(data) })));
     }
     if (x.kind === 'get') return JSON.stringify(docs[x.path] ? encode(docs[x.path]) : null);
-    if (x.kind === 'getAll') return 'null';
+    if (x.kind === 'getAll') return JSON.stringify((x.paths || []).map(p => (docs[p] ? encode(docs[p]) : null)));
     if (x.kind === 'guard') return 'null';
     if (x.kind === 'pilotConfig') return JSON.stringify({ root: '', executor: 'CANONICAL_READ_ONLY', settings: { commands: COMMANDS, policyIds } });
     throw Error('UNEXPECTED_IO_' + x.kind);
@@ -227,7 +227,7 @@ function createHarness(customize = () => {}) {
       return codec.encode(f4ActivitiesCreate_({ config: nodeConfig, db: { transaction: () => { throw Error('NO_REMOTE'); } }, clock: () => arg.now, authority: auth, principals: { resolve: () => ({ uid: identity.uid, kind: 'BOARD_ACTOR' }) }, executionGate: () => {} }).plan(raw, {}, f4ActivitiesPipeline_().command(arg.request)));
     }, { docs: Object.entries(docs).map(([p, d]) => [p, encode(d)]), request, uid, now })));
     if (apply && out.response.businessState === 'COMMIT_APPLIED') {
-      for (const w of out.writes) docs[w.path] = w.data;
+      for (const w of [...(out.writes || []), ...(out.technicalWrites || [])]) if (w && w.path && w.data !== undefined) docs[w.path] = w.data;
     }
     return out;
   }
@@ -276,9 +276,9 @@ test('[S01] http handler preserves ACT error codes including PROPOSAL_INVALIDATE
 
 test('[S02] nodeActivityRoute routes non-CREATE ACT edits/realize/finalizeAttendance via FLOW lane and MemberPresentation create', () => {
   const h = createHarness(docs => {
-    docs['commandExecutorRoutes/ACT_FLOW_ACTIVITY_SAVE'] = { schemaVersion: 'geapa-act-flow-route-v1', projectId: 'demo-geapa-functions-local', routeId: 'ACT_FLOW_ACTIVITY_SAVE', commandType: 'ACT.ACTIVITY_SAVE', state: 'ACTIVE', executor: 'CLOUD_RUN_NODE', scopeId: 'SC_1', actorUids: ['CF_ADMIN'], epoch: 1, revision: 1, operationIds: [], availabilityMode: 'OPEN', maxOperationsPerHour: 20, startsAt: Date.now() - 1000, expiresAt: Date.now() + 3600000 };
-    docs['commandExecutorRoutes/ACT_FLOW_ACTIVITY_REALIZE'] = { schemaVersion: 'geapa-act-flow-route-v1', projectId: 'demo-geapa-functions-local', routeId: 'ACT_FLOW_ACTIVITY_REALIZE', commandType: 'ACT.ACTIVITY_REALIZE', state: 'ACTIVE', executor: 'CLOUD_RUN_NODE', scopeId: 'SC_1', actorUids: ['CF_ADMIN'], epoch: 1, revision: 1, operationIds: [], availabilityMode: 'OPEN', maxOperationsPerHour: 20, startsAt: Date.now() - 1000, expiresAt: Date.now() + 3600000 };
-    docs['actFlowExecutorScopes/SC_1'] = { id: 'SC_1', projectId: 'demo-geapa-functions-local', synthetic: true, revision: 1, resourcePaths: ['canonicalActivities/ATV_PLAN'] };
+    docs['commandExecutorRoutes/ACT_FLOW_ACTIVITY_SAVE'] = { schemaVersion: 'geapa-act-flow-route-v1', projectId: 'geapa-convergencia-dev', syntheticOnly: true, routeId: 'ACT_FLOW_ACTIVITY_SAVE', commandType: 'ACT.ACTIVITY_SAVE', state: 'ACTIVE', executor: 'CF_GEN2_DEV_EDIT_V1', scopeId: 'SC_1', actorUids: ['CF_ADMIN'], epoch: 1, revision: 1, operationIds: [], availabilityMode: 'TIMEBOXED', maxOperations: 20, startsAt: Date.now() - 1000, expiresAt: Date.now() + 3600000 };
+    docs['commandExecutorRoutes/ACT_FLOW_ACTIVITY_REALIZE'] = { schemaVersion: 'geapa-act-flow-route-v1', projectId: 'geapa-convergencia-dev', syntheticOnly: true, routeId: 'ACT_FLOW_ACTIVITY_REALIZE', commandType: 'ACT.ACTIVITY_REALIZE', state: 'ACTIVE', executor: 'CF_GEN2_DEV_EDIT_V1', scopeId: 'SC_1', actorUids: ['CF_ADMIN'], epoch: 1, revision: 1, operationIds: [], availabilityMode: 'TIMEBOXED', maxOperations: 20, startsAt: Date.now() - 1000, expiresAt: Date.now() + 3600000 };
+    docs['actFlowExecutorScopes/SC_1'] = { id: 'SC_1', projectId: 'geapa-convergencia-dev', synthetic: true, revision: 1, resourcePaths: ['canonicalActivities/ATV_PLAN'] };
   });
   const editRoute = JSON.parse(h.domain.run(arg => { nodeIdentity({ uid: 'CF_ADMIN', expiresAt: arg.now + 60000 }); return nodeActivityRoute({ route: '/admin/atividades/salvar', payload: { idAtividade: 'ATV_PLAN' } }); }, { now: h.now }));
   a.equal(editRoute.lane, 'FLOW');
@@ -544,7 +544,7 @@ test('[S15][S16][S17][S18][S19] Level-3 rectification lifecycle: propose, notifi
   // S19: Self-approval forbidden when President proposes own rectification
   const p3Out = h.execRoute('/admin/atividades/retificacao/propor', { idAtividade: 'ATV_REALIZED', revision: 2, campos: { contaPresenca: false }, motivo: 'Auto-proposta' }, 'CF_PRES', true);
   const p3Id = p3Out.response.result.proposalRef.id;
-  a.equal(h.read('/admin/atividades/detalhe', { idAtividade: 'ATV_REALIZED' }, 'CF_PRES').data.propostasRetificacao[0].podeDecidir, false);
+  a.equal(h.read('/admin/atividades/detalhe', { idAtividade: 'ATV_REALIZED' }, 'CF_PRES').data.propostasRetificacao.find(p => p.id === p3Id).podeDecidir, false);
   const selfOut = h.execRoute('/admin/atividades/retificacao/decidir', { idProposta: p3Id, decisao: 'APPROVE', motivo: 'Tentativa autoaprovação' }, 'CF_PRES', false);
   a.equal(selfOut.response.businessState, 'REJECTED');
   a.equal(selfOut.response.error.reasonCode, 'SELF_APPROVAL_FORBIDDEN');
