@@ -814,7 +814,7 @@ test('[3C] Rectification proposal binds exact content hash, preserves dual autho
   a.equal(reuseOut.response.error.reasonCode, 'PROPOSAL_NOT_PENDING');
 
   // Restore function and propose again -> APPROVE preserves both proposer and decider authorship in history
-  delete h.docs['memberFunctions/VIG-001'].endDateReal;
+  h.docs['memberFunctions/VIG-001'].endDateReal = null;
   const p2 = h.execRoute('/admin/atividades/retificacao/propor', {
     idAtividade: 'ATV_REALIZED', revision: 1,
     campos: { cargaHoraria: 5 }, motivo: 'Nova proposta válida'
@@ -841,7 +841,6 @@ test('[3D] Ordinary ATTENDANCE_FINALIZE supports optional joint realization only
       fieldMasks: { ACTIVITY_BOARD_READ: [], ACTIVITY_ATTENDANCE_MANAGE: [] },
       targets: { ownPerson: false, allowedTargetScopes: ['ACTIVITIES'], allowedBoards: [], allowedRoles: [], allowedPersons: ['PES-000004'], allowedResources: [], resourceScope: { kind: 'ACTIVITIES' } }
     };
-    h.policyIds.push('POL_RH_ACT');
 
     docs['activityAttendanceCollections/ATV_PLAN'].state = 'OPEN';
     docs['activityAttendanceCollections/ATV_PLAN'].draftSavedAt = docs['canonicalActivities/ATV_PLAN'].startsAt;
@@ -863,6 +862,7 @@ test('[3D] Ordinary ATTENDANCE_FINALIZE supports optional joint realization only
     docs['presentationUnitHeads/UNI_PEND'] = { id: 'UNI_PEND', revision: 1, recordMode: 'NEW_V2', personRef: ref('person', 'PES-000001'), cycleRef: ref('cycle', 'SYN_CYC'), presentationRef: ref('presentation', 'APR_PEND') };
     docs['canonicalPresentations/APR_PEND'] = { id: 'APR_PEND', revision: 1, recordMode: 'NEW_V2', cycleRef: ref('cycle', 'SYN_CYC'), personRef: ref('person', 'PES-000001'), sessionRef: ref('session', 'SES_PR_TEST'), realizationRef: null };
   });
+  h.policyIds.push('POL_RH_ACT');
 
   // RH-only actor sees podeFinalizar=true, podeReconhecerRealizacaoNaChamada=false
   const rhChamada = JSON.parse(h.domain.run(arg => {
