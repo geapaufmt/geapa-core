@@ -120,9 +120,11 @@ function createHarness(customize = () => {}) {
   put('activityTypes', 'TYP_SEM_CHAMADA', { name: 'Reunião Técnica', countsAttendance: true, countsAbsence: true, allowsJustification: true, durationMinutes: 120, visibility: 'MEMBERS', status: 'ACTIVE', attendancePolicyRef: ref('attendancePolicy', 'POL_ATT'), portalModel: basePortalModel });
   put('activityTypes', 'TYP_ALT', { name: 'Workshop Prático', countsAttendance: false, countsAbsence: false, allowsJustification: false, durationMinutes: 180, visibility: 'PUBLIC', status: 'ACTIVE', attendancePolicyRef: ref('attendancePolicy', 'POL_ATT'), portalModel: { ...basePortalModel, subtype: 'WORKSHOP' } });
 
-  const startMs = now - 3600000;
-  const endMs = now + 3600000;
-  const futureStartMs = now + 2 * 86400000;
+  const startMs = Date.parse(today + 'T14:00:00-04:00');
+  const endMs = startMs + 7200000;
+  const pastStartMs = Date.parse(pastDay + 'T14:00:00-04:00');
+  const pastEndMs = pastStartMs + 7200000;
+  const futureStartMs = Date.parse(futureDay + 'T14:00:00-04:00');
   const futureEndMs = futureStartMs + 7200000;
 
   // ATV_PLAN: scheduled today (in attendance window), DRAFT roster ready
@@ -159,8 +161,8 @@ function createHarness(customize = () => {}) {
     typeRef: ref('activityType', 'TYP_SEM_CHAMADA'), typeRevision: 1,
     typeSnapshot: { name: 'Reunião Técnica', countsAttendance: true, countsAbsence: true, durationMinutes: 120, visibility: 'MEMBERS', allowsJustification: true, portalModel: basePortalModel },
     title: 'Atividade Realizada', location: 'Auditório',
-    startsAt: decode({ timestampValue: new Date(now - 86400000).toISOString() }),
-    endsAt: decode({ timestampValue: new Date(now - 86400000 + 7200000).toISOString() }),
+    startsAt: decode({ timestampValue: new Date(pastStartMs).toISOString() }),
+    endsAt: decode({ timestampValue: new Date(pastEndMs).toISOString() }),
     civilDate: pastDay,
     details: { formato: 'PRESENCIAL', descricaoPublica: 'Desc', responsavelInterno: 'Secretaria' },
     format: 'PRESENCIAL', publicationStatus: 'PUBLICADO', publishedVisibility: 'MEMBERS', status: 'OCCURRED',
@@ -427,12 +429,12 @@ test('[S10][S11] Post-realization allows Level-1 direct, Level-2 justified+confi
   a.equal(outL1.response.result.editAudit.maxLevel, 1);
 
   // Level-2 missing reason -> REJECTED
-  const outL2NoReason = h.execRoute('/admin/atividades/salvar', { idAtividade: 'ATV_REALIZED', revision: 2, campos: { horarioInicio: '19:30' } }, 'CF_ADMIN', false);
+  const outL2NoReason = h.execRoute('/admin/atividades/salvar', { idAtividade: 'ATV_REALIZED', revision: 2, campos: { horarioInicio: '19:30', horarioFim: '21:30' } }, 'CF_ADMIN', false);
   a.equal(outL2NoReason.response.businessState, 'REJECTED');
   a.equal(outL2NoReason.response.error.reasonCode, 'REASON_REQUIRED');
 
   // Level-2 missing confirmation -> REJECTED
-  const outL2NoConf = h.execRoute('/admin/atividades/salvar', { idAtividade: 'ATV_REALIZED', revision: 2, campos: { horarioInicio: '19:30' }, motivo: 'Atraso técnico' }, 'CF_ADMIN', false);
+  const outL2NoConf = h.execRoute('/admin/atividades/salvar', { idAtividade: 'ATV_REALIZED', revision: 2, campos: { horarioInicio: '19:30', horarioFim: '21:30' }, motivo: 'Atraso técnico' }, 'CF_ADMIN', false);
   a.equal(outL2NoConf.response.businessState, 'REJECTED');
   a.equal(outL2NoConf.response.error.reasonCode, 'EDIT_CONFIRMATION_REQUIRED');
 
@@ -466,6 +468,8 @@ test('[S12] PrepareActivityCalendar skips capacity/session check when civilDate 
 
 test('[S13][S14] Simplified realization: optional motivo on scheduled civilDate, required otherwise, and atomic finalizeAttendance gated on both capabilities', () => {
   const h = createHarness((docs, { today }) => {
+    docs['activityAttendanceCollections/ATV_PLAN'].state = 'OPEN';
+    docs['activityAttendanceCollections/ATV_PLAN'].draftSavedAt = docs['canonicalActivities/ATV_PLAN'].startsAt;
     docs['activityAttendanceCollections/ATV_PLAN'].rosterCount = 1;
     docs['activityAttendanceCollections/ATV_PLAN'].rosterActivityRevision = 1;
     docs['activityAttendanceCollections/ATV_PLAN'].rosterMembersEpoch = 1;
