@@ -94,8 +94,8 @@ function createHarness(customize = () => {}) {
       ordinaryMaterialRequirementRef: ref('policy', 'SYN_MAT_REQ')
     }
   };
-  put('academicSemesters', 'SEM_2026_1', { label: '2026/1', semesterLabel: '2026/1', civilStart: '2026-01-01', civilEnd: '2026-07-15', status: 'ACTIVE' });
-  put('academicSemesters', 'SEM_2026_2', { label: '2026/2', semesterLabel: '2026/2', civilStart: '2026-07-16', civilEnd: '2026-12-31', status: 'ACTIVE' });
+  put('academicSemesters', 'SEM_2026_1', { label: '2026/1', semesterLabel: '2026/1', cycleId: 'SYN_CYC', cycleRef: ref('cycle', 'SYN_CYC'), civilStart: '2026-01-01', civilEnd: '2026-12-31', status: 'ACTIVE' });
+  put('academicSemesters', 'SEM_2026_2', { label: '2026/2', semesterLabel: '2026/2', cycleId: 'SYN_CYC', cycleRef: ref('cycle', 'SYN_CYC'), civilStart: '2026-01-01', civilEnd: '2026-12-31', status: 'ACTIVE' });
   put('presentationCapacityHeads', 'registry', { kind: 'DOMAIN_FENCE', membersEpoch: 1, cycleRegistryEpoch: 1 });
   put('presentationCapacityHeads', 'SYN_CYC', { kind: 'CYCLE', cycleRef: ref('cycle', 'SYN_CYC'), state: 'SEALED', capacityEpoch: 1, synchronizedMembersEpoch: 1, synchronizedCycleRegistryEpoch: 1, validUntil: decode({ timestampValue: new Date(now + 3600000).toISOString() }) });
   put('activityAttendanceRegistry', 'current', { epoch: 1 });
@@ -324,31 +324,42 @@ test('[S06] Materializing APO/APU_* on NEW_V2 realized activity succeeds in them
   });
   const detail = h.read('/admin/atividades/detalhe', { idAtividade: 'ATV_REALIZED' });
   a.equal(detail.ok, true);
-  a.equal(detail.data.dimensoesOperacionais.realizacao.estado, 'REALIZADA');
+  a.equal(detail.data.dimensoesOperacionais.realizacao.codigo, 'REALIZADA');
 });
 
 test('[S07] Five independent operational dimensions cover planned, published, realized-without-attendance, pending-material and cancelled', () => {
   const h = createHarness();
   const dPlan = h.read('/admin/atividades/detalhe', { idAtividade: 'ATV_PLAN' }).data;
-  a.equal(dPlan.dimensoesOperacionais.planejamento.estado, 'PLANEJADA');
-  a.equal(dPlan.dimensoesOperacionais.publicacao.estado, 'PUBLICADA');
-  a.equal(dPlan.dimensoesOperacionais.realizacao.estado, 'PENDENTE');
-  a.equal(dPlan.dimensoesOperacionais.frequencia.estado, 'PENDENTE');
-  a.equal(dPlan.dimensoesOperacionais.documentacao.estado, 'NAO_APLICAVEL');
+  a.equal(dPlan.dimensoesOperacionais.planejamento.codigo, 'PLANEJADA');
+  a.equal(dPlan.dimensoesOperacionais.publicacao.codigo, 'PUBLICADA');
+  a.equal(dPlan.dimensoesOperacionais.realizacao.codigo, 'PENDENTE');
+  a.equal(dPlan.dimensoesOperacionais.frequencia.codigo, 'PENDENTE');
+  a.equal(dPlan.dimensoesOperacionais.documentacao.codigo, 'NAO_APLICAVEL');
 
   const dReal = h.read('/admin/atividades/detalhe', { idAtividade: 'ATV_REALIZED' }).data;
-  a.equal(dReal.dimensoesOperacionais.realizacao.estado, 'REALIZADA');
-  a.equal(dReal.dimensoesOperacionais.frequencia.estado, 'FINALIZADA');
+  a.equal(dReal.dimensoesOperacionais.realizacao.codigo, 'REALIZADA');
+  a.equal(dReal.dimensoesOperacionais.frequencia.codigo, 'FINALIZADA');
 
   // Cancelled activity
   h.docs['canonicalActivities/ATV_PLAN'].status = 'CANCELLED';
   const dCanc = h.read('/admin/atividades/detalhe', { idAtividade: 'ATV_PLAN' }).data;
-  a.equal(dCanc.dimensoesOperacionais.realizacao.estado, 'CANCELADA');
+  a.equal(dCanc.dimensoesOperacionais.realizacao.codigo, 'NAO_APLICAVEL');
+  a.equal(dCanc.dimensoesOperacionais.planejamento.codigo, 'CANCELADA');
 });
 
 test('[S08] Ordinary ACTIVITY_ADMIN_REVIEW is disabled & uninitialized on new activities; historical CONFERIDA stays read-only and never blocks ACTIVITY_SAVE', () => {
   const h = createHarness();
-  h.docs['canonicalActivities/ATV_PLAN'].administrativeReview = { state: 'CONFIRMED', cycleId: 'SYN_CYC', reviewedByName: 'Auditor Histórico', reviewedAt: h.docs['canonicalActivities/ATV_PLAN'].startsAt };
+  h.docs['canonicalActivities/ATV_PLAN'].administrativeReview = {
+    schemaVersion: 'activity-administrative-review-v1',
+    state: 'CONFIRMED',
+    cycleRef: ref('cycle', 'SYN_CYC'),
+    revision: 1,
+    initializedAt: h.docs['canonicalActivities/ATV_PLAN'].startsAt,
+    initializationRef: 'MIG_SYN_1',
+    confirmedAt: h.docs['canonicalActivities/ATV_PLAN'].startsAt,
+    confirmedBy: ref('person', 'PES-000001'),
+    confirmationOperationId: 'a'.repeat(32)
+  };
   const detail = h.read('/admin/atividades/detalhe', { idAtividade: 'ATV_PLAN' }).data;
   a.equal(detail.atividade.podeConferir, false);
   a.equal(detail.atividade.estadoConferencia, 'CONFERIDA');
@@ -454,7 +465,7 @@ test('[S13][S14] Simplified realization: optional motivo on scheduled civilDate,
     docs['activityAttendanceCollections/ATV_PLAN'].rosterCount = 1;
     docs['activityAttendanceCollections/ATV_PLAN'].rosterActivityRevision = 1;
     docs['activityAttendanceCollections/ATV_PLAN'].rosterMembersEpoch = 1;
-    docs['activityAttendanceCollections/ATV_PLAN'].roster = { 'PES-000001': ref('attendance', 'ATT_1') };
+    docs['activityAttendanceCollections/ATV_PLAN'].roster = { ATT_1: ref('attendance', 'ATT_1') };
     docs['activityAttendance/ATT_1'] = {
       id: 'ATT_1', revision: 1, recordMode: 'NEW_V2', activityRef: ref('activity', 'ATV_PLAN'),
       personRef: ref('person', 'PES-000001'), ownerPersonRef: 'PES-000001', status: 'UNRECORDED',
