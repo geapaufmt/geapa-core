@@ -376,9 +376,11 @@ function activityAttendanceCollectionsPath(id){return 'activityAttendanceCollect
   const scheduled=a&&['ACTIVE','CONFIRMED'].includes(a.status),inTime=!scheduled||s&&(f4CycleParameters_().dateAvailable(cfg?.parameters,'thematicMinimumDays',nowDay,s.civilDate)||f4ActivitiesPreagenda_().availableDeadline({get,now:clock()},s,'THEME',u));
   const currentTitle=pr&&f4ActivitiesTitleIsCurrent_(pr,t,doc(pr.finalConfirmationRef))?pr.title:content.titleOrObject||'';
   const principalReq=!f4CycleParameters_().isManaged(cfg?.parameters)||cfg?.parameters?.principalAxisRequired!==false,secAllowed=!f4CycleParameters_().isManaged(cfg?.parameters)||cfg?.parameters?.secondaryAxisEnabled===true;
-  const themeMode=rz?.recognized&&rz.occurred?'REALIZED':a?.status==='CONFIRMED'&&s?.civilDate>=nowDay?'SCHEDULED':null;
-  const upPol=doc(rq?.uploadPolicyRef),matPolOk=!!rq&&upPol?.active===true&&upPol?.approved===true&&upPol?.workspace?.enabled===true&&!rq.currentSubmissionRef&&!rq.currentRegularizationRef&&!rq.openCorrectionCount&&!(rq.receiptRefs||[]).length;
-  const phPol=pr&&!pr.photo&&f4ActivitiesPhotoPolicy_(get,pr,u.cycleRef).policy,photoOk=!!phPol&&phPol.usage==='PRESENTATION_PHOTO'&&phPol.approved===true&&phPol.active===true&&phPol.allowBoardUpload===true&&phPol.workspace?.enabled===true;
+  const activityRealized=activity?.recordMode==='NEW_V2'&&activity.status==='OCCURRED'&&actRz?.recognized===true&&actRz.occurred===true;
+  const themeMode=(rz?.recognized&&rz.occurred||!rz&&activityRealized)?'REALIZED':a?.status==='CONFIRMED'&&s?.civilDate>=nowDay?'SCHEDULED':null;
+  const cfgReq=cfg?.parameters?.ordinaryMaterialRequirementRef&&doc(cfg.parameters.ordinaryMaterialRequirementRef);
+  const upPol=doc(rq?.uploadPolicyRef||cfgReq?.uploadPolicyRef),matPolOk=!!upPol&&upPol.active===true&&upPol.approved===true&&upPol.workspace?.enabled===true&&(rq?!rq.currentSubmissionRef&&!rq.currentRegularizationRef&&!rq.openCorrectionCount&&!(rq.receiptRefs||[]).length:themeMode==='REALIZED');
+  const phPol=(!pr||!pr.photo)&&f4ActivitiesPhotoPolicy_(get,pr||{cycleRef:u.cycleRef},u.cycleRef).policy,photoOk=!!phPol&&phPol.usage==='PRESENTATION_PHOTO'&&phPol.approved===true&&phPol.active===true&&phPol.allowBoardUpload===true&&phPol.workspace?.enabled===true;
   const missingReqUnitTema=!currentTitle||(!axis||axis.kind==='NONE')&&principalReq||secAllowed&&(!secondary||secondary.kind==='NONE');
   const missingTemaFields=missingReqUnitTema||!content.summary;
   if(!currentTitle)pushUnique(pendencias,'Título da apresentação pendente');
@@ -388,7 +390,7 @@ function activityAttendanceCollectionsPath(id){return 'activityAttendanceCollect
   if(!missingReqUnitTema)pushUnique(regularizados,t?.workflowState==='APPROVED'?'Título e eixos já aprovados':'Título e eixos já informados');
   if(content.summary)pushUnique(regularizados,'Resumo do tema já informado');
   if(rq?.currentRegularizationRef||rq?.currentSubmissionRef)pushUnique(regularizados,'Slide/material já submetido ou regularizado');else pushUnique(pendencias,'Slide/material pendente');
-  if(pr?.photo)pushUnique(regularizados,'Foto da reunião já registrada');else if(!pr)pushUnique(naoReconstruidos,'Foto da reunião não reconstruída (apresentação ainda não materializada)');else if(phPol?.required===true)pushUnique(pendencias,'Foto da reunião pendente (obrigatória)');else pushUnique(opcionais,'Foto da reunião opcional neste ciclo');
+  if(pr?.photo)pushUnique(regularizados,'Foto da reunião já registrada');else if(!pr&&themeMode!=='REALIZED')pushUnique(naoReconstruidos,'Foto da reunião não reconstruída (apresentação ainda não materializada)');else if(phPol?.required===true)pushUnique(pendencias,'Foto da reunião pendente (obrigatória)');else pushUnique(opcionais,'Foto da reunião opcional neste ciclo');
   const realizacaoAtividadePendente=!!activity&&activity.recordMode==='NEW_V2'&&activity.status==='SCHEDULED'&&!actRz?.recognized&&!!(s?.civilDate||activity.civilDate)&&(s?.civilDate||activity.civilDate)<=nowDay;
   if(!themeMode){
    if(realizacaoAtividadePendente){

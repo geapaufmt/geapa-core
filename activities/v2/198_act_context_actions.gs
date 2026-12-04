@@ -5,19 +5,18 @@ function f4ActivityContextActions_(options,id){
  return ports.readWithAuthoritySnapshot((check,get)=>{
   const ref=M.ref('activity',id),auth=ports.readAuthority([M.path(ref)],false),a=get(M.path(ref));
   N(a&&a.sourceSnapshotState!=='ABSENT_FROM_CURRENT_SNAPSHOT','RESOURCE_NOT_FOUND');check([auth]);
-  const now=clock(),c=get('activityAttendanceCollections/'+id),historical=['HISTORICAL_PARTIAL','HISTORICAL_RECOGNIZED'].includes(a.recordMode),locked=a.administrativeReview?.state==='CONFIRMED';
+  const now=clock(),c=get('activityAttendanceCollections/'+id),historical=['HISTORICAL_PARTIAL','HISTORICAL_RECOGNIZED'].includes(a.recordMode),editPolicy=f4ActivityEditPolicy_().evaluate({a,c,get,ports,clock:()=>now,board:true});
   const actions=[],memo=new Map();
   function allowed(command,refs=[ref]){const key=command+refs.map(M.path).join();if(!memo.has(key))memo.set(key,ports.commandAccess(command,refs));return memo.get(key);}
   function add(id,label,command,enabled,reason,refs){if(!command||allowed(command,refs))actions.push({id,label,enabled:!!enabled,reason:enabled?'':reason});}
   add('detail','Ver detalhes',null,true,'');
-  add('edit','Editar','ACTIVITY_SAVE',!historical&&!locked&&!a.realizationRef&&!['CANCELLED','ARCHIVED'].includes(a.status),locked?'Atividade conferida: edição bloqueada.':historical?'Registro histórico: utilize a conferência autorizada.':'O estado da atividade não permite edição comum.');
-  if(a.administrativeReview)add('review','Conferência administrativa','ACTIVITY_ADMIN_REVIEW',!locked, 'Atividade já conferida.');
+  add('edit','Editar atividade','ACTIVITY_SAVE',editPolicy.podeEditar,editPolicy.podeEditar?'':(editPolicy.bloqueioGeral||'O estado atual da atividade não permite edição.'));
   const normal=!historical,notCancelled=!['CANCELLED','ARCHIVED'].includes(a.status);
   if(a.publicationStatus==='PUBLICADO')add('hide','Ocultar','ACTIVITY_PUBLICATION_SET',normal,'Registro histórico somente leitura.');
   else add('publish','Publicar','ACTIVITY_PUBLICATION_SET',normal&&notCancelled&&!a.realizationRef&&!!(a.title&&a.location&&a.format&&a.typeSnapshot?.portalModel),'Estado ou dados obrigatórios impedem a publicação.');
   if(a.status==='CANCELLED')add('reopen','Reabrir','ACTIVITY_PUBLICATION_SET',normal,'Registro histórico somente leitura.');
   else add('cancel','Cancelar atividade','ACTIVITY_PUBLICATION_SET',normal&&notCancelled&&!a.realizationRef,'Atividade histórica, encerrada ou já realizada.');
-  add('realize','Registrar realização','ACTIVITY_REALIZE',normal&&notCancelled&&!a.realizationRef&&a.civilDate<=M.day(now),'A atividade precisa ser operacional, ainda não realizada e ocorrer até hoje.');
+  add('realize','Marcar como realizada','ACTIVITY_REALIZE',normal&&notCancelled&&!a.realizationRef&&a.civilDate<=M.day(now),'A atividade precisa ser operacional, ainda não realizada e ocorrer até hoje.');
   add('attendance','Gerenciar chamada','ATTENDANCE_FINALIZE',normal&&notCancelled&&!!c,'Não existe chamada operacional elegível.');
   const exceptionalAttendance=f4ExtraordinaryAttendanceEligibility_(a,c,now),authorization=c?.extraordinaryAttendance,activeAuthorization=authorization?.status==='ACTIVE';
   if(c)add('attendance-authorization',activeAuthorization?'Revogar autorização de chamada extraordinária':'Autorizar chamada extraordinária',activeAuthorization?'ATTENDANCE_EXTRAORDINARY_REVOKE':'ATTENDANCE_EXTRAORDINARY_AUTHORIZE',activeAuthorization||exceptionalAttendance.eligible,exceptionalAttendance.reason);
@@ -57,7 +56,7 @@ function f4ActivityContextActions_(options,id){
      if(!firstBlocker&&diag.resumoBloqueio)firstBlocker=diag.resumoBloqueio;
     }
    }
-   actions.push({id:'presentation-regularize',label:'Registro administrativo extraordinário',enabled:!!eligible,reason:eligible?'':(firstBlocker||'Nenhuma apresentação elegível para registro administrativo extraordinário nesta atividade.')});
+   actions.push({id:'presentation-regularize',label:'Regularizar apresentação',enabled:!!eligible,reason:eligible?'':(firstBlocker||'Nenhuma apresentação elegível para regularização documental nesta atividade.')});
   }
   return {ok:true,data:{schemaVersion:'activity-actions-v1',activityId:id,revision:a.revision,title:a.title||id,validUntil:now+30000,actions,
    attendanceAuthorization:c?{collectionRevision:c.revision,status:authorization?.status||'NONE',reason:authorization?.reason||'',authorizedAt:authorization?.authorizedAt?M.ms(authorization.authorizedAt):null}:null,

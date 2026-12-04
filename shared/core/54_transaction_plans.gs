@@ -6,7 +6,7 @@ function f4TransactionPlans_(){
  const bytes=v=>unescape(encodeURIComponent(JSON.stringify(v))).length;
  const hash=v=>C.hash(F.encode(v));
  const limit={writes:400,reads:200,requestBytes:4*1024*1024,documentBytes:512*1024};
- function assertBudget(f,plan){const attendance=plan?.kind==='ACT'&&['ACT.ATTENDANCE_SAVE_DRAFT','ACT.ATTENDANCE_FINALIZE','ACT.ATTENDANCE_ROSTER_APPLY'].includes(plan.commandType);N(f.writes<=limit.writes&&f.reads<=(attendance?360:limit.reads)&&f.requestBytes<=limit.requestBytes&&f.documentBytes<=limit.documentBytes,'AGGREGATE_LIMIT_EXCEEDED');return f}
+ function assertBudget(f,plan){const attendance=plan?.kind==='ACT'&&['ACT.ATTENDANCE_SAVE_DRAFT','ACT.ATTENDANCE_FINALIZE','ACT.ATTENDANCE_ROSTER_APPLY','ACT.ACTIVITY_REALIZE'].includes(plan.commandType);N(f.writes<=limit.writes&&f.reads<=(attendance?360:limit.reads)&&f.requestBytes<=limit.requestBytes&&f.documentBytes<=limit.documentBytes,'AGGREGATE_LIMIT_EXCEEDED');return f}
  function effects(p){return [...p.sourceWrites,...p.headWrites,...p.claimWrites,...p.projectionWrites,...p.technicalWrites,...p.deletes]}
  function finalize(tx,p,result,now,deadline){
   const seen=new Set();for(const w of effects(p)){N(!seen.has(w.path),'M13_PRODUCER_COLLISION');seen.add(w.path);tx.get(w.path);}

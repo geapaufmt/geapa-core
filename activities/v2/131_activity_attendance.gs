@@ -45,7 +45,7 @@ function f4AttendanceCommands_(x) {
  }
  function decision(value){N(actor.kind==='BOARD_ACTOR','AUTHORIZATION_DENIED');N(value&&typeof value.reasonCode==='string','HUMAN_DECISION_REQUIRED');return {reasonCode:text(value.reasonCode,80),reason:text(value.reason),decidedAt:M.stamp(now),actorPersonRef:actor.personRef};}
  function fence(){const ref=M.ref('attendanceRegistry','current'),old=load(ref,false,true);save(ref,{epoch:(old?.epoch||0)+1});}
- function history(action,subjectRef,ownerPersonRef,summary,key){const data={action,subjectRef,ownerPersonRef:ownerPersonRef||'',visibility:ownerPersonRef?'OWNER':'BOARD',summary,occurredAt:M.stamp(now)};if(key){const r=M.ref('history',M.hash({operationId:x.operationId,action,subject:key}).slice(0,32));N(!load(r,false,true),'CONFLICT','EVENT_EXISTS');save(r,{...data,actorAuthorityBasis:x.authorityBasis,actor,recordedAt:M.stamp(now)});}else event('history',data);}
+ function history(action,subjectRef,ownerPersonRef,summary,key,extra=null){const data={action,subjectRef,ownerPersonRef:ownerPersonRef||'',visibility:ownerPersonRef?'OWNER':'BOARD',summary,occurredAt:M.stamp(now),...(extra&&typeof extra==='object'?extra:{})};if(key){const r=M.ref('history',M.hash({operationId:x.operationId,action,subject:key}).slice(0,32));N(!load(r,false,true),'CONFLICT','EVENT_EXISTS');save(r,{...data,actorAuthorityBasis:x.authorityBasis,actor,recordedAt:M.stamp(now)});}else event('history',data);}
  function collection(activityRef,expected=true){return load(collectionRef(activityRef),expected);}
  // Drafts and roster metadata do not replace the official attendance decision.
  // Keep a pending justification attached to that unchanged fact when its document advances.
@@ -80,7 +80,7 @@ function f4AttendanceCommands_(x) {
   revision(collectionRef(p.activityRef),{...c,extraordinaryAttendance:value});fence();history(revoke?'EXTRAORDINARY_ATTENDANCE_REVOKED':'EXTRAORDINARY_ATTENDANCE_AUTHORIZED',p.activityRef,null,revoke?'Autorização extraordinária revogada':value.reason);
   return {status:value.status,collectionRevision:c.revision+1};
  }
- function sheet(finalize){
+ function sheet(finalize,finalizeOnRealize=null){
   const activity=load(p.activityRef,true),c=collection(p.activityRef);
   N(c.revision===p.collectionRevision,'STALE_REVISION','ATTENDANCE_CHANGED');
   N(actor.kind==='BOARD_ACTOR'&&activity.status!=='CANCELLED','AUTHORIZATION_DENIED');
@@ -89,15 +89,16 @@ function f4AttendanceCommands_(x) {
   extraordinaryRoster(activity,c);
   N(c.roster&&Object.keys(c.roster).length===c.rosterCount&&c.rosterCount>0&&c.rosterCount<=50,'UNRESOLVED_DEPENDENCY','ATTENDANCE_ROSTER');
   const membersFence=load(M.ref('capacity','registry'));N(c.rosterMembersEpoch===membersFence.membersEpoch,'STALE_REVISION','ATTENDANCE_MEMBERS_CHANGED');
-  N(c.rosterActivityRevision===activity.revision,'STALE_REVISION','ATTENDANCE_ACTIVITY_CHANGED');
-  N(p.records&&Object.getPrototypeOf(p.records)===Object.prototype&&Object.keys(p.records).every(id=>Object.hasOwn(c.roster,id)),'VALIDATION_ERROR','UNKNOWN_PARTICIPANT');
+  N(c.rosterActivityRevision===(finalizeOnRealize?finalizeOnRealize.previousActivityRevision:activity.revision),'STALE_REVISION','ATTENDANCE_ACTIVITY_CHANGED');
+  const recs=finalizeOnRealize?(finalizeOnRealize.records||{}):p.records;
+  N(recs&&Object.getPrototypeOf(recs)===Object.prototype&&Object.keys(recs).every(id=>Object.hasOwn(c.roster,id)),'VALIDATION_ERROR','UNKNOWN_PARTICIPANT');
   const summary={totalRegistros:c.rosterCount,totalPresentes:0,totalFaltas:0,totalNaoSeAplica:0};
   x.prefetch(Object.values(c.roster).map(M.path));
   prefetchJustifications(Object.values(c.roster));
   x.prefetch(Object.values(c.roster).flatMap(r=>{const fact=load(r);return [M.path(r)+'/revisions/'+(fact.revision+1),...(finalize?[M.path(M.ref('history',M.hash({operationId:x.operationId,person:fact.personRef.id,action:'ATTENDANCE_FINALIZED'}).slice(0,32)))]:[])];}));
   for(const [id,r] of Object.entries(c.roster)){
-   const fact=load(r),given=p.records[id];let entry=given||{statusPresenca:'',observacoes:''};
-   if(finalize&&Object.keys(p.records).length===0){
+   const fact=load(r),given=recs[id];let entry=given||{statusPresenca:'',observacoes:''};
+   if(finalize&&Object.keys(recs).length===0){
     const saved=c.draftSavedAt&&(!c.reopenedAt||M.ms(c.draftSavedAt)>=M.ms(c.reopenedAt))?fact.draft:c.state==='REOPENED'?fact:null;
     if(saved)entry={statusPresenca:saved.status==='PRESENT'?(saved.modality==='REMOTA'?'PRESENTE_REMOTO':'PRESENTE_PRESENCIAL'):'',observacoes:saved.observations||''};
    }
@@ -116,8 +117,8 @@ function f4AttendanceCommands_(x) {
    if(status==='PRESENT')summary.totalPresentes++;else if(['ABSENT','JUSTIFIED','EXCUSED'].includes(status))summary.totalFaltas++;else if(status==='NOT_APPLICABLE')summary.totalNaoSeAplica++;
    if(finalize){const hr=M.ref('history',M.hash({operationId:x.operationId,person:fact.personRef.id,action:'ATTENDANCE_FINALIZED'}).slice(0,32));save(hr,{action:'ATTENDANCE_FINALIZED',subjectRef:r,ownerPersonRef:fact.personRef.id,visibility:'OWNER',summary:status,occurredAt:M.stamp(now)});}
   }
-  revision(collectionRef(p.activityRef),{...c,...(finalize?consumed(c):{}),state:finalize?'CLOSED':c.state==='REOPENED'?'REOPENED':'OPEN',draftSavedAt:M.stamp(now),draftSavedBy:actor.personRef,...(finalize?{unrecordedCount:0,lastFinalizedAt:M.stamp(now),lastFinalizedBy:actor.personRef,officialSummary:summary}:{})});
-  if(finalize)fence();history(finalize?'ATTENDANCE_FINALIZED':'ATTENDANCE_DRAFT_SAVED',p.activityRef,null,finalize?'Chamada finalizada':'Rascunho salvo');
+  revision(collectionRef(p.activityRef),{...c,...(finalize?consumed(c):{}),...(finalizeOnRealize?{rosterActivityRevision:finalizeOnRealize.nextActivityRevision}:{}),state:finalize?'CLOSED':c.state==='REOPENED'?'REOPENED':'OPEN',draftSavedAt:M.stamp(now),draftSavedBy:actor.personRef,...(finalize?{unrecordedCount:0,lastFinalizedAt:M.stamp(now),lastFinalizedBy:actor.personRef,officialSummary:summary}:{})});
+  if(finalize)fence();history(finalize?'ATTENDANCE_FINALIZED':'ATTENDANCE_DRAFT_SAVED',p.activityRef,null,finalize?'Chamada finalizada':'Rascunho salvo',finalizeOnRealize?p.activityRef.id+':finalize':null);
   return {...summary,collectionRevision:c.revision+1,statusChamada:finalize?'FINALIZADA':'SALVA',chamadaFinalizada:finalize,rascunhoSalvo:!finalize};
  }
  function eligibleMembership(personRef,membershipRef,at){
@@ -202,39 +203,64 @@ function f4AttendanceCommands_(x) {
   ACTIVITY_ADMIN_REVIEW(){const result=f4ActivityReview_().handle(x);fence();return result;},
   ACTIVITY_SAVE(){
    N(p.activityRef.kind==='activity'&&p.typeRef.kind==='activityType','VALIDATION_ERROR');const old=load(p.activityRef,true,true),type=load(p.typeRef,true);
-   N(old?.administrativeReview?.state!=='CONFIRMED','INVALID_STATE_TRANSITION','ACTIVITY_REVIEW_LOCKED');N(type.status==='ACTIVE'||type.governance?.state==='APPROVED'&&old?.typeRef.id===p.typeRef.id,'CONFIG_CAPABILITY_DISABLED');const start=instant(p.startsAt),end=instant(p.endsAt);
-   N(!old||old.typeRef.id!==p.typeRef.id||Number.isSafeInteger(old.typeRevision)&&old.typeRevision>0&&old.typeSnapshot,'UNRESOLVED_DEPENDENCY','ACTIVITY_MODEL_SNAPSHOT_REQUIRED');
+   const typeChanged=!old||old.typeRef.id!==p.typeRef.id;
+   N(type.status==='ACTIVE'||type.governance?.state==='APPROVED'&&!typeChanged,'CONFIG_CAPABILITY_DISABLED');const start=instant(p.startsAt),end=instant(p.endsAt);
+   N(!old||typeChanged||Number.isSafeInteger(old.typeRevision)&&old.typeRevision>0&&old.typeSnapshot,'UNRESOLVED_DEPENDENCY','ACTIVITY_MODEL_SNAPSHOT_REQUIRED');
    N(!old?.presentationSessionRef||p.status===old.status,'INVALID_STATE_TRANSITION','USE_ACTIVITY_CANCELLATION');
-   N(end>start&&end-start<=86400000,'VALIDATION_ERROR');N(['SCHEDULED','CANCELLED'].includes(p.status),'VALIDATION_ERROR');
+   const realizedOld=!!(old?.realizationRef||['OCCURRED','NOT_OCCURRED'].includes(old?.status));
+   N(end>start&&end-start<=86400000,'VALIDATION_ERROR');N(['SCHEDULED','CANCELLED'].includes(p.status)||realizedOld&&p.status===old.status,'VALIDATION_ERROR');
    const attendancePolicy=type.attendancePolicyRef?load(type.attendancePolicyRef):null,cycleContext=f4ActivityCycleContext_(x.get,p.cycleRef||old?.cycleRef||attendancePolicy?.cycleRef,p.academicSemesterRef||(old?.academicSemesterId?M.ref('academicSemester',old.academicSemesterId):null),M.day(start));
-   const cyclePolicy=(type.governance||type.attendancePolicyRef||p.attendancePolicyRef)&&(!old||old.typeRef.id!==p.typeRef.id||old.cycleId!==cycleContext.cycleId)?f4ActivityModelCyclePolicy_(x.get,type,cycleContext.cycleId,p.attendancePolicyRef):null;
-   if(type.governance&&(!old||old.typeRef.id!==p.typeRef.id||old.cycleId!==cycleContext.cycleId))N(f4OriginalModelUsage_(x.get,type,cycleContext.cycleId),'AUTHORIZATION_DENIED','MODEL_USAGE_NOT_AUTHORIZED');
-   const c=load(collectionRef(p.activityRef),false,true),structural=old&&(old.typeRef.id!==p.typeRef.id||M.ms(old.startsAt)!==start||M.ms(old.endsAt)!==end||old.cycleId!==cycleContext.cycleId||(old.academicSemesterId||null)!==cycleContext.academicSemesterId);
-   N(!c||old.cycleId===cycleContext.cycleId,'INVALID_STATE_TRANSITION','CHANGE_CYCLE_REQUIRES_NEW_ACTIVITY');
-   N(!old?.realizationRef&&(!structural||!c||c.state==='DRAFT'&&c.rosterCount===0&&!c.preRosterFactCount),'INVALID_STATE_TRANSITION','ACTIVITY_ALREADY_COLLECTING');
-   if(old?.presentationSessionRef&&(M.ms(old.startsAt)!==start||M.ms(old.endsAt)!==end))f4ActivitiesApplyActivityCalendar_(x,old);
-   if(structural&&c){
-    N(old.typeRef.id===p.typeRef.id&&c.policyRef,'UNRESOLVED_DEPENDENCY','ATTENDANCE_RESCHEDULE_POLICY_REQUIRED');
-    const head=load(c.policyRef),policy=head.revision===c.policyRevision?head:x.get(M.path(c.policyRef)+'/revisions/'+c.policyRevision)?.snapshot,period=c.periodRef?load(c.periodRef):null;
-    N(policy?.approved&&policy.revision===c.policyRevision&&(!period||period.approved),'CONFIG_CAPABILITY_DISABLED','ATTENDANCE_RESCHEDULE_POLICY_REQUIRED');
-    revision(collectionRef(p.activityRef),{...c,...cycleContext,opensAt:M.stamp(start-policy.opensBeforeMinutes*60000),closesAt:M.stamp(end+policy.closesAfterMinutes*60000),justificationOpensAt:M.stamp(f4ActivityJustificationWindow_(policy,start,end).opensAt),justificationEndsAt:M.stamp(f4ActivityJustificationWindow_(policy,start,end).endsAt)});
-   }
-   const details=p.details?f4ActivityPortalDetails_(p.details):old?.details||{},appliedModel=old&&old.typeRef.id===p.typeRef.id?old.typeSnapshot.portalModel:type.portalModel,modelContent=p.modelContent===undefined&&old?.modelContent?old.modelContent:appliedModel?f4ActivityContent_(appliedModel,p.modelContent||old?.modelContent,x.get,start,x.memberPresentationCreation===true):null;
-   const criteria=old&&old.typeRef.id===p.typeRef.id?old.typeSnapshot:type;
-   if(criteria.allowedFormats){N(criteria.allowedFormats.includes(details.formato||old?.format),'VALIDATION_ERROR','MODEL_FORMAT_NOT_ALLOWED');if(!old||old.cycleId!==cycleContext.cycleId)N(!type.attendancePolicyRef||(cyclePolicy?.policy||attendancePolicy)?.cycleRef?.id===cycleContext.cycleId,'CONFLICT','MODEL_ATTENDANCE_POLICY_CYCLE');}
+   const cyclePolicy=(type.governance||type.attendancePolicyRef||p.attendancePolicyRef)&&(typeChanged||old.cycleId!==cycleContext.cycleId)?f4ActivityModelCyclePolicy_(x.get,type,cycleContext.cycleId,p.attendancePolicyRef):null;
+   if(type.governance&&(typeChanged||old.cycleId!==cycleContext.cycleId))N(f4OriginalModelUsage_(x.get,type,cycleContext.cycleId),'AUTHORIZATION_DENIED','MODEL_USAGE_NOT_AUTHORIZED');
+   const c=load(collectionRef(p.activityRef),false,true),structural=old&&(typeChanged||M.ms(old.startsAt)!==start||M.ms(old.endsAt)!==end||old.cycleId!==cycleContext.cycleId||(old.academicSemesterId||null)!==cycleContext.academicSemesterId);
+   N(!old||!c||old.cycleId===cycleContext.cycleId,'INVALID_STATE_TRANSITION','CHANGE_CYCLE_REQUIRES_NEW_ACTIVITY');
+   const details=p.details?f4ActivityPortalDetails_(p.details):old?.details||{},appliedModel=old&&!typeChanged?old.typeSnapshot.portalModel:type.portalModel,modelContent=p.modelContent===undefined&&old?.modelContent?old.modelContent:appliedModel?f4ActivityContent_(appliedModel,p.modelContent||old?.modelContent,x.get,start,x.memberPresentationCreation===true):null;
+   const baseSnapshot=old&&!typeChanged?old.typeSnapshot:f4ActivityOperationalSnapshot_(type,start,end);
+   let nextSnapshot={...baseSnapshot};
+   if(p.durationMinutes!==undefined){N(Number.isSafeInteger(p.durationMinutes)&&p.durationMinutes>0&&p.durationMinutes<=1440,'VALIDATION_ERROR');nextSnapshot={...nextSnapshot,durationMinutes:p.durationMinutes};}
+   if(x.rectificationApplied===true){if(p.countsAttendance!==undefined){N(typeof p.countsAttendance==='boolean','VALIDATION_ERROR');nextSnapshot={...nextSnapshot,countsAttendance:p.countsAttendance};}if(p.countsAbsence!==undefined){N(typeof p.countsAbsence==='boolean','VALIDATION_ERROR');nextSnapshot={...nextSnapshot,countsAbsence:p.countsAbsence};}if(p.allowsJustification!==undefined){N(typeof p.allowsJustification==='boolean','VALIDATION_ERROR');nextSnapshot={...nextSnapshot,allowsJustification:p.allowsJustification};}}
    const guestParticipants=p.guestParticipants===undefined?old?.guestParticipants||[]:p.guestParticipants;
+   const hhmm=ms=>Utilities.formatDate(new Date(ms),'America/Cuiaba','HH:mm');
+   let editAudit=null;
+   if(old){
+    const proposed={tituloPublico:text(p.title,240),descricaoPublica:details.descricaoPublica||'',descricaoInterna:details.descricaoInterna||'',local:text(p.location,240),formato:details.formato||old.format||'',responsavelInterno:details.responsavelInterno||'',responsavelEmail:details.responsavelEmail||'',publicoAlvo:details.publicoAlvo||'',observacoes:details.observacoes||'',horarioInicio:hhmm(start),horarioFim:hhmm(end),academicSemesterId:cycleContext.academicSemesterId||null,modelContent:modelContent||null,guestParticipants,dataAtividade:M.day(start),idConfigModelo:p.typeRef.id,cargaHoraria:nextSnapshot.durationMinutes!=null?nextSnapshot.durationMinutes/60:null,contaPresenca:nextSnapshot.countsAttendance??null,contaFalta:nextSnapshot.countsAbsence??null,permiteJustificativa:nextSnapshot.allowsJustification??null};
+    editAudit=f4ActivityEditPolicy_().diffAndValidateSave({a:old,c,get:x.get,proposed,p,rectificationApplied:x.rectificationApplied===true});
+   }
+   if(!old?.realizationRef&&old?.presentationSessionRef&&(M.ms(old.startsAt)!==start||M.ms(old.endsAt)!==end))f4ActivitiesApplyActivityCalendar_(x,old);
+   if(old&&structural&&c){
+    if(!old.realizationRef){
+     if(!typeChanged){
+      N(c.policyRef,'UNRESOLVED_DEPENDENCY','ATTENDANCE_RESCHEDULE_POLICY_REQUIRED');
+      const head=load(c.policyRef),policy=head.revision===c.policyRevision?head:x.get(M.path(c.policyRef)+'/revisions/'+c.policyRevision)?.snapshot,period=c.periodRef?load(c.periodRef):null;
+      N(policy?.approved&&policy.revision===c.policyRevision&&(!period||period.approved),'CONFIG_CAPABILITY_DISABLED','ATTENDANCE_RESCHEDULE_POLICY_REQUIRED');
+      revision(collectionRef(p.activityRef),{...c,...cycleContext,opensAt:M.stamp(start-policy.opensBeforeMinutes*60000),closesAt:M.stamp(end+policy.closesAfterMinutes*60000),justificationOpensAt:M.stamp(f4ActivityJustificationWindow_(policy,start,end).opensAt),justificationEndsAt:M.stamp(f4ActivityJustificationWindow_(policy,start,end).endsAt)});
+     }else if(type.countsAttendance){
+      N(cyclePolicy?.ref||type.attendancePolicyRef||c.policyRef,'CONFIG_CAPABILITY_DISABLED','ATTENDANCE_POLICY_REQUIRED');
+      const appliedPolicyRef=cyclePolicy?.ref||type.attendancePolicyRef||c.policyRef,policy=load(appliedPolicyRef,true),frequencyBasis=f4ActivityFrequencyPolicy_(policy);
+      const opensAt=start-policy.opensBeforeMinutes*60000,closesAt=end+policy.closesAfterMinutes*60000,justificationEndsAt=f4ActivityJustificationWindow_(policy,start,end).endsAt;
+      revision(collectionRef(p.activityRef),{...c,...cycleContext,...(policy.proofUploadPolicyRef?{proofUploadPolicyRef:policy.proofUploadPolicyRef}:{}),opensAt:M.stamp(opensAt),closesAt:M.stamp(closesAt),justificationOpensAt:M.stamp(f4ActivityJustificationWindow_(policy,start,end).opensAt),justificationEndsAt:M.stamp(justificationEndsAt),acceptLateJustification:policy.acceptLateJustification,frequencyBasis,policyRef:appliedPolicyRef,policyRevision:policy.revision});
+     }else{
+      revision(collectionRef(p.activityRef),{...c,...cycleContext});
+     }
+    }else if((old.academicSemesterId||null)!==cycleContext.academicSemesterId){
+     revision(collectionRef(p.activityRef),{...c,...cycleContext});
+    }
+   }
+   const criteria=nextSnapshot;
+   if(criteria.allowedFormats){N(criteria.allowedFormats.includes(details.formato||old?.format),'VALIDATION_ERROR','MODEL_FORMAT_NOT_ALLOWED');if(!old||old.cycleId!==cycleContext.cycleId)N(!type.attendancePolicyRef||(cyclePolicy?.policy||attendancePolicy)?.cycleRef?.id===cycleContext.cycleId,'CONFLICT','MODEL_ATTENDANCE_POLICY_CYCLE');}
    N(Array.isArray(guestParticipants)&&guestParticipants.length<=25,'SCOPE_TOO_LARGE','GUEST_ROSTER_LIMIT');
    N(!c||['DRAFT','OPEN','REOPENED'].includes(c.state)||M.hash(guestParticipants)===M.hash(old?.guestParticipants||[]),'INVALID_STATE_TRANSITION','FINALIZED_GUEST_ROSTER');
    const guestIds=new Set();
    for(const guest of guestParticipants){f4Core_().exact(guest,['personRef','participantType','institutionLabel']);N(guest.personRef?.kind==='person'&&!guestIds.has(guest.personRef.id)&&['PROFESSOR','CONVIDADO','EXTERNO','EGRESSO'].includes(guest.participantType),'VALIDATION_ERROR','GUEST_REFERENCE');N(!criteria.participantTypes||criteria.participantTypes.includes(guest.participantType),'VALIDATION_ERROR','MODEL_PARTICIPANT_NOT_ALLOWED');guestIds.add(guest.personRef.id);N(typeof guest.institutionLabel==='string'&&guest.institutionLabel.length<=180&&!/[<>\x00-\x08]/.test(guest.institutionLabel),'VALIDATION_ERROR');const identity=load(guest.personRef),head=x.get('memberAggregateHeads/'+guest.personRef.id);N(identity?.idPessoa===guest.personRef.id&&!identity.technicalAccount&&head?.paths?.includes(M.path(guest.personRef)),'UNRESOLVED_DEPENDENCY','GUEST_CORE_IDENTITY_REQUIRED');}
-   revision(p.activityRef,{...old,...(!old?{recordedAt:M.stamp(now)}:{}),...cycleContext,...(!old&&cycleContext.cycleId&&x.get('presentationCycles/'+cycleContext.cycleId)?.administrativeReviewRequired===true?{administrativeReview:f4ActivityReview_().initial(cycleContext.cycleId,x.operationId,now)}:{}),guestParticipants,...(modelContent?{modelContent}:{}),title:text(p.title,240),location:text(p.location,240),startsAt:M.stamp(start),endsAt:M.stamp(end),civilDate:M.day(start),typeRef:p.typeRef,typeRevision:old&&old.typeRef.id===p.typeRef.id?old.typeRevision:type.revision,typeSnapshot:old&&old.typeRef.id===p.typeRef.id?old.typeSnapshot:f4ActivityOperationalSnapshot_(type,start,end),details,format:details.formato||old?.format||'',publicationStatus:old?.publicationStatus||'RASCUNHO',publishedVisibility:old?.publishedVisibility||'BOARD',status:p.status,decision:decision(p.decision)});
+   revision(p.activityRef,{...old,...(!old?{recordedAt:M.stamp(now)}:{}),...cycleContext,...(x.rectificationApplied===true&&p.rectificationRef?{lastRectificationRef:p.rectificationRef}:{}),guestParticipants,...(modelContent?{modelContent}:{}),title:text(p.title,240),location:text(p.location,240),startsAt:M.stamp(start),endsAt:M.stamp(end),civilDate:M.day(start),typeRef:p.typeRef,typeRevision:old&&!typeChanged?old.typeRevision:type.revision,typeSnapshot:nextSnapshot,details,format:details.formato||old?.format||'',publicationStatus:old?.publicationStatus||'RASCUNHO',publishedVisibility:old?.publishedVisibility||'BOARD',status:p.status,decision:decision(p.decision)});
    if(!old&&type.portalModel&&type.countsAttendance){
     N(type.attendancePolicyRef,'CONFIG_CAPABILITY_DISABLED','ATTENDANCE_POLICY_REQUIRED');const appliedPolicyRef=cyclePolicy?.ref||type.attendancePolicyRef,policy=load(appliedPolicyRef,true),frequencyBasis=f4ActivityFrequencyPolicy_(policy);
     const opensAt=start-policy.opensBeforeMinutes*60000,closesAt=end+policy.closesAfterMinutes*60000,justificationEndsAt=f4ActivityJustificationWindow_(policy,start,end).endsAt;
     N(closesAt>opensAt&&justificationEndsAt>=end,'VALIDATION_ERROR');
     revision(collectionRef(p.activityRef),{...(policy.proofUploadPolicyRef?{proofUploadPolicyRef:policy.proofUploadPolicyRef}:{}),activityRef:p.activityRef,...cycleContext,state:'DRAFT',opensAt:M.stamp(opensAt),closesAt:M.stamp(closesAt),justificationOpensAt:M.stamp(f4ActivityJustificationWindow_(policy,start,end).opensAt),justificationEndsAt:M.stamp(justificationEndsAt),acceptLateJustification:policy.acceptLateJustification,rosterCount:0,unrecordedCount:0,frequencyBasis,policyRef:appliedPolicyRef,policyRevision:policy.revision});
    }
-   fence();history(p.status==='CANCELLED'?'ACTIVITY_CANCELLED':'ACTIVITY_SAVED',p.activityRef,null,p.title);return {activityRef:p.activityRef,atividade:{idAtividade:p.activityRef.id,tituloPublico:p.title,dataAtividade:M.day(start),statusOperacional:p.status==='CANCELLED'?'CANCELADA':'PLANEJADA',statusPublicacaoPortal:old?.publicationStatus==='PUBLICADO'?'PUBLICADA':old?.publicationStatus||'RASCUNHO',visibilidadePortal:{PUBLIC:'PUBLICA',MEMBERS:'MEMBROS',BOARD:'DIRETORIA',HIDDEN:'OCULTA'}[old?.publishedVisibility||'BOARD']}};
+   fence();history(p.status==='CANCELLED'?'ACTIVITY_CANCELLED':'ACTIVITY_SAVED',p.activityRef,null,p.title,null,editAudit?{editAudit:{fase:editAudit.fase,maxLevel:editAudit.maxLevel,changedFields:editAudit.changedFields,changes:editAudit.changes,...(p.editReason?{editReason:p.editReason}:{}),...(p.rectificationRef?{rectificationRef:p.rectificationRef}:{})}}:null);
+   return {activityRef:p.activityRef,...(editAudit?{editAudit}:{}),atividade:{idAtividade:p.activityRef.id,tituloPublico:p.title,dataAtividade:M.day(start),statusOperacional:p.status==='CANCELLED'?'CANCELADA':p.status==='OCCURRED'?'REALIZADA':p.status==='NOT_OCCURRED'?'NAO_REALIZADA':'PLANEJADA',statusPublicacaoPortal:old?.publicationStatus==='PUBLICADO'?'PUBLICADA':old?.publicationStatus||'RASCUNHO',visibilidadePortal:{PUBLIC:'PUBLICA',MEMBERS:'MEMBROS',BOARD:'DIRETORIA',HIDDEN:'OCULTA'}[old?.publishedVisibility||'BOARD']}};
   },
   ACTIVITY_PUBLICATION_SET(){
    const activity=load(p.activityRef,true);N(['PUBLISH','HIDE','CANCEL','REOPEN'].includes(p.action),'VALIDATION_ERROR');
@@ -251,8 +277,14 @@ function f4AttendanceCommands_(x) {
    N(activity.realizationRef?M.path(activity.realizationRef)===M.path(p.predecessorRef):p.predecessorRef.kind==='NONE','STALE_REVISION');
    const temporal=p.occurrenceTemporalObject;N(temporal&&['DAY','INSTANT'].includes(temporal.precision),'VALIDATION_ERROR');M.civil(temporal.civilDate);N(M.gap(temporal.civilDate,M.day(now))>=0,'VALIDATION_ERROR','FUTURE_OCCURRENCE');
    if(temporal.precision==='INSTANT')N(instant(temporal.instant)<=now&&M.day(temporal.instant)===temporal.civilDate,'VALIDATION_ERROR');
+   if(p.finalizeAttendance===true){N(p.occurred===true,'INVALID_STATE_TRANSITION','CANNOT_FINALIZE_ATTENDANCE_NOT_OCCURRED');N(Number.isSafeInteger(p.collectionRevision)&&p.collectionRevision>0,'VALIDATION_ERROR');x.authorizeCapability('ACTIVITY_ATTENDANCE_MANAGE');}
    const basis=decision(p.basis),ref=event('activityRealization',{activityRef:p.activityRef,occurred:p.occurred,recognized:true,occurrenceTemporalObject:temporal,basis,predecessorRef:p.predecessorRef,recognizedAt:M.stamp(now)});
-   revision(p.activityRef,{...activity,status:p.occurred?'OCCURRED':'NOT_OCCURRED',realizationRef:ref});fence();history('ACTIVITY_RECOGNIZED',p.activityRef,null,p.occurred?'Ocorreu':'Não ocorreu');return {realizationRef:ref};
+   revision(p.activityRef,{...activity,status:p.occurred?'OCCURRED':'NOT_OCCURRED',realizationRef:ref});
+   let attendance=null;
+   if(p.finalizeAttendance===true)attendance=sheet(true,{previousActivityRevision:activity.revision,nextActivityRevision:activity.revision+1,records:p.attendanceRecords||{}});
+   else fence();
+   history('ACTIVITY_RECOGNIZED',p.activityRef,null,p.occurred?'Ocorreu':'Não ocorreu');
+   return {realizationRef:ref,...(attendance?{attendance}:{})};
   },
   ACTIVITY_REPLACE(){
    N(p.activityRef.kind==='activity'&&p.replacementRef.kind==='activity'&&p.activityRef.id!==p.replacementRef.id,'VALIDATION_ERROR');

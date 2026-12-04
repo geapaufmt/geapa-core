@@ -69,7 +69,7 @@ function f4ActivitiesThemeExtraordinary_(x){
     return {u,pr,r,mode:'REALIZED'};
    }
   }
-  N(!u.membershipExit&&u.assignmentRef,'INVALID_STATE_TRANSITION','ASSIGNED_PRESENTATION_REQUIRED');const a=load(u.assignmentRef,true),s=load(a.sessionRef,true);N(a.status==='CONFIRMED'&&a.unitRef?.id===u.id,'INVALID_STATE_TRANSITION');const pr=u.presentationRef&&load(u.presentationRef,true),r=pr?.realizationRef&&load(pr.realizationRef);if(r){N(r.recognized===true&&r.occurred===true&&r.presentationRef?.id===pr.id,'INVALID_STATE_TRANSITION','DOCUMENTED_REALIZATION_REQUIRED');return {u,a,s,pr,r,mode:'REALIZED'};}N(M.day(now)<=s.civilDate,'UNRESOLVED_DEPENDENCY','PAST_PRESENTATION_REQUIRES_REALIZATION');f4ActivitiesDomain_(x).eligible(u);return {u,a,s,pr,mode:'SCHEDULED'};}
+  N(u.assignmentRef,'INVALID_STATE_TRANSITION','ASSIGNED_PRESENTATION_REQUIRED');const a=load(u.assignmentRef,true),s=load(a.sessionRef,true);N(a.status==='CONFIRMED'&&a.unitRef?.id===u.id,'INVALID_STATE_TRANSITION');const pr=u.presentationRef&&load(u.presentationRef,true),r=pr?.realizationRef&&load(pr.realizationRef),act=s.activityRef&&load(s.activityRef,true,true),actRz=act?.realizationRef&&load(act.realizationRef,true,true);if(r){N(r.recognized===true&&r.occurred===true&&r.presentationRef?.id===pr.id,'INVALID_STATE_TRANSITION','DOCUMENTED_REALIZATION_REQUIRED');return {u,a,s,pr,r,act,actRz,mode:'REALIZED'};}if(direct&&act?.recordMode==='NEW_V2'&&act.status==='OCCURRED'&&actRz?.recognized===true&&actRz.occurred===true){return {u,a,s,pr,r:null,act,actRz,mode:'REALIZED',realizedByActivity:true};}N(!u.membershipExit,'INVALID_STATE_TRANSITION','ASSIGNED_PRESENTATION_REQUIRED');N(M.day(now)<=s.civilDate,'UNRESOLVED_DEPENDENCY','PAST_PRESENTATION_REQUIRES_REALIZATION');f4ActivitiesDomain_(x).eligible(u);return {u,a,s,pr,mode:'SCHEDULED'};}
  function audit(kind,target,details){
   const isPr=!p.unitRef;
   return event('flow',{kind,personRef:isPr?target.personRef.ref:target.personRef,...(isPr?{presentationRef:p.presentationRef,activityRef:target.activityRef.ref}:{unitRef:p.unitRef}),cycleRef:isPr?x.cycleRef:target.cycleRef,actor:x.actor,recordedAt:M.stamp(now),operationId:x.operationId,...details});
@@ -97,8 +97,22 @@ function f4ActivitiesThemeExtraordinary_(x){
  function submit(admin){
   if(admin)administrative();else N(x.actor.kind==='PORTAL_AUTHENTICATED_MEMBER','AUTHORIZATION_DENIED');
   const direct=admin&&p.reason!==undefined,v=state(direct),u=v.u,g=u?.extraordinaryTheme;
+  function ensurePresentationMaterialized(){
+   if(v.historicalPresentation||v.pr||v.mode!=='REALIZED')return v;
+   const cfg=x.config(),templateRef=cfg.parameters?.ordinaryMaterialRequirementRef;
+   N(templateRef,'UNRESOLVED_DEPENDENCY','ORDINARY_MATERIAL_POLICY');
+   const template=x.manifest(templateRef);
+   N(template.finalEndExclusive&&template.uploadPolicyRef,'UNRESOLVED_DEPENDENCY');
+   const prRef=M.ref('presentation',M.hash({unit:u.id,kind:'presentation'}).slice(0,32)),mrRef=M.ref('requirement',prRef.id);
+   N(!load(prRef,false,true)&&!load(mrRef,false,true),'CONFLICT');
+   const prData={personRef:u.personRef,cycleRef:u.cycleRef,unitRef:p.unitRef,assignmentRef:u.assignmentRef,sessionRef:v.a.sessionRef,...(u.thematicRequestRef?{thematicRequestRef:u.thematicRequestRef}:{}),materialRequirementRef:mrRef,configRef:load(u.cycleRef).currentConfigRef,...(v.s.activityRef?{activityRef:v.s.activityRef}:{})};
+   const mrData={personRef:u.personRef,cycleRef:u.cycleRef,presentationRef:prRef,currentRevisionRef:{id:mrRef.id,number:1},items:template.items,finalEndExclusive:template.finalEndExclusive,uploadPolicyRef:template.uploadPolicyRef,requirementTemplateRef:templateRef,...(template.operatingHours?{operatingHours:template.operatingHours}:{}),...(template.finalCivilDate?{finalCivilDate:template.finalCivilDate}:{}),materialStateRevision:1,reviewEpoch:0,opportunitiesEpoch:0,openCorrectionCount:0};
+   revision(prRef,prData);revision(mrRef,mrData);save(p.unitRef,{...u,presentationRef:prRef});
+   v.u=load(p.unitRef);v.pr=load(prRef);v.justMaterialized=true;return v;
+  }
   if(admin&&p.section!==undefined){
    N(direct,'INCOMPLETE_REQUEST');
+   ensurePresentationMaterialized();
    return f4ActivitiesAdministrativeFile_(x,v,directContext(v),documentation);
   }
   N(p.fileDescriptor===undefined&&p.effectRef===undefined&&p.fileRevision===undefined,'VALIDATION_ERROR');
@@ -140,7 +154,8 @@ function f4ActivitiesThemeExtraordinary_(x){
     save(p.presentationRef,{...v.pr,documentaryTheme:{...(v.pr.documentaryTheme||{}),...patch},lastThemeRegularizationRef:recorded});
    }else{
     const closed=consumes?{extraordinaryTheme:{...g,status:'CONSUMED',endedAt:M.stamp(now),endOperationId:x.operationId,submissionRef:recorded}}:{};
-    save(p.unitRef,{...u,documentaryTheme:{...(u.documentaryTheme||{}),...patch},lastThemeRegularizationRef:recorded,...closed});
+    if(v.mode==='REALIZED'&&!v.pr)ensurePresentationMaterialized();
+    save(p.unitRef,{...v.u,documentaryTheme:{...(v.u.documentaryTheme||{}),...patch},lastThemeRegularizationRef:recorded,...closed});
     // A complete initial scheduled record uses the same clock, queue and quota
     // admission as an ordinary submission. Existing decisions remain immutable.
     if(v.mode==='SCHEDULED'&&!old&&content.titleOrObject&&content.summary&&(content.principalAxisRef||cfg.principalAxisRequired===false)){
@@ -217,8 +232,8 @@ function f4ActivitiesAdministrativeFile_(x,v,record,documentation){
   const ev=pr.provenanceHead&&x.get(M.path(pr.provenanceHead)),link=typeof ev?.literal?.LINK_MATERIAL_APRESENTACAO==='string'?ev.literal.LINK_MATERIAL_APRESENTACAO.trim():'';
   N(!pr.documentaryMaterial&&!link,'INVALID_STATE_TRANSITION','MATERIAL_REQUIRES_SEPARATE_PROCEDURE');
  }else N(rq?.presentationRef?.id===pr.id&&rq.personRef?.id===u.personRef.id&&!rq.currentRegularizationRef&&!rq.currentSubmissionRef&&!rq.openCorrectionCount&&!(rq.receiptRefs||[]).length,'INVALID_STATE_TRANSITION','MATERIAL_REQUIRES_SEPARATE_PROCEDURE');
- N(photo?!pr.photo&&p.fileRevision===0:histMat?(pr.documentaryMaterial?.revision||0)===p.fileRevision:rq.revision===p.fileRevision,'STALE_REVISION','DOCUMENT_CHANGED');
  const proof=p.effectRef&&x.load(p.effectRef,true);
+ N(photo?!pr.photo&&p.fileRevision===0:histMat?(pr.documentaryMaterial?.revision||0)===p.fileRevision:(rq.revision===p.fileRevision||v.justMaterialized===true&&p.fileRevision===0||proof?.details?.administrativeRegistration?.fileRevision===0&&rq.revision===1&&rq.originRef?.operationId===proof.createdByOperation),'STALE_REVISION','DOCUMENT_CHANGED');
  const descriptor=p.fileDescriptor||proof?.details?.fileDescriptor;
  N(descriptor,'UNRESOLVED_DEPENDENCY');
  const evidence=documentation(descriptor,true);
