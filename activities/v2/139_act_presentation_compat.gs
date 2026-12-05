@@ -144,6 +144,7 @@ function f4ActivitiesPresentationCompat_(options){
   const segmentedBoard=board&&(Object.hasOwn(params,'cycleId')||Object.hasOwn(params,'pageSize')||Object.hasOwn(params,'cursor')||Object.hasOwn(params,'search')||Object.hasOwn(params,'scope')||Object.hasOwn(params,'incluirOutrosCiclos'));
   const authority=()=>ports.readAuthority(board?['presentationCapacityHeads/registry']:[],!board,board?'PRESENTATION_BOARD_READ':materialOnly?'PRESENTATION_MATERIAL_READ_SELF':'PRESENTATION_SELF_READ',board?'PRESENTATIONS_PLAN':undefined);let auth;if(route==='/v2/apresentacoes/eixos'){try{auth=ports.readAuthority(['presentationCapacityHeads/registry'],false,'PRESENTATION_BOARD_READ','PRESENTATIONS_PLAN');board=true;}catch(e){if(!['AUTHORIZATION_DENIED','AUTH_BINDING_INVALID','ACCESS_REVOKED','M13_AUTHZ_DENIED'].includes(e.code))throw e;}}try{if(!auth)auth=authority();}catch(e){if(!['AUTHORIZATION_DENIED','AUTH_BINDING_INVALID','ACCESS_REVOKED','M13_AUTHZ_DENIED'].includes(e.code))throw e;if(route==='/v2/minhas-apresentacoes'){materialOnly=true;auth=authority();}else if(route==='/v2/apresentacoes/eixos'){board=true;auth=authority();}else throw e;}
   if(segmentedBoard){
+   const proofs=[auth];
    const PG=f4Pagination_(),registry=get('presentationCapacityHeads/registry');
    const allCycles=all('presentationCycles',[]).map(r=>r.data),openCycles=allCycles.filter(c=>c.status==='OPEN'&&c.recordMode!=='HISTORICAL_PARTIAL');
    const explicitOpen=registry?.currentCycleRef?.kind==='cycle'?openCycles.find(c=>c.id===registry.currentCycleRef.id):null;
