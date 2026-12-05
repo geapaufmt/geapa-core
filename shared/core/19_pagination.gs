@@ -4,7 +4,12 @@ function f4Pagination_() {
  const DEFAULT_ACTIVITY_PAGE_SIZE = 15;
  const ACTIVITY_PAGE_SIZES = Object.freeze([10, 15, 20, 25, 30]);
  function need(ok, code, reason) {
-  return f4Core_().need(ok, code || 'VALIDATION_ERROR', reason);
+  if (!ok) {
+   const e = new Error(code || 'VALIDATION_ERROR');
+   e.code = e.message;
+   if (reason) e.reasonCode = reason;
+   throw e;
+  }
  }
  function resolvePageSize(requested, defaultSize = DEFAULT_ACTIVITY_PAGE_SIZE, allowed = ACTIVITY_PAGE_SIZES) {
   const fallback = allowed.includes(defaultSize) ? defaultSize : DEFAULT_ACTIVITY_PAGE_SIZE;
