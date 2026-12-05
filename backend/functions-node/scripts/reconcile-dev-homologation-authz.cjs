@@ -298,20 +298,19 @@ async function main() {
     const paramCaps = ['INSTITUTIONAL_PARAMETER_PROPOSE', 'INSTITUTIONAL_PARAMETER_ACKNOWLEDGE', 'INSTITUTIONAL_PARAMETER_DECIDE'];
 
     const paramAdminPol = {
-      ...(cur['memberAuthzPolicies/SYN_PORTAOB_PARAM_ADMIN'] || {}),
-      schemaVersion: 'act-authz-policy-v13',
+      schemaVersion: 'member-authz-policy-v13',
       id: 'SYN_PORTAOB_PARAM_ADMIN',
       revision: (cur['memberAuthzPolicies/SYN_PORTAOB_PARAM_ADMIN']?.revision || 0) + 1,
       active: true,
-      origin: 'ACT_CANONICAL_APPROVAL',
+      origin: 'F4_M621_INSTITUTIONAL',
       approvalRef: APPROVAL_REF,
       issuedAt: Timestamp.fromMillis(now - 60000),
       expiresAt: Timestamp.fromMillis(exp180d),
       proofKind: 'ROLE',
-      actorSelector: { kind: 'ROLE', roleKey: 'DIRETOR_ADMINISTRATIVO', group: 'DIRETORIA', actorScope: 'ADMINISTRACAO' },
       capabilities: paramCaps,
-      fieldMasks: Object.fromEntries(paramCaps.map(c => [c, ['value']])),
-      targets: { ownPerson: false, allowedTargetScopes: [], allowedBoards: [], allowedRoles: [], allowedPersons: daPersons, allowedResources: paramResources }
+      actorSelector: { kind: 'ROLE', roleKey: 'DIRETOR_ADMINISTRATIVO', group: 'DIRETORIA', actorScope: 'ADMINISTRACAO' },
+      targets: { ownPerson: false, allowedTargetScopes: [], allowedBoards: [], allowedRoles: [], allowedPersons: daPersons, allowedResources: paramResources },
+      fieldMasks: Object.fromEntries(paramCaps.map(c => [c, ['value']]))
     };
     const paramPresPol = {
       ...paramAdminPol,
@@ -324,20 +323,19 @@ async function main() {
     writes['memberAuthzPolicies/SYN_PORTAOB_PARAM_PRES'] = paramPresPol;
 
     const dirReadAdmin = {
-      ...(cur['memberAuthzPolicies/SYN_PORTAOB_DIR_READ_ADMIN'] || {}),
-      schemaVersion: 'act-authz-policy-v13',
+      schemaVersion: 'member-authz-policy-v13',
       id: 'SYN_PORTAOB_DIR_READ_ADMIN',
       revision: (cur['memberAuthzPolicies/SYN_PORTAOB_DIR_READ_ADMIN']?.revision || 0) + 1,
       active: true,
-      origin: 'ACT_CANONICAL_APPROVAL',
+      origin: 'F4_M621_INSTITUTIONAL',
       approvalRef: APPROVAL_REF,
       issuedAt: Timestamp.fromMillis(now - 60000),
       expiresAt: Timestamp.fromMillis(exp180d),
       proofKind: 'ROLE',
-      actorSelector: { kind: 'ROLE', roleKey: 'DIRETOR_ADMINISTRATIVO', group: 'DIRETORIA', actorScope: 'ADMINISTRACAO' },
       capabilities: ['INSTITUTIONAL_DIRECTORY_READ'],
-      fieldMasks: { INSTITUTIONAL_DIRECTORY_READ: ['summary', 'fields', 'provenance', 'issues', 'canonical'] },
-      targets: { ownPerson: false, allowedTargetScopes: [], allowedBoards: [], allowedRoles: [], allowedPersons: daPersons, allowedResources: dirResources }
+      actorSelector: { kind: 'ROLE', roleKey: 'DIRETOR_ADMINISTRATIVO', group: 'DIRETORIA', actorScope: 'ADMINISTRACAO' },
+      targets: { ownPerson: false, allowedTargetScopes: [], allowedBoards: [], allowedRoles: [], allowedPersons: daPersons, allowedResources: dirResources },
+      fieldMasks: { INSTITUTIONAL_DIRECTORY_READ: ['summary', 'fields', 'provenance', 'issues', 'canonical'] }
     };
     writes['memberAuthzPolicies/SYN_PORTAOB_DIR_READ_ADMIN'] = dirReadAdmin;
     writes['memberAuthzPolicies/SYN_PORTAOB_DIR_READ_PRES'] = {
