@@ -13,10 +13,14 @@ function f4Pagination_() {
   need(Number.isSafeInteger(parsed) && allowed.includes(parsed), 'VALIDATION_ERROR', 'INVALID_PAGE_SIZE');
   return parsed;
  }
+ function normalizeSearchText(raw) {
+  if (raw === undefined || raw === null) return '';
+  return String(raw).trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+ }
  function normalizeTextQuery(raw) {
   if (raw === undefined || raw === null) return '';
   need(typeof raw === 'string' && raw.length <= 80, 'VALIDATION_ERROR', 'INVALID_TEXT_FILTER');
-  return raw.trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  return normalizeSearchText(raw);
  }
  function validateCursor(cursor, expected = {}) {
   if (cursor === undefined || cursor === null || cursor === '') return null;
@@ -79,6 +83,7 @@ function f4Pagination_() {
   DEFAULT_ACTIVITY_PAGE_SIZE,
   ACTIVITY_PAGE_SIZES,
   resolvePageSize,
+  normalizeSearchText,
   normalizeTextQuery,
   validateCursor,
   makeCursor,

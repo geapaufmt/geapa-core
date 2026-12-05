@@ -70,20 +70,27 @@ function f4ActivitiesActivityCompat_(options){
  }
  function readCycleScopedData({route,params,scope,relatedProofs,projectionPair=false}){
   const PG=f4Pagination_(),isAdminRoute=route==='/admin/atividades',visible=a=>a.publicationStatus==='PUBLICADO'&&['PUBLIC','MEMBERS'].includes(a.publishedVisibility);
-  const catalog=buildCycleCatalog();
-  if(params.catalogOnly===true)return catalog;
-  const pageSize=PG.resolvePageSize(params.pageSize,catalog.defaultPageSize,catalog.allowedPageSizes);
+  if(params.catalogOnly===true)return buildCycleCatalog();
+  const pagePref=typeof f4InstitutionalParameters_==='function'?f4InstitutionalParameters_().activityPageSize(p=>db.get(p)):{value:15,allowedValues:[10,15,20,25,30],integration:'DEFAULT_FALLBACK'};
+  const pageSize=PG.resolvePageSize(params.pageSize,pagePref.value,pagePref.allowedValues);
   const requestedCycleId=params.cycleId==='SEM_CICLO_RECONSTRUIDO'?'':String(params.cycleId||'').trim();
   const isUnclassified=params.unclassified===true||params.cycleId==='SEM_CICLO_RECONSTRUIDO';
-  const effectiveCycleId=isUnclassified?null:(requestedCycleId||catalog.currentCycleId||null);
+  let catalog=null,effectiveCycleId=isUnclassified?null:(requestedCycleId||null);
+  if(!isUnclassified&&!effectiveCycleId){
+   catalog=buildCycleCatalog();
+   effectiveCycleId=catalog.currentCycleId||null;
+  }
   const scopeKey=isUnclassified?'activities_unclassified':(effectiveCycleId?'activities_cycle_'+effectiveCycleId:'');
   if(!effectiveCycleId&&!isUnclassified){
-   const emptyFilters={...catalog.filterOptions,ciclos:[]};
+   const emptyFilters={...(catalog?.filterOptions||{}),ciclos:[]};
    const emptyPag=PG.envelope({items:[],page:1,pageSize,hasMore:false,hasPrev:false,totalItems:0,scopeKey:'',fenceRevision:0});
    return projectionPair
-    ?{bundle:{ok:true,data:{calendario:[],detalhesPorId:{},catalog,cycleId:null,unclassified:false,requiresCycleSelection:true,pagination:emptyPag,ultimaAtualizacao:catalog.ultimaAtualizacao}},...(scope.admin?{admin:{ok:true,data:{atividades:[],opcoesFiltros:emptyFilters,catalog,cycleId:null,unclassified:false,requiresCycleSelection:true,pagination:emptyPag,ultimaAtualizacao:catalog.ultimaAtualizacao}}}:{}),catalog,cycleId:null,unclassified:false,requiresCycleSelection:true,pagination:emptyPag}
+    ?{bundle:{ok:true,data:{calendario:[],detalhesPorId:{},catalog,cycleId:null,unclassified:false,requiresCycleSelection:true,pagination:emptyPag,ultimaAtualizacao:catalog.ultimaAtualizacao}},...(scope.admin?{admin:{ok:true,data:{atividades:[],opcoesFiltros:emptyFilters,catalog,cycleId:null,unclassified:false,requiresCycleSelection:true,pagination:emptyPag,ultimaAtualizacao:catalog.ultimaAtualizacao}}}:{}),cycleId:null,unclassified:false,requiresCycleSelection:true,pagination:emptyPag}
     :(isAdminRoute?{atividades:[],opcoesFiltros:emptyFilters,catalog,cycleId:null,unclassified:false,requiresCycleSelection:true,pagination:emptyPag,ultimaAtualizacao:catalog.ultimaAtualizacao}:{calendario:[],detalhesPorId:{},catalog,cycleId:null,unclassified:false,requiresCycleSelection:true,pagination:emptyPag,ultimaAtualizacao:catalog.ultimaAtualizacao});
   }
+  const selectedCycle=effectiveCycleId?db.get('presentationCycles/'+effectiveCycleId):null;
+  const semRefs=(selectedCycle?.academicSemesterRefs||[]).filter(r=>r?.kind==='semester'&&r.id);
+  const cycleSemesters=semRefs.length?db.getMany(semRefs.map(M.path)).filter(Boolean).map(s=>({id:s.id,label:s.label||s.semesterLabel||s.id,civilStart:s.civilStart??null,civilEnd:s.civilEnd??null})):[];
   const fenceRevision=db.get('portalReaderResourceFences/'+scopeKey)?.revision||0;
   let parsedFilters={};if(typeof params.filtros==='string'&&params.filtros.trim()){try{parsedFilters=JSON.parse(params.filtros);}catch{parsedFilters={};}}
   const semesterId=String(params.semesterId??parsedFilters.ciclo??'').trim();
@@ -161,8 +168,7 @@ function f4ActivitiesActivityCompat_(options){
     const evIds=[...new Set(allInCycle.filter(a=>!a.academicSemesterId&&a.provenanceHead?.id).map(a=>'migrationEvidence/'+a.provenanceHead.id))];
     for(let i=0;i<evIds.length;i+=180){const part=evIds.slice(i,i+180),vals=db.getMany(part);part.forEach((p,j)=>semEvidence.set(p,vals[j]));}
    }
-   const selectedCycleObj=effectiveCycleId?catalog.cycles.find(c=>c.id===effectiveCycleId):null;
-   const targetSemLabel=semesterId?(selectedCycleObj?.semesters?.find(s=>s.id===semesterId)?.label||semesterId):'';
+   const targetSemLabel=semesterId?(cycleSemesters.find(s=>s.id===semesterId)?.label||semesterId):'';
    let candidates=allInCycle.filter(a=>{
     if(!isAdminRoute&&!visible(a))return false;
     if(modo==='proximas'&&(rawStatus(a)!=='PLANEJADA'||(a.civilDate&&a.civilDate<todayDay)))return false;
@@ -179,7 +185,7 @@ function f4ActivitiesActivityCompat_(options){
      if(a.academicSemesterId!==semesterId&&litSem!==targetSemLabel&&a.academicSemesterId!==targetSemLabel)return false;
     }
     if(searchNorm){
-     const hay=PG.normalizeTextQuery([a.id,a.title,a.location,a.civilDate,a.typeSnapshot?.name,a.typeSnapshot?.portalModel?.type,a.typeSnapshot?.portalModel?.subtype,a.details?.responsavelInterno,a.details?.descricaoPublica].filter(Boolean).join(' '));
+     const hay=PG.normalizeSearchText([a.id,a.title,a.location,a.civilDate,a.typeSnapshot?.name,a.typeSnapshot?.portalModel?.type,a.typeSnapshot?.portalModel?.subtype,a.details?.responsavelInterno,a.details?.descricaoPublica].filter(Boolean).join(' '));
      if(!hay.includes(searchNorm))return false;
     }
     return true;
@@ -220,17 +226,18 @@ function f4ActivitiesActivityCompat_(options){
   const lastRow=pageRows.length?pageRows[pageRows.length-1]:null;
   const nextCursor=hasMore?(fastCanonical?(lastRow?PG.makeCursor({afterId:lastRow.id,page:currentPage+1,pageSize,scopeKey,fenceRevision,filtersHash,direction:'NEXT'}):null):PG.makeCursor({offset:(cursor?.offset||0)+pageSize,page:currentPage+1,pageSize,scopeKey,fenceRevision,filtersHash,direction:'NEXT'})):null;
   const pagination=PG.envelope({items:adminList||memberList,page:currentPage,pageSize,hasMore,hasPrev:currentPage>1,nextCursor,totalItems,scopeKey,fenceRevision,mode:fastCanonical?'CURSOR':'OFFSET_CYCLE'});
-  const selectedCycle=effectiveCycleId?catalog.cycles.find(c=>c.id===effectiveCycleId):null;
-  const cycleSemLabels=(selectedCycle?.semesters||[]).map(s=>s.label);
-  const opcoesFiltros={...catalog.filterOptions,ciclos:cycleSemLabels,semestres:selectedCycle?.semesters||[]};
+  const cycleSemLabels=cycleSemesters.map(s=>s.label);
+  const valuesOf=key=>[...new Set((adminList||memberList).map(item=>item[key]).filter(Boolean))].sort();
+  const opcoesFiltros={statusOperacionais:['PLANEJADA','REALIZADA','NAO_REALIZADA','CANCELADA','ARQUIVADA'],statusPublicacao:['RASCUNHO','PUBLICADA','OCULTA'],visibilidades:['DIRETORIA','MEMBROS','PUBLICA'],pendencias:['TITULO_EIXO','MATERIAL','FOTO_REUNIAO'],ciclos:cycleSemLabels,semestres:cycleSemesters,modelos:valuesOf('idConfigModelo'),tipos:valuesOf('tipoAtividade'),subtipos:valuesOf('subtipoAtividade')};
+  const stamped=new Date(clock()).toISOString();
   if(projectionPair){
-   const adminData=adminList?{atividades:adminList,opcoesFiltros,catalog,cycleId:effectiveCycleId,unclassified:isUnclassified,requiresCycleSelection:false,pagination,ultimaAtualizacao:catalog.ultimaAtualizacao}:null;
-   const bundleData={calendario:memberList,detalhesPorId:Object.fromEntries(memberList.map(d=>[d.idAtividade,d])),catalog,cycleId:effectiveCycleId,unclassified:isUnclassified,requiresCycleSelection:false,pagination,ultimaAtualizacao:catalog.ultimaAtualizacao};
-   return {bundle:{ok:true,data:bundleData},...(adminData?{admin:{ok:true,data:adminData}}:{}),catalog,cycleId:effectiveCycleId,unclassified:isUnclassified,requiresCycleSelection:false,pagination};
+   const adminData=adminList?{atividades:adminList,opcoesFiltros,cycleId:effectiveCycleId,unclassified:isUnclassified,requiresCycleSelection:false,pagination,ultimaAtualizacao:stamped}:null;
+   const bundleData={calendario:memberList,detalhesPorId:Object.fromEntries(memberList.map(d=>[d.idAtividade,d])),cycleId:effectiveCycleId,unclassified:isUnclassified,requiresCycleSelection:false,pagination,ultimaAtualizacao:stamped};
+   return {bundle:{ok:true,data:bundleData},...(adminData?{admin:{ok:true,data:adminData}}:{}),cycleId:effectiveCycleId,unclassified:isUnclassified,requiresCycleSelection:false,pagination};
   }
-  if(isAdminRoute)return {atividades:adminList||[],opcoesFiltros,catalog,cycleId:effectiveCycleId,unclassified:isUnclassified,requiresCycleSelection:false,pagination,ultimaAtualizacao:catalog.ultimaAtualizacao};
-  if(route==='/atividades/listar')return {calendario:memberList,catalog,cycleId:effectiveCycleId,unclassified:isUnclassified,requiresCycleSelection:false,pagination,ultimaAtualizacao:catalog.ultimaAtualizacao};
-  return {calendario:memberList,detalhesPorId:Object.fromEntries(memberList.map(d=>[d.idAtividade,d])),catalog,cycleId:effectiveCycleId,unclassified:isUnclassified,requiresCycleSelection:false,pagination,ultimaAtualizacao:catalog.ultimaAtualizacao};
+  if(isAdminRoute)return {atividades:adminList||[],opcoesFiltros,cycleId:effectiveCycleId,unclassified:isUnclassified,requiresCycleSelection:false,pagination,ultimaAtualizacao:stamped};
+  if(route==='/atividades/listar')return {calendario:memberList,cycleId:effectiveCycleId,unclassified:isUnclassified,requiresCycleSelection:false,pagination,ultimaAtualizacao:stamped};
+  return {calendario:memberList,detalhesPorId:Object.fromEntries(memberList.map(d=>[d.idAtividade,d])),cycleId:effectiveCycleId,unclassified:isUnclassified,requiresCycleSelection:false,pagination,ultimaAtualizacao:stamped};
  }
  function realizationHistory(a){const items=[],seen=new Set();let ref=a.realizationRef;while(ref&&ref.kind!=='NONE'){N(ref.kind==='activityRealization'&&!seen.has(ref.id)&&items.length<30,'UNRESOLVED_DEPENDENCY','REALIZATION_HISTORY');seen.add(ref.id);const value=db.get(M.path(ref));N(value?.activityRef?.id===a.id&&value.recognized===true,'UNRESOLVED_DEPENDENCY');items.push({id:value.id,ocorreu:value.occurred,dataOcorrencia:value.occurrenceTemporalObject.civilDate,motivo:typeof value.basis?.reason==='string'?value.basis.reason:'',reconhecidaEm:iso(value.recognizedAt)});ref=value.predecessorRef;}return items;}
  function read(route,params={}){return ports.readWithAuthoritySnapshot(check=>readSnapshot(route,params,check));}
