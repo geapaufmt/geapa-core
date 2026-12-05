@@ -236,10 +236,11 @@ function f4ActivitiesPresentationCompat_(options){
    const files=all('presentationArtifacts',[{field:'activityRef',op:'EQUAL',value:{resolution:'RESOLVED',ref:{kind:'activity',id:activity.id}}}]);
    prefetch((activity.historicalPresentationRefs||[]).map(M.path));
    const presentations=(activity.historicalPresentationRefs||[]).map(doc);
-   prefetch([...presentations.map(p=>p?.provenanceHead).filter(Boolean).map(M.path),...presentations.filter(p=>p?.personRef?.resolution==='RESOLVED').map(p=>'memberIdentities/'+p.personRef.ref.id),...files.map(f=>f.provenanceHead).filter(Boolean).map(M.path),...[activity.realizationRef,activity.cycleRef,activity.presentationSessionRef].filter(Boolean).map(M.path),activityAttendanceCollectionsPath(activity.id)]);
-   const cPre=activity.cycleRef?.kind==='cycle'&&doc(activity.cycleRef),cfgPre=cPre&&doc(cPre.currentConfigRef),cfgReqPre=cfgPre?.parameters?.ordinaryMaterialRequirementRef&&doc(cfgPre.parameters.ordinaryMaterialRequirementRef),upPolPre=cfgReqPre?.uploadPolicyRef&&doc(cfgReqPre.uploadPolicyRef),sessPre=activity.presentationSessionRef&&doc(activity.presentationSessionRef);
-   prefetch([...(opts.listProjection?[]:(cfgPre?.parameters?.axisRefs||[])),cfgPre?.parameters?.ordinaryMaterialRequirementRef,cfgReqPre?.uploadPolicyRef,upPolPre?.photoPolicyRef,...(sessPre?.slots||[]).map(sl=>sl?.unitRef)].filter(Boolean).map(M.path));
-   prefetch((sessPre?.slots||[]).flatMap(sl=>{const u=sl?.unitRef&&doc(sl.unitRef);return [u?.thematicRequestRef,u?.preAgendaBasisRef,u?.assignmentRef].filter(Boolean).map(M.path);}));
+   const hasRef=r=>!!(r&&typeof r==='object'&&r.kind&&r.kind!=='NONE'&&r.id);
+   prefetch([...presentations.map(p=>p?.provenanceHead).filter(hasRef).map(M.path),...presentations.filter(p=>p?.personRef?.resolution==='RESOLVED'&&hasRef(p.personRef.ref)).map(p=>'memberIdentities/'+p.personRef.ref.id),...files.map(f=>f.provenanceHead).filter(hasRef).map(M.path),...[activity.realizationRef,activity.cycleRef,activity.presentationSessionRef].filter(hasRef).map(M.path),activityAttendanceCollectionsPath(activity.id)]);
+   const cPre=hasRef(activity.cycleRef)&&activity.cycleRef.kind==='cycle'&&doc(activity.cycleRef),cfgPre=cPre&&hasRef(cPre.currentConfigRef)&&doc(cPre.currentConfigRef),cfgReqPre=cfgPre?.parameters?.ordinaryMaterialRequirementRef&&hasRef(cfgPre.parameters.ordinaryMaterialRequirementRef)&&doc(cfgPre.parameters.ordinaryMaterialRequirementRef),upPolPre=cfgReqPre?.uploadPolicyRef&&hasRef(cfgReqPre.uploadPolicyRef)&&doc(cfgReqPre.uploadPolicyRef),sessPre=hasRef(activity.presentationSessionRef)&&doc(activity.presentationSessionRef);
+   prefetch([...(opts.listProjection?[]:(cfgPre?.parameters?.axisRefs||[])),cfgPre?.parameters?.ordinaryMaterialRequirementRef,cfgReqPre?.uploadPolicyRef,upPolPre?.photoPolicyRef,...(sessPre?.slots||[]).map(sl=>sl?.unitRef)].filter(hasRef).map(M.path));
+   prefetch((sessPre?.slots||[]).flatMap(sl=>{const u=hasRef(sl?.unitRef)&&doc(sl.unitRef);return [u?.thematicRequestRef,u?.preAgendaBasisRef,u?.assignmentRef].filter(hasRef).map(M.path);}));
    const result=f4ActivityHistoricalRelations_(activity,get,files),proofs=[auth];
    for(const pr of presentations){
     if(pr?.continuity?.schemaVersion==='presentation-continuity-v1'){
@@ -249,9 +250,9 @@ function f4ActivitiesPresentationCompat_(options){
      try{
       const prRef=M.ref('presentation',pr.id),proof=ports.readAuthority([M.path(prRef)],false,'PRESENTATION_BOARD_READ','PRESC_'+activity.cycleRef.id);
       proofs.push(proof);
-      prefetch([activity.realizationRef,pr.lastThemeRegularizationRef,activity.cycleRef].filter(Boolean).map(M.path));
-      const c=doc(activity.cycleRef),cfg=c&&doc(c.currentConfigRef);
-      prefetch([...(opts.listProjection?[]:(cfg?.parameters?.axisRefs||[])),cfg?.parameters?.ordinaryMaterialRequirementRef].filter(Boolean).map(M.path));
+      prefetch([activity.realizationRef,pr.lastThemeRegularizationRef,activity.cycleRef].filter(hasRef).map(M.path));
+      const c=hasRef(activity.cycleRef)&&doc(activity.cycleRef),cfg=c&&hasRef(c.currentConfigRef)&&doc(c.currentConfigRef);
+      prefetch([...(opts.listProjection?[]:(cfg?.parameters?.axisRefs||[])),cfg?.parameters?.ordinaryMaterialRequirementRef].filter(hasRef).map(M.path));
       const dto=historicalPresentationRow(pr,true,activity,files.filter(v=>v.presentationRef?.ref?.id===pr.id));
       const at=result.apresentacoes.findIndex(v=>v.idApresentacao===pr.id);N(at>=0,'UNRESOLVED_DEPENDENCY');
       dto.documentos=result.apresentacoes[at].documentos||[];

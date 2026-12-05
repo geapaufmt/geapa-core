@@ -4,7 +4,7 @@ const {PROJECT,ROOT,fail}=require('./environment.cjs');
 // Only plans emitted by the Core reader producers. Never exposed in HTTP.
 const material=['presentationMaterialSubmissions','presentationMaterialReviews','presentationMaterialReceipts','presentationCorrectionOpportunities','presentationMaterialRegularizations'];
 const shapes={
- memberGovernanceBoards:[[]],memberFunctions:[['idDiretoria']],commandExecutorRoutes:[[]],canonicalPresentations:[['personRef.ref.id'],['recordMode']],canonicalActivities:[[],['cycleRef'],['status']],memberAggregateHeads:[[]],activityTypes:[[]],activityPolicies:[[],['cycleRef']],activityAttachmentPolicies:[[]],
+ memberGovernanceBoards:[[]],memberFunctions:[['idDiretoria']],commandExecutorRoutes:[[]],canonicalPresentations:[['personRef.ref.id'],['recordMode']],canonicalActivities:[[],['cycleRef'],['status'],['recordMode']],memberAggregateHeads:[[]],activityTypes:[[]],activityPolicies:[[],['cycleRef']],activityAttachmentPolicies:[[]],
  academicSemesters:[[]],activityExceptionalJustificationWindows:[[]],presentationCycles:[[]],memberAttendanceCases:[['cycleId']],
  presentationPolicyReferences:[[],['cycleRef'],['cycleRef','usage']],
  presentationSessions:[['cycleRef']],presentationObligations:[['cycleRef']],

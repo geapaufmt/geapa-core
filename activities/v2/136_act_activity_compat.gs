@@ -46,11 +46,11 @@ function f4ActivitiesActivityCompat_(options){
     item.podeEditar=editPolicy.podeEditar;
     const cycle=a.cycleRef?.kind==='cycle'?db.get(M.path(a.cycleRef)):null;
     if(editPolicy.campos?.cycleId?.editavel){
-     ciclosDisponiveis=all('presentationCycles').map(r=>r.data).filter(cy=>cy.status==='OPEN'&&cy.recordMode==='NEW_V2').map(cy=>({id:cy.id,label:cy.cycleLabel||cy.id,civilStart:cy.civilStart,civilEnd:cy.civilEnd}));
+     ciclosDisponiveis=all('presentationCycles').map(r=>r.data).filter(cy=>cy.status==='OPEN'&&cy.recordMode==='NEW_V2').map(cy=>({id:cy.id,label:cy.cycleLabel||cy.id,civilStart:cy.civilStart??null,civilEnd:cy.civilEnd??null}));
     }
-    if(cycle?.academicSemesterRefs)semestresDisponiveis=cycle.academicSemesterRefs.map(r=>db.get(M.path(r))).filter(Boolean).map(s=>({id:s.id,label:s.label||s.semesterLabel||s.id,civilStart:s.civilStart,civilEnd:s.civilEnd}));
+    if(cycle?.academicSemesterRefs)semestresDisponiveis=cycle.academicSemesterRefs.map(r=>r?.kind==='semester'?db.get(M.path(r)):null).filter(Boolean).map(s=>({id:s.id,label:s.label||s.semesterLabel||s.id,civilStart:s.civilStart??null,civilEnd:s.civilEnd??null}));
     if(editPolicy.campos?.idConfigModelo?.editavel||editPolicy.podeProporRetificacaoNivel3){
-     modelosDisponiveis=all('activityTypes').map(r=>r.data).filter(t=>t.status==='ACTIVE'&&t.portalModel&&(!t.governance||f4OriginalModelUsage_(readFn,t,a.cycleId||a.cycleRef?.id))).map(t=>({idConfig:t.id,nome:t.name,cargaHoraria:t.durationMinutes!=null?t.durationMinutes/60:null,contaPresenca:t.countsAttendance===true,contaFalta:t.countsAbsence===true,permiteJustificativa:t.allowsJustification===true}));
+     modelosDisponiveis=all('activityTypes').map(r=>r.data).filter(t=>t.status==='ACTIVE'&&t.portalModel&&(!t.governance||f4OriginalModelUsage_(readFn,t,a.cycleId||a.cycleRef?.id))).map(t=>({idConfig:t.id,nome:t.name||t.id,cargaHoraria:t.durationMinutes!=null?t.durationMinutes/60:null,contaPresenca:t.countsAttendance===true,contaFalta:t.countsAbsence===true,permiteJustificativa:t.allowsJustification===true}));
     }
     const proposals=all('activityRectificationProposals',[{field:'activityRef.id',op:'EQUAL',value:a.id}]).map(r=>r.data).sort((x,y)=>(M.ms(y.proposedAt)||0)-(M.ms(x.proposedAt)||0));
     propostasRetificacao=proposals.map(pr=>{
