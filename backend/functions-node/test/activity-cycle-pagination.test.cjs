@@ -98,7 +98,7 @@ function createCycleHarness(customize = () => {}) {
     fieldMasks: { PRESENTATION_BOARD_READ: [], PRESENTATION_THEME_REVIEW: [], PRESENTATION_PLAN_MANAGE: [], PRESENTATION_REALIZATION_RECOGNIZE: [] },
     targets: { ownPerson: false, allowedTargetScopes: ['PRESENTATIONS_PLAN', 'PRESC_CYC_2026', 'PRESC_CYC_2025'], allowedBoards: [], allowedRoles: [], allowedPersons: ['PES-000002'], allowedResources: [], resourceScope: { kind: 'PRESENTATIONS', cycleAccess: 'ALL' } }
   };
-  const policyIds = ['CF_DEV_ACT_POLICY', 'POL_PRES_ADMIN', 'POL_SELF_ACT', 'POL_DA_ACT', 'POL_DA_PRES'];
+  const policyIds = ['CF_DEV_ACT_POLICY', 'POL_PRES_ADMIN', 'POL_SELF_ACT', 'POL_SELF_PRES', 'POL_DA_ACT', 'POL_DA_PRES', 'POL_DA_READ'];
   docs['portalReaderControl/current'] = {
     ...(docs['portalReaderControl/current'] ? clone(docs['portalReaderControl/current']) : {}),
     schemaVersion: 'portal-reader-control-v1',
@@ -228,7 +228,7 @@ function createCycleHarness(customize = () => {}) {
     queryPlan(fakeDb, { collection, filters, limit: 20, order: [{ field: '__name__', direction: 'ASCENDING' }] }, decode, specialized);
   }
 
-  return { docs, domain, now, today, futureDay, pastDay, read, readPres, project, checkQueryAllowlist, ref, put };
+  return { docs, domain, now, today, futureDay, pastDay, read, readPres, project, checkQueryAllowlist, ref, put, cloneMember };
 }
 
 test('Step 1 & query allowlist: 6 activity detail categories succeed for DEV_ADMIN and DA without QUERY_NOT_IN_PILOT, VALIDATION_ERROR or SCHEMA_INVALID', () => {
@@ -380,11 +380,18 @@ test('Cycle segmentation, unclassified bucket, origin pagination, full-cycle sea
   a.equal(cycView.admin.data.pagination.pageSize, 20);
   a.equal(cycView.admin.data.pagination.hasMore, true);
 
-  // Cursor traversal yields all 35 unique IDs with custom pageSize=10
+  // Cursor traversal yields all 35 unique IDs under ATIVIDADES_ITENS_POR_PAGINA=10 (no client pageSize allowed)
+  h.docs['institutionalOperationalParameters/ATIVIDADES_ITENS_POR_PAGINA'] = {
+    schemaVersion: 'institutional-operational-parameter-v1',
+    id: 'ATIVIDADES_ITENS_POR_PAGINA',
+    mode: 'DIRECT',
+    value: 10,
+    revision: 3
+  };
   const seen = [];
   let cursor = null;
   for (let p = 0; p < 5; p++) {
-    const r = h.read('/admin/atividades', { scope: 'CYCLE', cycleId: 'CYC_2026', pageSize: 10, ...(cursor ? { cursor } : {}) });
+    const r = h.read('/admin/atividades', { scope: 'CYCLE', cycleId: 'CYC_2026', ...(cursor ? { cursor } : {}) });
     seen.push(...r.result.data.atividades.map(x => x.idAtividade));
     cursor = r.result.data.pagination.nextCursor;
     if (!cursor) break;
@@ -393,26 +400,42 @@ test('Cycle segmentation, unclassified bucket, origin pagination, full-cycle sea
   a.equal(new Set(seen).size, 35);
 
   // Full-cycle search finds item #33 beyond page 1
-  const searched = h.read('/admin/atividades', { scope: 'CYCLE', cycleId: 'CYC_2026', search: 'Alvo Especial', pageSize: 10 });
+  const searched = h.read('/admin/atividades', { scope: 'CYCLE', cycleId: 'CYC_2026', search: 'Alvo Especial' });
   a.deepEqual(searched.result.data.atividades.map(x => x.idAtividade), ['ACT_033']);
 
-  // Complementary semester filter
-  const sem2 = h.read('/admin/atividades', { scope: 'CYCLE', cycleId: 'CYC_2026', semesterId: 'SEM_2026_2', pageSize: 30 });
+  // Complementary semester filter under ATIVIDADES_ITENS_POR_PAGINA=30
+  h.docs['institutionalOperationalParameters/ATIVIDADES_ITENS_POR_PAGINA'].value = 30;
+  const sem2 = h.read('/admin/atividades', { scope: 'CYCLE', cycleId: 'CYC_2026', semesterId: 'SEM_2026_2' });
   a.equal(sem2.result.data.atividades.length, 15);
   a(sem2.result.data.atividades.every(x => Number(x.idAtividade.slice(4)) > 20));
+
+  // Missing operational parameter falls back safely to 15
+  delete h.docs['institutionalOperationalParameters/ATIVIDADES_ITENS_POR_PAGINA'];
+  const fallbackPage = h.read('/atividades/listar', { scope: 'CYCLE', cycleId: 'CYC_2026' });
+  a.equal(fallbackPage.result.data.calendario.length, 15);
+  a.equal(fallbackPage.result.data.pagination.pageSize, 15);
 
   // Unclassified bucket isolates missing-cycle items
   const unclass = h.project(['activities_unclassified']).view.data;
   a.deepEqual(unclass.admin.data.atividades.map(x => x.idAtividade), ['HIST_NO_CYC_1']);
 
-  // Invalid pageSize fails closed
-  a.throws(() => h.read('/admin/atividades', { scope: 'CYCLE', cycleId: 'CYC_2026', pageSize: 7 }), /VALIDATION_ERROR/);
-  a.throws(() => h.read('/admin/atividades', { scope: 'CYCLE', cycleId: 'CYC_2026', pageSize: 50 }), /VALIDATION_ERROR/);
+  // Client pageSize manipulation fails closed (7, 10, 30, 50)
+  for (const sz of [7, 10, 30, 50]) {
+    a.throws(() => h.read('/admin/atividades', { scope: 'CYCLE', cycleId: 'CYC_2026', pageSize: sz }), /VALIDATION_ERROR/);
+    a.throws(() => h.read('/atividades/listar', { scope: 'CYCLE', cycleId: 'CYC_2026', pageSize: sz }), /VALIDATION_ERROR/);
+  }
 
   // Stale cursor rejected when cycle fence advances
-  const p1 = h.read('/admin/atividades', { scope: 'CYCLE', cycleId: 'CYC_2026', pageSize: 10 });
+  h.docs['institutionalOperationalParameters/ATIVIDADES_ITENS_POR_PAGINA'] = {
+    schemaVersion: 'institutional-operational-parameter-v1',
+    id: 'ATIVIDADES_ITENS_POR_PAGINA',
+    mode: 'DIRECT',
+    value: 10,
+    revision: 4
+  };
+  const p1 = h.read('/admin/atividades', { scope: 'CYCLE', cycleId: 'CYC_2026' });
   h.docs['portalReaderResourceFences/activities_cycle_CYC_2026'] = { revision: 9 };
-  a.throws(() => h.read('/admin/atividades', { scope: 'CYCLE', cycleId: 'CYC_2026', pageSize: 10, cursor: p1.result.data.pagination.nextCursor }), /STALE_REVISION/);
+  a.throws(() => h.read('/admin/atividades', { scope: 'CYCLE', cycleId: 'CYC_2026', cursor: p1.result.data.pagination.nextCursor }), /STALE_REVISION/);
 });
 
 test('Selective invalidation targets only affected cycles, details, or catalog (never cross-cycle cascade)', () => {
@@ -476,18 +499,127 @@ test('Presentations /v2/apresentacoes/pendencias supports cycle scope, cursor pa
     put('presentationThematicRequests', 'TR_25', { cycleRef: ref('cycle', 'CYC_2025'), unitRef: ref('unit', 'U25_01'), workflowState: 'ANALYSIS', candidate: { titleOrObject: 'Tema Pendente 2025', summary: 'Resumo', principalAxisRef: ref('policy', 'SYN_AXIS'), materiality: 'SUBSTANTIAL' }, submittedRevisionRef: ref('validation', 'TV_25', 'TR_25') });
   });
 
-  const p1 = h.readPres('/v2/apresentacoes/pendencias', { scope: 'CYCLE', pageSize: 10 });
+  // Configure ATIVIDADES_ITENS_POR_PAGINA=25 and APRESENTACOES_ITENS_POR_PAGINA=10 independently
+  h.docs['institutionalOperationalParameters/ATIVIDADES_ITENS_POR_PAGINA'] = {
+    schemaVersion: 'institutional-operational-parameter-v1',
+    id: 'ATIVIDADES_ITENS_POR_PAGINA',
+    mode: 'DIRECT',
+    value: 25,
+    revision: 1
+  };
+  h.docs['institutionalOperationalParameters/APRESENTACOES_ITENS_POR_PAGINA'] = {
+    schemaVersion: 'institutional-operational-parameter-v1',
+    id: 'APRESENTACOES_ITENS_POR_PAGINA',
+    mode: 'DIRECT',
+    value: 10,
+    revision: 1
+  };
+
+  const p1 = h.readPres('/v2/apresentacoes/pendencias', { scope: 'CYCLE' });
   a.equal(p1.result.data.cycleId, 'CYC_2026');
   a.equal(p1.result.data.pendencias.length, 10);
+  a.equal(p1.result.data.pagination.pageSize, 10);
   a.equal(p1.result.data.pagination.hasMore, true);
   a(p1.result.data.outrosCiclosPendentes.some(c => c.id === 'CYC_2025'));
 
-  const p2 = h.readPres('/v2/apresentacoes/pendencias', { scope: 'CYCLE', cycleId: 'CYC_2026', pageSize: 10, cursor: p1.result.data.pagination.nextCursor });
+  const p2 = h.readPres('/v2/apresentacoes/pendencias', { scope: 'CYCLE', cycleId: 'CYC_2026', cursor: p1.result.data.pagination.nextCursor });
   a.equal(p2.result.data.pendencias.length, 8);
   a.equal(p2.result.data.pagination.hasMore, false);
 
-  const searchPrior = h.readPres('/v2/apresentacoes/pendencias', { scope: 'CYCLE', incluirOutrosCiclos: true, search: 'Pendente 2025', pageSize: 15 });
+  const searchPrior = h.readPres('/v2/apresentacoes/pendencias', { scope: 'CYCLE', incluirOutrosCiclos: true, search: 'Pendente 2025' });
   a.deepEqual(searchPrior.result.data.pendencias.map(x => x.idApresentacao), ['APU_U25_01']);
+
+  // Missing APRESENTACOES_ITENS_POR_PAGINA falls back to 15; ATIVIDADES stays 25
+  delete h.docs['institutionalOperationalParameters/APRESENTACOES_ITENS_POR_PAGINA'];
+  const pFallback = h.readPres('/v2/apresentacoes/pendencias', { scope: 'CYCLE' });
+  a.equal(pFallback.result.data.pendencias.length, 15);
+  a.equal(pFallback.result.data.pagination.pageSize, 15);
+
+  // /v2/minhas-apresentacoes honors APRESENTACOES_ITENS_POR_PAGINA=10 and rejects client pageSize
+  h.docs['portalReaderResourceFences/activities'] = { revision: 1 };
+  h.docs['memberAuthzPolicies/POL_SELF_PRES'] = {
+    ...h.docs['memberAuthzPolicies/POL_SELF_ACT'],
+    id: 'POL_SELF_PRES',
+    capabilities: ['PRESENTATION_SELF_READ'],
+    fieldMasks: { PRESENTATION_SELF_READ: [] },
+    targets: { ...h.docs['memberAuthzPolicies/POL_SELF_ACT'].targets, resourceScope: { kind: 'OWN_PRESENTATIONS' } }
+  };
+  h.docs['institutionalOperationalParameters/APRESENTACOES_ITENS_POR_PAGINA'] = {
+    schemaVersion: 'institutional-operational-parameter-v1',
+    id: 'APRESENTACOES_ITENS_POR_PAGINA',
+    mode: 'DIRECT',
+    value: 10,
+    revision: 2
+  };
+  const selfP1 = h.readPres('/v2/minhas-apresentacoes', {}, 'CF_DA');
+  a.equal(selfP1.result.data.pagination.pageSize, 10);
+  a.equal(selfP1.result.data.apresentacoes.length, 10);
+  a.ok(selfP1.result.data.pagination.nextCursor);
+  h.docs['portalReaderResourceFences/activities'] = { revision: 2 };
+  a.throws(() => h.readPres('/v2/minhas-apresentacoes', { cursor: selfP1.result.data.pagination.nextCursor }, 'CF_DA'), /STALE_REVISION/);
+
+  for (const bad of [10, 15, 25]) {
+    a.throws(() => h.readPres('/v2/apresentacoes/pendencias', { scope: 'CYCLE', pageSize: bad }), /VALIDATION_ERROR/);
+    a.throws(() => h.readPres('/v2/minhas-apresentacoes', { pageSize: bad }, 'CF_DA'), /VALIDATION_ERROR|SCHEMA_INVALID/);
+  }
+});
+
+test('/act/context emits explicit specific impediment reasonCategory across all 6 canonical cases including SYN_CPI_BDS_ACT-like missing typeRef', () => {
+  const h = createCycleHarness((docs, { futureDay, today, now, put, ref, basePortalModel }) => {
+    put('presentationCycles', 'CYC_OTHER', { status: 'OPEN', cycleLabel: 'Outro Ciclo', civilStart: today, civilEnd: futureDay });
+    // SYN_CPI_BDS_ACT equivalent: missing typeRef and attendance collection
+    put('canonicalActivities', 'SYN_MISSING_DEPS', {
+      cycleRef: ref('cycle', 'CYC_2026'), cycleId: 'CYC_2026', academicSemesterId: 'SEM_2026_1',
+      title: 'Atividade sem tipo nem chamada', civilDate: futureDay, status: 'SCHEDULED', publicationStatus: 'RASCUNHO', publishedVisibility: 'BOARD'
+    });
+    // Out-of-scope cycle activity (future civilDate + OPEN cycle + startsAt/endsAt so state permits editing)
+    put('canonicalActivities', 'OUT_SCOPE_ACT', {
+      cycleRef: ref('cycle', 'CYC_OTHER'), cycleId: 'CYC_OTHER', typeRef: ref('activityType', 'TYP_BASE'), typeRevision: 1,
+      typeSnapshot: { name: 'Reuniao', durationMinutes: 120, portalModel: basePortalModel }, title: 'Fora do escopo', location: 'Sala 1', format: 'PRESENCIAL',
+      startsAt: decode({ timestampValue: new Date(now + 3600000).toISOString() }),
+      endsAt: decode({ timestampValue: new Date(now + 7200000).toISOString() }),
+      civilDate: futureDay, status: 'SCHEDULED', publicationStatus: 'RASCUNHO', publishedVisibility: 'BOARD'
+    });
+  });
+  // 1. Missing dependencies (typeRef) for authorized DA -> MISSING_DEPENDENCY
+  const ctxMissing = h.read('/act/context', { idAtividade: 'SYN_MISSING_DEPS' }, 'CF_DA').result.data.actions;
+  const editMissing = ctxMissing.find(x => x.id === 'edit');
+  a.equal(editMissing.enabled, false);
+  a.equal(editMissing.reasonCategory, 'MISSING_DEPENDENCY');
+  a.match(editMissing.reason, /modelo operacional|tipo canônico/i);
+
+  // 2. Incompatible state (DA trying to realize future activity) -> INCOMPATIBLE_STATE
+  const realizeMissing = ctxMissing.find(x => x.id === 'realize');
+  a.equal(realizeMissing.enabled, false);
+  a.equal(realizeMissing.reasonCategory, 'INCOMPATIBLE_STATE');
+
+  // 3. No institutional competence (DA lacks ATTENDANCE_FINALIZE institutional competence) -> NO_INSTITUTIONAL_COMPETENCE
+  const attNoComp = ctxMissing.find(x => x.id === 'attendance');
+  a.equal(attNoComp.enabled, false);
+  a.equal(attNoComp.reasonCategory, 'NO_INSTITUTIONAL_COMPETENCE');
+
+  // 4. Out of authorized scope (cycle scope excludes CYC_OTHER while board read policy stays open and manage policy is scoped to CYC_2026)
+  h.docs['memberAuthzPolicies/POL_DA_READ'] = {
+    ...h.docs['memberAuthzPolicies/POL_DA_ACT'],
+    id: 'POL_DA_READ',
+    capabilities: ['ACTIVITY_BOARD_READ'],
+    fieldMasks: { ACTIVITY_BOARD_READ: [] },
+    targets: { ...h.docs['memberAuthzPolicies/POL_DA_ACT'].targets, resourceScope: { kind: 'ACTIVITIES' } }
+  };
+  h.docs['memberAuthzPolicies/POL_DA_ACT'].targets.resourceScope = { kind: 'ACTIVITIES', cycleIds: ['CYC_2026'] };
+  const ctxScope = h.read('/act/context', { idAtividade: 'OUT_SCOPE_ACT' }, 'CF_DA').result.data.actions;
+  a.equal(ctxScope.find(x => x.id === 'edit').reasonCategory, 'OUT_OF_AUTHORIZED_SCOPE');
+
+  // 5. Expired authorization -> AUTHORIZATION_EXPIRED
+  h.docs['commandExecutorRoutes/ACT_FLOW_ACTIVITY_SAVE'] = { id: 'ACT_FLOW_ACTIVITY_SAVE', state: 'ACTIVE', startsAt: h.now - 5000, expiresAt: h.now - 1000, actorUids: ['CF_DA'] };
+  const ctxExp = h.read('/act/context', { idAtividade: 'OUT_SCOPE_ACT' }, 'CF_DA').result.data.actions;
+  a.equal(ctxExp.find(x => x.id === 'edit').reasonCategory, 'AUTHORIZATION_EXPIRED');
+
+  // 6. Unavailable configuration -> CONFIG_UNAVAILABLE
+  h.docs['commandExecutorRoutes/ACT_FLOW_ACTIVITY_SAVE'].state = 'CLOSED';
+  h.docs['commandExecutorRoutes/ACT_FLOW_ACTIVITY_SAVE'].expiresAt = h.now + 3600000;
+  const ctxCfg = h.read('/act/context', { idAtividade: 'OUT_SCOPE_ACT' }, 'CF_DA').result.data.actions;
+  a.equal(ctxCfg.find(x => x.id === 'edit').reasonCategory, 'CONFIG_UNAVAILABLE');
 });
 
 test('Scalability benchmarks 1x / 2x / 5x / 10x across historical cycles and single-cycle growth remain O(pageSize) and << 200 KB', () => {
@@ -539,11 +671,19 @@ test('Scalability benchmarks 1x / 2x / 5x / 10x across historical cycles and sin
     a(fast.encodedBytes < 200_000);
     a.equal(fast.view.data.admin.data.atividades.length, 15);
     for (const sz of [10, 15, 20, 25, 30]) {
-      const r = h.read('/admin/atividades', { scope: 'CYCLE', cycleId: 'CYC_2026', pageSize: sz });
+      h.docs['institutionalOperationalParameters/ATIVIDADES_ITENS_POR_PAGINA'] = {
+        schemaVersion: 'institutional-operational-parameter-v1',
+        id: 'ATIVIDADES_ITENS_POR_PAGINA',
+        mode: 'DIRECT',
+        value: sz,
+        revision: sz
+      };
+      const r = h.read('/admin/atividades', { scope: 'CYCLE', cycleId: 'CYC_2026' });
       a.equal(r.result.data.atividades.length, sz);
       a(r.bytes < 200_000);
     }
-    const foundLast = h.read('/admin/atividades', { scope: 'CYCLE', cycleId: 'CYC_2026', search: 'Alvo Final Ciclo ' + totalInCycle, pageSize: 15 });
+    h.docs['institutionalOperationalParameters/ATIVIDADES_ITENS_POR_PAGINA'].value = 15;
+    const foundLast = h.read('/admin/atividades', { scope: 'CYCLE', cycleId: 'CYC_2026', search: 'Alvo Final Ciclo ' + totalInCycle });
     a.deepEqual(foundLast.result.data.atividades.map(x => x.idAtividade), ['SC_' + String(totalInCycle).padStart(4, '0')]);
     singleCycleResults.push({ totalInCycle, fastPage1Reads: fast.metrics.docReads, fastPage1QueryDocs: fast.metrics.queryDocs, fastPage1Bytes: fast.encodedBytes, searchReads: foundLast.metrics.docReads, searchQueryDocs: foundLast.metrics.queryDocs, searchBytes: foundLast.bytes });
   }

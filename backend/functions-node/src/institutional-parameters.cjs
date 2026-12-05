@@ -1,19 +1,22 @@
 'use strict';
 const {Store,decode}=require('./firestore.cjs'),{createDomain}=require('./domain.cjs'),{authenticate,appCheckGate}=require('./auth.cjs'),{fence,fail,PROJECT,EXECUTOR,ROOT}=require('./environment.cjs');
-const CONFIGURABLE_IDS=new Set(['ATIVIDADES_DESTACAR_PROXIMA','ATIVIDADES_ITENS_POR_PAGINA']);
+const CONFIGURABLE_IDS=new Set(['ATIVIDADES_DESTACAR_PROXIMA','ATIVIDADES_ITENS_POR_PAGINA','APRESENTACOES_ITENS_POR_PAGINA']);
+const PAGINATION_IDS=new Set(['ATIVIDADES_ITENS_POR_PAGINA','APRESENTACOES_ITENS_POR_PAGINA']);
 class ParameterStore extends Store{
  guard(){const c=this.hostRead('institutionalParameterControl/current');if(c?.projectId!==PROJECT||c.schemaVersion!=='institutional-parameter-control-v1'||c.executor!==EXECUTOR||c.publicationEnabled!==false||!c.actorUids?.includes(this.identity.uid)||c.appCheck?.mode!=='REQUIRED')fail('PILOT_DISABLED');if(this.pinned&&JSON.stringify(c)!==this.pinned)fail('ACCESS_REVOKED');this.pinned=JSON.stringify(c);this.control=c;return c;}
  io(raw){if(JSON.parse(raw).kind==='pilotConfig')return JSON.stringify({root:ROOT,shared:true,executor:EXECUTOR,settings:{commands:[],policyIds:[],jobs:[]}});return super.io(raw);}
  validateWrites(s){
   if(!s.writes.length)return;
   const id=this.parameterId||'ATIVIDADES_DESTACAR_PROXIMA';
-  if(!CONFIGURABLE_IDS.has(id)||this.action!=='institutionalParameterExecute'||s.writes.length<6||s.writes.length>8)fail('PILOT_WRITE_DENIED');
-  const allowed=new Set(['institutionalOperationalParameters/'+id,'institutionalParameterProposals/'+this.proposalId,'institutionalParameterHistory/'+id,'institutionalParameterRate/'+require('crypto').createHash('sha256').update(JSON.stringify(this.identity.uid)).digest('hex').slice(0,32),'commandExecutorOwners/'+this.operationId,'institutionalParameterReceipts/'+this.operationId,'institutionalParameterAudit/'+this.operationId,...(id==='ATIVIDADES_ITENS_POR_PAGINA'?['portalReaderResourceFences/cycles_catalog']:[])]);
+  if(!CONFIGURABLE_IDS.has(id)||this.action!=='institutionalParameterExecute'||s.writes.length<6||s.writes.length>9)fail('PILOT_WRITE_DENIED');
+  const fencePath=id==='ATIVIDADES_ITENS_POR_PAGINA'?'portalReaderResourceFences/cycles_catalog':id==='APRESENTACOES_ITENS_POR_PAGINA'?'portalReaderResourceFences/activities':null;
+  const allowed=new Set(['institutionalOperationalParameters/'+id,'institutionalParameterProposals/'+this.proposalId,'institutionalParameterHistory/'+id,'institutionalParameterRate/'+require('crypto').createHash('sha256').update(JSON.stringify(this.identity.uid)).digest('hex').slice(0,32),'commandExecutorOwners/'+this.operationId,'institutionalParameterReceipts/'+this.operationId,'institutionalParameterAudit/'+this.operationId,...(fencePath?[fencePath]:[]),...(PAGINATION_IDS.has(id)?['portalReaderControl/current']:[])]);
   for(const w of s.writes){
    if(w.mode!=='set'||!allowed.has(w.path))fail('PILOT_WRITE_DENIED');
    const d=decode(w.data);
    if(w.path.startsWith('institutionalOperationalParameters/')&&d.revision!==(this.hostRead(w.path)?.revision||0)+1)fail('REVISION_CONFLICT');
-   if(w.path==='portalReaderResourceFences/cycles_catalog'&&d.revision!==(this.hostRead(w.path)?.revision||0)+1)fail('REVISION_CONFLICT');
+   if(fencePath&&w.path===fencePath&&d.revision!==(this.hostRead(w.path)?.revision||0)+1)fail('REVISION_CONFLICT');
+   if(w.path==='portalReaderControl/current'&&d.generation!==(this.hostRead(w.path)?.generation||0)+1)fail('REVISION_CONFLICT');
    if(/^(commandExecutorOwners|institutionalParameterReceipts|institutionalParameterAudit)\//.test(w.path)&&(d.ownerUid!==this.identity.uid||d.executor!==EXECUTOR||this.hostRead(w.path)))fail('OPERATION_CONFLICT');
   }
  }

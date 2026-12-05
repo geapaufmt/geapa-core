@@ -9,11 +9,12 @@ function setup(role='DIRETOR_ADMINISTRATIVO',mode='AWARENESS'){
  h.view=()=>h.read({section:'parameters'}).data;
  return h;
 }
-test('four fixed Portal effects, two configurable consumers and no institutional catalog invented',()=>{
- const h=setup(),before=JSON.stringify(h.docs),v=h.view();a.equal(v.items.length,4);a(v.items.every(r=>r.parameter.effect==='PORTAL'));
+test('five fixed Portal effects, three configurable consumers and no institutional catalog invented',()=>{
+ const h=setup(),before=JSON.stringify(h.docs),v=h.view();a.equal(v.items.length,5);a(v.items.every(r=>r.parameter.effect==='PORTAL'));
  a.equal(v.items[0].parameter.mode,'DIRECT');a.equal(v.items[0].parameter.storedMode,'AWARENESS');a.equal(v.items[0].parameter.actions.PROPOSE,true);
- a.equal(v.items[1].id,'ATIVIDADES_ITENS_POR_PAGINA');a.equal(v.items[1].classification,'CONFIGURABLE');a.equal(v.items[1].parameter.type,'INTEGER');a.deepEqual(v.items[1].parameter.allowedValues,[10,15,20,25,30]);
- for(const r of v.items.slice(2)){a.equal(r.classification,'TECHNICAL_RESTRICTED');a.equal(r.parameter.editable,false);a.deepEqual(r.parameter.actions,{});a(r.parameter.blockedReason);}
+ a.equal(v.items[1].id,'ATIVIDADES_ITENS_POR_PAGINA');a.equal(v.items[1].classification,'CONFIGURABLE');a.equal(v.items[1].parameter.type,'INTEGER');a.deepEqual(v.items[1].parameter.allowedValues,[10,15,20,25,30]);a.equal(v.items[1].parameter.group,'Paginação por módulo');
+ a.equal(v.items[2].id,'APRESENTACOES_ITENS_POR_PAGINA');a.equal(v.items[2].classification,'CONFIGURABLE');a.equal(v.items[2].parameter.type,'INTEGER');a.deepEqual(v.items[2].parameter.allowedValues,[10,15,20,25]);a.equal(v.items[2].parameter.group,'Paginação por módulo');
+ for(const r of v.items.slice(3)){a.equal(r.classification,'TECHNICAL_RESTRICTED');a.equal(r.parameter.editable,false);a.deepEqual(r.parameter.actions,{});a(r.parameter.blockedReason);}
  a.equal(JSON.stringify(h.docs),before);
 });
 for(const mode of ['DIRECT','AWARENESS','APPROVAL'])for(const role of ['PRESIDENTE','DIRETOR_ADMINISTRATIVO','VICE_PRESIDENTE','DIRETOR_RECURSOS_HUMANOS','DIRETOR_COMUNICACAO','DIRETOR_EXTENSAO','TESOUREIRO'])test(mode+' material competence for '+role,()=>{
@@ -25,14 +26,28 @@ test('role name without current investment, policy or mask never authorizes',()=
   const h=setup();change(h);try{a.equal(h.view().items[0].parameter.actions.PROPOSE,false);}catch(e){a.match(e.message,/AUTHORIZATION_DENIED|M13_AUTHZ_DENIED/);}
  }
 });
-test('preference has only highlightNext; activityPageSize validates allowed integer and safely defaults to 15',()=>{
+test('preference has only highlightNext; modulePageSize validates allowed integers, defaults to 15 and rejects client pageSize',()=>{
  const h=setup(),read=()=>JSON.parse(h.domain.run('()=>f4Firestore_().connect(nodeConfig).transaction(tx=>f4InstitutionalParameters_().preference(p=>tx.get(p).data()))'));
  a.deepEqual(read(),{schemaVersion:'activity-display-preferences-v1',revision:1,highlightNext:true,integration:'CANONICAL'});
  h.docs[path].value=false;a.equal(read().highlightNext,false);
  const readSize=()=>JSON.parse(h.domain.run('()=>f4Firestore_().connect(nodeConfig).transaction(tx=>f4InstitutionalParameters_().activityPageSize(p=>tx.get(p).data()))'));
- a.deepEqual(readSize(),{schemaVersion:'activity-pagination-preference-v1',revision:0,value:15,allowedValues:[10,15,20,25,30],integration:'DEFAULT_FALLBACK'});
+ a.deepEqual(readSize(),{schemaVersion:'activity-pagination-preference-v1',revision:0,parameterId:'ATIVIDADES_ITENS_POR_PAGINA',value:15,allowedValues:[10,15,20,25,30],integration:'DEFAULT_FALLBACK'});
  h.docs['institutionalOperationalParameters/ATIVIDADES_ITENS_POR_PAGINA']={schemaVersion:'institutional-operational-parameter-v1',id:'ATIVIDADES_ITENS_POR_PAGINA',revision:2,value:25,mode:'DIRECT'};
- a.deepEqual(readSize(),{schemaVersion:'activity-pagination-preference-v1',revision:2,value:25,allowedValues:[10,15,20,25,30],integration:'CANONICAL'});
- const pg=()=>JSON.parse(h.domain.run('()=>({d:f4Pagination_().resolvePageSize(undefined,15),s:f4Pagination_().resolvePageSize(20,15),q:f4Pagination_().normalizeTextQuery(" Apresentação Única ")})'));
- a.deepEqual(pg(),{d:15,s:20,q:'apresentacao unica'});
+ a.deepEqual(readSize(),{schemaVersion:'activity-pagination-preference-v1',revision:2,parameterId:'ATIVIDADES_ITENS_POR_PAGINA',value:25,allowedValues:[10,15,20,25,30],integration:'CANONICAL'});
+ const readPresSize=()=>JSON.parse(h.domain.run('()=>f4Firestore_().connect(nodeConfig).transaction(tx=>f4InstitutionalParameters_().modulePageSize(p=>tx.get(p).data(),"APRESENTACOES_ITENS_POR_PAGINA"))'));
+ a.deepEqual(readPresSize(),{schemaVersion:'module-pagination-preference-v1',revision:0,parameterId:'APRESENTACOES_ITENS_POR_PAGINA',value:15,allowedValues:[10,15,20,25],integration:'DEFAULT_FALLBACK'});
+ h.docs['institutionalOperationalParameters/APRESENTACOES_ITENS_POR_PAGINA']={schemaVersion:'institutional-operational-parameter-v1',id:'APRESENTACOES_ITENS_POR_PAGINA',revision:3,value:10,mode:'DIRECT'};
+ a.deepEqual(readPresSize(),{schemaVersion:'module-pagination-preference-v1',revision:3,parameterId:'APRESENTACOES_ITENS_POR_PAGINA',value:10,allowedValues:[10,15,20,25],integration:'CANONICAL'});
+ const pg=()=>JSON.parse(h.domain.run('()=>({d:f4Pagination_().enforceCanonicalPageSize(undefined,25,[10,15,20,25,30],15),q:f4Pagination_().normalizeTextQuery(" Apresentação Única ")})'));
+ a.deepEqual(pg(),{d:25,q:'apresentacao unica'});
+ a.throws(()=>h.domain.run('()=>f4Pagination_().enforceCanonicalPageSize(10,25,[10,15,20,25,30],15)'),/VALIDATION_ERROR/);
+});
+test('accumulated PRESIDENTE + DIRETOR_ADMINISTRATIVO roles remain authorized for institutional parameters',()=>{
+ const h=setup('DIRETOR_ADMINISTRATIVO');
+ h.docs['memberRoleCatalog/CARGO-002']={...h.docs['memberRoleCatalog/CARGO-001'],id:'CARGO-002',roleKey:'PRESIDENTE'};
+ h.docs['memberFunctions/VIG-002']={...h.docs['memberFunctions/VIG-001'],id:'VIG-002',idCargo:'CARGO-002',scopeKey:'PRESIDENCIA'};
+ h.docs['memberAggregateHeads/PES-000001'].paths.push('memberFunctions/VIG-002');
+ h.docs['memberAuthzPolicies/PARAM_PRES_POLICY']={...h.docs['memberAuthzPolicies/PARAM_POLICY'],id:'PARAM_PRES_POLICY',actorSelector:{kind:'ROLE',roleKey:'PRESIDENTE',group:'DIRETORIA',actorScope:'PRESIDENCIA'}};
+ h.docs['institutionalParameterControl/current'].policyIds=['PARAM_POLICY','PARAM_PRES_POLICY'];
+ a.equal(h.view().items[0].parameter.actions.PROPOSE,true);
 });
