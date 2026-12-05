@@ -4,6 +4,8 @@ const { test } = require('node:test');
 const a = require('node:assert/strict');
 Object.assign(process.env, {
   GEAPA_RUNTIME: 'EMULATOR',
+  GEAPA_PILOT_MODE: 'SHARED_DEV',
+  GEAPA_ACTIVITY_COMMANDS_ENABLED: 'true',
   GCLOUD_PROJECT: 'demo-geapa-functions-local',
   FUNCTIONS_EMULATOR: 'true',
   FIRESTORE_EMULATOR_HOST: '127.0.0.1:8187',
@@ -15,6 +17,7 @@ const { createDomain } = require('../src/domain.cjs');
 const { windowLive } = require('../src/execution-window.cjs');
 const { validateControl } = require('../src/projection-recovery.cjs');
 const { control: actReaderControl } = require('../src/act-readers.cjs');
+const { control: activityExecutorControl } = require('../src/activity-commands.cjs');
 const { PROJECT, ROOT } = require('../src/environment.cjs');
 const {
   DEV_PROJECT,
@@ -224,5 +227,39 @@ test('reconciled DEV controls pass Core validateControl, actReaderControl, and v
       }
     }, now, { domain }),
     /commandExecutorRoute failed/
+  );
+});
+
+test('reproduces activityExecutorControl >16 policyIds PILOT_DISABLED in activity-commands.cjs and passes with <=16', () => {
+  const now = Date.now();
+  const baseActCtrl = {
+    schemaVersion: 'activity-executor-control-v1',
+    projectId: PROJECT,
+    enabled: true,
+    revision: 82,
+    mode: 'DEV_SCOPED_OPERATIONAL',
+    availabilityMode: 'PERMANENT',
+    startsAt: now - 86400000,
+    expiresAt: null,
+    browserEnabled: true,
+    appCheck: { mode: 'REQUIRED', appIds: ['1:1:web:app'] },
+    actorUids: ['SYN_ACTOR_A'],
+    commands: ['ACTIVITY_SAVE'],
+    policyIds: Array.from({ length: 18 }, (_, i) => 'POL_' + i)
+  };
+  a.throws(() => activityExecutorControl(baseActCtrl, 'SYN_ACTOR_A'), /PILOT_DISABLED/);
+
+  const validActCtrl = { ...baseActCtrl, policyIds: Array.from({ length: 15 }, (_, i) => 'POL_' + i) };
+  a(activityExecutorControl(validActCtrl, 'SYN_ACTOR_A'));
+
+  validatePlannedWrites({
+    'activityExecutorControl/current': { ...validActCtrl, projectId: DEV_PROJECT }
+  }, now, { domain });
+
+  a.throws(
+    () => validatePlannedWrites({
+      'activityExecutorControl/current': { ...baseActCtrl, projectId: DEV_PROJECT }
+    }, now, { domain }),
+    /policyIds out of bounds/
   );
 });

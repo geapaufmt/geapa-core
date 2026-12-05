@@ -191,7 +191,10 @@ function validatePlannedWrites(writes, now, options = {}) {
       assert.equal(cmdsOk, true, 'projectionRecoveryControl readModelCommands invalid');
     } else if (docPath === 'activityExecutorControl/current') {
       assert.equal(rawDoc.enabled, true, 'activityExecutorControl must be enabled');
-      assert.ok(Array.isArray(rawDoc.actorUids) && rawDoc.actorUids.length <= 16, 'activityExecutorControl actorUids out of bounds');
+      assert.equal(rawDoc.browserEnabled, true, 'activityExecutorControl browserEnabled must be true');
+      assert.equal(rawDoc.appCheck?.mode, 'REQUIRED', 'activityExecutorControl appCheck.mode must be REQUIRED');
+      assert.ok(Array.isArray(rawDoc.actorUids) && rawDoc.actorUids.length > 0 && rawDoc.actorUids.length <= 16, 'activityExecutorControl actorUids out of bounds');
+      assert.ok(Array.isArray(rawDoc.policyIds) && rawDoc.policyIds.length > 0 && rawDoc.policyIds.length <= 16, 'activityExecutorControl policyIds out of bounds (<= 16 required by activity-commands.cjs)');
       assert.equal(windowLive(plain, now), true, 'activityExecutorControl failed windowLive');
     } else if (docPath === 'institutionalParameterControl/current') {
       assert.equal(rawDoc.enabled, true, 'institutionalParameterControl must be enabled');
@@ -568,7 +571,19 @@ async function main() {
       'CF_ACT_FLOWS_20261018_ROLE_PRESENTATION', 'SYN_ACT_ADMIN_DEV_20261204',
       'SYN_ACT_VICE_DEV_20261204', 'SYN_PORTAOB_THEX_ADMIN'
     ];
-    const nextActPolicies = [...new Set([...(actCtrl.policyIds || []), ...ensuredActPolicies])];
+    // activity-commands.cjs caps DEV activityExecutorControl.policyIds at 16.
+    // Omit strict DA subset duplicates and read-only MEMBERS_SELF_READ from executor control
+    // while preserving all 21/32 policies in projectionRecoveryControl.
+    const redundantExecutorPolicies = new Set([
+      'SYN_ACT_ADMIN_DEV_20261204',
+      'SYN_PORTAOB_THEX_ADMIN',
+      'ACT_REAL_MEMBERS_SELF'
+    ]);
+    const nextActPolicies = [...new Set([
+      ...(actCtrl.policyIds || []),
+      ...ensuredActPolicies
+    ].filter(id => !redundantExecutorPolicies.has(id)))];
+    assert.ok(nextActPolicies.length <= 16, 'activityExecutorControl policyIds (16) exceeded in DEV: ' + nextActPolicies.length);
     const nextActCommands = [...new Set([
       ...(actCtrl.commands || []),
       'ACTIVITY_SAVE', 'ACTIVITY_PUBLICATION_SET', 'ACTIVITY_REALIZE',
