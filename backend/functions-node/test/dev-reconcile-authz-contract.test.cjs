@@ -6,6 +6,8 @@ Object.assign(process.env, {
   GEAPA_RUNTIME: 'EMULATOR',
   GEAPA_PILOT_MODE: 'SHARED_DEV',
   GEAPA_ACTIVITY_COMMANDS_ENABLED: 'true',
+  GEAPA_ACT_FLOWS_ENABLED: 'true',
+  GEAPA_ACT_EXTENSIONS_ENABLED: 'true',
   GCLOUD_PROJECT: 'demo-geapa-functions-local',
   FUNCTIONS_EMULATOR: 'true',
   FIRESTORE_EMULATOR_HOST: '127.0.0.1:8187',
@@ -338,4 +340,89 @@ test('validates actFlowExecutorScopes cycleIds<=8, resourcePaths<=480, ACTIVITY_
     }, now, { domain }),
     /cycleId mismatch/
   );
+});
+
+
+test('executor flowRoute routes non-presentation /admin/atividades/realizacao with finalizarChamada=true to CF_GEN2_DEV_EDIT_V1 while keeping plain realize on APPS_SCRIPT_DEV', async () => {
+  process.env.GEAPA_ACT_FLOWS_ENABLED = 'true';
+  process.env.GEAPA_ACT_EXTENSIONS_ENABLED = 'true';
+  const { execute } = require('../src/executor.cjs');
+  const now = Date.now();
+  const memDocs = {
+    'activityExecutorControl/current': {
+      schemaVersion: 'activity-executor-control-v1',
+      projectId: PROJECT,
+      namespace: ROOT,
+      enabled: true,
+      revision: 1,
+      mode: 'DEV_SCOPED_OPERATIONAL',
+      availabilityMode: 'PERMANENT',
+      startsAt: now - 60000,
+      expiresAt: null,
+      browserEnabled: true,
+      appCheck: { mode: 'REQUIRED', appIds: ['app1'] },
+      actorUids: ['CF_PRES'],
+      commands: ['ACTIVITY_REALIZE'],
+      policyIds: ['ACT_REAL_BOARD']
+    },
+    'canonicalActivities/ATV_JOINT': {
+      id: 'ATV_JOINT',
+      schemaVersion: 'act-v2-candidate',
+      recordMode: 'NEW_V2',
+      status: 'SCHEDULED',
+      cycleId: 'CYC_1',
+      cycleRef: { kind: 'cycle', id: 'CYC_1' },
+      revision: 1
+    },
+    'actFlowExecutorScopes/SYN_SCOPE': {
+      id: 'SYN_SCOPE',
+      projectId: PROJECT,
+      synthetic: true,
+      revision: 1,
+      resourcePaths: ['canonicalActivities/ATV_JOINT']
+    },
+    'commandExecutorRoutes/ACT_FLOW_ACTIVITY_REALIZE': {
+      schemaVersion: 'geapa-act-flow-route-v1',
+      projectId: PROJECT,
+      routeId: 'ACT_FLOW_ACTIVITY_REALIZE',
+      commandType: 'ACT.ACTIVITY_REALIZE',
+      scopeId: 'SYN_SCOPE',
+      syntheticOnly: true,
+      executor: 'CF_GEN2_DEV_EDIT_V1',
+      state: 'ACTIVE',
+      epoch: 1,
+      revision: 1,
+      actorUids: ['CF_PRES'],
+      operationIds: [],
+      maxOperations: 20,
+      availabilityMode: 'TIMEBOXED',
+      startsAt: now - 60000,
+      expiresAt: now + 600000
+    }
+  };
+  const tsNow = Timestamp.fromMillis(now);
+  const db = {
+    projectId: 'demo-geapa-functions-local',
+    doc: path => ({
+      path,
+      get: async () => ({ exists: path in memDocs, id: path.split('/').pop(), updateTime: tsNow, data: () => memDocs[path] })
+    }),
+    getAll: async (...refs) => refs.map(r => ({ exists: r.path in memDocs, id: r.path.split('/').pop(), updateTime: tsNow, data: () => memDocs[r.path] })),
+    collection: () => ({ limit: () => ({ get: async () => ({ docs: [] }) }) })
+  };
+  const sec = Math.floor(now / 1000);
+  const auth = { verifyIdToken: async () => ({ uid: 'CF_PRES', sub: 'CF_PRES', aud: 'demo-geapa-functions-local', iss: 'https://securetoken.google.com/demo-geapa-functions-local', iat: sec - 10, auth_time: sec - 10, exp: sec + 3600 }) };
+  const appCheck = { verifyToken: async () => ({ appId: 'app1' }) };
+  const joint = await execute({
+    db, auth, token: 't', appCheck, appCheckToken: 'ac', origin: 'http://localhost', flow: true,
+    body: { action: 'flowRoute', request: { route: '/admin/atividades/realizacao', payload: { idAtividade: 'ATV_JOINT', revision: 1, ocorreu: true, dataOcorrencia: '2026-12-03', finalizarChamada: true, collectionRevision: 1 } } }
+  });
+  a.equal(joint.executor, 'CF_GEN2_DEV_EDIT_V1');
+  a.equal(joint.routeId, 'ACT_FLOW_ACTIVITY_REALIZE');
+
+  const plain = await execute({
+    db, auth, token: 't', appCheck, appCheckToken: 'ac', origin: 'http://localhost', flow: true,
+    body: { action: 'flowRoute', request: { route: '/admin/atividades/realizacao', payload: { idAtividade: 'ATV_JOINT', revision: 1, ocorreu: true, dataOcorrencia: '2026-12-03' } } }
+  });
+  a.equal(plain.executor, 'APPS_SCRIPT_DEV');
 });

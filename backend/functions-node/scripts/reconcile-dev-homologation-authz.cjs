@@ -689,6 +689,7 @@ async function main() {
         ...rDoc,
         revision: (rDoc.revision || 0) + 1,
         state: 'ACTIVE',
+        ...(rKey === 'ACT_FLOW_ACTIVITY_REALIZE' ? { scopeId: 'SYN_ACT_RESTRUCT_20261204' } : {}),
         actorUids: mergedActors,
         ...(isActivityRoute ? { cycleIds: mergedCycleIds, typeIds: mergedTypeIds } : {}),
         ...renewAvailabilityWindow(rDoc, now)
@@ -745,7 +746,15 @@ async function main() {
           }
         : undefined;
       const nextResourcePaths = isRestruct
-        ? uniqueSorted([...(sDoc.resourcePaths || []), 'canonicalActivities/SYN_CPI_BDS_ACT', 'presentationCycles/SYN_CPI_BOARD_20261113'])
+        ? uniqueSorted([
+            ...(sDoc.resourcePaths || []),
+            'canonicalActivities/SYN_CPI_BDS_ACT',
+            'presentationCycles/SYN_CPI_BOARD_20261113',
+            'activityFrequencyPeriods/SYN_PER_ACT_2026',
+            'activityRealizations/SYN_RZ_REALIZED_20261204',
+            'presentationCycles/SYN_ACT_RESTRUCT_CYCLE_20261204/configRevisions/CFG_SYN_RESTRUCT',
+            'presentationCycles/SYN_ACT_RESTRUCT_CYCLE_20261204_B/configRevisions/CFG_SYN_RESTRUCT_B'
+          ])
         : sDoc.resourcePaths;
       writes[scopePath] = {
         ...sDoc,
