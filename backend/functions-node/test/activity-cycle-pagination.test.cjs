@@ -775,3 +775,39 @@ test('cycles_catalog sorts equal (status, civilStart) cycles alphabetically by c
   a.ok(idxSyn >= 0 && idxHex >= 0, 'both test cycles must appear in catalog');
   a.ok(idxSyn < idxHex, 'SYN_ACT_RESTRUCT_CYCLE_20261204 ("Ciclo DEV 2026...") must sort before 029e_HEX_REMAIN ("DEV REMAIN...")');
 });
+
+test('Presentations /v2/apresentacoes/pendencias with incluirOutrosCiclos=true avoids SCOPE_TOO_LARGE across Page 4+ and full-cycle search with 85 units', () => {
+  const h = createCycleHarness((docs, { futureDay, put, ref, basePortalModel }) => {
+    for (let i = 1; i <= 85; i++) {
+      const uidId = 'U_SCALE_' + String(i).padStart(3, '0');
+      const aid = 'ACT_SCALE_' + i;
+      put('canonicalActivities', aid, {
+        cycleRef: ref('cycle', 'CYC_2026'), cycleId: 'CYC_2026', academicSemesterId: 'SEM_2026_1',
+        typeRef: ref('activityType', 'TYP_BASE'), typeRevision: 1,
+        typeSnapshot: { name: 'Reuniao', portalModel: basePortalModel }, title: 'Sessao Scale ' + i,
+        civilDate: futureDay, status: 'SCHEDULED', publicationStatus: 'PUBLICADO', publishedVisibility: 'MEMBERS'
+      });
+      put('presentationSessions', 'S_SC_' + i, { activityRef: ref('activity', aid), cycleRef: ref('cycle', 'CYC_2026'), civilDate: futureDay, slots: [{ slotIndex: 0, unitRef: ref('unit', uidId) }] });
+      put('calendarAssignments', 'ASG_SC_' + i, { unitRef: ref('unit', uidId), sessionRef: ref('session', 'S_SC_' + i), status: 'CONFIRMED' });
+      put('presentationUnitHeads', uidId, { cycleRef: ref('cycle', 'CYC_2026'), personRef: ref('person', 'PES-000002'), assignmentRef: ref('assignment', 'ASG_SC_' + i), thematicRequestRef: ref('thematic', 'TR_SC_' + i) });
+      put('presentationThematicRequests', 'TR_SC_' + i, {
+        cycleRef: ref('cycle', 'CYC_2026'), unitRef: ref('unit', uidId), workflowState: 'ANALYSIS',
+        candidate: { titleOrObject: i === 85 ? 'Agricultura Marciana Unica' : ('Tema Scale ' + i), summary: 'Resumo', principalAxisRef: ref('policy', 'SYN_AXIS'), materiality: 'SUBSTANTIAL' },
+        submittedRevisionRef: ref('validation', 'TV_SC_' + i, 'TR_SC_' + i)
+      });
+    }
+  });
+
+  // Page 1 -> Page 5 with incluirSemPendencias=true, incluirOutrosCiclos=true
+  let res = h.readPres('/v2/apresentacoes/pendencias', { scope: 'CYCLE', incluirOutrosCiclos: true, incluirSemPendencias: true });
+  a.equal(res.result.data.pendencias.length, 15);
+  for (let p = 2; p <= 5; p++) {
+    res = h.readPres('/v2/apresentacoes/pendencias', { scope: 'CYCLE', incluirOutrosCiclos: true, incluirSemPendencias: true, cursor: res.result.data.pagination.nextCursor });
+    a.equal(res.result.data.pagination.page, p);
+  }
+  a.equal(res.result.data.pendencias.length, 15);
+
+  // Server search on all cycles for item #85
+  const searchRes = h.readPres('/v2/apresentacoes/pendencias', { scope: 'CYCLE', incluirOutrosCiclos: true, incluirSemPendencias: true, search: 'Agricultura Marciana Unica' });
+  a.deepEqual(searchRes.result.data.pendencias.map(x => x.idApresentacao), ['APU_U_SCALE_085']);
+});
