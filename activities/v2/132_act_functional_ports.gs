@@ -242,6 +242,59 @@ function f4ActivitiesFunctionalPorts_(options){
    catch(e){if(!['AUTH_BINDING_INVALID','ACCESS_REVOKED','AUTHORIZATION_DENIED','M13_AUTHZ_DENIED'].includes(e.code))throw e;}
   }return false;
  }
+ function commandAccessDetail(command,targetRefs,actorScope='ROLE'){
+  if(!commandConfigured(command))return {allowed:false,category:'CONFIG_UNAVAILABLE',reason:'Operação indisponível na configuração técnica deste ambiente.'};
+  const contract=f4ActivitiesContracts_()[command],activity=targetRefs.find(r=>r.kind==='activity'),actDoc=activity?get(M.path(activity)):null;
+  const K=f4ActivitiesAuthzDomain_().contracts(),nowMs=clock();
+  let hasRoleCompetence=false,hasLiveMatchingPolicy=false,hasExpiredMatchingPolicy=false;
+  try{
+   if(f4DevAdmin_().profile(get,identity.uid,nowMs)){
+    hasRoleCompetence=true;hasLiveMatchingPolicy=true;
+   }else{
+    const identified=f4MemberAuthz_().identify(get,identity.uid,nowMs,s=>s.state==='SUSPENSO');
+    const pid=identified.binding.idPessoa;
+    const matchingFns=[];
+    for(const cur of identified.derived.currentFunctions){
+     const f=identified.actor.d['memberFunctions/'+cur.idVigencia],role=f&&identified.actor.d['memberRoleCatalog/'+f.idCargo];
+     if(!f||!role)continue;
+     if(contract.capabilities.some(cap=>K.roleCapability(cap,{kind:'ROLE',roleKey:role.roleKey,group:role.group,actorScope:f.scopeKey})))matchingFns.push({f,role});
+    }
+    hasRoleCompetence=matchingFns.length>0;
+    if(hasRoleCompetence){
+     for(const sourceId of settings.policyIds){
+      const p=get('memberAuthzPolicies/'+sourceId);
+      if(!p||p.proofKind!=='ROLE'||!p.active)continue;
+      if(!contract.capabilities.some(cap=>Array.isArray(p.capabilities)&&p.capabilities.includes(cap)))continue;
+      if(!matchingFns.some(({f,role})=>p.actorSelector?.roleKey===role.roleKey&&p.actorSelector?.group===role.group&&p.actorSelector?.actorScope===f.scopeKey))continue;
+      if(!p.targets?.ownPerson&&!p.targets?.allowedPersons?.includes(pid))continue;
+      const expMs=p.expiresAt?M.ms(p.expiresAt):0,issMs=p.issuedAt?M.ms(p.issuedAt):0;
+      if(issMs<=nowMs&&nowMs<expMs)hasLiveMatchingPolicy=true;
+      else if(expMs&&expMs<=nowMs)hasExpiredMatchingPolicy=true;
+     }
+    }
+   }
+  }catch{}
+  if(!hasRoleCompetence)return {allowed:false,category:'NO_INSTITUTIONAL_COMPETENCE',reason:'Seu cargo institucional vigente não possui competência para esta ação.'};
+  if(activity&&contract.fields.includes('typeRef')&&!actDoc?.typeRef){
+   return {allowed:false,category:'MISSING_DEPENDENCY',reason:'Dependência operacional ausente: a atividade não possui modelo operacional vinculado.'};
+  }
+  const routeDoc=get('commandExecutorRoutes/ACT_FLOW_'+command);
+  if(routeDoc){
+   if(routeDoc.state!=='ACTIVE')return {allowed:false,category:'CONFIG_UNAVAILABLE',reason:'A rota técnica desta operação está desativada ou encerrada neste ambiente.'};
+   if(routeDoc.expiresAt&&M.ms(routeDoc.expiresAt)<=nowMs)return {allowed:false,category:'AUTHORIZATION_EXPIRED',reason:'A autorização técnica de execução desta ação expirou neste ambiente.'};
+   if(Array.isArray(routeDoc.actorUids)&&!routeDoc.actorUids.includes(identity.uid))return {allowed:false,category:'OUT_OF_AUTHORIZED_SCOPE',reason:'Seu acesso não está incluído no escopo técnico de execução desta ação neste ambiente.'};
+   if(activity&&routeDoc.scopeId&&(!['ACTIVITY_SAVE','ACTIVITY_PUBLICATION_SET','ACTIVITY_REALIZE'].includes(command)||actDoc?.presentationSessionRef)){
+    const s=get('actFlowExecutorScopes/'+routeDoc.scopeId),actPath=M.path(activity);
+    const inStatic=!!(s&&Array.isArray(s.resourcePaths)&&s.resourcePaths.includes(actPath));
+    const inBoundary=!!(s?.operational&&f4ActCycleBoundary_().contains(get,actPath,s.operational,false));
+    if(s&&!inStatic&&!inBoundary)return {allowed:false,category:'OUT_OF_AUTHORIZED_SCOPE',reason:'Esta atividade ou seu ciclo está fora do escopo operacional autorizado para esta ação.'};
+   }
+  }
+  if(commandAccess(command,targetRefs,actorScope))return {allowed:true,category:null,reason:''};
+  if(hasLiveMatchingPolicy)return {allowed:false,category:'OUT_OF_AUTHORIZED_SCOPE',reason:'Esta atividade ou seu ciclo está fora do escopo autorizado pela sua política vigente.'};
+  if(hasExpiredMatchingPolicy)return {allowed:false,category:'AUTHORIZATION_EXPIRED',reason:'Sua autorização operacional para esta ação expirou neste ambiente.'};
+  return {allowed:false,category:'CONFIG_UNAVAILABLE',reason:'Nenhuma política operacional ativa foi habilitada para esta ação neste ambiente.'};
+ }
  function commandConfigured(command){return settings.commands.includes(command)&&!!f4ActivitiesContracts_()[command];}
  function activityContext(includeNavigation=true){return readWithAuthoritySnapshot(recheck=>{
   let auth,board=false,materialOnly=false;try{auth=readAuthority(['activityAttendanceRegistry/current'],false);board=true}catch(e){if(!['AUTHORIZATION_DENIED','AUTH_BINDING_INVALID','ACCESS_REVOKED','M13_AUTHZ_DENIED'].includes(e.code))throw e;try{auth=readAuthority([],true,'ACTIVITY_AGENDA_READ_SELF');}catch(inner){if(!['AUTHORIZATION_DENIED','AUTH_BINDING_INVALID','ACCESS_REVOKED','M13_AUTHZ_DENIED'].includes(inner.code))throw inner;auth=readAuthority([],true,'PRESENTATION_MATERIAL_READ_SELF');materialOnly=true;}}
@@ -273,7 +326,7 @@ function f4ActivitiesFunctionalPorts_(options){
  // Preparation may validate repeatedly, but each boundary gets fresh sources.
  // Transaction prefetch uses that transaction's own reads, never this cache.
  function prefetchAuthority(tx){f4ActivitiesPrefetchCommand_(tx,identity.uid);for(let i=0;i<settings.policyIds.length;i+=180)tx.getAll(settings.policyIds.slice(i,i+180).map(id=>'memberAuthzPolicies/'+id));}
- return {withSourceSnapshot:fn=>sourceSnapshot(fn,true),recheckAuthority:auth=>sourceSnapshot(()=>f4SharedAuthz_().recheck(get,auth.q,auth.proof,clock()),true),authorizePreparedFresh:request=>sourceSnapshot(()=>authorizePrepared(get,request),true),prefetchAuthority,prepare,read,readAuthority,capabilityHints,commandAvailable,commandAccess,commandConfigured,readWithAuthoritySnapshot,resume,context,authorizeUpload,authorizePrepared};
+ return {withSourceSnapshot:fn=>sourceSnapshot(fn,true),recheckAuthority:auth=>sourceSnapshot(()=>f4SharedAuthz_().recheck(get,auth.q,auth.proof,clock()),true),authorizePreparedFresh:request=>sourceSnapshot(()=>authorizePrepared(get,request),true),prefetchAuthority,prepare,read,readAuthority,capabilityHints,commandAvailable,commandAccess,commandAccessDetail,commandConfigured,readWithAuthoritySnapshot,resume,context,authorizeUpload,authorizePrepared};
 }
 
 // Safe feature-discovery metadata only. No private section is read here, no

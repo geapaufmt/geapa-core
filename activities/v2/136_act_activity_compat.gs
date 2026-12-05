@@ -22,7 +22,7 @@ function f4ActivitiesActivityCompat_(options){
  function refDoc(path){return new F.DocumentReference(docPrefix()+path);}
  function isCycleSegmentedRequest(params){
   if(!params||typeof params!=='object')return false;
-  return params.catalogOnly===true||params.scope==='CYCLE'||params.unclassified===true||Boolean(params.cycleId)||['pageSize','cursor','search','texto','semesterId','order','statusOperacional','statusPublicacao','visibilidade','modelo','tipo','subtipo','pendencia','modo'].some(k=>Object.hasOwn(params,k));
+  return params.catalogOnly===true||params.scope==='CYCLE'||params.unclassified===true||Boolean(params.cycleId)||['cursor','search','texto','semesterId','order','statusOperacional','statusPublicacao','visibilidade','modelo','tipo','subtipo','pendencia','modo'].some(k=>Object.hasOwn(params,k));
  }
  function buildCycleCatalog(){
   const rawCycles=all('presentationCycles',[],10).map(r=>r.data),rawSemesters=all('academicSemesters',[],10).map(r=>r.data),rawTypes=all('activityTypes',[],10).map(r=>r.data);
@@ -72,7 +72,7 @@ function f4ActivitiesActivityCompat_(options){
   const PG=f4Pagination_(),isAdminRoute=route==='/admin/atividades',visible=a=>a.publicationStatus==='PUBLICADO'&&['PUBLIC','MEMBERS'].includes(a.publishedVisibility);
   if(params.catalogOnly===true)return buildCycleCatalog();
   const pagePref=typeof f4InstitutionalParameters_==='function'?f4InstitutionalParameters_().activityPageSize(p=>db.get(p)):{value:15,allowedValues:[10,15,20,25,30],integration:'DEFAULT_FALLBACK'};
-  const pageSize=PG.resolvePageSize(params.pageSize,pagePref.value,pagePref.allowedValues);
+  const pageSize=PG.enforceCanonicalPageSize(params.pageSize,pagePref.value,pagePref.allowedValues,15);
   const requestedCycleId=params.cycleId==='SEM_CICLO_RECONSTRUIDO'?'':String(params.cycleId||'').trim();
   const isUnclassified=params.unclassified===true||params.cycleId==='SEM_CICLO_RECONSTRUIDO';
   let catalog=null,effectiveCycleId=isUnclassified?null:(requestedCycleId||null);
@@ -288,6 +288,7 @@ function f4ActivitiesActivityCompat_(options){
    if(route==='/atividades/listar'&&!projectionPair)data=data;
   }else{
    N(['/atividades/listar','/atividades/bundle','/atividades/detalhes-preload','/admin/atividades'].includes(route),'VALIDATION_ERROR');
+   if(params&&Object.hasOwn(params,'pageSize'))f4Pagination_().enforceCanonicalPageSize(params.pageSize,15,[10,15,20,25,30],15);
    // IDs are supplied only by the trusted projection producer, never by a Portal query.
    if(projectionIds)N(projectionPair&&Array.isArray(projectionIds)&&projectionIds.length<=64&&projectionIds.every(M.id)&&new Set(projectionIds).size===projectionIds.length,'SCOPE_TOO_LARGE');
    const source=projectionIds?db.getMany([...projectionIds].sort().map(id=>'canonicalActivities/'+id)).filter(Boolean):all('canonicalActivities').map(r=>r.data);

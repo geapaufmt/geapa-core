@@ -3,6 +3,11 @@
 function f4Pagination_() {
  const DEFAULT_ACTIVITY_PAGE_SIZE = 15;
  const ACTIVITY_PAGE_SIZES = Object.freeze([10, 15, 20, 25, 30]);
+ const PRESENTATION_PAGE_SIZES = Object.freeze([10, 15, 20, 25]);
+ const MODULE_CONFIGS = Object.freeze({
+  ATIVIDADES_ITENS_POR_PAGINA: Object.freeze({ defaultSize: 15, allowed: ACTIVITY_PAGE_SIZES }),
+  APRESENTACOES_ITENS_POR_PAGINA: Object.freeze({ defaultSize: 15, allowed: PRESENTATION_PAGE_SIZES })
+ });
  function need(ok, code, reason) {
   if (!ok) {
    const e = new Error(code || 'VALIDATION_ERROR');
@@ -17,6 +22,15 @@ function f4Pagination_() {
   const parsed = Number(requested);
   need(Number.isSafeInteger(parsed) && allowed.includes(parsed), 'VALIDATION_ERROR', 'INVALID_PAGE_SIZE');
   return parsed;
+ }
+ // Server-authoritative page size enforcement: rejects client overrides and bounds
+ // operational queries with the module's canonical parameter or safe fallback.
+ function enforceCanonicalPageSize(requested, canonicalSize, allowed = ACTIVITY_PAGE_SIZES, fallbackSize = DEFAULT_ACTIVITY_PAGE_SIZE) {
+  if (requested !== undefined && requested !== null && requested !== '') {
+   need(false, 'VALIDATION_ERROR', 'PAGE_SIZE_MANIPULATION_DENIED');
+  }
+  const safeFallback = allowed.includes(fallbackSize) ? fallbackSize : (allowed[0] || DEFAULT_ACTIVITY_PAGE_SIZE);
+  return Number.isSafeInteger(canonicalSize) && allowed.includes(canonicalSize) ? canonicalSize : safeFallback;
  }
  function normalizeSearchText(raw) {
   if (raw === undefined || raw === null) return '';
@@ -87,7 +101,10 @@ function f4Pagination_() {
  return {
   DEFAULT_ACTIVITY_PAGE_SIZE,
   ACTIVITY_PAGE_SIZES,
+  PRESENTATION_PAGE_SIZES,
+  MODULE_CONFIGS,
   resolvePageSize,
+  enforceCanonicalPageSize,
   normalizeSearchText,
   normalizeTextQuery,
   validateCursor,

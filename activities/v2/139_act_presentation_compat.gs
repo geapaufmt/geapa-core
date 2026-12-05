@@ -149,8 +149,8 @@ function f4ActivitiesPresentationCompat_(options){
    const allCycles=all('presentationCycles',[]),openCycles=allCycles.filter(c=>c.status==='OPEN'&&c.recordMode!=='HISTORICAL_PARTIAL');
    const explicitOpen=registry?.currentCycleRef?.kind==='cycle'?openCycles.find(c=>c.id===registry.currentCycleRef.id):null;
    const defaultCycleId=explicitOpen?explicitOpen.id:(openCycles.length===1?openCycles[0].id:null);
-   const pagePref=typeof f4InstitutionalParameters_==='function'?f4InstitutionalParameters_().activityPageSize(get):{value:15,allowedValues:[10,15,20,25,30]};
-   const pageSize=PG.resolvePageSize(params.pageSize,pagePref.value,pagePref.allowedValues);
+   const pagePref=typeof f4InstitutionalParameters_==='function'?f4InstitutionalParameters_().modulePageSize(get,'APRESENTACOES_ITENS_POR_PAGINA'):{value:15,allowedValues:[10,15,20,25]};
+   const pageSize=PG.enforceCanonicalPageSize(params.pageSize,pagePref.value,pagePref.allowedValues,15);
    const fenceRevision=get('portalReaderResourceFences/activities')?.revision||0;
    const requestedCycleId=params.incluirOutrosCiclos===true?'ALL':(typeof params.cycleId==='string'&&params.cycleId.trim()?params.cycleId.trim():defaultCycleId);
    const statusWeight={OPEN:0,CLOSED:1,DRAFT:2};
@@ -221,7 +221,8 @@ function f4ActivitiesPresentationCompat_(options){
   }
   // SELF history is a bounded person query. Catalogue/admin composition keeps
   // its existing authorization path until its scoped read model is paginated.
-  let page=null;if(selfPage){const fence=get('portalReaderResourceFences/activities');N(fence&&Number.isSafeInteger(fence.revision),'STALE_REVISION');page=f4ActivitiesOwnPresentationPage_({db,config:options.config,personId:auth.personId,fence:fence.revision,cursor:params.cursor,includeHistorical:!materialOnly});for(const u of page.items)cache.set((u.recordMode==='HISTORICAL_PARTIAL'?'canonicalPresentations/':'presentationUnitHeads/')+u.id,u);}
+  if(Object.hasOwn(params,'pageSize'))f4Pagination_().enforceCanonicalPageSize(params.pageSize,15,[10,15,20,25],15);
+  let page=null;if(selfPage){const fence=get('portalReaderResourceFences/activities');N(fence&&Number.isSafeInteger(fence.revision),'STALE_REVISION');const selfPref=typeof f4InstitutionalParameters_==='function'?f4InstitutionalParameters_().modulePageSize(get,'APRESENTACOES_ITENS_POR_PAGINA'):{value:15,allowedValues:[10,15,20,25]};page=f4ActivitiesOwnPresentationPage_({db,config:options.config,personId:auth.personId,fence:fence.revision,cursor:params.cursor,includeHistorical:!materialOnly,pageSize:selfPref.value});for(const u of page.items)cache.set((u.recordMode==='HISTORICAL_PARTIAL'?'canonicalPresentations/':'presentationUnitHeads/')+u.id,u);}
   const candidates=page?page.items:all('presentationUnitHeads',board?[]:[{field:'personRef',op:'EQUAL',value:M.ref('person',auth.personId)}]),proofs=[auth],units=[];
   const groups=new Map();for(const u of candidates.filter(u=>u.recordMode!=='HISTORICAL_PARTIAL')){N(board||u.personRef.id===auth.personId,'AUTHORIZATION_DENIED');const key=u.cycleRef.id;if(!groups.has(key))groups.set(key,[]);groups.get(key).push(u);}
   for(const [cycleId,group] of groups)for(let i=0;i<group.length;i+=32){const batch=group.slice(i,i+32);try{proofs.push(ports.readAuthority(batch.map(u=>M.path(M.ref('unit',u.id))),!board,board?'PRESENTATION_BOARD_READ':materialOnly?'PRESENTATION_MATERIAL_READ_SELF':'PRESENTATION_SELF_READ',board?'PRESC_'+cycleId:undefined));units.push(...batch);}catch(e){if((!board&&!materialOnly)||!['AUTHORIZATION_DENIED','AUTH_BINDING_INVALID'].includes(e.code))throw e;for(const u of batch)try{proofs.push(authorize(u,board));units.push(u);}catch(inner){if(!['AUTHORIZATION_DENIED','AUTH_BINDING_INVALID'].includes(inner.code))throw inner;}}}if(route!=='/v2/apresentacoes/eixos')hydrate(units,board);
@@ -505,17 +506,20 @@ function activityAttendanceCollectionsPath(id){return 'activityAttendanceCollect
   return {elegivel,estadoDocumental,tituloPlaceholder:false,realizacaoAtividadePendente,secoes,pendencias,complementares,naoReconstruidos,opcionais,regularizados,impedimentos,resumoBloqueio};
 }
 
-function f4ActivitiesOwnPresentationPage_({db,config,personId,fence,cursor,includeHistorical=false}){
- const M=f4ActivitiesModel_(),C=f4Core_(),F=f4Firestore_();M.need(M.id(personId)&&Number.isSafeInteger(fence)&&fence>=0,'VALIDATION_ERROR');
- if(cursor){C.exact(cursor,['afterId','personId','fence']);M.need(M.id(cursor.afterId)&&cursor.personId===personId,'VALIDATION_ERROR');M.need(cursor.fence===fence,'STALE_REVISION');}
+function f4ActivitiesOwnPresentationPage_({db,config,personId,fence,cursor,includeHistorical=false,pageSize=15}){
+ const M=f4ActivitiesModel_(),C=f4Core_(),F=f4Firestore_(),PG=f4Pagination_();
+ const resolvedSize=PG.enforceCanonicalPageSize(undefined,pageSize,[10,15,20,25],15);
+ M.need(M.id(personId)&&Number.isSafeInteger(fence)&&fence>=0,'VALIDATION_ERROR');
+ if(cursor){C.exact(cursor,['afterId','personId','fence',...('pageSize'in cursor?['pageSize']:[])]);M.need(M.id(cursor.afterId)&&cursor.personId===personId,'VALIDATION_ERROR');M.need(cursor.fence===fence&&(!('pageSize'in cursor)||cursor.pageSize===resolvedSize),'STALE_REVISION');}
  const root=f4DevBoundary_().root,base='projects/'+config.projectId+'/databases/(default)/documents/'+(root?root+'/':'');
- const rows=db.query({collection:'presentationUnitHeads',filters:[{field:'personRef',op:'EQUAL',value:M.ref('person',personId)}],order:[{field:'__name__',direction:'ASCENDING'}],limit:11,...(cursor?{cursor:[new F.DocumentReference(base+'presentationUnitHeads/'+cursor.afterId)]}:{})});
+ const limit=resolvedSize+1;
+ const rows=db.query({collection:'presentationUnitHeads',filters:[{field:'personRef',op:'EQUAL',value:M.ref('person',personId)}],order:[{field:'__name__',direction:'ASCENDING'}],limit,...(cursor?{cursor:[new F.DocumentReference(base+'presentationUnitHeads/'+cursor.afterId)]}:{})});
  M.need(rows.every(r=>r.data.personRef?.kind==='person'&&r.data.personRef.id===personId),'AUTHORIZATION_DENIED');
- const historical=includeHistorical?db.query({collection:'canonicalPresentations',filters:[{field:'personRef.ref.id',op:'EQUAL',value:personId}],order:[{field:'__name__',direction:'ASCENDING'}],limit:11,...(cursor?{cursor:[new F.DocumentReference(base+'canonicalPresentations/'+cursor.afterId)]}:{})}):[];
+ const historical=includeHistorical?db.query({collection:'canonicalPresentations',filters:[{field:'personRef.ref.id',op:'EQUAL',value:personId}],order:[{field:'__name__',direction:'ASCENDING'}],limit,...(cursor?{cursor:[new F.DocumentReference(base+'canonicalPresentations/'+cursor.afterId)]}:{})}):[];
  M.need(historical.every(r=>r.data.recordMode==='HISTORICAL_PARTIAL'&&r.data.personRef?.resolution==='RESOLVED'&&r.data.personRef.ref?.kind==='person'&&r.data.personRef.ref.id===personId),'AUTHORIZATION_DENIED');
  const merged=[...rows,...historical].map(r=>r.data).sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0);M.need(new Set(merged.map(r=>r.id)).size===merged.length,'UNRESOLVED_DEPENDENCY');
- const items=merged.slice(0,10),hasMore=merged.length>10;
- return {items,pagination:{pageSize:10,hasMore,nextCursor:hasMore?{afterId:items.at(-1).id,personId,fence}:null}};
+ const items=merged.slice(0,resolvedSize),hasMore=merged.length>resolvedSize;
+ return {items,pagination:{pageSize:resolvedSize,hasMore,nextCursor:hasMore?{afterId:items.at(-1).id,personId,fence,pageSize:resolvedSize}:null}};
 }
 
 // SELF reuses literal history, without other participants or new file authority.
