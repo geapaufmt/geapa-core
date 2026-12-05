@@ -180,7 +180,7 @@ function createCycleHarness(customize = () => {}) {
       }
       const sliced = rows.slice(0, x.plan.limit);
       metrics.queryDocs += sliced.length;
-      return JSON.stringify(sliced.map(([path, data]) => ({ path: (env.ROOT ? env.ROOT + '/' : '') + path, data: encode(data) })));
+      return JSON.stringify(sliced.map(([path, data]) => ({ path, data: encode(data) })));
     }
     if (x.kind === 'get') {
       metrics.docReads++;
@@ -689,4 +689,61 @@ test('Scalability benchmarks 1x / 2x / 5x / 10x across historical cycles and sin
   }
   a.equal(singleCycleResults[0].fastPage1QueryDocs, singleCycleResults[3].fastPage1QueryDocs);
   console.log(JSON.stringify({ benchmark: 'activity-cycle-pagination', historyResults, singleCycleResults }));
+});
+
+test('Editable activity detail and /atividades/modelos tolerate > 80 cycles (115) and > 80 activity types (85) without SCOPE_TOO_LARGE', () => {
+  const h = createCycleHarness((docs, { futureDay, now, put, ref, basePortalModel }) => {
+    for (let i = 1; i <= 115; i++) {
+      const cid = 'SCALE_CYC_' + String(i).padStart(3, '0');
+      put('presentationCycles', cid, {
+        status: i === 1 ? 'OPEN' : 'CLOSED',
+        cycleLabel: 'Ciclo Escala ' + i,
+        civilStart: '2026-01-01',
+        civilEnd: '2026-12-31'
+      });
+    }
+    for (let i = 1; i <= 85; i++) {
+      const tid = 'SCALE_TYP_' + String(i).padStart(3, '0');
+      put('activityTypes', tid, {
+        name: 'Tipo Escala ' + i,
+        countsAttendance: true,
+        countsAbsence: true,
+        allowsJustification: true,
+        durationMinutes: 60,
+        visibility: 'MEMBERS',
+        status: i === 1 ? 'ACTIVE' : 'INACTIVE',
+        attendancePolicyRef: ref('attendancePolicy', 'POL_ATT'),
+        portalModel: basePortalModel
+      });
+    }
+    put('canonicalActivities', 'ACT_EDIT_SCALE', {
+      cycleRef: ref('cycle', 'CYC_2026'),
+      cycleId: 'CYC_2026',
+      academicSemesterId: 'SEM_2026_1',
+      typeRef: ref('activityType', 'TYP_BASE'),
+      typeRevision: 1,
+      typeSnapshot: { name: 'Reuniao Tecnica', countsAttendance: true, durationMinutes: 120, portalModel: basePortalModel },
+      title: 'Atividade Editavel > 80 Ciclos',
+      location: 'Auditório',
+      startsAt: decode({ timestampValue: new Date(now + 3600000).toISOString() }),
+      endsAt: decode({ timestampValue: new Date(now + 7200000).toISOString() }),
+      civilDate: futureDay,
+      format: 'PRESENCIAL',
+      publicationStatus: 'RASCUNHO',
+      publishedVisibility: 'BOARD',
+      status: 'SCHEDULED'
+    });
+  });
+
+  const proj = h.project(['activity_ACT_EDIT_SCALE'], 'CF_DA');
+  const adminDetail = proj.view.data.admin;
+  a.equal(adminDetail.ok, true);
+  a.equal(adminDetail.data.atividade.idAtividade, 'ACT_EDIT_SCALE');
+  a.equal(adminDetail.data.atividade.podeEditar, true);
+  a(adminDetail.data.ciclosDisponiveis.some(c => c.id === 'SCALE_CYC_001'));
+  a(adminDetail.data.modelosDisponiveis.some(m => m.idConfig === 'SCALE_TYP_001'));
+
+  const modelsRes = h.read('/atividades/modelos', {}, 'CF_DA');
+  a.equal(modelsRes.result.ok, true);
+  a(modelsRes.result.data.modelos.some(m => m.idConfig === 'SCALE_TYP_001'));
 });
