@@ -18,9 +18,51 @@ const path = require('node:path');
 const assert = require('node:assert/strict');
 const { GoogleAuth, OAuth2Client } = require(path.join(__dirname, '../node_modules/google-auth-library'));
 const { Firestore, Timestamp } = require(path.join(__dirname, '../node_modules/@google-cloud/firestore'));
+const { createDomain } = require('../src/domain.cjs');
+const { windowLive } = require('../src/execution-window.cjs');
 
 const DEV_PROJECT = 'geapa-convergencia-dev';
 const APPROVAL_REF = 'DEV_HOMOLOGATION_AUTHZ_PARITY';
+const MAX_TIMEBOXED_WINDOW_DAYS = 28; // Core f4ExecutorWindow_ enforces <= 30d for operational controls
+const ROUTE_TIMEBOXED_NO_MODE_MS = 23 * 3600000; // Core enforces <= 24h when mode is undefined
+
+const PRESENTATION_ROUTE_KEYS = [
+  'ACT_FLOW_MEMBER_PRESENTATION_ACTIVITY_CREATE',
+  'ACT_FLOW_SESSION_CONFIGURE',
+  'ACT_FLOW_THEME_SUBMIT',
+  'ACT_FLOW_THEME_VALIDATE',
+  'ACT_FLOW_THEME_COMPLEMENT',
+  'ACT_FLOW_THEME_MATERIALITY_DECIDE',
+  'ACT_FLOW_THEME_WITHDRAW',
+  'ACT_FLOW_THEME_REGULARIZE',
+  'ACT_FLOW_THEME_EXTRAORDINARY_AUTHORIZE',
+  'ACT_FLOW_THEME_EXTRAORDINARY_REVOKE',
+  'ACT_FLOW_CALENDAR_RESERVE',
+  'ACT_FLOW_CALENDAR_RELEASE',
+  'ACT_FLOW_CALENDAR_CHANGE_PROPOSE',
+  'ACT_FLOW_CALENDAR_CHANGE_CONFIRM',
+  'ACT_FLOW_COMPATIBILITY_REQUEST',
+  'ACT_FLOW_COMPATIBILITY_DECIDE',
+  'ACT_FLOW_COMPOSITION_CONFIRM',
+  'ACT_FLOW_FINAL_TITLE_CONFIRM',
+  'ACT_FLOW_JOINT_PROPOSE',
+  'ACT_FLOW_JOINT_CONSENT',
+  'ACT_FLOW_OPERATIONAL_CHECK',
+  'ACT_FLOW_REALIZATION_RECOGNIZE',
+  'ACT_FLOW_MATERIAL_SUBMIT',
+  'ACT_FLOW_MATERIAL_RECEIVE',
+  'ACT_FLOW_MATERIAL_REVIEW',
+  'ACT_FLOW_MATERIAL_CORRECTION_REQUEST',
+  'ACT_FLOW_MATERIAL_CORRECTION_SUBMIT',
+  'ACT_FLOW_MATERIAL_FINAL_EVALUATE',
+  'ACT_FLOW_CORRECTION_OPPORTUNITY_OPEN',
+  'ACT_FLOW_PHOTO_UPLOAD_REQUEST',
+  'ACT_FLOW_PHOTO_SUBMIT',
+  'ACT_FLOW_PHOTO_REVIEW',
+  'ACT_FLOW_ATTENDANCE_JUSTIFICATION_REQUEST',
+  'ACT_FLOW_ATTENDANCE_JUSTIFICATION_DECIDE',
+  'ACT_FLOW_ATTENDANCE_PROOF_UPLOAD_REQUEST'
+];
 
 function accessTokenForDev() {
   const pre = (process.env.GEAPA_DEV_ACCESS_TOKEN || '').trim();
@@ -46,6 +88,127 @@ function tsMillis(existing, fallback) {
 
 function preserveTs(existing, ms) {
   return typeof existing === 'number' ? ms : Timestamp.fromMillis(ms);
+}
+
+function toPlainForDomain(v) {
+  if (v === null || v === undefined) return v;
+  if (typeof v.toMillis === 'function') return { __tsMillis: v.toMillis() };
+  if (Array.isArray(v)) return v.map(toPlainForDomain);
+  if (typeof v === 'object') {
+    const out = {};
+    for (const [k, val] of Object.entries(v)) out[k] = toPlainForDomain(val);
+    return out;
+  }
+  return v;
+}
+
+/**
+ * Renews startsAt/expiresAt respecting Core f4ServiceAvailability_ and f4ExecutorWindow_.
+ * Never converts PERMANENT (expiresAt: null) into a timestamped expiry, and keeps
+ * TIMEBOXED operational windows strictly within <= 28 days (< 30d Core ceiling).
+ */
+function renewAvailabilityWindow(doc, now, { maxDays = MAX_TIMEBOXED_WINDOW_DAYS, forcePermanent = false } = {}) {
+  assert.ok(doc && typeof doc === 'object', 'Document required for window renewal');
+  assert.ok(Number.isSafeInteger(now) && now > 0, 'Valid timestamp required');
+  assert.ok(maxDays > 0 && maxDays <= 29, 'TIMEBOXED window must not exceed 29 days (Core limit: 30d)');
+
+  const isPermanent = forcePermanent || doc.availabilityMode === 'PERMANENT';
+  if (isPermanent) {
+    const currentStart = tsMillis(doc.startsAt, now - 60000);
+    return {
+      availabilityMode: 'PERMANENT',
+      startsAt: preserveTs(doc.startsAt, Math.min(currentStart, now - 60000)),
+      expiresAt: null
+    };
+  }
+
+  const isRouteWithoutMode = doc.mode === undefined && typeof doc.schemaVersion === 'string' && doc.schemaVersion.includes('route');
+  const durationMs = isRouteWithoutMode ? ROUTE_TIMEBOXED_NO_MODE_MS : maxDays * 86400000;
+  const startsAtSample = doc.startsAt !== undefined ? doc.startsAt : 0;
+  const expiresAtSample = typeof doc.expiresAt === 'number' || doc.expiresAt === null || doc.expiresAt === undefined
+    ? (typeof doc.startsAt === 'number' || doc.startsAt === undefined ? 0 : doc.startsAt)
+    : doc.expiresAt;
+
+  return {
+    ...(doc.availabilityMode !== undefined ? { availabilityMode: 'TIMEBOXED' } : {}),
+    startsAt: preserveTs(startsAtSample, now - 60000),
+    expiresAt: preserveTs(expiresAtSample, now + durationMs)
+  };
+}
+
+/**
+ * Validates every planned Firestore write against Core domain contracts before committing.
+ * Aborts immediately on any schema, policy, window, budget, or safety violation.
+ */
+function validatePlannedWrites(writes, now, options = {}) {
+  const domain = options.domain || createDomain(() => { throw Error('VALIDATION_UNEXPECTED_IO'); });
+  const run = (fn, arg) => JSON.parse(domain.run(fn, arg));
+
+  const hydrateTimestamps = `const hydrate = v => {
+    const F = f4Firestore_();
+    if (Array.isArray(v)) return v.map(hydrate);
+    if (v && typeof v === 'object') {
+      if (Object.hasOwn(v, '__tsMillis')) return F.Timestamp.fromMillis(v.__tsMillis);
+      const out = {};
+      for (const [k, val] of Object.entries(v)) out[k] = hydrate(val);
+      return out;
+    }
+    return v;
+  };`;
+
+  for (const [docPath, rawDoc] of Object.entries(writes)) {
+    assert.ok(!docPath.startsWith('coreDevAdmins/'), 'FORBIDDEN_DEV_ADMIN_BYPASS_WRITE: ' + docPath);
+    const plain = toPlainForDomain(rawDoc);
+
+    if (docPath.startsWith('memberAuthzPolicies/')) {
+      if (rawDoc.schemaVersion === 'member-authz-policy-v13') {
+        const ok = run(`(x)=>{ ${hydrateTimestamps} f4MemberAuthzContracts_().policy(hydrate(x)); return true; }`, plain);
+        assert.equal(ok, true, 'Policy contract failed: ' + docPath);
+      } else {
+        const ok = run(`(x)=>{ ${hydrateTimestamps} f4ActivitiesAuthzDomain_().contracts().policy(hydrate(x)); return true; }`, plain);
+        assert.equal(ok, true, 'ACT policy contract failed: ' + docPath);
+      }
+    } else if (docPath === 'portalReaderControl/current') {
+      assert.equal(rawDoc.enabled, true, 'portalReaderControl must stay enabled');
+      if (rawDoc.availabilityMode === 'PERMANENT') {
+        assert.equal(rawDoc.expiresAt, null, 'PERMANENT portalReaderControl requires expiresAt === null');
+      }
+      const live = run(`(x)=>{ ${hydrateTimestamps} const v = hydrate(x.v); return f4ServiceAvailability_().live(v, x.now); }`, { v: plain, now });
+      assert.equal(live, true, 'portalReaderControl/current failed f4ServiceAvailability_().live');
+    } else if (docPath === 'projectionRecoveryControl/current') {
+      assert.equal(rawDoc.schemaVersion, 'activity-projection-recovery-v1', 'Invalid projectionRecoveryControl schemaVersion');
+      assert.equal(rawDoc.projectId, DEV_PROJECT, 'Invalid projectionRecoveryControl projectId');
+      assert.equal(rawDoc.enabled, true, 'projectionRecoveryControl must be enabled');
+      assert.equal(rawDoc.browserEnabled, true, 'projectionRecoveryControl browserEnabled must be true');
+      assert.equal(rawDoc.appCheck?.mode, 'REQUIRED', 'projectionRecoveryControl appCheck.mode must be REQUIRED');
+      assert.ok(Array.isArray(rawDoc.actorUids) && rawDoc.actorUids.length > 0 && rawDoc.actorUids.length <= 16, 'projectionRecoveryControl actorUids out of bounds');
+      assert.ok(Array.isArray(rawDoc.policyIds) && rawDoc.policyIds.length > 0 && rawDoc.policyIds.length <= 32, 'projectionRecoveryControl policyIds out of bounds');
+      assert.ok(Array.isArray(rawDoc.specializedReaders?.actorUids) && rawDoc.specializedReaders.actorUids.length <= 16, 'specializedReaders actorUids out of bounds');
+      assert.equal(rawDoc.specializedReaders?.enabled, true, 'specializedReaders must be enabled');
+      const live = run(`(x)=>{ ${hydrateTimestamps} const v = hydrate(x.v); return f4ServiceAvailability_().live(v, x.now) && f4ExecutorWindow_().live({...v, mode: 'DEV_SCOPED_OPERATIONAL'}, x.now); }`, { v: plain, now });
+      assert.equal(live, true, 'projectionRecoveryControl/current failed Core window/availability validation');
+      const cmdsOk = run(`(cmds)=>cmds.every(c=>Object.prototype.hasOwnProperty.call(f4ActivitiesContracts_(), c))`, rawDoc.readModelCommands || []);
+      assert.equal(cmdsOk, true, 'projectionRecoveryControl readModelCommands invalid');
+    } else if (docPath === 'activityExecutorControl/current') {
+      assert.equal(rawDoc.enabled, true, 'activityExecutorControl must be enabled');
+      assert.ok(Array.isArray(rawDoc.actorUids) && rawDoc.actorUids.length <= 16, 'activityExecutorControl actorUids out of bounds');
+      assert.equal(windowLive(plain, now), true, 'activityExecutorControl failed windowLive');
+    } else if (docPath === 'institutionalParameterControl/current') {
+      assert.equal(rawDoc.enabled, true, 'institutionalParameterControl must be enabled');
+      const live = run(`(x)=>{ ${hydrateTimestamps} return f4ServiceAvailability_().live(hydrate(x.v), x.now); }`, { v: plain, now });
+      assert.equal(live, true, 'institutionalParameterControl failed f4ServiceAvailability_().live');
+    } else if (docPath === 'institutionalDirectoryControl/current') {
+      assert.equal(rawDoc.enabled, true, 'institutionalDirectoryControl must be enabled');
+      if (rawDoc.startsAt !== undefined || rawDoc.expiresAt !== undefined) {
+        const live = run(`(x)=>{ ${hydrateTimestamps} return f4ServiceAvailability_().live(hydrate(x.v), x.now); }`, { v: plain, now });
+        assert.equal(live, true, 'institutionalDirectoryControl failed f4ServiceAvailability_().live');
+      }
+    } else if (docPath.startsWith('commandExecutorRoutes/')) {
+      assert.notEqual(rawDoc.state, 'CLOSED', 'Refused to write CLOSED route: ' + docPath);
+      const ok = run(`(x)=>{ ${hydrateTimestamps} const v = hydrate(x.v); return f4ExecutorWindow_().live(v, x.now) && f4ExecutorBudget_().valid(v); }`, { v: plain, now });
+      assert.equal(ok, true, 'commandExecutorRoute failed window or budget validation: ' + docPath);
+    }
+  }
 }
 
 async function discoverActiveBoardActors(db, today) {
@@ -146,7 +309,6 @@ async function main() {
   const apply = process.argv.includes('--apply');
   const now = Date.now();
   const exp180d = now + 180 * 86400000;
-  const exp90d = now + 90 * 86400000;
   const today = cuiabaDay(now);
 
   const client = new OAuth2Client();
@@ -210,11 +372,19 @@ async function main() {
       'commandExecutorRoutes/ACT_FLOW_ATTENDANCE_EXTRAORDINARY_AUTHORIZE',
       'commandExecutorRoutes/ACT_FLOW_ATTENDANCE_EXTRAORDINARY_REVOKE',
       'commandExecutorRoutes/ACT_FLOW_THEME_REGULARIZE_ADMIN',
+      'commandExecutorRoutes/ACTIVITY_CREATE',
+      'commandExecutorRoutes/ACTIVITY_EDIT',
+      'commandExecutorRoutes/ACTIVITY_PUBLISH',
+      'commandExecutorRoutes/ACTIVITY_HIDE',
+      'commandExecutorRoutes/ACTIVITY_CANCEL',
+      'commandExecutorRoutes/ACTIVITY_REOPEN',
+      'commandExecutorRoutes/ACTIVITY_REALIZE',
+      ...PRESENTATION_ROUTE_KEYS.map(k => 'commandExecutorRoutes/' + k),
       'commandExecutorRoutes/ACT_FLOW_ACTIVITY_ADMIN_REVIEW',
       'commandExecutorRoutes/ACT_FLOW_PRESENTATION_CONTINUITY_CONNECT'
     ];
-    const snaps = await db.getAll(...paths.map(p => db.doc(p)));
-    const cur = Object.fromEntries(paths.map((p, i) => [p, snaps[i].exists ? snaps[i].data() : null]));
+    const snaps = await db.getAll(...uniqueSorted(paths).map(p => db.doc(p)));
+    const cur = Object.fromEntries(uniqueSorted(paths).map((p, i) => [p, snaps[i].exists ? snaps[i].data() : null]));
 
     assert.equal(cur['commandExecutorRoutes/ACT_FLOW_ACTIVITY_ADMIN_REVIEW']?.state, 'CLOSED');
     assert.equal(cur['commandExecutorRoutes/ACT_FLOW_PRESENTATION_CONTINUITY_CONNECT']?.state, 'CLOSED');
@@ -369,8 +539,7 @@ async function main() {
       actorUids: paramActors,
       policyIds: uniqueSorted([...(paramCtrl.policyIds || []), 'SYN_PORTAOB_PARAM_ADMIN', 'SYN_PORTAOB_PARAM_PRES']),
       parameterIds: ['ATIVIDADES_DESTACAR_PROXIMA', 'ATIVIDADES_ITENS_POR_PAGINA', 'APRESENTACOES_ITENS_POR_PAGINA'],
-      startsAt: preserveTs(paramCtrl.startsAt, Math.min(tsMillis(paramCtrl.startsAt, now - 60000), now - 60000)),
-      expiresAt: preserveTs(paramCtrl.expiresAt, exp90d)
+      ...renewAvailabilityWindow(paramCtrl, now)
     };
 
     const dirCtrl = cur['institutionalDirectoryControl/current'];
@@ -386,8 +555,7 @@ async function main() {
         enabled: true,
         policyIds: nextDirPolicies,
         ...(nextDirActors ? { actorUids: nextDirActors } : {}),
-        ...(dirCtrl.startsAt !== undefined ? { startsAt: preserveTs(dirCtrl.startsAt, Math.min(tsMillis(dirCtrl.startsAt, now - 60000), now - 60000)) } : {}),
-        ...(dirCtrl.expiresAt !== undefined ? { expiresAt: preserveTs(dirCtrl.expiresAt, exp90d) } : {})
+        ...(dirCtrl.startsAt !== undefined || dirCtrl.expiresAt !== undefined ? renewAvailabilityWindow(dirCtrl, now) : {})
       };
     }
 
@@ -415,7 +583,8 @@ async function main() {
       revision: (actCtrl.revision || 0) + 1,
       enabled: true,
       policyIds: nextActPolicies,
-      commands: nextActCommands
+      commands: nextActCommands,
+      ...renewAvailabilityWindow(actCtrl, now)
     };
 
     const prCtrl = cur['projectionRecoveryControl/current'];
@@ -429,15 +598,14 @@ async function main() {
       revision: (prCtrl.revision || 0) + 1,
       actorUids: nextPrActors,
       policyIds: nextPrPolicies,
-      startsAt: preserveTs(prCtrl.startsAt, Math.min(tsMillis(prCtrl.startsAt, now - 60000), now - 60000)),
-      expiresAt: preserveTs(prCtrl.expiresAt, exp90d),
+      ...renewAvailabilityWindow(prCtrl, now, { forcePermanent: true }),
       specializedReaders: {
         ...prCtrl.specializedReaders,
         actorUids: nextPrActors
       }
     };
 
-    // 5. Renew active ACT_FLOW_* execution routes & flow scopes (never reopen ACT_FLOW_ACTIVITY_ADMIN_REVIEW or PRESENTATION_CONTINUITY_CONNECT)
+    // 5. Renew active ACT_FLOW_* and ACTIVITY_* execution routes & flow scopes (never reopen CLOSED routes)
     const routeKeysToRenew = [
       'ACT_FLOW_ACTIVITY_CREATE',
       'ACT_FLOW_ACTIVITY_SAVE',
@@ -456,12 +624,19 @@ async function main() {
       'ACT_FLOW_ATTENDANCE_EXCEPTIONAL_WINDOW_CLOSE',
       'ACT_FLOW_ATTENDANCE_EXTRAORDINARY_AUTHORIZE',
       'ACT_FLOW_ATTENDANCE_EXTRAORDINARY_REVOKE',
-      'ACT_FLOW_THEME_REGULARIZE_ADMIN'
+      'ACT_FLOW_THEME_REGULARIZE_ADMIN',
+      'ACTIVITY_CREATE',
+      'ACTIVITY_EDIT',
+      'ACTIVITY_PUBLISH',
+      'ACTIVITY_HIDE',
+      'ACTIVITY_CANCEL',
+      'ACTIVITY_REOPEN',
+      'ACTIVITY_REALIZE'
     ];
     for (const rKey of routeKeysToRenew) {
       const p = 'commandExecutorRoutes/' + rKey;
       const rDoc = cur[p];
-      if (!rDoc) continue;
+      if (!rDoc || rDoc.state === 'CLOSED') continue;
       const mergedActors = uniqueSorted([...(rDoc.actorUids || []), ...daUids, ...presUids, ...viceUids]);
       assert.ok(mergedActors.length <= 16, 'Route actorUids <= 16 exceeded on ' + rKey);
       writes[p] = {
@@ -469,8 +644,19 @@ async function main() {
         revision: (rDoc.revision || 0) + 1,
         state: 'ACTIVE',
         actorUids: mergedActors,
-        startsAt: preserveTs(rDoc.startsAt, Math.min(tsMillis(rDoc.startsAt, now - 60000), now - 60000)),
-        expiresAt: preserveTs(rDoc.expiresAt, exp90d)
+        ...renewAvailabilityWindow(rDoc, now)
+      };
+    }
+
+    for (const rKey of PRESENTATION_ROUTE_KEYS) {
+      const p = 'commandExecutorRoutes/' + rKey;
+      const rDoc = cur[p];
+      if (!rDoc || rDoc.state !== 'ACTIVE') continue;
+      if (windowLive(toPlainForDomain(rDoc), now)) continue;
+      writes[p] = {
+        ...rDoc,
+        revision: (rDoc.revision || 0) + 1,
+        ...renewAvailabilityWindow(rDoc, now)
       };
     }
 
@@ -478,25 +664,25 @@ async function main() {
     for (const scopePath of ['actFlowExecutorScopes/CF_ACT_FLOWS_20261018', 'actFlowExecutorScopes/SYN_ACT_RESTRUCT_20261204']) {
       const sDoc = cur[scopePath];
       if (!sDoc) continue;
-      const nextExpiresMs = Math.max(tsMillis(sDoc.expiresAt, 0), exp90d);
       writes[scopePath] = {
         ...sDoc,
         ...(typeof sDoc.revision === 'number' ? { revision: sDoc.revision + 1 } : {}),
-        ...(sDoc.startsAt !== undefined ? { startsAt: preserveTs(sDoc.startsAt, Math.min(tsMillis(sDoc.startsAt, now - 60000), now - 60000)) } : {}),
-        ...(sDoc.expiresAt !== undefined ? { expiresAt: preserveTs(sDoc.expiresAt, nextExpiresMs) } : {})
+        ...(sDoc.startsAt !== undefined || sDoc.expiresAt !== undefined ? renewAvailabilityWindow(sDoc, now) : {})
       };
       flowScopesRenewed.push(scopePath.split('/')[1]);
     }
 
-    // 6. Bump portalReaderControl/current.generation to invalidate stale contexts/projections in DEV
+    // 6. Bump portalReaderControl/current.generation preserving PERMANENT + expiresAt: null
     const gate = cur['portalReaderControl/current'];
     assert.ok(gate?.enabled, 'portalReaderControl/current missing or disabled');
     writes['portalReaderControl/current'] = {
       ...gate,
       generation: (gate.generation || 1) + 1,
-      ...(gate.startsAt !== undefined ? { startsAt: preserveTs(gate.startsAt, Math.min(tsMillis(gate.startsAt, now - 60000), now - 60000)) } : {}),
-      ...(gate.expiresAt !== undefined ? { expiresAt: preserveTs(gate.expiresAt, Math.max(tsMillis(gate.expiresAt, 0), exp90d)) } : {})
+      ...renewAvailabilityWindow(gate, now, { forcePermanent: gate.availabilityMode === 'PERMANENT' })
     };
+
+    // Mandatory pre-commit Core contract verification on every planned write
+    validatePlannedWrites(writes, now);
 
     const summary = {
       projectId: DEV_PROJECT,
@@ -533,7 +719,17 @@ async function main() {
   }
 }
 
-main().catch(err => {
-  console.error(err);
-  process.exitCode = 1;
-});
+if (require.main === module) {
+  main().catch(err => {
+    console.error(err);
+    process.exitCode = 1;
+  });
+}
+
+module.exports = {
+  DEV_PROJECT,
+  MAX_TIMEBOXED_WINDOW_DAYS,
+  PRESENTATION_ROUTE_KEYS,
+  renewAvailabilityWindow,
+  validatePlannedWrites
+};
