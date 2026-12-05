@@ -146,7 +146,7 @@ function f4ActivitiesPresentationCompat_(options){
   if(segmentedBoard){
    const proofs=[auth];
    const PG=f4Pagination_(),registry=get('presentationCapacityHeads/registry');
-   const allCycles=all('presentationCycles',[]).map(r=>r.data),openCycles=allCycles.filter(c=>c.status==='OPEN'&&c.recordMode!=='HISTORICAL_PARTIAL');
+   const allCycles=all('presentationCycles',[]),openCycles=allCycles.filter(c=>c.status==='OPEN'&&c.recordMode!=='HISTORICAL_PARTIAL');
    const explicitOpen=registry?.currentCycleRef?.kind==='cycle'?openCycles.find(c=>c.id===registry.currentCycleRef.id):null;
    const defaultCycleId=explicitOpen?explicitOpen.id:(openCycles.length===1?openCycles[0].id:null);
    const pagePref=typeof f4InstitutionalParameters_==='function'?f4InstitutionalParameters_().activityPageSize(get):{value:15,allowedValues:[10,15,20,25,30]};
