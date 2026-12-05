@@ -747,3 +747,31 @@ test('Editable activity detail and /atividades/modelos tolerate > 80 cycles (115
   a.equal(modelsRes.result.ok, true);
   a(modelsRes.result.data.modelos.some(m => m.idConfig === 'SCALE_TYP_001'));
 });
+
+test('cycles_catalog sorts equal (status, civilStart) cycles alphabetically by cycleLabel (pt-BR) before id', () => {
+  const h = createCycleHarness((docs, { baseCycle }) => {
+    const base = baseCycle ? baseCycle('CYC_2026', '2026-01-01', '2026-12-31') : docs['presentationCycles/CYC_2026'];
+    docs['presentationCycles/029e_HEX_REMAIN'] = {
+      ...base,
+      id: '029e_HEX_REMAIN',
+      cycleLabel: 'DEV REMAIN — Ciclo Posterior Alfabético',
+      status: 'OPEN',
+      civilStart: '2026-01-01',
+      civilEnd: '2026-12-31'
+    };
+    docs['presentationCycles/SYN_ACT_RESTRUCT_CYCLE_20261204'] = {
+      ...base,
+      id: 'SYN_ACT_RESTRUCT_CYCLE_20261204',
+      cycleLabel: 'Ciclo DEV 2026 — Gestão de Atividades',
+      status: 'OPEN',
+      civilStart: '2026-01-01',
+      civilEnd: '2026-12-31'
+    };
+  });
+  const cat = h.project(['cycles_catalog']).view.data;
+  const labels = cat.cycles.map(c => c.id);
+  const idxSyn = labels.indexOf('SYN_ACT_RESTRUCT_CYCLE_20261204');
+  const idxHex = labels.indexOf('029e_HEX_REMAIN');
+  a.ok(idxSyn >= 0 && idxHex >= 0, 'both test cycles must appear in catalog');
+  a.ok(idxSyn < idxHex, 'SYN_ACT_RESTRUCT_CYCLE_20261204 ("Ciclo DEV 2026...") must sort before 029e_HEX_REMAIN ("DEV REMAIN...")');
+});

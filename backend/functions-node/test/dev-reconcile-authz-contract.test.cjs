@@ -263,3 +263,79 @@ test('reproduces activityExecutorControl >16 policyIds PILOT_DISABLED in activit
     /policyIds out of bounds/
   );
 });
+
+test('validates actFlowExecutorScopes cycleIds<=8, resourcePaths<=480, ACTIVITY_* routes, and activityExecutorScopes', () => {
+  const now = Date.now();
+  const baseActRoute = {
+    schemaVersion: 'geapa-activity-executor-route-v2',
+    projectId: DEV_PROJECT,
+    routeId: 'ACTIVITY_EDIT',
+    operation: 'EDIT',
+    executor: 'CF_GEN2_DEV_EDIT_V1',
+    state: 'ACTIVE',
+    mode: 'DEV_SCOPED_OPERATIONAL',
+    availabilityMode: 'TIMEBOXED',
+    epoch: 1,
+    revision: 12,
+    actorUids: ['SYN_ACTOR_A'],
+    cycleIds: ['SYN_ACT_RESTRUCT_CYCLE_20261204', 'SYN_ACT_RESTRUCT_CYCLE_20261204_B'],
+    typeIds: ['SYN_ACT_TYP_REUNIAO', 'SYN_ACT_TYP_WORKSHOP'],
+    resourceIds: [],
+    operationIds: [],
+    maxOperations: 20,
+    ...renewAvailabilityWindow({ mode: 'DEV_SCOPED_OPERATIONAL', availabilityMode: 'TIMEBOXED', startsAt: 0, expiresAt: 0 }, now)
+  };
+  const validFlowScope = {
+    projectId: DEV_PROJECT,
+    synthetic: true,
+    revision: 5,
+    resourcePaths: ['canonicalActivities/SYN_CPI_BDS_ACT'],
+    operational: {
+      schemaVersion: 'act-cycle-boundary-v1',
+      cycleIds: ['DEV_EXTRA_CYCLE_20261113', 'SYN_CPI_BOARD_20261113', 'SYN_ACT_RESTRUCT_CYCLE_20261204'],
+      readOnlyPaths: ['activityTypes/SYN_ACT_TYP_REUNIAO'],
+      commands: ['ACT.ACTIVITY_REALIZE']
+    }
+  };
+  validatePlannedWrites({
+    'commandExecutorRoutes/ACTIVITY_EDIT': baseActRoute,
+    'actFlowExecutorScopes/CF_ACT_FLOWS_20261018': validFlowScope,
+    'activityExecutorScopes/SYN_ACT_RESTRUCT_CYCLE_20261204': {
+      projectId: DEV_PROJECT,
+      synthetic: true,
+      cycleId: 'SYN_ACT_RESTRUCT_CYCLE_20261204'
+    }
+  }, now, { domain });
+
+  a.throws(
+    () => validatePlannedWrites({
+      'actFlowExecutorScopes/CF_ACT_FLOWS_20261018': {
+        ...validFlowScope,
+        operational: {
+          ...validFlowScope.operational,
+          cycleIds: Array.from({ length: 9 }, (_, i) => 'CYCLE_' + i)
+        }
+      }
+    }, now, { domain }),
+    /cycleIds \(<= 8\) exceeded/
+  );
+  a.throws(
+    () => validatePlannedWrites({
+      'commandExecutorRoutes/ACTIVITY_EDIT': {
+        ...baseActRoute,
+        cycleIds: Array.from({ length: 9 }, (_, i) => 'C_' + i)
+      }
+    }, now, { domain }),
+    /cycleIds out of bounds/
+  );
+  a.throws(
+    () => validatePlannedWrites({
+      'activityExecutorScopes/SYN_ACT_RESTRUCT_CYCLE_20261204': {
+        projectId: DEV_PROJECT,
+        synthetic: true,
+        cycleId: 'OTHER_CYCLE'
+      }
+    }, now, { domain }),
+    /cycleId mismatch/
+  );
+});

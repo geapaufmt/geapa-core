@@ -39,7 +39,7 @@ function f4ActivitiesActivityCompat_(options){
    if(wx!==wy)return wx-wy;
    const sx=x.civilStart||'',sy=y.civilStart||'';
    if(sx!==sy)return sy.localeCompare(sx);
-   return x.id.localeCompare(y.id);
+   return String(x.cycleLabel||x.id).localeCompare(String(y.cycleLabel||y.id),'pt-BR')||x.id.localeCompare(y.id);
   });
   const semByCycle=new Map();
   for(const s of rawSemesters){const cid=s.cycleId||s.cycleRef?.id||'';if(!cid)continue;if(!semByCycle.has(cid))semByCycle.set(cid,[]);semByCycle.get(cid).push({id:s.id,label:s.label||s.semesterLabel||s.id,civilStart:s.civilStart??null,civilEnd:s.civilEnd??null});}

@@ -208,8 +208,26 @@ function validatePlannedWrites(writes, now, options = {}) {
       }
     } else if (docPath.startsWith('commandExecutorRoutes/')) {
       assert.notEqual(rawDoc.state, 'CLOSED', 'Refused to write CLOSED route: ' + docPath);
+      if (['ACTIVITY_CREATE', 'ACTIVITY_EDIT', 'ACTIVITY_PUBLISH', 'ACTIVITY_HIDE', 'ACTIVITY_CANCEL', 'ACTIVITY_REOPEN', 'ACTIVITY_REALIZE'].includes(docPath.split('/')[1])) {
+        assert.ok(Array.isArray(rawDoc.cycleIds) && rawDoc.cycleIds.length > 0 && rawDoc.cycleIds.length <= 8, 'ACTIVITY route cycleIds out of bounds (<= 8): ' + docPath);
+        assert.ok(Array.isArray(rawDoc.typeIds) && rawDoc.typeIds.length > 0 && rawDoc.typeIds.length <= 16, 'ACTIVITY route typeIds out of bounds (<= 16): ' + docPath);
+      }
       const ok = run(`(x)=>{ ${hydrateTimestamps} const v = hydrate(x.v); return f4ExecutorWindow_().live(v, x.now) && f4ExecutorBudget_().valid(v); }`, { v: plain, now });
       assert.equal(ok, true, 'commandExecutorRoute failed window or budget validation: ' + docPath);
+    } else if (docPath.startsWith('actFlowExecutorScopes/')) {
+      assert.equal(rawDoc.projectId, DEV_PROJECT, 'Invalid actFlowExecutorScope projectId: ' + docPath);
+      assert.equal(rawDoc.synthetic, true, 'actFlowExecutorScope must be synthetic in DEV: ' + docPath);
+      assert.ok(Array.isArray(rawDoc.resourcePaths) && rawDoc.resourcePaths.length <= 480, 'actFlowExecutorScope resourcePaths (<= 480) exceeded: ' + docPath);
+      if (rawDoc.operational) {
+        assert.ok(Array.isArray(rawDoc.operational.cycleIds) && rawDoc.operational.cycleIds.length <= 8, 'actFlowExecutorScope cycleIds (<= 8) exceeded: ' + docPath);
+        const ok = run(`(x)=>{ f4ActCycleBoundary_().validate(x); return true; }`, plain.operational);
+        assert.equal(ok, true, 'actFlowExecutorScope operational boundary contract failed: ' + docPath);
+      }
+    } else if (docPath.startsWith('activityExecutorScopes/')) {
+      const cycleId = docPath.split('/')[1];
+      assert.equal(rawDoc.cycleId, cycleId, 'activityExecutorScope cycleId mismatch: ' + docPath);
+      const ok = run(`(x)=>f4ExecutionEnvironment_().scope(x)`, plain);
+      assert.equal(ok, true, 'activityExecutorScope failed environment validation: ' + docPath);
     }
   }
 }
@@ -344,6 +362,8 @@ async function main() {
       'institutionalOperationalParameters/APRESENTACOES_ITENS_POR_PAGINA',
       'actFlowExecutorScopes/CF_ACT_FLOWS_20261018',
       'actFlowExecutorScopes/SYN_ACT_RESTRUCT_20261204',
+      'activityExecutorScopes/SYN_ACT_RESTRUCT_CYCLE_20261204',
+      'activityExecutorScopes/SYN_ACT_RESTRUCT_CYCLE_20261204_B',
       'memberAuthzPolicies/ACT_OPERATIONAL_ADMIN',
       'memberAuthzPolicies/SYN_ACT_ADMIN_DEV_20261204',
       'memberAuthzPolicies/ACT_PRESENTATION_ADMIN',
@@ -654,12 +674,34 @@ async function main() {
       if (!rDoc || rDoc.state === 'CLOSED') continue;
       const mergedActors = uniqueSorted([...(rDoc.actorUids || []), ...daUids, ...presUids, ...viceUids]);
       assert.ok(mergedActors.length <= 16, 'Route actorUids <= 16 exceeded on ' + rKey);
+      const isActivityRoute = ['ACTIVITY_CREATE', 'ACTIVITY_EDIT', 'ACTIVITY_PUBLISH', 'ACTIVITY_HIDE', 'ACTIVITY_CANCEL', 'ACTIVITY_REOPEN', 'ACTIVITY_REALIZE'].includes(rKey);
+      const mergedCycleIds = isActivityRoute
+        ? uniqueSorted([...(rDoc.cycleIds || []), 'SYN_ACT_RESTRUCT_CYCLE_20261204', 'SYN_ACT_RESTRUCT_CYCLE_20261204_B'])
+        : undefined;
+      const mergedTypeIds = isActivityRoute
+        ? uniqueSorted([...(rDoc.typeIds || []), 'SYN_ACT_TYP_REUNIAO', 'SYN_ACT_TYP_WORKSHOP'])
+        : undefined;
+      if (isActivityRoute) {
+        assert.ok(mergedCycleIds.length <= 8, 'Route cycleIds <= 8 exceeded on ' + rKey);
+        assert.ok(mergedTypeIds.length <= 16, 'Route typeIds <= 16 exceeded on ' + rKey);
+      }
       writes[p] = {
         ...rDoc,
         revision: (rDoc.revision || 0) + 1,
         state: 'ACTIVE',
         actorUids: mergedActors,
+        ...(isActivityRoute ? { cycleIds: mergedCycleIds, typeIds: mergedTypeIds } : {}),
         ...renewAvailabilityWindow(rDoc, now)
+      };
+    }
+
+    for (const cycleId of ['SYN_ACT_RESTRUCT_CYCLE_20261204', 'SYN_ACT_RESTRUCT_CYCLE_20261204_B']) {
+      const sp = 'activityExecutorScopes/' + cycleId;
+      writes[sp] = {
+        ...(cur[sp] || {}),
+        projectId: DEV_PROJECT,
+        synthetic: true,
+        cycleId
       };
     }
 
@@ -676,11 +718,39 @@ async function main() {
     }
 
     const flowScopesRenewed = [];
+    const cfCommands = cur['actFlowExecutorScopes/CF_ACT_FLOWS_20261018']?.operational?.commands || [];
+    const cfReadOnly = cur['actFlowExecutorScopes/CF_ACT_FLOWS_20261018']?.operational?.readOnlyPaths || [];
+    const sharedOperationalCycles = [
+      'DEV_EXTRA_CYCLE_20261113',
+      'SYN_CPI_BOARD_20261113',
+      'SYN_ACT_RESTRUCT_CYCLE_20261204',
+      'SYN_ACT_RESTRUCT_CYCLE_20261204_B'
+    ];
     for (const scopePath of ['actFlowExecutorScopes/CF_ACT_FLOWS_20261018', 'actFlowExecutorScopes/SYN_ACT_RESTRUCT_20261204']) {
       const sDoc = cur[scopePath];
       if (!sDoc) continue;
+      const isRestruct = scopePath === 'actFlowExecutorScopes/SYN_ACT_RESTRUCT_20261204';
+      const nextCycleIds = uniqueSorted([...(sDoc.operational?.cycleIds || []), ...sharedOperationalCycles]);
+      assert.ok(nextCycleIds.length <= 8, 'actFlowExecutorScope operational.cycleIds <= 8 exceeded on ' + scopePath);
+      const nextOperational = sDoc.operational
+        ? {
+            ...sDoc.operational,
+            cycleIds: nextCycleIds,
+            ...(isRestruct
+              ? {
+                  commands: uniqueSorted([...(sDoc.operational.commands || []), ...cfCommands]),
+                  readOnlyPaths: uniqueSorted([...(sDoc.operational.readOnlyPaths || []), ...cfReadOnly])
+                }
+              : {})
+          }
+        : undefined;
+      const nextResourcePaths = isRestruct
+        ? uniqueSorted([...(sDoc.resourcePaths || []), 'canonicalActivities/SYN_CPI_BDS_ACT', 'presentationCycles/SYN_CPI_BOARD_20261113'])
+        : sDoc.resourcePaths;
       writes[scopePath] = {
         ...sDoc,
+        ...(nextOperational ? { operational: nextOperational } : {}),
+        ...(nextResourcePaths ? { resourcePaths: nextResourcePaths } : {}),
         ...(typeof sDoc.revision === 'number' ? { revision: sDoc.revision + 1 } : {}),
         ...(sDoc.startsAt !== undefined || sDoc.expiresAt !== undefined ? renewAvailabilityWindow(sDoc, now) : {})
       };
