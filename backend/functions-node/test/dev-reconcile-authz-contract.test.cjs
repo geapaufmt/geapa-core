@@ -425,4 +425,33 @@ test('executor flowRoute routes non-presentation /admin/atividades/realizacao wi
     body: { action: 'flowRoute', request: { route: '/admin/atividades/realizacao', payload: { idAtividade: 'ATV_JOINT', revision: 1, ocorreu: true, dataOcorrencia: '2026-12-03' } } }
   });
   a.equal(plain.executor, 'APPS_SCRIPT_DEV');
+
+  const execHit = await execute({
+    db, auth, token: 't', appCheck, appCheckToken: 'ac', origin: 'http://localhost',
+    body: {
+      action: 'execute',
+      request: {
+        schemaVersion: 'member-command-v13',
+        operationId: '11111111111111111111111111111111',
+        commandType: 'ACT.ACTIVITY_REALIZE',
+        target: {
+          expected: [{ kind: 'activity', id: 'ATV_JOINT', exists: true, revision: 1 }],
+          scope: { kind: 'ACT_FLOW', targetRefs: [{ kind: 'activity', id: 'ATV_JOINT' }] }
+        },
+        payload: {
+          activityRef: { kind: 'activity', id: 'ATV_JOINT' },
+          occurred: true,
+          occurrenceTemporalObject: { precision: 'DAY', civilDate: '2026-12-03' },
+          basis: { reasonCode: 'PORTAL_REALIZATION_RECOGNITION', reason: 'Teste conjunto' },
+          predecessorRef: { kind: 'NONE' },
+          finalizeAttendance: true,
+          collectionRevision: 1,
+          attendanceRecords: {}
+        },
+        evidenceRefs: [],
+        decisionRef: { kind: 'NONE' }
+      }
+    }
+  }).catch(err => err);
+  a.notEqual(execHit?.code, 'ACCESS_REVOKED');
 });
