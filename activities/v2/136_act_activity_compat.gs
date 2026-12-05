@@ -17,7 +17,221 @@ function f4ActivitiesActivityCompat_(options){
  }
  function dto(a,c,admin,read=p=>db.get(p),listProjection=false){const value=f4ActivityPortalDto_(a,c,admin,clock,f4ActivityPublishedPresentations_(a,p=>db.get(p)),read);if(admin&&['HISTORICAL_PARTIAL','HISTORICAL_RECOGNIZED'].includes(a.recordMode)&&a.provenanceHead)Object.assign(value,f4ActivityHistoricalDetails_(a,read));if(admin&&f4ActivityHasHistoricalRelations_(a)){value.qtdApresentacoes=a.historicalPresentationRefs?.length||0;value.possuiApresentacoes=value.qtdApresentacoes>0;}if(admin&&a.presentationSessionRef){try{const related=f4ActivitiesPresentationCompat_(options).activityRelations(a,{listProjection});value.apresentacoes=related.apresentacoes;value.envolvidos=related.envolvidos;value.pendencias=related.pendencias;value.qtdApresentacoes=Number.isInteger(related.qtdApresentacoes)?related.qtdApresentacoes:related.apresentacoes.length;value.possuiApresentacoes=value.qtdApresentacoes>0;}catch(e){if(!['AUTHORIZATION_DENIED','AUTH_BINDING_INVALID','M13_AUTHZ_DENIED'].includes(e.code))throw e;value.pendencias=[{tipo:'APRESENTACAO',status:'CONSULTA_RESTRITA'}];}}if(admin){value.podeEditar=value.podeEditar&&ports.commandAvailable('ACTIVITY_SAVE');value.podeConferir=value.podeConferir===true&&ports.commandAvailable('ACTIVITY_ADMIN_REVIEW');value.podeRegistrarChamadaAgora=value.podeRegistrarChamadaAgora&&ports.commandAvailable('ATTENDANCE_FINALIZE');value.podeRegistrarChamada=value.podeRegistrarChamada&&ports.commandAvailable('ATTENDANCE_FINALIZE');}return value;}
 
- function all(collection,filters=[]){const pageSize=['canonicalActivities','presentationArtifacts'].includes(collection)?100:20;let cursor,rows=[];for(let i=0;i<400/pageSize;i++){const page=db.query({collection,filters,limit:pageSize,order:[{field:'__name__',direction:'ASCENDING'}],...(cursor?{cursor:[cursor]}:{})});rows.push(...page);if(page.length<pageSize)return rows;cursor=new F.DocumentReference('projects/'+options.config.projectId+'/databases/(default)/documents/'+(f4DevBoundary_().root?f4DevBoundary_().root+'/':'')+page[page.length-1].path);}N(false,'SCOPE_TOO_LARGE','ACTIVITY_LIST_REQUIRES_PAGING');}
+ function all(collection,filters=[],maxPages=4){const pageSize=['canonicalActivities','presentationArtifacts'].includes(collection)?100:20;let cursor,rows=[];for(let i=0;i<maxPages;i++){const page=db.query({collection,filters,limit:pageSize,order:[{field:'__name__',direction:'ASCENDING'}],...(cursor?{cursor:[cursor]}:{})});rows.push(...page);if(page.length<pageSize)return rows;cursor=new F.DocumentReference('projects/'+options.config.projectId+'/databases/(default)/documents/'+(f4DevBoundary_().root?f4DevBoundary_().root+'/':'')+page[page.length-1].path);}N(false,'SCOPE_TOO_LARGE','ACTIVITY_LIST_REQUIRES_PAGING');}
+ function docPrefix(){return 'projects/'+options.config.projectId+'/databases/(default)/documents/'+(f4DevBoundary_().root?f4DevBoundary_().root+'/':'');}
+ function refDoc(path){return new F.DocumentReference(docPrefix()+path);}
+ function isCycleSegmentedRequest(params){
+  if(!params||typeof params!=='object')return false;
+  return params.catalogOnly===true||params.scope==='CYCLE'||params.unclassified===true||Boolean(params.cycleId)||['pageSize','cursor','search','texto','semesterId','order','statusOperacional','statusPublicacao','visibilidade','modelo','tipo','subtipo','pendencia','modo'].some(k=>Object.hasOwn(params,k));
+ }
+ function buildCycleCatalog(){
+  const rawCycles=all('presentationCycles',[],10).map(r=>r.data),rawSemesters=all('academicSemesters',[],10).map(r=>r.data),rawTypes=all('activityTypes',[],10).map(r=>r.data);
+  const registry=db.get('presentationCapacityHeads/registry');
+  const pagePref=typeof f4InstitutionalParameters_==='function'?f4InstitutionalParameters_().activityPageSize(p=>db.get(p)):{value:15,allowedValues:[10,15,20,25,30],integration:'DEFAULT_FALLBACK'};
+  const openCycles=rawCycles.filter(c=>c.status==='OPEN'&&c.recordMode!=='HISTORICAL_PARTIAL');
+  const explicitId=registry?.currentCycleRef?.kind==='cycle'?registry.currentCycleRef.id:null;
+  const explicitOpen=explicitId?openCycles.find(c=>c.id===explicitId):null;
+  const currentCycleId=explicitOpen?explicitOpen.id:(openCycles.length===1?openCycles[0].id:null);
+  const currentCycleResolution=explicitOpen?'UNIQUE_EXPLICIT_CURRENT':(openCycles.length===1?'UNIQUE_OPEN_CYCLE':openCycles.length>1?'MULTIPLE_OPEN_CYCLES':'NO_OPEN_CYCLE');
+  const statusWeight={OPEN:0,CLOSED:1,DRAFT:2};
+  const sortedCycles=[...rawCycles].sort((x,y)=>{
+   const wx=x.recordMode==='HISTORICAL_PARTIAL'?1:(statusWeight[x.status]??3),wy=y.recordMode==='HISTORICAL_PARTIAL'?1:(statusWeight[y.status]??3);
+   if(wx!==wy)return wx-wy;
+   const sx=x.civilStart||'',sy=y.civilStart||'';
+   if(sx!==sy)return sy.localeCompare(sx);
+   return x.id.localeCompare(y.id);
+  });
+  const semByCycle=new Map();
+  for(const s of rawSemesters){const cid=s.cycleId||s.cycleRef?.id||'';if(!cid)continue;if(!semByCycle.has(cid))semByCycle.set(cid,[]);semByCycle.get(cid).push({id:s.id,label:s.label||s.semesterLabel||s.id,civilStart:s.civilStart??null,civilEnd:s.civilEnd??null});}
+  for(const list of semByCycle.values())list.sort((x,y)=>String(y.civilStart||'').localeCompare(String(x.civilStart||''))||x.id.localeCompare(y.id));
+  const cycles=sortedCycles.map(c=>({id:c.id,label:c.cycleLabel||c.id,status:c.status||'OPEN',recordMode:c.recordMode||'NEW_V2',civilStart:c.civilStart??null,civilEnd:c.civilEnd??null,isCurrent:c.id===currentCycleId,semesters:semByCycle.get(c.id)||[]}));
+  const activeModels=rawTypes.filter(t=>t.status==='ACTIVE'&&t.portalModel);
+  return {
+   schemaVersion:'activities-cycle-catalog-v1',
+   currentCycleId,
+   currentCycleResolution,
+   requiresCycleSelection:!currentCycleId,
+   cycles,
+   unclassifiedCategory:{id:'SEM_CICLO_RECONSTRUIDO',viewId:'activities_unclassified',label:'Registros históricos sem ciclo canônico'},
+   defaultPageSize:pagePref.value,
+   allowedPageSizes:pagePref.allowedValues,
+   defaultPageSizeSource:pagePref.integration,
+   filterOptions:{
+    statusOperacionais:['PLANEJADA','REALIZADA','NAO_REALIZADA','CANCELADA','ARQUIVADA'],
+    statusPublicacao:['RASCUNHO','PUBLICADA','OCULTA'],
+    visibilidades:['DIRETORIA','MEMBROS','PUBLICA'],
+    pendencias:['TITULO_EIXO','MATERIAL','FOTO_REUNIAO'],
+    modelos:[...new Set(activeModels.map(t=>t.id))].sort(),
+    tipos:[...new Set(activeModels.map(t=>t.portalModel?.type).filter(Boolean))].sort(),
+    subtipos:[...new Set(activeModels.map(t=>t.portalModel?.subtype).filter(Boolean))].sort()
+   },
+   ultimaAtualizacao:new Date(clock()).toISOString()
+  };
+ }
+ function readCycleScopedData({route,params,scope,relatedProofs,projectionPair=false}){
+  const PG=f4Pagination_(),isAdminRoute=route==='/admin/atividades',visible=a=>a.publicationStatus==='PUBLICADO'&&['PUBLIC','MEMBERS'].includes(a.publishedVisibility);
+  const catalog=buildCycleCatalog();
+  if(params.catalogOnly===true)return catalog;
+  const pageSize=PG.resolvePageSize(params.pageSize,catalog.defaultPageSize,catalog.allowedPageSizes);
+  const requestedCycleId=params.cycleId==='SEM_CICLO_RECONSTRUIDO'?'':String(params.cycleId||'').trim();
+  const isUnclassified=params.unclassified===true||params.cycleId==='SEM_CICLO_RECONSTRUIDO';
+  const effectiveCycleId=isUnclassified?null:(requestedCycleId||catalog.currentCycleId||null);
+  const scopeKey=isUnclassified?'activities_unclassified':(effectiveCycleId?'activities_cycle_'+effectiveCycleId:'');
+  if(!effectiveCycleId&&!isUnclassified){
+   const emptyFilters={...catalog.filterOptions,ciclos:[]};
+   const emptyPag=PG.envelope({items:[],page:1,pageSize,hasMore:false,hasPrev:false,totalItems:0,scopeKey:'',fenceRevision:0});
+   return projectionPair
+    ?{bundle:{ok:true,data:{calendario:[],detalhesPorId:{},catalog,cycleId:null,unclassified:false,requiresCycleSelection:true,pagination:emptyPag,ultimaAtualizacao:catalog.ultimaAtualizacao}},...(scope.admin?{admin:{ok:true,data:{atividades:[],opcoesFiltros:emptyFilters,catalog,cycleId:null,unclassified:false,requiresCycleSelection:true,pagination:emptyPag,ultimaAtualizacao:catalog.ultimaAtualizacao}}}:{}),catalog,cycleId:null,unclassified:false,requiresCycleSelection:true,pagination:emptyPag}
+    :(isAdminRoute?{atividades:[],opcoesFiltros:emptyFilters,catalog,cycleId:null,unclassified:false,requiresCycleSelection:true,pagination:emptyPag,ultimaAtualizacao:catalog.ultimaAtualizacao}:{calendario:[],detalhesPorId:{},catalog,cycleId:null,unclassified:false,requiresCycleSelection:true,pagination:emptyPag,ultimaAtualizacao:catalog.ultimaAtualizacao});
+  }
+  const fenceRevision=db.get('portalReaderResourceFences/'+scopeKey)?.revision||0;
+  let parsedFilters={};if(typeof params.filtros==='string'&&params.filtros.trim()){try{parsedFilters=JSON.parse(params.filtros);}catch{parsedFilters={};}}
+  const semesterId=String(params.semesterId??parsedFilters.ciclo??'').trim();
+  const searchRaw=String(params.search??params.texto??parsedFilters.texto??'');
+  const searchNorm=PG.normalizeTextQuery(searchRaw);
+  const statusOp=String(params.statusOperacional??parsedFilters.statusOperacional??'').trim();
+  const statusPub=String(params.statusPublicacao??parsedFilters.statusPublicacao??'').trim();
+  const vis=String(params.visibilidade??parsedFilters.visibilidade??'').trim();
+  const modelo=String(params.modelo??parsedFilters.modelo??'').trim();
+  const tipo=String(params.tipo??parsedFilters.tipo??'').trim();
+  const subtipo=String(params.subtipo??parsedFilters.subtipo??'').trim();
+  const pendencia=String(params.pendencia??parsedFilters.pendencia??'').trim();
+  const modo=String(params.modo??'').trim();
+  const order=String(params.order||'canonical').trim();
+  N(['canonical','date-desc','date-asc','title-asc'].includes(order),'VALIDATION_ERROR');
+  const filtersHash=C.hash(F.encode({semesterId,searchNorm,statusOp,statusPub,vis,modelo,tipo,subtipo,pendencia,modo,order}));
+  const cursor=params.cursor?PG.validateCursor(params.cursor,{scopeKey,fenceRevision,pageSize,filtersHash}):null;
+  const currentPage=cursor?.page||(Number.isInteger(cursor?.offset)?Math.floor(cursor.offset/pageSize)+1:1);
+  const baseFilters=isUnclassified?[{field:'recordMode',op:'EQUAL',value:'HISTORICAL_PARTIAL'}]:[{field:'cycleRef',op:'EQUAL',value:M.ref('cycle',effectiveCycleId)}];
+  const isEligibleUnclassified=a=>!isUnclassified||(!a.cycleId&&(!a.cycleRef||a.cycleRef.kind!=='cycle'));
+  const authorizeAdminBatch=cands=>{
+   if(!scope.admin||!cands.length)return new Set();
+   const okIds=new Set();
+   const authGrp=grp=>{const proof=ports.readAuthority(grp.map(a=>'canonicalActivities/'+a.id),false,'ACTIVITY_BOARD_READ');relatedProofs.push(proof);grp.forEach(a=>okIds.add(a.id));};
+   for(let i=0;i<cands.length;i+=32){const grp=cands.slice(i,i+32);try{authGrp(grp);}catch(e){if(!denied(e))throw e;for(const row of grp)try{authGrp([row]);}catch(inner){if(!denied(inner))throw inner;}}}
+   return okIds;
+  };
+  const hasFilter=Boolean(searchNorm||semesterId||statusOp||statusPub||vis||modelo||tipo||subtipo||pendencia||modo);
+  const fastCanonical=!hasFilter&&order==='canonical';
+  let pageRows=[],adminPageIds=new Set(),hasMore=false,totalItems=null,afterCursorId=cursor?.afterId||null,scanExhausted=false;
+  if(fastCanonical){
+   const collected=[],memberCollected=[];
+   let scanCursor=afterCursorId?refDoc('canonicalActivities/'+afterCursorId):null;
+   const targetCount=pageSize+1,chunkLimit=Math.min(100,Math.max(targetCount,isUnclassified||(!scope.admin&&!projectionPair)?35:targetCount));
+   for(let scan=0;scan<40;scan++){
+    const rawBatch=db.query({collection:'canonicalActivities',filters:baseFilters,limit:chunkLimit,order:[{field:'__name__',direction:'ASCENDING'}],...(scanCursor?{cursor:[scanCursor]}:{})}).map(r=>r.data);
+    if(!rawBatch.length){scanExhausted=true;break;}
+    scanCursor=refDoc('canonicalActivities/'+rawBatch[rawBatch.length-1].id);
+    const activeBatch=rawBatch.filter(a=>a.sourceSnapshotState!=='ABSENT_FROM_CURRENT_SNAPSHOT'&&isEligibleUnclassified(a));
+    const authOk=scope.admin?authorizeAdminBatch(activeBatch):new Set();
+    for(const a of activeBatch){
+     const adminOk=scope.admin&&authOk.has(a.id),visOk=visible(a);
+     if(projectionPair){
+      if(adminOk||visOk)collected.push({a,adminOk,visOk});
+     }else if(isAdminRoute){
+      if(adminOk)collected.push({a,adminOk,visOk});
+     }else{
+      if(visOk)memberCollected.push({a,adminOk,visOk});
+     }
+     if((projectionPair?collected:isAdminRoute?collected:memberCollected).length>=targetCount)break;
+    }
+    if((projectionPair?collected:isAdminRoute?collected:memberCollected).length>=targetCount)break;
+    if(rawBatch.length<chunkLimit){scanExhausted=true;break;}
+   }
+   const chosen=projectionPair?collected:isAdminRoute?collected:memberCollected;
+   hasMore=chosen.length>pageSize||(!scanExhausted&&chosen.length===pageSize);
+   const sliced=chosen.slice(0,pageSize);
+   pageRows=sliced.map(x=>x.a);
+   adminPageIds=new Set(sliced.filter(x=>x.adminOk).map(x=>x.a.id));
+  }else{
+   let allInCycle=[],scanCursor=null;
+   for(let scan=0;scan<20;scan++){
+    const batch=db.query({collection:'canonicalActivities',filters:baseFilters,limit:100,order:[{field:'__name__',direction:'ASCENDING'}],...(scanCursor?{cursor:[scanCursor]}:{})}).map(r=>r.data);
+    if(!batch.length)break;
+    allInCycle.push(...batch.filter(a=>a.sourceSnapshotState!=='ABSENT_FROM_CURRENT_SNAPSHOT'&&isEligibleUnclassified(a)));
+    if(batch.length<100)break;
+    scanCursor=refDoc('canonicalActivities/'+batch[batch.length-1].id);
+   }
+   const rawStatus=a=>a.recordMode==='HISTORICAL_PARTIAL'?(a.legacyStatus||'NAO_INFORMADO'):({SCHEDULED:'PLANEJADA',OCCURRED:'REALIZADA',REALIZED:'REALIZADA',NOT_OCCURRED:'NAO_REALIZADA',CANCELLED:'CANCELADA',ARCHIVED:'ARQUIVADA'}[a.status]||'NAO_INFORMADO');
+   const rawPub=a=>a.publicationStatus==='PUBLICADO'?'PUBLICADA':(a.publicationStatus||'');
+   const rawVis=a=>a.publicationStatus==='OCULTA'?'OCULTA':({BOARD:'DIRETORIA',MEMBERS:'MEMBROS',PUBLIC:'PUBLICA'}[a.publishedVisibility||'BOARD']||'DIRETORIA');
+   const todayDay=M.day(clock());
+   let semEvidence=new Map();
+   if(semesterId){
+    const evIds=[...new Set(allInCycle.filter(a=>!a.academicSemesterId&&a.provenanceHead?.id).map(a=>'migrationEvidence/'+a.provenanceHead.id))];
+    for(let i=0;i<evIds.length;i+=180){const part=evIds.slice(i,i+180),vals=db.getMany(part);part.forEach((p,j)=>semEvidence.set(p,vals[j]));}
+   }
+   const selectedCycleObj=effectiveCycleId?catalog.cycles.find(c=>c.id===effectiveCycleId):null;
+   const targetSemLabel=semesterId?(selectedCycleObj?.semesters?.find(s=>s.id===semesterId)?.label||semesterId):'';
+   let candidates=allInCycle.filter(a=>{
+    if(!isAdminRoute&&!visible(a))return false;
+    if(modo==='proximas'&&(rawStatus(a)!=='PLANEJADA'||(a.civilDate&&a.civilDate<todayDay)))return false;
+    if(modo==='historico'&&(rawStatus(a)==='PLANEJADA'&&(!a.civilDate||a.civilDate>=todayDay)))return false;
+    if(statusOp&&rawStatus(a)!==statusOp)return false;
+    if(statusPub&&rawPub(a)!==statusPub)return false;
+    if(vis&&rawVis(a)!==vis)return false;
+    if(modelo&&(a.typeRef?.id||'')!==modelo)return false;
+    if(tipo&&(a.typeSnapshot?.portalModel?.type||'')!==tipo)return false;
+    if(subtipo&&(a.typeSnapshot?.portalModel?.subtype||'')!==subtipo)return false;
+    if(semesterId){
+     const ev=a.provenanceHead?.id?semEvidence.get('migrationEvidence/'+a.provenanceHead.id):null;
+     const litSem=ev?.literal?.ANO&&ev?.literal?.SEMESTRE?ev.literal.ANO+'/'+ev.literal.SEMESTRE:'';
+     if(a.academicSemesterId!==semesterId&&litSem!==targetSemLabel&&a.academicSemesterId!==targetSemLabel)return false;
+    }
+    if(searchNorm){
+     const hay=PG.normalizeTextQuery([a.id,a.title,a.location,a.civilDate,a.typeSnapshot?.name,a.typeSnapshot?.portalModel?.type,a.typeSnapshot?.portalModel?.subtype,a.details?.responsavelInterno,a.details?.descricaoPublica].filter(Boolean).join(' '));
+     if(!hay.includes(searchNorm))return false;
+    }
+    return true;
+   });
+   if(pendencia&&isAdminRoute){
+    const sessPaths=[...new Set(candidates.map(a=>a.presentationSessionRef).filter(Boolean).map(M.path))];
+    for(let i=0;i<sessPaths.length;i+=180)db.getMany(sessPaths.slice(i,i+180));
+    candidates=candidates.filter(a=>{
+     if(!a.presentationSessionRef&&!(a.historicalPresentationRefs||[]).length)return false;
+     const rel=relations(a);
+     return (rel.pendencias||[]).some(p=>p.tipo===pendencia&&!['APROVADO','DISPENSADO','CONSULTA_RESTRITA','FECHADA'].includes(p.status));
+    });
+   }
+   candidates.sort((x,y)=>{
+    if(order==='date-desc')return String(y.civilDate||'').localeCompare(String(x.civilDate||''))||x.id.localeCompare(y.id);
+    if(order==='date-asc')return String(x.civilDate||'9999-99-99').localeCompare(String(y.civilDate||'9999-99-99'))||x.id.localeCompare(y.id);
+    if(order==='title-asc')return String(x.title||'').localeCompare(String(y.title||''))||x.id.localeCompare(y.id);
+    return x.id.localeCompare(y.id);
+   });
+   totalItems=candidates.length;
+   const offset=cursor?.offset||0;
+   const windowRows=candidates.slice(offset,offset+pageSize);
+   const authOk=scope.admin?authorizeAdminBatch(windowRows):new Set();
+   pageRows=windowRows.filter(a=>isAdminRoute?authOk.has(a.id):visible(a));
+   adminPageIds=authOk;
+   hasMore=offset+pageSize<totalItems;
+  }
+  const collections=new Map();
+  if(pageRows.length){
+   const colPaths=pageRows.map(a=>'activityAttendanceCollections/'+a.id);
+   for(let i=0;i<colPaths.length;i+=100){const part=colPaths.slice(i,i+100),vals=db.getMany(part);part.forEach((_,j)=>collections.set(pageRows[i+j].id,vals[j]));}
+  }
+  const evidence=new Map(),evPaths=[...new Set(pageRows.flatMap(a=>[...(a.provenanceHead?.id?['migrationEvidence/'+a.provenanceHead.id]:[]),...(a.academicSemesterId?['academicSemesters/'+a.academicSemesterId]:[])]))];
+  for(let i=0;i<evPaths.length;i+=180){const part=evPaths.slice(i,i+180),vals=db.getMany(part);part.forEach((p,j)=>evidence.set(p,vals[j]));}
+  const literal=p=>evidence.has(p)?evidence.get(p):db.get(p);
+  const memberList=pageRows.filter(a=>projectionPair?visible(a):!isAdminRoute).map(a=>f4ActivityProjectionCalendarRow_({...dto(a,collections.get(a.id),false,literal),...priorJustification(a,collections.get(a.id),scope.auth.personId)},false));
+  const adminList=(projectionPair&&scope.admin||isAdminRoute)?pageRows.filter(a=>adminPageIds.has(a.id)).map(a=>f4ActivityProjectionCalendarRow_(dto(a,collections.get(a.id),true,literal,true),true)):null;
+  const lastRow=pageRows.length?pageRows[pageRows.length-1]:null;
+  const nextCursor=hasMore?(fastCanonical?(lastRow?PG.makeCursor({afterId:lastRow.id,page:currentPage+1,pageSize,scopeKey,fenceRevision,filtersHash,direction:'NEXT'}):null):PG.makeCursor({offset:(cursor?.offset||0)+pageSize,page:currentPage+1,pageSize,scopeKey,fenceRevision,filtersHash,direction:'NEXT'})):null;
+  const pagination=PG.envelope({items:adminList||memberList,page:currentPage,pageSize,hasMore,hasPrev:currentPage>1,nextCursor,totalItems,scopeKey,fenceRevision,mode:fastCanonical?'CURSOR':'OFFSET_CYCLE'});
+  const selectedCycle=effectiveCycleId?catalog.cycles.find(c=>c.id===effectiveCycleId):null;
+  const cycleSemLabels=(selectedCycle?.semesters||[]).map(s=>s.label);
+  const opcoesFiltros={...catalog.filterOptions,ciclos:cycleSemLabels,semestres:selectedCycle?.semesters||[]};
+  if(projectionPair){
+   const adminData=adminList?{atividades:adminList,opcoesFiltros,catalog,cycleId:effectiveCycleId,unclassified:isUnclassified,requiresCycleSelection:false,pagination,ultimaAtualizacao:catalog.ultimaAtualizacao}:null;
+   const bundleData={calendario:memberList,detalhesPorId:Object.fromEntries(memberList.map(d=>[d.idAtividade,d])),catalog,cycleId:effectiveCycleId,unclassified:isUnclassified,requiresCycleSelection:false,pagination,ultimaAtualizacao:catalog.ultimaAtualizacao};
+   return {bundle:{ok:true,data:bundleData},...(adminData?{admin:{ok:true,data:adminData}}:{}),catalog,cycleId:effectiveCycleId,unclassified:isUnclassified,requiresCycleSelection:false,pagination};
+  }
+  if(isAdminRoute)return {atividades:adminList||[],opcoesFiltros,catalog,cycleId:effectiveCycleId,unclassified:isUnclassified,requiresCycleSelection:false,pagination,ultimaAtualizacao:catalog.ultimaAtualizacao};
+  if(route==='/atividades/listar')return {calendario:memberList,catalog,cycleId:effectiveCycleId,unclassified:isUnclassified,requiresCycleSelection:false,pagination,ultimaAtualizacao:catalog.ultimaAtualizacao};
+  return {calendario:memberList,detalhesPorId:Object.fromEntries(memberList.map(d=>[d.idAtividade,d])),catalog,cycleId:effectiveCycleId,unclassified:isUnclassified,requiresCycleSelection:false,pagination,ultimaAtualizacao:catalog.ultimaAtualizacao};
+ }
  function realizationHistory(a){const items=[],seen=new Set();let ref=a.realizationRef;while(ref&&ref.kind!=='NONE'){N(ref.kind==='activityRealization'&&!seen.has(ref.id)&&items.length<30,'UNRESOLVED_DEPENDENCY','REALIZATION_HISTORY');seen.add(ref.id);const value=db.get(M.path(ref));N(value?.activityRef?.id===a.id&&value.recognized===true,'UNRESOLVED_DEPENDENCY');items.push({id:value.id,ocorreu:value.occurred,dataOcorrencia:value.occurrenceTemporalObject.civilDate,motivo:typeof value.basis?.reason==='string'?value.basis.reason:'',reconhecidaEm:iso(value.recognizedAt)});ref=value.predecessorRef;}return items;}
  function read(route,params={}){return ports.readWithAuthoritySnapshot(check=>readSnapshot(route,params,check));}
  function readSnapshot(route,params,check,projectionPair=false,projectionIds=null){
@@ -62,6 +276,9 @@ function f4ActivitiesActivityCompat_(options){
     canFinalizeOnRealize=!!(ports.commandAccess('ACTIVITY_REALIZE',[M.ref('activity',a.id)])&&ports.commandAccess('ATTENDANCE_FINALIZE',[M.ref('activity',a.id)])&&!['HISTORICAL_PARTIAL','HISTORICAL_RECOGNIZED'].includes(a.recordMode)&&a.status==='SCHEDULED'&&!a.realizationRef&&collection&&['DRAFT','OPEN','REOPENED'].includes(collection.state)&&collection.rosterCount>0&&collection.rosterActivityRevision===a.revision&&f4AttendanceOperationalWindow_(a,collection,clock()));
    }
    data=admin?{atividade:item,canonicalActivityRevision:a.revision,historicoRealizacao:realizationHistory(a),podeRegistrarRealizacao:ports.commandAvailable('ACTIVITY_REALIZE')&&!['HISTORICAL_PARTIAL','HISTORICAL_RECOGNIZED'].includes(a.recordMode)&&!['CANCELLED','ARCHIVED'].includes(a.status),podeFinalizarChamadaNaRealizacao:canFinalizeOnRealize,collectionRevisionParaRealizacao:canFinalizeOnRealize?collection.revision:null,politicaEdicao:editPolicy,camposEditaveis:editPolicy.camposEditaveisLista,dimensoesOperacionais:item.dimensoesOperacionais,propostasRetificacao,modelosDisponiveis,semestresDisponiveis,ciclosDisponiveis,modeloAplicado:{nomeModeloPortal:a.typeSnapshot?.name||'Não reconstruído',cargaHoraria:a.typeSnapshot?.durationMinutes!=null?a.typeSnapshot.durationMinutes/60:null,contaPresenca:a.typeSnapshot?.countsAttendance??null,contaFalta:a.typeSnapshot?.countsAbsence??null,permiteJustificativa:a.typeSnapshot?.allowsJustification??null},...relData,podePublicar:ports.commandAvailable('ACTIVITY_PUBLICATION_SET')&&!['HISTORICAL_PARTIAL','HISTORICAL_RECOGNIZED'].includes(a.recordMode)&&!a.realizationRef&&!['CANCELLED','ARCHIVED'].includes(a.status),podeOcultar:ports.commandAccess('ACTIVITY_PUBLICATION_SET',[M.ref('activity',a.id)])&&!['HISTORICAL_PARTIAL','HISTORICAL_RECOGNIZED'].includes(a.recordMode)&&a.publicationStatus==='PUBLICADO',podeCancelar:ports.commandAccess('ACTIVITY_PUBLICATION_SET',[M.ref('activity',a.id)])&&!['HISTORICAL_PARTIAL','HISTORICAL_RECOGNIZED'].includes(a.recordMode)&&!a.realizationRef&&!['CANCELLED','ARCHIVED'].includes(a.status),podeReabrir:ports.commandAvailable('ACTIVITY_PUBLICATION_SET')&&!['HISTORICAL_PARTIAL','HISTORICAL_RECOGNIZED'].includes(a.recordMode)&&a.status==='CANCELLED'}:item;
+  }else if(isCycleSegmentedRequest(params)&&['/atividades/listar','/atividades/bundle','/admin/atividades'].includes(route)){
+   data=readCycleScopedData({route,params,scope,relatedProofs,projectionPair});
+   if(route==='/atividades/listar'&&!projectionPair)data=data;
   }else{
    N(['/atividades/listar','/atividades/bundle','/atividades/detalhes-preload','/admin/atividades'].includes(route),'VALIDATION_ERROR');
    // IDs are supplied only by the trusted projection producer, never by a Portal query.
@@ -137,7 +354,14 @@ function f4ActivitiesActivityCompat_(options){
  }
  // Trusted producer entry point, not an HTTP route or a command.
  function readProjectionList(ids=null){return ports.readWithAuthoritySnapshot(check=>readSnapshot('/atividades/bundle',{},check,true,ids)).data;}
- return {read,readProjectionList,preview,prepare};
+ function readCycleCatalog(){return ports.readWithAuthoritySnapshot(check=>readSnapshot('/atividades/bundle',{catalogOnly:true},check,true)).data;}
+ function readProjectionCyclePage(viewId){
+  const isUnclassified=viewId==='activities_unclassified';
+  const cycleId=isUnclassified?'SEM_CICLO_RECONSTRUIDO':viewId.replace(/^activities_cycle_/,'');
+  N(isUnclassified||M.id(cycleId),'VALIDATION_ERROR');
+  return ports.readWithAuthoritySnapshot(check=>readSnapshot('/atividades/bundle',{scope:'CYCLE',...(isUnclassified?{unclassified:true}:{cycleId})},check,true)).data;
+ }
+ return {read,readProjectionList,readCycleCatalog,readProjectionCyclePage,preview,prepare};
 }
 
 // Same filters and DTO shape for complete and directed publication.

@@ -29,8 +29,8 @@ function validateWrites(writes,read,decode,uid,projectionViews=[]){
  for(const w of writes){
   if(!allowed.test(w.path))fail('PILOT_WRITE_DENIED');
   if(w.path.startsWith('activityAgendaViews/')&&w.path!=='activityAgendaViews/'+ACTIVITY)fail('PILOT_RESOURCE_DENIED');
-  if(w.path.startsWith('portalReaderViews/')&&w.path!=='portalReaderViews/'+uid+'/items/activity_'+ACTIVITY&&!(projectionViews.includes('activities')&&w.path==='portalReaderViews/'+uid+'/items/activities'))fail('PILOT_RESOURCE_DENIED');
-  if(w.path.startsWith('portalReaderResourceFences/')&&!['portalReaderResourceFences/activities','portalReaderResourceFences/activity_'+ACTIVITY].includes(w.path))fail('PILOT_RESOURCE_DENIED');
+  if(w.path.startsWith('portalReaderViews/')&&w.path!=='portalReaderViews/'+uid+'/items/activity_'+ACTIVITY&&!((projectionViews.includes('activities')&&w.path==='portalReaderViews/'+uid+'/items/activities')||(w.path.startsWith('portalReaderViews/'+uid+'/items/')&&projectionViews.includes(w.path.slice(('portalReaderViews/'+uid+'/items/').length)))))fail('PILOT_RESOURCE_DENIED');
+  if(w.path.startsWith('portalReaderResourceFences/')&&!['portalReaderResourceFences/activities','portalReaderResourceFences/activity_'+ACTIVITY,'portalReaderResourceFences/cycles_catalog','portalReaderResourceFences/activities_unclassified'].includes(w.path)&&!/^portalReaderResourceFences\/activities_cycle_[A-Za-z0-9_-]{1,128}$/.test(w.path))fail('PILOT_RESOURCE_DENIED');
   if(w.path.startsWith('canonicalActivities/')){
    if(w.path!=='canonicalActivities/'+ACTIVITY&&!new RegExp('^canonicalActivities/'+ACTIVITY+'/revisions/[0-9]+$').test(w.path))fail('PILOT_RESOURCE_DENIED');
    if(w.path==='canonicalActivities/'+ACTIVITY){const before=read(w.path),after=decode(w.data);validateResource(read('pilotResources/'+ACTIVITY),before);
