@@ -63,6 +63,10 @@ test('editorial CMS end-to-end on Firestore Emulator: authz, drafts, preview, pu
   for(const d of oldTimeline.docs)if(d.id.startsWith('timeline_'))b.delete(d.ref);
   const oldPubTimeline=await db.collection('publicTimeline').get();
   for(const d of oldPubTimeline.docs)b.delete(d.ref);
+  for(const col of ['canonicalEditorialMedia','canonicalEditorialMediaIndex','canonicalEditorialMediaOutbox','publicEditorialMedia']){
+   const s=await db.collection(col).get();
+   for(const d of s.docs)b.delete(d.ref);
+  }
   await b.commit();
  }
 
@@ -244,6 +248,143 @@ test('editorial CMS end-to-end on Firestore Emulator: authz, drafts, preview, pu
    await ref('memberAuthzPolicies/EDITORIAL_POLICY').update({active:true});
    await a.rejects(require('../src/institutional-governance.cjs').editGovernance({db,auth,appCheck,token:'synthetic-emulator-only',appCheckToken:'synthetic',origin:'https://geapa-convergencia-dev.web.app',body:{action:'institutionalGovernancePreview',request:{operationId:crypto.randomBytes(16).toString('hex'),input:{id:'',expectedRevision:0,expectedRecordRevision:0,title:'Tentativa de norma',meetingDate:null,body:'Assessor não edita norma.',documentaryState:'DRAFT',sourceRecordId:null,references:[],reason:''}}}}),/AUTHORIZATION_DENIED|PILOT_DISABLED/);
    await a.rejects(require('../src/institutional-parameters.cjs').changeInstitutionalParameter({db,auth,appCheck,token:'synthetic-emulator-only',appCheckToken:'synthetic',origin:'https://geapa-convergencia-dev.web.app',body:{action:'institutionalParameterPreview',request:{operationId:crypto.randomBytes(16).toString('hex'),input:{parameterId:'ATIVIDADES_DESTACAR_PROXIMA',action:'PROPOSE',proposalId:'',expectedRevision:1,expectedProposalRevision:0,value:false,reason:'Assessor não altera parâmetro administrativo'}}}}),/AUTHORIZATION_DENIED|PILOT_DISABLED/);
+  });
+
+  await t.test('integrated editorial media lifecycle: chunked upload, binary validation, dedupe, private draft, publish promotion, shared unpublish, archive guard and paginated library',async()=>{
+   await seed();
+   const {handleMedia}=require('../src/editorial-media.cjs');
+   const bucketObjects=new Map(),sessions=new Map();
+   let seq=0;
+   const mockProvider={
+    async initiate(plan){
+     if(bucketObjects.has(plan.objectName))throw Object.assign(Error('ALREADY_EXISTS'),{code:'OPERATION_CONFLICT'});
+     const uri='https://storage.googleapis.com/upload/storage/v1/b/'+PROJECT+'.firebasestorage.app/o?uploadType=resumable&upload_id=syn_'+(++seq);
+     sessions.set(uri,{plan,chunks:[],uploaded:false});
+     return {sessionUri:uri};
+    },
+    async progress(_plan,uri){
+     const s=sessions.get(uri);
+     if(!s)return {state:'UNKNOWN',offset:null};
+     const size=s.chunks.reduce((n,b)=>n+b.length,0);
+     return s.uploaded?{state:'UPLOADED',offset:size}:{state:'UPLOADING',offset:size};
+    },
+    async chunk(plan,uri,offset,bytes){
+     const s=sessions.get(uri),cur=s.chunks.reduce((n,b)=>n+b.length,0);
+     if(offset!==cur)throw Object.assign(Error('OFFSET_MISMATCH'),{code:'REVISION_CONFLICT'});
+     s.chunks.push(Buffer.from(bytes));
+     const total=cur+bytes.length;
+     if(total===plan.descriptor.size){
+      s.uploaded=true;
+      bucketObjects.set(plan.objectName,{bytes:Buffer.concat(s.chunks),mime:plan.descriptor.mime,sha256:crypto.createHash('sha256').update(Buffer.concat(s.chunks)).digest('hex'),generation:String(100+seq)});
+      return {state:'UPLOADED'};
+     }
+     return {state:'UPLOADING'};
+    },
+    async inspect(plan){
+     const obj=bucketObjects.get(plan.objectName);
+     if(!obj)return {outcome:'UNKNOWN',reason:'OBJECT_NOT_OBSERVED'};
+     return {outcome:'CONFIRMED',provider:'GOOGLE_CLOUD_STORAGE',externalId:plan.objectName,versionId:obj.generation,sha256:obj.sha256,size:obj.bytes.length,mime:obj.mime};
+    },
+    async downloadRange(plan,_gen,offset,len){
+     const obj=bucketObjects.get(plan.objectName);
+     return obj.bytes.subarray(offset,offset+len);
+    },
+    async deletePublicObject(objectName){
+     return {deleted:bucketObjects.delete(objectName)};
+    }
+   };
+   const makePng=(w,h,fillByte=7,payloadLen=524288+64)=>{
+    const ihdr=Buffer.alloc(25);
+    ihdr.writeUInt32BE(13,0);ihdr.write('IHDR',4,4,'ascii');ihdr.writeUInt32BE(w,8);ihdr.writeUInt32BE(h,12);
+    ihdr[16]=8;ihdr[17]=6;
+    const idat=Buffer.alloc(12+payloadLen,fillByte);
+    idat.writeUInt32BE(payloadLen,0);idat.write('IDAT',4,4,'ascii');idat.writeUInt32BE(0,8+payloadLen);
+    const iend=Buffer.alloc(12);iend.writeUInt32BE(0,0);iend.write('IEND',4,4,'ascii');
+    return Buffer.concat([Buffer.from([137,80,78,71,13,10,26,10]),ihdr,idat,iend]);
+   };
+   const mainBytes=makePng(1280,720,9,524288+64),thumbBytes=makePng(320,180,3,2048);
+   const mainSha=crypto.createHash('sha256').update(mainBytes).digest('hex');
+   const thumbSha=crypto.createHash('sha256').update(thumbBytes).digest('hex');
+   const prep=await prepare({action:'MEDIA_UPLOAD_PREPARE',content:{name:'capa-agroecologia.png',mime:'image/png',size:mainBytes.length,sha256:mainSha,width:1280,height:720,thumbMime:'image/png',thumbSize:thumbBytes.length,thumbSha256:thumbSha,altText:'Mutirão agroecológico na UFMT'}});
+   const outRes=await call('Execute',prep.request,{provider:mockProvider});
+   a.equal(outRes.result.deduplicated,false);
+   const outboxId=outRes.result.outboxId,mediaId=outRes.result.mediaId;
+
+   const mediaCall=(action,request)=>handleMedia({db,auth,appCheck,token:'synthetic-emulator-only',appCheckToken:'synthetic',origin:'https://geapa-convergencia-dev.web.app',body:{action,request},hooks:{provider:mockProvider}});
+   const st=await mediaCall('editorialMediaTransfer',{step:'start',outboxId});
+   a.equal(st.result.state,'UPLOADING');
+   a.equal(st.result.offset,0);
+   a.equal(st.result.sessionUri,undefined);
+   const chunkSize=st.result.chunkBytes;
+   const c1=await mediaCall('editorialMediaTransfer',{step:'chunk',outboxId,offset:0,contentBase64:mainBytes.subarray(0,chunkSize).toString('base64')});
+   a.equal(c1.result.state,'UPLOADING');
+   // Reconnect progress query recovers exact committed offset
+   const recProg=await mediaCall('editorialMediaTransfer',{step:'progress',outboxId});
+   a.equal(recProg.result.offset,chunkSize);
+   const c2=await mediaCall('editorialMediaTransfer',{step:'chunk',outboxId,offset:chunkSize,contentBase64:mainBytes.subarray(chunkSize).toString('base64')});
+   a.equal(c2.result.state,'UPLOADED');
+
+   const finOp=crypto.randomBytes(16).toString('hex');
+   const fin=await mediaCall('editorialMediaFinalize',{operationId:finOp,outboxId,thumbBase64:thumbBytes.toString('base64')});
+   a.equal(fin.result.state,'COMPLETED');
+   a.equal(fin.result.media.id,mediaId);
+   a.equal(fin.result.media.status,'AVAILABLE');
+   // Public bucket object and Firestore public gate MUST NOT exist before publication
+   a.equal(bucketObjects.has('public-editorial/dev/'+mediaId),false);
+   a.equal((await ref('publicEditorialMedia/'+mediaId).get()).exists,false);
+
+   // Deduplication for identical bytes reuses existing mediaId with 0 new GCS writes
+   const dupPrep=await prepare({action:'MEDIA_UPLOAD_PREPARE',content:{name:'copia.png',mime:'image/png',size:mainBytes.length,sha256:mainSha,width:1280,height:720,thumbMime:'image/png',thumbSize:thumbBytes.length,thumbSha256:thumbSha,altText:'Outra legenda'}});
+   const dupExec=await call('Execute',dupPrep.request,{provider:mockProvider});
+   a.equal(dupExec.result.deduplicated,true);
+   a.equal(dupExec.result.media.id,mediaId);
+
+   // Save draft referencing mediaId -> private master/thumb accessible via Core; public objects still absent!
+   const draftPage=await prepare({action:'PAGE_SAVE_DRAFT',pageId:'about',expectedRevision:0,content:{title:'Sobre',subtitle:'Sub',sections:[{id:'sec_img',type:'IMAGE_TEXT',title:'Atividade',subtitle:'',text:'Descrição',imageUrl:'',imageMediaId:mediaId,imageAlt:'Mutirão agroecológico',buttonText:'',buttonUrl:'',order:1,published:true}]}});
+   await call('Execute',draftPage.request,{provider:mockProvider});
+   a.equal((await ref('canonicalEditorialMedia/'+mediaId).get()).data().status,'IN_DRAFT');
+   a.equal(bucketObjects.has('public-editorial/dev/'+mediaId),false);
+   a.equal((await ref('publicEditorialMedia/'+mediaId).get()).exists,false);
+   const thumbAsset=await mediaCall('editorialMediaAsset',{mediaId,kind:'thumb'});
+   a.equal(thumbAsset.result.sha256,thumbSha);
+
+   // Archive MUST refuse referenced media already at preview/admission boundary
+   await a.rejects(prepare({action:'MEDIA_ARCHIVE',mediaId,expectedRevision:2}),/DOMAIN_STATE_INVALID/);
+
+   // Publish page -> promotes public GCS object + publicEditorialMedia + sets safe firebasestorage URL
+   const pubPage=await prepare({action:'PAGE_PUBLISH',pageId:'about',expectedRevision:1});
+   await call('Execute',pubPage.request,{provider:mockProvider});
+   a.equal(bucketObjects.has('public-editorial/dev/'+mediaId),true);
+   a.equal((await ref('publicEditorialMedia/'+mediaId).get()).exists,true);
+   const pubAbout=(await ref('publicPages/about').get()).data();
+   a.equal(pubAbout.sections[0].imageMediaId,mediaId);
+   a.equal(pubAbout.sections[0].imageAlt,'Mutirão agroecológico');
+   a(pubAbout.sections[0].imageUrl.startsWith('https://firebasestorage.googleapis.com/v0/b/'));
+   a(!pubAbout.sections[0].imageUrl.includes('token='));
+
+   // Share same image with a published timeline item -> unpublishing page MUST keep public object alive!
+   const tSave=await prepare({action:'TIMELINE_SAVE_DRAFT',itemId:null,expectedRevision:0,expectedIndexRevision:0,content:{year:2025,date:'2025-06-01',title:'Marco foto',description:'Descrição',imageUrl:'',imageMediaId:mediaId,imageAlt:'Marco UFMT',order:1}});
+   const tSaveRes=await call('Execute',tSave.request,{provider:mockProvider});
+   const tlId=tSaveRes.result.targetId;
+   const tPub=await prepare({action:'TIMELINE_PUBLISH',itemId:tlId,expectedRevision:1});
+   await call('Execute',tPub.request,{provider:mockProvider});
+   const unpubAbout=await prepare({action:'PAGE_UNPUBLISH',pageId:'about',expectedRevision:2});
+   await call('Execute',unpubAbout.request,{provider:mockProvider});
+   a.equal(bucketObjects.has('public-editorial/dev/'+mediaId),true);
+   a.equal((await ref('publicEditorialMedia/'+mediaId).get()).exists,true);
+
+   // Unpublish remaining timeline item -> revokes publicEditorialMedia + deletes public object, keeping private master & history!
+   const unpubTl=await prepare({action:'TIMELINE_UNPUBLISH',itemId:tlId,expectedRevision:2});
+   await call('Execute',unpubTl.request,{provider:mockProvider});
+   a.equal(bucketObjects.has('public-editorial/dev/'+mediaId),false);
+   a.equal((await ref('publicEditorialMedia/'+mediaId).get()).exists,false);
+   a.equal(bucketObjects.has('act-dev/editorial/media/'+mediaId),true);
+
+   // Paginated library query honors parameter limit and text search
+   const libView=await readAct({db,auth,appCheck,token:'synthetic-emulator-only',appCheckToken:'synthetic',origin:'https://geapa-convergencia-dev.web.app',body:{action:'actRead',request:{route:'/admin/conteudo-publico',params:{view:'mediaLibrary',query:'ufmt',statusFilter:'ALL',page:1}}}});
+   a.equal(libView.result.data.schemaVersion,'editorial-media-library-v1');
+   a.equal(libView.result.data.items.length,1);
+   a.equal(libView.result.data.pageSize,8);
   });
 
   if(process.env.GEAPA_EDITORIAL_BROWSER_TEST==='1'){

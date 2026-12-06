@@ -123,3 +123,46 @@ test('compose-editorial-rules validates DEV/PROD releases and rejects drifted ha
  a.throws(()=>compose({release:'projects/portal-geapa/releases/cloud.firestore',files:[{content:prodPrefix+prodMid}]}),/Rules source changed/);
  a.throws(()=>compose({release:'projects/unknown/releases/cloud.firestore',files:[{content:prodPrefix+prodMid}]}),/Unexpected rules release/);
 });
+
+test('editorial binary inspector validates PNG/JPEG/WebP dimensions and blocks SVG, polyglots and unstripped EXIF GPS',()=>{
+ const {inspectImageBytes}=require('../src/editorial-media.cjs');
+ function makePng(w,h){
+  const buf=Buffer.alloc(37);
+  Buffer.from([137,80,78,71,13,10,26,10]).copy(buf,0);
+  buf.writeUInt32BE(13,8);buf.write('IHDR',12,4,'ascii');buf.writeUInt32BE(w,16);buf.writeUInt32BE(h,20);
+  buf[24]=8;buf[25]=6;buf.writeUInt32BE(0,29);buf.write('IEND',33,4,'ascii');
+  return Buffer.concat([buf.subarray(0,29),Buffer.from([0,0,0,0]),Buffer.from('IEND'),Buffer.from([0,0,0,0])]);
+ }
+ function makeWebpVp8l(w,h){
+  const buf=Buffer.alloc(28);
+  buf.write('RIFF',0,4,'ascii');buf.writeUInt32LE(20,4);buf.write('WEBP',8,4,'ascii');
+  buf.write('VP8L',12,4,'ascii');buf.writeUInt32LE(8,16);
+  const b0=(w-1)&0xff,b1=(((w-1)>>8)&0x3f)|((((h-1)&0x03)<<6)),b2=((h-1)>>2)&0xff,b3=((h-1)>>10)&0x0f;
+  buf[20]=0x2f;buf[21]=b0;buf[22]=b1;buf[23]=b2;buf[24]=b3;
+  return buf;
+ }
+ function makeJpeg(w,h,withGps=false){
+  const sof=Buffer.from([0xff,0xc0,0x00,0x0b,0x08,(h>>8)&0xff,h&0xff,(w>>8)&0xff,w&0xff,0x01,0x01,0x11,0x00]);
+  const app1=withGps?Buffer.concat([Buffer.from([0xff,0xe1,0x00,0x0c]),Buffer.from('Exif\0\0','ascii'),Buffer.from([0x88,0x25,0x00,0x00])]):Buffer.alloc(0);
+  return Buffer.concat([Buffer.from([0xff,0xd8]),app1,sof,Buffer.from([0xff,0xd9])]);
+ }
+ const p=makePng(120,80);a.equal(inspectImageBytes(p,'image/png',{width:120,height:80}).width,120);
+ const w=makeWebpVp8l(640,360);a.equal(inspectImageBytes(w,'image/webp',{width:640,height:360}).height,360);
+ const j=makeJpeg(800,600,false);a.equal(inspectImageBytes(j,'image/jpeg',{width:800,height:600}).width,800);
+ a.throws(()=>inspectImageBytes(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'),'image/png'),/DOCUMENT_FILE_INVALID/);
+ a.throws(()=>inspectImageBytes(p,'image/jpeg'),/DOCUMENT_FILE_INVALID/);
+ a.throws(()=>inspectImageBytes(p,'image/png',{width:999,height:80}),/UNRESOLVED_DEPENDENCY/);
+ a.throws(()=>inspectImageBytes(makeJpeg(800,600,true),'image/jpeg',{width:800,height:600}),/DOCUMENT_FILE_INVALID/);
+ a.throws(()=>inspectImageBytes(makePng(3000,3000),'image/png'),/VALIDATION_ERROR/);
+});
+
+test('index.cjs exposes editorialMediaTransfer, editorialMediaFinalize and editorialMediaAsset and workspace-storage fences editorial prefixes',()=>{
+ const idx=fs.readFileSync(p.resolve(__dirname,'../src/index.cjs'),'utf8');
+ for(const action of ['editorialMediaTransfer','editorialMediaFinalize','editorialMediaAsset'])a(idx.includes("'"+action+"'"),action);
+ const {editorialPlan}=(()=>{
+  const WS=require('../src/workspace-storage.cjs');
+  a.throws(()=>WS.plan({editorial:true,effectId:'a'.repeat(32),objectName:'other/bad',descriptor:{name:'a.webp',mime:'image/webp',size:100,sha256:'b'.repeat(64)}}),/DESTINATION_INVALID/);
+  return {editorialPlan:WS.plan({editorial:true,effectId:'a'.repeat(32),objectName:'act-dev/editorial/media/edm_'+'a'.repeat(28),descriptor:{name:'a.webp',mime:'image/webp',size:100,sha256:'b'.repeat(64)}})};
+ })();
+ a(editorialPlan.editorial);
+});

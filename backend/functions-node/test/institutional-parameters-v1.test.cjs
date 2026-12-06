@@ -9,12 +9,15 @@ function setup(role='DIRETOR_ADMINISTRATIVO',mode='AWARENESS'){
  h.view=()=>h.read({section:'parameters'}).data;
  return h;
 }
-test('five fixed Portal effects, three configurable consumers and no institutional catalog invented',()=>{
- const h=setup(),before=JSON.stringify(h.docs),v=h.view();a.equal(v.items.length,5);a(v.items.every(r=>r.parameter.effect==='PORTAL'));
+test('five fixed Portal effects, seven configurable consumers and no institutional catalog invented',()=>{
+ const h=setup(),before=JSON.stringify(h.docs),v=h.view();a.equal(v.items.length,9);a(v.items.every(r=>r.parameter.effect==='PORTAL'));
  a.equal(v.items[0].parameter.mode,'DIRECT');a.equal(v.items[0].parameter.storedMode,'AWARENESS');a.equal(v.items[0].parameter.actions.PROPOSE,true);
  a.equal(v.items[1].id,'ATIVIDADES_ITENS_POR_PAGINA');a.equal(v.items[1].classification,'CONFIGURABLE');a.equal(v.items[1].parameter.type,'INTEGER');a.deepEqual(v.items[1].parameter.allowedValues,[10,15,20,25,30]);a.equal(v.items[1].parameter.group,'Paginação por módulo');
  a.equal(v.items[2].id,'APRESENTACOES_ITENS_POR_PAGINA');a.equal(v.items[2].classification,'CONFIGURABLE');a.equal(v.items[2].parameter.type,'INTEGER');a.deepEqual(v.items[2].parameter.allowedValues,[10,15,20,25]);a.equal(v.items[2].parameter.group,'Paginação por módulo');
- for(const r of v.items.slice(3)){a.equal(r.classification,'TECHNICAL_RESTRICTED');a.equal(r.parameter.editable,false);a.deepEqual(r.parameter.actions,{});a(r.parameter.blockedReason);}
+ for(const r of v.items.slice(3,5)){a.equal(r.classification,'TECHNICAL_RESTRICTED');a.equal(r.parameter.editable,false);a.deepEqual(r.parameter.actions,{});a(r.parameter.blockedReason);}
+ for(const r of v.items.slice(5)){a.equal(r.classification,'CONFIGURABLE');a.equal(r.parameter.editable,true);a.equal(r.kind,'Área Pública');}
+ const mediaCfg=()=>JSON.parse(h.domain.run('()=>f4Firestore_().connect(nodeConfig).transaction(tx=>f4InstitutionalParameters_().editorialMediaConfig(p=>tx.get(p).data()))'));
+ a.deepEqual(mediaCfg(),{schemaVersion:'editorial-media-config-v1',maxFileKb:1536,maxFileBytes:1536*1024,maxResolutionPx:1600,webpQuality:82,libraryPageSize:8,hardMaxFileBytes:3145728,hardMaxResolutionPx:2560,hardMaxPixels:6000000,hardMaxThumbBytes:262144,hardMaxRawBytes:15*1024*1024});
  a.equal(JSON.stringify(h.docs),before);
 });
 for(const mode of ['DIRECT','AWARENESS','APPROVAL'])for(const role of ['PRESIDENTE','DIRETOR_ADMINISTRATIVO','VICE_PRESIDENTE','DIRETOR_RECURSOS_HUMANOS','DIRETOR_COMUNICACAO','DIRETOR_EXTENSAO','TESOUREIRO'])test(mode+' material competence for '+role,()=>{
