@@ -206,7 +206,7 @@ test('completeMediaUpload enforces current institutional editorialMediaConfig bo
  };
  h.docs['institutionalOperationalParameters/PORTAL_MIDIA_TAMANHO_MAX_KB']={schemaVersion:'institutional-operational-parameter-v1',id:'PORTAL_MIDIA_TAMANHO_MAX_KB',revision:1,value:512,mode:'DIRECT'};
  h.docs['institutionalOperationalParameters/PORTAL_MIDIA_RESOLUCAO_MAX']={schemaVersion:'institutional-operational-parameter-v1',id:'PORTAL_MIDIA_RESOLUCAO_MAX',revision:1,value:1280,mode:'DIRECT'};
- a.throws(()=>h.domain.run('(q)=>f4Firestore_().connect(nodeConfig).transaction(tx=>f4EditorialCommands_().completeMediaUpload(tx,{config:nodeConfig,identity:nodeActor,clock:()=>q.now},q.args))',{
+ a.throws(()=>h.domain.run('(q)=>{f4CommandExecutorId_=()=>"'+EXECUTOR+'";return f4Firestore_().connect(nodeConfig).transaction(tx=>f4EditorialCommands_().completeMediaUpload(tx,{config:nodeConfig,identity:{uid:"CF_ADMIN",expiresAt:q.now+60000},clock:()=>q.now},q.args));}',{
   now:h.now,
   args:{operationId:opId,outboxId,observed:{sha256:'d'.repeat(64),size:700*1024,mime:'image/webp',width:1800,height:1000}}
  }),/VALIDATION_ERROR/);
