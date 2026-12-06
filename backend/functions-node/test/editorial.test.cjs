@@ -295,19 +295,22 @@ test('promotePublicMedia and editorialMediaAsset resolve real outboxId and thumb
   createdAt:h.now,updatedAt:h.now
  };
  const stripRoot=pPath=>pPath.startsWith(ROOT+'/')?pPath.slice(ROOT.length+1):pPath;
+ const snap=ref=>{const k=stripRoot(typeof ref==='string'?ref:ref.path);return {exists:!!h.docs[k],updateTime:new Date(h.now),data:()=>h.docs[k]};};
  const db={
   projectId:PROJECT,
   doc:path=>({path}),
+  getAll:async(...refs)=>refs.map(snap),
   runTransaction:fn=>fn({
-   get:async ref=>{const k=stripRoot(typeof ref==='string'?ref:ref.path);return {exists:!!h.docs[k],data:()=>h.docs[k]};},
+   get:async ref=>snap(ref),
+   getAll:async(...refs)=>refs.map(snap),
    set:(ref,v)=>{const k=stripRoot(typeof ref==='string'?ref:ref.path);h.docs[k]=v;},
    update:(ref,v)=>{const k=stripRoot(typeof ref==='string'?ref:ref.path);h.docs[k]={...(h.docs[k]||{}),...v};}
   })
  };
- const auth={verifyIdToken:async()=>({uid:'CF_ADMIN',sub:'CF_ADMIN',exp:Math.floor(h.now/1000)+3600,iat:Math.floor(h.now/1000),auth_time:Math.floor(h.now/1000)})};
+ const auth={verifyIdToken:async()=>({uid:'CF_ADMIN',sub:'CF_ADMIN',aud:DEMO,iss:'https://securetoken.google.com/'+DEMO,exp:Math.floor(h.now/1000)+3600,iat:Math.floor(h.now/1000),auth_time:Math.floor(h.now/1000)})};
  const appCheck={verifyToken:async()=>({appId:'SYN_APP'})};
- const thumbRes=await handleMedia({db,auth,appCheck,token:'tok',appCheckToken:'app',origin:'https://geapa-convergencia-dev.web.app',body:{action:'editorialMediaAsset',request:{mediaId,kind:'thumb'}},hooks:{provider:strictProvider}});
+ const thumbRes=await handleMedia({db:{...db,projectId:DEMO},auth,appCheck,token:'tok',appCheckToken:'app',origin:'https://geapa-convergencia-dev.web.app',body:{action:'editorialMediaAsset',request:{mediaId,kind:'thumb'}},hooks:{provider:strictProvider}});
  a.equal(thumbRes.result.sha256,thumbSha);
- const masterRes=await handleMedia({db,auth,appCheck,token:'tok',appCheckToken:'app',origin:'https://geapa-convergencia-dev.web.app',body:{action:'editorialMediaAsset',request:{mediaId,kind:'master'}},hooks:{provider:strictProvider}});
+ const masterRes=await handleMedia({db:{...db,projectId:DEMO},auth,appCheck,token:'tok',appCheckToken:'app',origin:'https://geapa-convergencia-dev.web.app',body:{action:'editorialMediaAsset',request:{mediaId,kind:'master'}},hooks:{provider:strictProvider}});
  a.equal(masterRes.result.sha256,masterSha);
 });
