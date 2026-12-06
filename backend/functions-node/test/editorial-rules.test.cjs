@@ -95,17 +95,20 @@ test('editorial public queries and client isolation under Firestore rules', {
   }
 });
 
-test('editorial Storage rules allow public get on public-editorial and isolate private prefixes on Storage Emulator', {
+test('editorial Storage rules enforce Firestore publicEditorialMedia gate on public-editorial and isolate private prefixes on Storage Emulator', {
   skip: process.env.GEAPA_EDITORIAL_RULES_TEST !== '1' || !process.env.FIREBASE_STORAGE_EMULATOR_HOST
 }, async () => {
   const storageOrigin = 'http://' + process.env.FIREBASE_STORAGE_EMULATOR_HOST;
   const bucket = 'demo-geapa-functions-local.appspot.com';
+  const db = new Firestore({ projectId: 'demo-geapa-functions-local' });
   const mediaId = 'edm_' + 'a'.repeat(28);
+  const reusedMediaId = 'edm_' + 'c'.repeat(28);
   const pubObj = 'public-editorial/dev/' + mediaId;
+  const reusedObj = 'public-editorial/dev/' + reusedMediaId;
   const privObj = 'act-dev/editorial/media/' + mediaId;
 
   // Admin/owner seed via Storage Emulator owner token
-  for (const obj of [pubObj, privObj]) {
+  for (const obj of [pubObj, reusedObj, privObj]) {
     const up = await fetch(`${storageOrigin}/v0/b/${bucket}/o?name=${encodeURIComponent(obj)}`, {
       method: 'POST',
       headers: { Authorization: 'Bearer owner', 'Content-Type': 'image/webp' },
@@ -114,33 +117,68 @@ test('editorial Storage rules allow public get on public-editorial and isolate p
     assert.equal(up.status, 200, 'seed ' + obj);
   }
 
-  // Anonymous read allowed ONLY on valid public-editorial/{env}/edm_<28hex>
-  const pubGet = await fetch(`${storageOrigin}/v0/b/${bucket}/o/${encodeURIComponent(pubObj)}?alt=media`);
-  assert.equal(pubGet.status, 200);
-
-  // Anonymous read MUST be denied on private objects and non-canonical prefixes
-  const privGet = await fetch(`${storageOrigin}/v0/b/${bucket}/o/${encodeURIComponent(privObj)}?alt=media`);
-  assert.equal(privGet.status, 403);
-
-  // Bucket/prefix listing MUST be denied
-  const listRes = await fetch(`${storageOrigin}/v0/b/${bucket}/o?prefix=public-editorial/`);
-  assert.equal(listRes.status, 403);
-
-  // Authenticated client write MUST be denied everywhere
-  const signup = await fetch('http://127.0.0.1:9197/identitytoolkit.googleapis.com/v1/accounts:signUp?key=demo', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ returnSecureToken: true })
+  const gateData = (id, env, objPath, overrides = {}) => ({
+    schemaVersion: 'public-editorial-media-v1',
+    id,
+    environment: env,
+    bucket,
+    objectPath: objPath,
+    mime: 'image/webp',
+    size: 24,
+    width: 16,
+    height: 16,
+    sha256: 'd'.repeat(64),
+    published: true,
+    sanitized: true,
+    revision: 1,
+    ...overrides
   });
-  const { idToken } = await signup.json();
+
   try {
-    const clientWrite = await fetch(`${storageOrigin}/v0/b/${bucket}/o?name=${encodeURIComponent('public-editorial/dev/edm_' + 'b'.repeat(28))}`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${idToken}`, 'Content-Type': 'image/webp' },
-      body: Buffer.from('x')
+    // 1. Unpublished / unreferenced object MUST be denied even when bytes exist in public-editorial/dev/
+    assert.equal((await fetch(`${storageOrigin}/v0/b/${bucket}/o/${encodeURIComponent(pubObj)}?alt=media`)).status, 403);
+
+    // 2. Authorized published gate in publicEditorialMedia/{id} -> HTTP 200
+    await db.doc('publicEditorialMedia/' + mediaId).set(gateData(mediaId, 'dev', pubObj));
+    await db.doc('publicEditorialMedia/' + reusedMediaId).set(gateData(reusedMediaId, 'dev', reusedObj));
+    assert.equal((await fetch(`${storageOrigin}/v0/b/${bucket}/o/${encodeURIComponent(pubObj)}?alt=media`)).status, 200);
+    assert.equal((await fetch(`${storageOrigin}/v0/b/${bucket}/o/${encodeURIComponent(reusedObj)}?alt=media`)).status, 200);
+
+    // 3. Mismatched environment or published:false gate -> HTTP 403
+    await db.doc('publicEditorialMedia/' + mediaId).set(gateData(mediaId, 'prod', pubObj));
+    assert.equal((await fetch(`${storageOrigin}/v0/b/${bucket}/o/${encodeURIComponent(pubObj)}?alt=media`)).status, 403);
+    await db.doc('publicEditorialMedia/' + mediaId).set(gateData(mediaId, 'dev', pubObj, { published: false }));
+    assert.equal((await fetch(`${storageOrigin}/v0/b/${bucket}/o/${encodeURIComponent(pubObj)}?alt=media`)).status, 403);
+
+    // 4. Delete gate doc (simulating unpublish without physical GCS deletion) -> HTTP 403 immediately, while reused image remains HTTP 200
+    await db.doc('publicEditorialMedia/' + mediaId).delete();
+    assert.equal((await fetch(`${storageOrigin}/v0/b/${bucket}/o/${encodeURIComponent(pubObj)}?alt=media`)).status, 403);
+    assert.equal((await fetch(`${storageOrigin}/v0/b/${bucket}/o/${encodeURIComponent(reusedObj)}?alt=media`)).status, 200);
+
+    // 5. Anonymous read MUST be denied on private objects and prefix listing
+    assert.equal((await fetch(`${storageOrigin}/v0/b/${bucket}/o/${encodeURIComponent(privObj)}?alt=media`)).status, 403);
+    assert.equal((await fetch(`${storageOrigin}/v0/b/${bucket}/o?prefix=public-editorial/`)).status, 403);
+
+    // 6. Authenticated client write MUST be denied everywhere
+    const signup = await fetch('http://127.0.0.1:9197/identitytoolkit.googleapis.com/v1/accounts:signUp?key=demo', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ returnSecureToken: true })
     });
-    assert.equal(clientWrite.status, 403);
+    const { idToken } = await signup.json();
+    try {
+      const clientWrite = await fetch(`${storageOrigin}/v0/b/${bucket}/o?name=${encodeURIComponent('public-editorial/dev/edm_' + 'b'.repeat(28))}`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${idToken}`, 'Content-Type': 'image/webp' },
+        body: Buffer.from('x')
+      });
+      assert.equal(clientWrite.status, 403);
+    } finally {
+      await fetch('http://127.0.0.1:9197/identitytoolkit.googleapis.com/v1/accounts:delete?key=demo', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ idToken })
+      });
+    }
   } finally {
-    await fetch('http://127.0.0.1:9197/identitytoolkit.googleapis.com/v1/accounts:delete?key=demo', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ idToken })
-    });
+    await db.doc('publicEditorialMedia/' + mediaId).delete().catch(() => {});
+    await db.doc('publicEditorialMedia/' + reusedMediaId).delete().catch(() => {});
+    await db.terminate();
   }
 });

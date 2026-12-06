@@ -183,7 +183,12 @@ test('workspace-storage tightens public editorial Cache-Control and storage.rule
  const rules=fs.readFileSync(p.resolve(__dirname,'../storage.rules'),'utf8');
  a.match(rules,/rules_version\s*=\s*'2'/);
  a.match(rules,/match\s+\/public-editorial\/\{env\}\/\{mediaId\}/);
- a.match(rules,/allow get:\s*if\s*\(env == 'dev' \|\| env == 'prod'\)\s*&&\s*mediaId\.matches\('\^edm_\[a-f0-9\]\{28\}\$'\)/);
+ a.match(rules,/firestore\.exists\(\/databases\/\(default\)\/documents\/publicEditorialMedia\/\$\(mediaId\)\)/);
+ a.match(rules,/firestore\.get\(\/databases\/\(default\)\/documents\/publicEditorialMedia\/\$\(mediaId\)\)\.data/);
+ a.match(rules,/data\.published\s*==\s*true/);
+ a.match(rules,/data\.environment\s*==\s*env/);
+ a.match(rules,/data\.objectPath\s*==\s*\('public-editorial\/'\s*\+\s*env\s*\+\s*'\/'\s*\+\s*mediaId\)/);
+ a.match(rules,/allow get:\s*if\s*\(env == 'dev' \|\| env == 'prod'\)\s*&&\s*mediaId\.matches\('\^edm_\[a-f0-9\]\{28\}\$'\)\s*&&\s*isPublishedEditorialMedia\(env, mediaId\)/);
  a.match(rules,/allow list:\s*if false/);
  a.match(rules,/allow write:\s*if false/);
  a.match(rules,/match\s+\/\{allPaths=\*\*\}\s*\{\s*allow read, write:\s*if false;\s*\}/);
