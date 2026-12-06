@@ -85,7 +85,7 @@ function f4ActivitiesActivityCompat_(options){
    const emptyFilters={...(catalog?.filterOptions||{}),ciclos:[]};
    const emptyPag=PG.envelope({items:[],page:1,pageSize,hasMore:false,hasPrev:false,totalItems:0,scopeKey:'',fenceRevision:0});
    return projectionPair
-    ?{bundle:{ok:true,data:{calendario:[],detalhesPorId:{},catalog,cycleId:null,unclassified:false,requiresCycleSelection:true,pagination:emptyPag,ultimaAtualizacao:catalog.ultimaAtualizacao}},...(scope.admin?{admin:{ok:true,data:{atividades:[],opcoesFiltros:emptyFilters,catalog,cycleId:null,unclassified:false,requiresCycleSelection:true,pagination:emptyPag,ultimaAtualizacao:catalog.ultimaAtualizacao}}}:{}),cycleId:null,unclassified:false,requiresCycleSelection:true,pagination:emptyPag}
+    ?{bundle:{ok:true,data:{calendario:[],catalog,cycleId:null,unclassified:false,requiresCycleSelection:true,pagination:emptyPag,ultimaAtualizacao:catalog.ultimaAtualizacao}},...(scope.admin?{admin:{ok:true,data:{atividades:[],opcoesFiltros:emptyFilters,catalog,cycleId:null,unclassified:false,requiresCycleSelection:true,pagination:emptyPag,ultimaAtualizacao:catalog.ultimaAtualizacao}}}:{}),cycleId:null,unclassified:false,requiresCycleSelection:true,pagination:emptyPag}
     :(isAdminRoute?{atividades:[],opcoesFiltros:emptyFilters,catalog,cycleId:null,unclassified:false,requiresCycleSelection:true,pagination:emptyPag,ultimaAtualizacao:catalog.ultimaAtualizacao}:{calendario:[],detalhesPorId:{},catalog,cycleId:null,unclassified:false,requiresCycleSelection:true,pagination:emptyPag,ultimaAtualizacao:catalog.ultimaAtualizacao});
   }
   const selectedCycle=effectiveCycleId?db.get('presentationCycles/'+effectiveCycleId):null;
@@ -232,7 +232,7 @@ function f4ActivitiesActivityCompat_(options){
   const stamped=new Date(clock()).toISOString();
   if(projectionPair){
    const adminData=adminList?{atividades:adminList,opcoesFiltros,cycleId:effectiveCycleId,unclassified:isUnclassified,requiresCycleSelection:false,pagination,ultimaAtualizacao:stamped}:null;
-   const bundleData={calendario:memberList,detalhesPorId:Object.fromEntries(memberList.map(d=>[d.idAtividade,d])),cycleId:effectiveCycleId,unclassified:isUnclassified,requiresCycleSelection:false,pagination,ultimaAtualizacao:stamped};
+   const bundleData={calendario:memberList,cycleId:effectiveCycleId,unclassified:isUnclassified,requiresCycleSelection:false,pagination,ultimaAtualizacao:stamped};
    return {bundle:{ok:true,data:bundleData},...(adminData?{admin:{ok:true,data:adminData}}:{}),cycleId:effectiveCycleId,unclassified:isUnclassified,requiresCycleSelection:false,pagination};
   }
   if(isAdminRoute)return {atividades:adminList||[],opcoesFiltros,cycleId:effectiveCycleId,unclassified:isUnclassified,requiresCycleSelection:false,pagination,ultimaAtualizacao:stamped};
