@@ -20,5 +20,8 @@ service cloud.firestore {
       allow list: if request.query.limit <= 101 && publicProjection('geapa-public-document-v1')
         && resource.data.status in ['VIGENTE', 'VIGENCIA_FUTURA'];
     }
+    match /publicEditorialMedia/{id} {
+      allow get: if publicProjection('public-editorial-media-v1') && resource.data.id == id;
+    }
   }
 }

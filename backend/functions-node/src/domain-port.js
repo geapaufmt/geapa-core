@@ -38,14 +38,14 @@ function nodeFlowPrepare({input,portal}){
  if(route==='/v2/apresentacoes/reorganizacao')return f4ActivitiesReorganizationCompat_(options).prepare(input);
  if(route==='/admin/apresentacoes/planejamento/salvar')return f4ActivitiesPlanningCompat_(options).prepare(input);
  if(["/v2/apresentacoes/titulo-eixo/autorizar","/v2/apresentacoes/titulo-eixo/revogar","/v2/apresentacoes/titulo-eixo/regularizar","/v2/apresentacoes/titulo-eixo/registrar",'/v2/apresentacoes/titulo-eixo/enviar','/v2/apresentacoes/titulo-eixo/revisar','/v2/apresentacoes/titulo-eixo/reprovar','/v2/apresentacoes/titulo-eixo/retirar','/v2/apresentacoes/titulo-eixo/natureza'].includes(route))return f4ActivitiesPresentationCompat_(options).prepare(input);
- if(['/admin/atividades/salvar','/admin/atividades/publicar','/admin/atividades/ocultar','/admin/atividades/cancelar','/admin/atividades/reabrir','/admin/atividades/realizacao'].includes(route))return f4ActivitiesActivityCompat_(options).prepare(input);
+ if(['/admin/atividades/salvar','/admin/atividades/publicar','/admin/atividades/ocultar','/admin/atividades/cancelar','/admin/atividades/reabrir','/admin/atividades/realizacao','/admin/atividades/retificacao/propor','/admin/atividades/retificacao/decidir','/admin/atividades/retificacao/revogar'].includes(route))return f4ActivitiesActivityCompat_(options).prepare(input);
  if(route==='/atividades/modelo/criar')return f4ActivitiesActivityCompat_(options).prepare(input);
  f4Core_().fail('COMMAND_TYPE_INVALID');
 }
 function nodeFlowPortalType(input,optional=false){
  const p=input.payload||{},r=input.route,table={
  '/admin/atividades/conferencia':'ACTIVITY_ADMIN_REVIEW',
- '/admin/atividades/substituicao':'ACTIVITY_REPLACE','/admin/atividades/salvar':'ACTIVITY_SAVE','/admin/atividades/publicar':'ACTIVITY_PUBLICATION_SET','/admin/atividades/ocultar':'ACTIVITY_PUBLICATION_SET','/admin/atividades/cancelar':'ACTIVITY_PUBLICATION_SET','/admin/atividades/reabrir':'ACTIVITY_PUBLICATION_SET','/admin/atividades/realizacao':'ACTIVITY_REALIZE',
+ '/admin/atividades/substituicao':'ACTIVITY_REPLACE','/admin/atividades/salvar':'ACTIVITY_SAVE','/admin/atividades/retificacao/propor':'ACTIVITY_RECTIFICATION_PROPOSE','/admin/atividades/retificacao/decidir':'ACTIVITY_RECTIFICATION_DECIDE','/admin/atividades/retificacao/revogar':'ACTIVITY_RECTIFICATION_REVOKE','/admin/atividades/publicar':'ACTIVITY_PUBLICATION_SET','/admin/atividades/ocultar':'ACTIVITY_PUBLICATION_SET','/admin/atividades/cancelar':'ACTIVITY_PUBLICATION_SET','/admin/atividades/reabrir':'ACTIVITY_PUBLICATION_SET','/admin/atividades/realizacao':'ACTIVITY_REALIZE',
  '/atividades/chamada/extraordinaria/autorizar':'ATTENDANCE_EXTRAORDINARY_AUTHORIZE','/atividades/chamada/extraordinaria/revogar':'ATTENDANCE_EXTRAORDINARY_REVOKE',
  '/atividades/chamada/preparar':'ATTENDANCE_ROSTER_APPLY',
  '/atividades/chamada/salvar':{SALVAR:'ATTENDANCE_SAVE_DRAFT',FINALIZAR:'ATTENDANCE_FINALIZE',REABRIR:'ATTENDANCE_REOPEN',REGISTRAR:'ATTENDANCE_RECORD',CORRIGIR:'ATTENDANCE_CORRECT'}[p.operacao],
@@ -66,15 +66,30 @@ function nodeActivityRoute(input){
  f4Core_().need(op&&p,'COMMAND_TYPE_INVALID');
  let payload={activityRef:{kind:'activity',id:p.idAtividade||'route_preview'},action:op,decision:{reasonCode:op==='CREATE'?'PORTAL_MODEL_CREATION':'PORTAL_ADMIN_EDIT'}};
  if(op==='CREATE'){
-  const type=nodeRead('activityTypes/'+p.idConfig);f4Core_().need(type,'CONFIG_CAPABILITY_DISABLED');
-  if(type.portalModel?.memberPresentation){ports.recheckAuthority(auth);f4Core_().need(nodeConfig.environment!=='PROD','CONFIG_CAPABILITY_DISABLED');return {executor:'APPS_SCRIPT_DEV',routeId:null};}
+  const type=nodeRead('activityTypes/'+p.idConfig);f4ActivitiesModel_().need(type,'CONFIG_CAPABILITY_DISABLED');
+  if(type.portalModel?.memberPresentation){
+   const fv=nodeRead('commandExecutorRoutes/ACT_FLOW_MEMBER_PRESENTATION_ACTIVITY_CREATE')?f4ActFlowExecutor_().route(nodeRead,nodeConfig,'ACT_FLOW_MEMBER_PRESENTATION_ACTIVITY_CREATE'):null;
+   if(fv&&fv.state==='ACTIVE'&&fv.actorUids.includes(nodeActor.uid)&&f4ExecutorWindow_().live(fv,Date.now())){ports.recheckAuthority(auth);return {executor:fv.executor,routeId:fv.routeId,lane:'FLOW'};}
+   ports.recheckAuthority(auth);f4ActivitiesModel_().need(nodeConfig.environment!=='PROD','CONFIG_CAPABILITY_DISABLED');return {executor:'APPS_SCRIPT_DEV',routeId:null};
+  }
   const real=f4ActivityRealExecutor_().preview(nodeRead,nodeConfig,p,nodeActor.uid,Date.now());
   if(real){ports.recheckAuthority(auth);return real;}
   const context=f4ActivityCreationContext_(nodeRead,type,p.atividade||{},Date.now());payload={...payload,typeRef:{kind:'activityType',id:type.id},cycleRef:{kind:'cycle',id:context.cycleId}};
  }
  const r={commandType:op==='CREATE'||op==='EDIT'?'ACT.ACTIVITY_SAVE':op==='REALIZE'?'ACT.ACTIVITY_REALIZE':'ACT.ACTIVITY_PUBLICATION_SET',target:{expected:op==='CREATE'?[{kind:'activity',id:payload.activityRef.id,exists:false}]:[]},payload},routes=f4ActivityExecutorRoutes_(),id=routes.select(nodeRead,r,nodeConfig);
- if(!id){ports.recheckAuthority(auth);f4Core_().need(nodeConfig.environment!=='PROD','CONFIG_CAPABILITY_DISABLED');return {executor:'APPS_SCRIPT_DEV',routeId:null};}
- const v=routes.route(nodeRead,nodeConfig,id),now=Date.now();f4Core_().need(v.state==='ACTIVE'&&v.actorUids.includes(nodeActor.uid)&&f4ExecutorWindow_().live(v,now),'ACCESS_REVOKED');ports.recheckAuthority(auth);return {executor:v.executor,routeId:id};
+ const now=Date.now(),v=id?routes.route(nodeRead,nodeConfig,id):null,routeLive=!!(v&&v.state==='ACTIVE'&&v.actorUids.includes(nodeActor.uid)&&f4ExecutorWindow_().live(v,now));
+ const needFlow=op!=='CREATE'&&(!id||!routeLive||op==='REALIZE'&&p.finalizarChamada===true);
+ if(needFlow){
+  const flowType=nodeFlowPortalType({route:input.route,payload:p},true),flowId=flowType?'ACT_FLOW_'+flowType.slice(4):null;
+  let fv=null;if(flowId&&nodeRead('commandExecutorRoutes/'+flowId))try{fv=f4ActFlowExecutor_().route(nodeRead,nodeConfig,flowId);}catch{fv=null;}
+  const fs=fv&&nodeRead('actFlowExecutorScopes/'+fv.scopeId),actId=payload.activityRef?.id,actPath=actId&&'canonicalActivities/'+actId;
+  if(fv&&fs&&fv.state==='ACTIVE'&&fv.actorUids.includes(nodeActor.uid)&&f4ExecutorWindow_().live(fv,now)&&actPath&&(fs.resourcePaths.includes(actPath)||fs.operational&&f4ActCycleBoundary_().contains(nodeRead,actPath,fs.operational,false))){
+   ports.recheckAuthority(auth);return {executor:fv.executor,routeId:flowId,lane:'FLOW'};
+  }
+  if(op==='REALIZE'&&p.finalizarChamada===true){ports.recheckAuthority(auth);f4ActivitiesModel_().need(nodeConfig.environment!=='PROD','CONFIG_CAPABILITY_DISABLED');return {executor:'APPS_SCRIPT_DEV',routeId:null};}
+ }
+ if(!id){ports.recheckAuthority(auth);f4ActivitiesModel_().need(nodeConfig.environment!=='PROD','CONFIG_CAPABILITY_DISABLED');return {executor:'APPS_SCRIPT_DEV',routeId:null};}
+ f4Core_().need(routeLive,'ACCESS_REVOKED');ports.recheckAuthority(auth);return {executor:v.executor,routeId:id};
 }
 function nodeProject(ids){return f4PortalProjectionRebuild_({config:nodeConfig,identity:nodeActor,settings:nodeSettings(),clock:Date.now},ids);}
 function nodeProjectionInspect(id){return f4PortalProjectionRecoveryInspect_({config:nodeConfig,identity:nodeActor,settings:nodeSettings(),clock:Date.now},id);}

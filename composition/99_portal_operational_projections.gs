@@ -5,25 +5,38 @@ function f4PortalProjectionFenceId_(view,personId){
  // Frequency already has a canonical registry epoch. Reuse it to keep Rules
  // within their access-call budget instead of consulting a second fence.
  if(view==='frequency')return null;
- f4Core_().need(view==='activities'||/^activity_[A-Za-z0-9_-]{1,128}$/.test(view),'COMMAND_PAYLOAD_INVALID');return view;
+ f4Core_().need(view==='activities'||view==='cycles_catalog'||view==='activities_unclassified'||/^activities_cycle_[A-Za-z0-9_-]{1,128}$/.test(view)||/^activity_[A-Za-z0-9_-]{1,128}$/.test(view),'COMMAND_PAYLOAD_INVALID');return view;
 }
 
 function f4PortalProjectionInvalidation_(tx,writes,operationId,now){
  const gate=tx.get('portalReaderControl/current').data();if(!gate?.operationalWrites)return [];
  const M=f4ActivitiesModel_(),F=f4Firestore_(),changed=new Map(writes.map(w=>[w.path,w.data])),fences=new Set(),seen=new Set();
  const read=(path,prior)=>prior?tx.get(path).data():changed.has(path)?changed.get(path):tx.get(path).data();
+ function addCycleScopeFence(doc,allowUnclassified){
+  if(!doc)return;
+  const cid=doc.cycleRef?.kind==='cycle'&&M.id(doc.cycleRef.id)?doc.cycleRef.id:(typeof doc.cycleId==='string'&&M.id(doc.cycleId)?doc.cycleId:null);
+  if(cid)fences.add('activities_cycle_'+cid);
+  else if(allowUnclassified||doc.recordMode==='HISTORICAL_PARTIAL')fences.add('activities_unclassified');
+ }
  function related(d,depth=0,prior=false){
   if(!d||depth>4)return;
   if(d.activityRef?.id)fences.add('activity_'+d.activityRef.id);
+  addCycleScopeFence(d,false);
   for(const key of ['activityRef','sessionRef','presentationSessionRef','presentationRef','unitRef','assignmentRef','calendarAssignmentRef','submissionRef','requirementRef','reviewRef','opportunityRef','attendanceRef','justificationRef']){
    const ref=d[key];if(!ref?.kind||!ref.id)continue;
    const path=M.path(ref),visitKey=(prior?'before:':'after:')+path;if(seen.has(visitKey))continue;seen.add(visitKey);M.need(seen.size<=180,'SCOPE_TOO_LARGE','READER_FENCE_SCOPE');
-   if(ref.kind==='activity')fences.add('activity_'+ref.id);else related(read(path,prior),depth+1,prior);
+   if(ref.kind==='activity'){fences.add('activity_'+ref.id);addCycleScopeFence(read(path,prior),true);}else related(read(path,prior),depth+1,prior);
   }
  }
  for(const w of writes){
-  if(w.path.split('/').length!==2)continue;const [collection,id]=w.path.split('/'),old=tx.get(w.path).data(),d=w.data||old;
-  if(collection==='canonicalActivities')fences.add('activity_'+id);
+  const parts=w.path.split('/');
+  if(parts.length!==2){
+   if(parts.length===4&&parts[0]==='presentationCycles'&&parts[2]==='configRevisions')fences.add('cycles_catalog');
+   continue;
+  }
+  const [collection,id]=parts,old=tx.get(w.path).data(),d=w.data||old;
+  if(collection==='canonicalActivities'){fences.add('activity_'+id);addCycleScopeFence(old,true);addCycleScopeFence(w.data,true);}
+  if(['presentationCycles','academicSemesters'].includes(collection)||(collection==='presentationCapacityHeads'&&id==='registry'))fences.add('cycles_catalog');
   if(collection==='activityAttendance'||collection==='activityJustifications'){
    for(const row of [old,d]){const person=row?.personRef?.id||row?.ownerPersonRef;if(person)fences.add('frequency_'+person);}
   }
@@ -156,7 +169,7 @@ function f4PortalAfterCommand_(options,result,key){
 // capability claims or an old projection as authority. No writes in this probe.
 function f4PortalProjectionRecoveryInspect_(options,id){
  const C=f4Core_(),N=C.need,F=f4Firestore_(),db=F.connect(options.config);
- N(id==='frequency'||id==='activities'||/^activity_[A-Za-z0-9_-]{1,128}$/.test(id),'COMMAND_PAYLOAD_INVALID');
+ N(id==='frequency'||id==='activities'||id==='cycles_catalog'||id==='activities_unclassified'||/^activities_cycle_[A-Za-z0-9_-]{1,128}$/.test(id)||/^activity_[A-Za-z0-9_-]{1,128}$/.test(id),'COMMAND_PAYLOAD_INVALID');
  const basisId=id==='frequency'?'frequency':'context',current=f4PortalReadModels_({...options,basisOnly:true,viewIds:[basisId]})['portalReaderViews/'+options.identity.uid+'/items/'+basisId].basis;
  const gate=db.get('portalReaderControl/current'),now=options.clock();
  N(gate?.enabled&&gate.operationalWrites&&f4ServiceAvailability_().live(gate,now),'ACCESS_REVOKED');

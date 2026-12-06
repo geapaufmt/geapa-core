@@ -20,7 +20,7 @@ function f4ActivitiesApplyActivityCalendar_(x,activity){
 function f4ActivitiesPrepareActivityCalendar_(options,request,activity){
  const M=f4ActivitiesModel_(),N=M.need,db=f4Firestore_().connect(options.config),clock=options.clock||Date.now,ports=options.ports,p=request.payload;
  const publication=request.commandType==='ACT.ACTIVITY_PUBLICATION_SET';
- if(!activity?.presentationSessionRef||(publication?!['CANCEL','REOPEN'].includes(p.action):M.ms(activity.startsAt)===p.startsAt&&M.ms(activity.endsAt)===p.endsAt))return request;
+ if(!activity?.presentationSessionRef||(publication?!['CANCEL','REOPEN'].includes(p.action):M.day(p.startsAt)===activity.civilDate))return request;
  const session=db.get(M.path(activity.presentationSessionRef));N(session?.activityRef?.id===activity.id,'UNRESOLVED_DEPENDENCY','SESSION_ACTIVITY_REQUIRED');const cycle=db.get(M.path(session.cycleRef));N(cycle?.currentConfigRef,'UNRESOLVED_DEPENDENCY');
  request={...request,payload:{...p,sessionRef:activity.presentationSessionRef}};
  if(cycle.status==='DRAFT'||publication&&p.action==='REOPEN')return request;

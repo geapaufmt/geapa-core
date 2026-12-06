@@ -78,9 +78,9 @@ function f4ActivitiesFunctionalPorts_(options){
   while(documents.size<expectedRefs.size){
    N(expectedRefs.size<=48,'SCOPE_TOO_LARGE','PREPARATION_DEPENDENCIES');
    const pending=[...expectedRefs].filter(([path])=>!documents.has(path)),values=db.getMany(pending.map(([path])=>path));
-   pending.forEach(([path,ref],index)=>{const d=values[index];documents.set(path,d);if(cmd==='ACTIVITY_IMPORT_RECOGNIZE'){if(snapshot)snapshot.set(path,d);return;}if(snapshot)snapshot.set(path,d);if(['ATTENDANCE_ROSTER_APPLY','ATTENDANCE_SAVE_DRAFT','ATTENDANCE_FINALIZE','ATTENDANCE_EXTRAORDINARY_AUTHORIZE','ATTENDANCE_EXTRAORDINARY_REVOKE'].includes(cmd))return;if(d){const parameterRefs=f4CycleParameterDependencies_(cmd,ref,d);if(parameterRefs!==null){refs(parameterRefs,expectedRefs);return;}const themeRefs=f4ThemeSubmissionDependencies_(cmd,ref.kind,d);if(themeRefs!==null){refs(themeRefs,expectedRefs);return;}const workflowRefs=f4JustificationWorkflowDependencies_(cmd,ref.kind,d);if(workflowRefs!==null){refs(workflowRefs,expectedRefs);if(d.activityRef?.kind==='activity'){const r=M.ref('attendanceCollection',d.activityRef.id);expectedRefs.set(M.path(r),r);}return;}}if(cmd==='ACTIVITY_REPLACE'){if(ref.kind==='activity'&&d)for(const r of [d.realizationRef,d.cycleRef||M.ref('cycle',d.cycleId)].filter(Boolean))expectedRefs.set(M.path(r),r);return;}if(originalCreation&&['activityType','attendancePolicy','cycle'].includes(ref.kind)){if(ref.kind==='activityType'&&d?.attendancePolicyRef)expectedRefs.set(M.path(d.attendancePolicyRef),d.attendancePolicyRef);return;}if(['ACTIVITY_MODEL_DRAFT_SAVE','ACTIVITY_MODEL_APPROVE','ACTIVITY_MODEL_AVAILABILITY_SET','ACTIVITY_MODEL_USAGE_SET'].includes(cmd)){if(ref.kind==='activityType'&&d?.attendancePolicyRef)expectedRefs.set(M.path(d.attendancePolicyRef),d.attendancePolicyRef);return;}if(cmd==='CYCLE_FREQUENCY_PLAN_RECOGNIZE'){if(d&&ref.kind==='policy'&&ref.id===input.payload.recognitionRef?.id){for(const r of [d.normativePolicyRef,...(d.sources||[]).map(x=>x.ref)].filter(Boolean))expectedRefs.set(M.path(r),r);}return;}if(cmd==='ACTIVITY_PROMOTE_OPERATIONAL'){if(ref.kind==='activity'&&d){const r=d.administrativeReview?.cycleRef;N(r,'UNRESOLVED_DEPENDENCY','REVIEW_NOT_INITIALIZED');expectedRefs.set(M.path(r),r);}if(ref.kind==='activityType'&&d?.attendancePolicyRef)expectedRefs.set(M.path(d.attendancePolicyRef),d.attendancePolicyRef);return;}if(d&&cmd==='ACTIVITY_ADMIN_REVIEW'&&ref.kind==='activity'){const r=d.administrativeReview?.cycleRef;N(r,'UNRESOLVED_DEPENDENCY','REVIEW_NOT_INITIALIZED');expectedRefs.set(M.path(r),r);}else if(d&&cmd!=='ACTIVITY_ADMIN_REVIEW')refs(d,expectedRefs,true);if(d&&ref.kind==='cycle'&&cmd!=='ACTIVITY_ADMIN_REVIEW'){const r=M.ref('capacity',ref.id);expectedRefs.set(M.path(r),r);}if(d?.activityRef?.kind==='activity'){const r=M.ref('attendanceCollection',d.activityRef.id);expectedRefs.set(M.path(r),r);}});
+   pending.forEach(([path,ref],index)=>{const d=values[index];documents.set(path,d);if(cmd==='ACTIVITY_IMPORT_RECOGNIZE'){if(snapshot)snapshot.set(path,d);return;}if(snapshot)snapshot.set(path,d);if(['ATTENDANCE_ROSTER_APPLY','ATTENDANCE_SAVE_DRAFT','ATTENDANCE_FINALIZE','ATTENDANCE_EXTRAORDINARY_AUTHORIZE','ATTENDANCE_EXTRAORDINARY_REVOKE'].includes(cmd))return;if(d){const parameterRefs=f4CycleParameterDependencies_(cmd,ref,d);if(parameterRefs!==null){refs(parameterRefs,expectedRefs);return;}const themeRefs=f4ThemeSubmissionDependencies_(cmd,ref.kind,d);if(themeRefs!==null){refs(themeRefs,expectedRefs);return;}const workflowRefs=f4JustificationWorkflowDependencies_(cmd,ref.kind,d);if(workflowRefs!==null){refs(workflowRefs,expectedRefs);if(d.activityRef?.kind==='activity'){const r=M.ref('attendanceCollection',d.activityRef.id);expectedRefs.set(M.path(r),r);}return;}}if(cmd==='ACTIVITY_REPLACE'){if(ref.kind==='activity'&&d)for(const r of [d.realizationRef,d.cycleRef||M.ref('cycle',d.cycleId)].filter(Boolean))expectedRefs.set(M.path(r),r);return;}if(originalCreation&&['activityType','attendancePolicy','cycle'].includes(ref.kind)){if(ref.kind==='activityType'&&d?.attendancePolicyRef)expectedRefs.set(M.path(d.attendancePolicyRef),d.attendancePolicyRef);return;}if(['ACTIVITY_MODEL_DRAFT_SAVE','ACTIVITY_MODEL_APPROVE','ACTIVITY_MODEL_AVAILABILITY_SET','ACTIVITY_MODEL_USAGE_SET'].includes(cmd)){if(ref.kind==='activityType'&&d?.attendancePolicyRef)expectedRefs.set(M.path(d.attendancePolicyRef),d.attendancePolicyRef);return;}if(cmd==='CYCLE_FREQUENCY_PLAN_RECOGNIZE'){if(d&&ref.kind==='policy'&&ref.id===input.payload.recognitionRef?.id){for(const r of [d.normativePolicyRef,...(d.sources||[]).map(x=>x.ref)].filter(Boolean))expectedRefs.set(M.path(r),r);}return;}if(cmd==='ACTIVITY_PROMOTE_OPERATIONAL'){if(ref.kind==='activity'&&d){const r=d.administrativeReview?.cycleRef;N(r,'UNRESOLVED_DEPENDENCY','REVIEW_NOT_INITIALIZED');expectedRefs.set(M.path(r),r);}if(ref.kind==='activityType'&&d?.attendancePolicyRef)expectedRefs.set(M.path(d.attendancePolicyRef),d.attendancePolicyRef);return;}if(d&&cmd==='ACTIVITY_ADMIN_REVIEW'&&ref.kind==='activity'){const r=d.administrativeReview?.cycleRef;N(r,'UNRESOLVED_DEPENDENCY','REVIEW_NOT_INITIALIZED');expectedRefs.set(M.path(r),r);}else if(d&&ref.kind==='activity'&&['ACTIVITY_SAVE','ACTIVITY_REALIZE','ACTIVITY_PUBLICATION_SET','ACTIVITY_REPLACE','ACTIVITY_RECTIFICATION_PROPOSE','ACTIVITY_RECTIFICATION_DECIDE','ACTIVITY_RECTIFICATION_REVOKE'].includes(cmd)){for(const r of [d.cycleRef,d.presentationSessionRef,d.realizationRef,d.administrativeReview?.cycleRef,M.ref('attendanceCollection',d.id)])if(r?.kind&&r.id){const rp=M.path(r);if(M.validPath(rp))expectedRefs.set(rp,r);}if(d.presentationSessionRef&&['ACTIVITY_SAVE','ACTIVITY_RECTIFICATION_DECIDE'].includes(cmd)){const s=get(M.path(d.presentationSessionRef));for(const sl of (s?.slots||[]).slice(0,4)){const u=sl?.unitRef&&get(M.path(sl.unitRef));for(const ur of [sl?.unitRef,u?.assignmentRef,u?.presentationRef])if(ur?.kind&&ur.id){const rp=M.path(ur);if(M.validPath(rp))expectedRefs.set(rp,ur);}}}}else if(d&&ref.kind==='rectification'&&['ACTIVITY_RECTIFICATION_DECIDE','ACTIVITY_RECTIFICATION_REVOKE'].includes(cmd)){for(const r of [d.activityRef,d.cycleRef])if(r?.kind&&r.id){const rp=M.path(r);if(M.validPath(rp))expectedRefs.set(rp,r);}const act=d.activityRef?.id&&get(M.path(d.activityRef));const nextTypeRef=cmd==='ACTIVITY_RECTIFICATION_DECIDE'&&d.proposedChanges?.idConfigModelo?M.ref('activityType',d.proposedChanges.idConfigModelo):null;for(const r of [act?.typeRef,nextTypeRef,act?.presentationSessionRef,act?.realizationRef,act&&M.ref('attendanceCollection',act.id)])if(r?.kind&&r.id){const rp=M.path(r);if(M.validPath(rp))expectedRefs.set(rp,r);}}else if(d&&cmd!=='ACTIVITY_ADMIN_REVIEW')refs(d,expectedRefs,true);if(d&&ref.kind==='cycle'&&cmd!=='ACTIVITY_ADMIN_REVIEW'){const r=M.ref('capacity',ref.id);expectedRefs.set(M.path(r),r);}if(d?.activityRef?.kind==='activity'){const r=M.ref('attendanceCollection',d.activityRef.id);expectedRefs.set(M.path(r),r);}});
   }
-  if(['ATTENDANCE_ROSTER_APPLY','ATTENDANCE_SAVE_DRAFT','ATTENDANCE_FINALIZE'].includes(cmd)||!f4AttendanceScope_(cmd)||input.payload.calendarAssessmentRef||input.payload.sessionRef){const r=M.ref('capacity','registry');expectedRefs.set(M.path(r),r);documents.set(M.path(r),get(M.path(r)));}
+  if(['ATTENDANCE_ROSTER_APPLY','ATTENDANCE_SAVE_DRAFT','ATTENDANCE_FINALIZE'].includes(cmd)||cmd==='ACTIVITY_REALIZE'&&input.payload.finalizeAttendance===true||!f4AttendanceScope_(cmd)||input.payload.calendarAssessmentRef||input.payload.sessionRef){const r=M.ref('capacity','registry');expectedRefs.set(M.path(r),r);documents.set(M.path(r),get(M.path(r)));}
   function addExpected(ref){const path=M.path(ref);if(!expectedRefs.has(path)){expectedRefs.set(path,ref);documents.set(path,get(path));}}
   // Calendar materialization reads the assignment created earlier in the same
   // atomic command. Fence its absence as well as every existing dependency.
@@ -145,8 +145,9 @@ function f4ActivitiesFunctionalPorts_(options){
    let pr,fallbackCycleRef=null;
    if(registration.unitRef){
     const u=reader(M.path(registration.unitRef));pr=u?.presentationRef&&reader(M.path(u.presentationRef));
+    const s=u?.assignmentRef&&reader(M.path(u.assignmentRef))?.sessionRef&&reader(M.path(reader(M.path(u.assignmentRef)).sessionRef)),act=s?.activityRef&&reader(M.path(s.activityRef)),actRz=act?.realizationRef&&reader(M.path(act.realizationRef));
     const realization=pr?.realizationRef&&reader(M.path(pr.realizationRef));
-    N(pr&&pr.id===out.targetRef.id&&pr.personRef?.id===u.personRef.id&&(!u.membershipExit||realization?.recognized===true&&realization.occurred===true&&realization.presentationRef?.id===pr.id),'STALE_REVISION');
+    N(pr&&pr.id===out.targetRef.id&&pr.personRef?.id===u.personRef.id&&(!u.membershipExit||realization?.recognized===true&&realization.occurred===true&&realization.presentationRef?.id===pr.id||act?.recordMode==='NEW_V2'&&act.status==='OCCURRED'&&actRz?.recognized===true&&actRz.occurred===true),'STALE_REVISION');
    }else{
     pr=registration.presentationRef&&reader(M.path(registration.presentationRef));
     const act=pr?.activityRef?.resolution==='RESOLVED'&&reader(M.path(pr.activityRef.ref));
@@ -162,7 +163,7 @@ function f4ActivitiesFunctionalPorts_(options){
     N(cfgReq?.uploadPolicyRef?.id===out.policyRef.id&&((pr.documentaryMaterial?.revision||0)===registration.fileRevision&&!pr.documentaryMaterial||out.documentaryMaterialSubmitted&&out.status==='CONFIRMED'),'STALE_REVISION');
    }else{
     const rq=pr.materialRequirementRef&&reader(M.path(pr.materialRequirementRef));
-    N(rq?.uploadPolicyRef?.id===out.policyRef.id&&(rq.revision===registration.fileRevision&&!rq.currentSubmissionRef&&!rq.currentRegularizationRef||out.submissionRef&&out.status==='CONFIRMED'),'STALE_REVISION');
+    N(rq?.uploadPolicyRef?.id===out.policyRef.id&&((rq.revision===registration.fileRevision||registration.fileRevision===0&&rq.revision===1&&rq.originRef?.operationId===out.createdByOperation)&&!rq.currentSubmissionRef&&!rq.currentRegularizationRef||out.submissionRef&&out.status==='CONFIRMED'),'STALE_REVISION');
    }
    return;
   }
@@ -220,6 +221,7 @@ function f4ActivitiesFunctionalPorts_(options){
   const contract=f4ActivitiesContracts_()[command],payload={},activity=targetRefs.find(r=>r.kind==='activity'),window=targetRefs.find(r=>r.kind==='exceptionalWindow');
   for(const field of contract.fields.filter(f=>!f.startsWith('?')))payload[field]={};
   for(const ref of targetRefs){const field=ref.kind+'Ref';if(Object.hasOwn(payload,field)||contract.fields.includes('?'+field))payload[field]=ref;}
+  if('proposalRef'in payload&&command.startsWith('ACTIVITY_RECTIFICATION_')&&targetRefs.every(r=>r.kind!=='rectification'))payload.proposalRef=M.ref('rectification','probe_'+(activity?.id||'0'));
   if(activity){if('activityRef'in payload||contract.fields.includes('?activityRef'))payload.activityRef=activity;if('activityRefs'in payload)payload.activityRefs=[activity];if('typeRef'in payload){const type=get(M.path(activity))?.typeRef;
    // Imported records can legitimately have no operational model. Do not build
    // an invalid command probe or invent a model just to render their read menu.
@@ -239,6 +241,59 @@ function f4ActivitiesFunctionalPorts_(options){
    try{const q=f4ActivitiesPipeline_().authorization(get,request,identity,clock(),identity.expiresAt)[0],proof=f4SharedAuthz_().authorize(get,q,clock()).proof;if(readProofs)readProofs.push({q,proof});return true;}
    catch(e){if(!['AUTH_BINDING_INVALID','ACCESS_REVOKED','AUTHORIZATION_DENIED','M13_AUTHZ_DENIED'].includes(e.code))throw e;}
   }return false;
+ }
+ function commandAccessDetail(command,targetRefs,actorScope='ROLE'){
+  if(!commandConfigured(command))return {allowed:false,category:'CONFIG_UNAVAILABLE',reason:'Operação indisponível na configuração técnica deste ambiente.'};
+  const contract=f4ActivitiesContracts_()[command],activity=targetRefs.find(r=>r.kind==='activity'),actDoc=activity?get(M.path(activity)):null;
+  const K=f4ActivitiesAuthzDomain_().contracts(),nowMs=clock();
+  let hasRoleCompetence=false,hasLiveMatchingPolicy=false,hasExpiredMatchingPolicy=false;
+  try{
+   if(f4DevAdmin_().profile(get,identity.uid,nowMs)){
+    hasRoleCompetence=true;hasLiveMatchingPolicy=true;
+   }else{
+    const identified=f4MemberAuthz_().identify(get,identity.uid,nowMs,s=>s.state==='SUSPENSO');
+    const pid=identified.binding.idPessoa;
+    const matchingFns=[];
+    for(const cur of identified.derived.currentFunctions){
+     const f=identified.actor.d['memberFunctions/'+cur.idVigencia],role=f&&identified.actor.d['memberRoleCatalog/'+f.idCargo];
+     if(!f||!role)continue;
+     if(contract.capabilities.some(cap=>K.roleCapability(cap,{kind:'ROLE',roleKey:role.roleKey,group:role.group,actorScope:f.scopeKey})))matchingFns.push({f,role});
+    }
+    hasRoleCompetence=matchingFns.length>0;
+    if(hasRoleCompetence){
+     for(const sourceId of settings.policyIds){
+      const p=get('memberAuthzPolicies/'+sourceId);
+      if(!p||p.proofKind!=='ROLE'||!p.active)continue;
+      if(!contract.capabilities.some(cap=>Array.isArray(p.capabilities)&&p.capabilities.includes(cap)))continue;
+      if(!matchingFns.some(({f,role})=>p.actorSelector?.roleKey===role.roleKey&&p.actorSelector?.group===role.group&&p.actorSelector?.actorScope===f.scopeKey))continue;
+      if(!p.targets?.ownPerson&&!p.targets?.allowedPersons?.includes(pid))continue;
+      const expMs=p.expiresAt?M.ms(p.expiresAt):0,issMs=p.issuedAt?M.ms(p.issuedAt):0;
+      if(issMs<=nowMs&&nowMs<expMs)hasLiveMatchingPolicy=true;
+      else if(expMs&&expMs<=nowMs)hasExpiredMatchingPolicy=true;
+     }
+    }
+   }
+  }catch{}
+  if(!hasRoleCompetence)return {allowed:false,category:'NO_INSTITUTIONAL_COMPETENCE',reason:'Seu cargo institucional vigente não possui competência para esta ação.'};
+  if(activity&&contract.fields.includes('typeRef')&&!actDoc?.typeRef){
+   return {allowed:false,category:'MISSING_DEPENDENCY',reason:'Dependência operacional ausente: a atividade não possui modelo operacional vinculado.'};
+  }
+  const routeDoc=get('commandExecutorRoutes/ACT_FLOW_'+command);
+  if(routeDoc){
+   if(routeDoc.state!=='ACTIVE')return {allowed:false,category:'CONFIG_UNAVAILABLE',reason:'A rota técnica desta operação está desativada ou encerrada neste ambiente.'};
+   if(routeDoc.expiresAt&&M.ms(routeDoc.expiresAt)<=nowMs)return {allowed:false,category:'AUTHORIZATION_EXPIRED',reason:'A autorização técnica de execução desta ação expirou neste ambiente.'};
+   if(Array.isArray(routeDoc.actorUids)&&!routeDoc.actorUids.includes(identity.uid))return {allowed:false,category:'OUT_OF_AUTHORIZED_SCOPE',reason:'Seu acesso não está incluído no escopo técnico de execução desta ação neste ambiente.'};
+   if(activity&&routeDoc.scopeId&&(!['ACTIVITY_SAVE','ACTIVITY_PUBLICATION_SET','ACTIVITY_REALIZE'].includes(command)||actDoc?.presentationSessionRef)){
+    const s=get('actFlowExecutorScopes/'+routeDoc.scopeId),actPath=M.path(activity);
+    const inStatic=!!(s&&Array.isArray(s.resourcePaths)&&s.resourcePaths.includes(actPath));
+    const inBoundary=!!(s?.operational&&f4ActCycleBoundary_().contains(get,actPath,s.operational,false));
+    if(s&&!inStatic&&!inBoundary)return {allowed:false,category:'OUT_OF_AUTHORIZED_SCOPE',reason:'Esta atividade ou seu ciclo está fora do escopo operacional autorizado para esta ação.'};
+   }
+  }
+  if(commandAccess(command,targetRefs,actorScope))return {allowed:true,category:null,reason:''};
+  if(hasLiveMatchingPolicy)return {allowed:false,category:'OUT_OF_AUTHORIZED_SCOPE',reason:'Esta atividade ou seu ciclo está fora do escopo autorizado pela sua política vigente.'};
+  if(hasExpiredMatchingPolicy)return {allowed:false,category:'AUTHORIZATION_EXPIRED',reason:'Sua autorização operacional para esta ação expirou neste ambiente.'};
+  return {allowed:false,category:'CONFIG_UNAVAILABLE',reason:'Nenhuma política operacional ativa foi habilitada para esta ação neste ambiente.'};
  }
  function commandConfigured(command){return settings.commands.includes(command)&&!!f4ActivitiesContracts_()[command];}
  function activityContext(includeNavigation=true){return readWithAuthoritySnapshot(recheck=>{
@@ -271,7 +326,7 @@ function f4ActivitiesFunctionalPorts_(options){
  // Preparation may validate repeatedly, but each boundary gets fresh sources.
  // Transaction prefetch uses that transaction's own reads, never this cache.
  function prefetchAuthority(tx){f4ActivitiesPrefetchCommand_(tx,identity.uid);for(let i=0;i<settings.policyIds.length;i+=180)tx.getAll(settings.policyIds.slice(i,i+180).map(id=>'memberAuthzPolicies/'+id));}
- return {withSourceSnapshot:fn=>sourceSnapshot(fn,true),recheckAuthority:auth=>sourceSnapshot(()=>f4SharedAuthz_().recheck(get,auth.q,auth.proof,clock()),true),authorizePreparedFresh:request=>sourceSnapshot(()=>authorizePrepared(get,request),true),prefetchAuthority,prepare,read,readAuthority,capabilityHints,commandAvailable,commandAccess,commandConfigured,readWithAuthoritySnapshot,resume,context,authorizeUpload,authorizePrepared};
+ return {withSourceSnapshot:fn=>sourceSnapshot(fn,true),recheckAuthority:auth=>sourceSnapshot(()=>f4SharedAuthz_().recheck(get,auth.q,auth.proof,clock()),true),authorizePreparedFresh:request=>sourceSnapshot(()=>authorizePrepared(get,request),true),prefetchAuthority,prepare,read,readAuthority,capabilityHints,commandAvailable,commandAccess,commandAccessDetail,commandConfigured,readWithAuthoritySnapshot,resume,context,authorizeUpload,authorizePrepared};
 }
 
 // Safe feature-discovery metadata only. No private section is read here, no
@@ -351,7 +406,7 @@ function f4ThemeSubmissionDependencies_(command,kind,d){
    if(kind==='outbox')return [d.artifactRef,d.policyRef].filter(Boolean);
    if(kind==='artifact')return [];
   }
-  const fields={unit:['cycleRef','assignmentRef','presentationRef','thematicRequestRef','quotaOccupancyRef','obligationRef','preAgendaBasisRef','documentaryTheme'],cycle:['currentConfigRef','scheduledConfigRef'],config:['parameters'],assignment:['unitRef','cycleRef','sessionRef'],session:['cycleRef'],presentation:['unitRef','cycleRef','realizationRef'],thematic:['principalAxisRef','candidate','analysisClock'],quota:['axisRef'],capacity:[],bucket:[],realization:[],flow:['policyRef'],policy:[],obligation:[],evidence:[]}[kind];return fields?fields.map(k=>d[k]).filter(Boolean):null;}
+  const fields={unit:['cycleRef','assignmentRef','presentationRef','thematicRequestRef','quotaOccupancyRef','obligationRef','preAgendaBasisRef','documentaryTheme'],cycle:['currentConfigRef','scheduledConfigRef'],config:['parameters'],assignment:['unitRef','cycleRef','sessionRef'],session:command==='THEME_REGULARIZE_ADMIN'?['cycleRef','activityRef']:['cycleRef'],presentation:['unitRef','cycleRef','realizationRef'],thematic:['principalAxisRef','candidate','analysisClock'],quota:['axisRef'],capacity:[],bucket:[],realization:[],flow:['policyRef'],policy:[],obligation:[],evidence:[]}[kind];return fields?fields.map(k=>d[k]).filter(Boolean):null;}
  if(!['THEME_SUBMIT','THEME_COMPLEMENT','THEME_VALIDATE'].includes(command))return null;
  const review=command==='THEME_VALIDATE';
  const M=f4ActivitiesModel_();

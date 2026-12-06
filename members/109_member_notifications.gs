@@ -20,7 +20,11 @@ function f4MemberNotifications_(){
   NORM_CONFERENCE_CONTESTED:['Contestação em atualização normativa','Uma atualização normativa em conferência recebeu contestação e teve sua publicação suspensa.','/admin/gestao-institucional/norms'],
   NORM_CONFERENCE_RESOLVED:['Contestação resolvida — nova conferência','Uma contestação foi resolvida e um novo prazo de conferência administrativa foi iniciado.','/admin/gestao-institucional/norms'],
   NORM_PUBLISHED_DIRECTOR:['Atualização normativa publicada','Uma atualização normativa foi consolidada e publicada automaticamente após a conferência.','/admin/gestao-institucional/norms'],
-  NORM_PUBLISHED_MEMBER:['Nova atualização normativa publicada','Uma alteração normativa relevante foi publicada no Portal. Consulte o resumo e registre sua ciência.','/documentos']
+  NORM_PUBLISHED_MEMBER:['Nova atualização normativa publicada','Uma alteração normativa relevante foi publicada no Portal. Consulte o resumo e registre sua ciência.','/documentos'],
+  ACTIVITY_RECTIFICATION_PROPOSED:['Proposta de retificação de atividade','Uma proposta de retificação Nível 3 aguarda decisão da Presidência.','/admin/atividades'],
+  ACTIVITY_RECTIFICATION_APPROVED:['Retificação de atividade aprovada','Sua proposta de retificação Nível 3 foi aprovada e aplicada pela Presidência.','/admin/atividades'],
+  ACTIVITY_RECTIFICATION_REJECTED:['Retificação de atividade indeferida','Sua proposta de retificação Nível 3 foi indeferida pela Presidência.','/admin/atividades'],
+  ACTIVITY_RECTIFICATION_REVOKED:['Proposta de retificação revogada','Uma proposta de retificação Nível 3 foi revogada antes da decisão.','/admin/atividades']
  };
  function policy(get){const p=get('memberOperationalConfig/notifications');N(p?.schemaVersion==='member-notification-policy-v1'&&p.enabled===true&&p.mode==='DRY_RUN'&&p.projectId===f4ExecutionEnvironment_().project&&p.environment===f4ExecutionEnvironment_().environment&&C.rev(p.revision)&&p.revision>0&&C.id(p.approvalRef),'ACCESS_REVOKED');return p;}
  function event(r,changes){
@@ -115,7 +119,7 @@ function f4MemberNotifications_(){
   return v;
  }
  const capacity=100;
- const routes={'/app/minha-situacao':'minha-situacao','/app/meu-vinculo':'minha-situacao','/ingresso':'ingresso','/admin/membros':'admin-membros','/admin/gestao-institucional/norms':'institutional-norms','/documentos':'normas','/normas':'normas'};
+ const routes={'/app/minha-situacao':'minha-situacao','/app/meu-vinculo':'minha-situacao','/ingresso':'ingresso','/admin/membros':'admin-membros','/admin/atividades':'admin-atividades','/admin/gestao-institucional/norms':'institutional-norms','/documentos':'normas','/normas':'normas'};
  function destination(value){const target=Object.hasOwn(routes,value)?routes[value]:value;return Object.values(routes).includes(target)?target:null;}
  function inbox(get,personId){
   const ix=index(get('memberNotificationIndexes/'+personId),personId);

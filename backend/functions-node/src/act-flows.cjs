@@ -29,7 +29,7 @@ class FlowStore extends ActivityStore{
     return JSON.stringify(rows);
    }
   }
-  if(input.kind==='query'&&input.plan?.collection==='memberFunctions'&&['ACT_FLOW_AXIS_CONTENT_SAVE','ACT_FLOW_AXIS_CONTENT_PUBLISH','ACT_FLOW_AXIS_CONTENT_VOTE'].includes(this.routeId)){
+  if(input.kind==='query'&&['memberFunctions','memberGovernanceBoards'].includes(input.plan?.collection)&&['ACT_FLOW_AXIS_CONTENT_SAVE','ACT_FLOW_AXIS_CONTENT_PUBLISH','ACT_FLOW_AXIS_CONTENT_VOTE','ACT_FLOW_ACTIVITY_SAVE','ACT_FLOW_ACTIVITY_RECTIFICATION_PROPOSE','ACT_FLOW_ACTIVITY_RECTIFICATION_DECIDE','ACT_FLOW_ACTIVITY_RECTIFICATION_REVOKE'].includes(this.routeId)){
    const prior=this.specializedReaders;this.specializedReaders=true;
    try{return super.io(raw);}finally{this.specializedReaders=prior;}
   }
@@ -101,6 +101,19 @@ class FlowStore extends ActivityStore{
    if(this.routeId==='ACT_FLOW_AXIS_CONTENT_PUBLISH'&&col==='presentationPolicyReferences'){
     const prior=this.hostRead(w.path);if(s.missing.size)return;
     if(this.preparation||prior||!roots.has('canonicalEditorial/EIXOS_CURRENT')||d.id!==id||d.usage!=='THEMATIC_AXIS'||!/^EIXO_[A-Z0-9_]{1,27}$/.test(d.code)||!(id===d.code||id===d.code+'_V'+d.revision)||d.catalogContentId!=='EIXOS_'+d.revision)fail('PILOT_WRITE_DENIED');
+    continue;
+   }
+   if(col==='presentationMemberViews'&&w.path==='presentationMemberViews/'+id&&w.mode==='set'){
+    const prior=this.hostRead(w.path);if(s.missing.size)return;
+    const sameBase=!!prior&&[...new Set([...Object.keys(prior),...Object.keys(d)])].every(k=>['state','viewEpoch','rebuildDueAt'].includes(k)||JSON.stringify(encode(prior[k]??null))===JSON.stringify(encode(d[k]??null)));
+    const touched=s.writes.some(ow=>{if(ow.mode!=='set')return false;const [oc]=ow.path.split('/'),od=decode(ow.data);return ['presentationUnitHeads','canonicalPresentations','presentationObligations','presentationMaterialRequirements','presentationCorrectionOpportunities'].includes(oc)&&od?.personRef?.id===id||oc==='canonicalActivities'&&roots.has('canonicalActivities/'+od?.id);});
+    if(!sameBase||d.state!=='INVALIDATED'||d.viewEpoch!==prior.viewEpoch+1||!touched)fail('PILOT_WRITE_DENIED');
+    continue;
+   }
+   if(['ACT_FLOW_ACTIVITY_RECTIFICATION_PROPOSE','ACT_FLOW_ACTIVITY_RECTIFICATION_DECIDE','ACT_FLOW_ACTIVITY_RECTIFICATION_REVOKE'].includes(this.routeId)&&['memberNotifications','memberNotificationIndexes'].includes(col)){
+    if(w.mode!=='set')fail('PILOT_WRITE_DENIED');
+    if(col==='memberNotifications'&&(!/^[a-f0-9]{32}$/.test(id)||d.schemaVersion!=='member-notification-v1'||d.operationId!==this.operationId||d.revision!==1))fail('PILOT_WRITE_DENIED');
+    if(col==='memberNotificationIndexes'&&(!/^[A-Za-z0-9_-]{1,48}$/.test(id)||!['member-notification-index-v1','member-notification-index-v2'].includes(d.schemaVersion)||d.id!==id||d.personId!==id))fail('PILOT_WRITE_DENIED');
     continue;
    }
    if(!this.validPath(w.path)||/^(member|migration)/.test(col))fail('PILOT_WRITE_DENIED');

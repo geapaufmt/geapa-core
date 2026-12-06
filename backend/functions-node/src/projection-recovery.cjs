@@ -46,7 +46,7 @@ class RecoveryStore extends Store{
    const ledger=this.hostRead('commandLedger/'+k.operationId),request=this.hostRead('commandRequests/'+k.operationId);
    const invalidation=this.hostRead('commandProjectionInvalidations/'+k.operationId),binding=this.hostRead('memberAuthBindings/'+this.identity.uid);
    const flowAllowed=process.env.GEAPA_ACT_FLOWS_ENABLED==='true'&&require('./act-flows.cjs').types.includes(k.commandType)&&(invalidation?.fences||[]).includes(this.viewId==='frequency'?'frequency_'+binding?.idPessoa:this.viewId);
-   const activityAllowed=['ACT.ACTIVITY_SAVE','ACT.ACTIVITY_PUBLICATION_SET','ACT.ACTIVITY_REALIZE'].includes(k.commandType)&&['activities','activity_'+request?.payload?.activityRef?.id].includes(this.viewId);
+   const activityAllowed=['ACT.ACTIVITY_SAVE','ACT.ACTIVITY_PUBLICATION_SET','ACT.ACTIVITY_REALIZE'].includes(k.commandType)&&(this.viewId==='activity_'+request?.payload?.activityRef?.id||this.viewId==='activities'||this.viewId==='cycles_catalog'||this.viewId==='activities_unclassified'||/^activities_cycle_[A-Za-z0-9_-]{1,128}$/.test(this.viewId)&&(invalidation?.fences||[]).includes(this.viewId));
    if(ledger?.state!=='COMPLETED'||ledger.ownerUid!==this.identity.uid||ledger.digest!==k.digest||request?.ownerUid!==this.identity.uid||request.digest!==k.digest||request.commandType!==k.commandType||!(flowAllowed||activityAllowed))fail('ACCESS_REVOKED');
   }
   if(this.buildId){const l=this.hostRead(this.leasePath);if(l?.ownerUid!==this.identity.uid||l.viewId!==this.viewId||l.recoveryId!==this.buildId||l.state!=='REBUILDING'||l.expiresAt<=Date.now())fail('OPERATION_CONFLICT');this.leaseDeadline=l.expiresAt;}
@@ -63,9 +63,10 @@ class RecoveryStore extends Store{
  }
  set(path,value){this.active.writes.push({path,mode:'set',data:encode(value)});}
 }
+function isActivityViewId(id){return id==='activities'||id==='cycles_catalog'||id==='activities_unclassified'||/^activities_cycle_[A-Za-z0-9_-]{1,128}$/.test(id)||/^activity_[A-Za-z0-9_-]{1,128}$/.test(id);}
 function contract(body){
  if(!body||!['projectionRecover','projectionStatus'].includes(body.action)||Object.keys(body).sort().join()!=='action,request'||!body.request||Object.keys(body.request).join()!=='viewId')fail('COMMAND_PAYLOAD_INVALID');
- const id=body.request.viewId;if(!(id==='frequency'&&process.env.GEAPA_ACT_FLOWS_ENABLED==='true')&&id!=='activities'&&!/^activity_[A-Za-z0-9_-]{1,128}$/.test(id))fail('COMMAND_PAYLOAD_INVALID');return id;
+ const id=body.request.viewId;if(!(id==='frequency'&&process.env.GEAPA_ACT_FLOWS_ENABLED==='true')&&!isActivityViewId(id))fail('COMMAND_PAYLOAD_INVALID');return id;
 }
 async function recoverProjection({db,auth,appCheck,token,appCheckToken,origin,body,hooks={},commandKey}){
  const started=performance.now(),viewId=contract(body),timing={authCalls:0,authMs:0,appCheckMs:0};
@@ -105,11 +106,25 @@ async function recoverProjection({db,auth,appCheck,token,appCheckToken,origin,bo
   await hooks.afterClaim?.();store.buildId=recoveryId;
   store.beforeCommit=async()=>{await verify();await hooks.beforePublish?.();validateControl(control);if(store.leaseDeadline<=Date.now())fail('OPERATION_CONFLICT');};
   const publishStarted=performance.now();
-  await store.transaction(()=>{
-   // Lease and the complete Core source/proof read set share the publish CAS.
-   run('(ids)=>nodeProject(ids)',[viewId]);
-   store.set(store.leasePath,{schemaVersion:'projection-recovery-lease-v1',ownerUid:identity.uid,viewId,recoveryId,state:'CURRENT',expiresAt:Date.now(),completedAt:Date.now()});
-  });
+  try{
+   await store.transaction(()=>{
+    // Lease and the complete Core source/proof read set share the publish CAS.
+    run('(ids)=>nodeProject(ids)',[viewId]);
+    store.set(store.leasePath,{schemaVersion:'projection-recovery-lease-v1',ownerUid:identity.uid,viewId,recoveryId,state:'CURRENT',expiresAt:Date.now(),completedAt:Date.now()});
+   });
+  }catch(publishErr){
+   try{
+    await db.runTransaction(async native=>{
+     const ref=store.ref(store.leasePath),snap=await native.get(ref);
+     if(!snap.exists)return;
+     const l=snap.data();
+     if(l?.ownerUid===identity.uid&&l.viewId===viewId&&l.recoveryId===recoveryId&&l.state==='REBUILDING'){
+      native.set(ref,{...l,expiresAt:Math.min(Number(l.expiresAt)||Date.now(),Date.now()-1)});
+     }
+    });
+   }catch{}
+   throw publishErr;
+  }
   timing.publishMs=performance.now()-publishStarted;
   await hooks.afterPublish?.();decision.state='CURRENT';
  }

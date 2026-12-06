@@ -38,7 +38,7 @@ class ActivityStore extends Store{
     const value=d?.snapshot||d;if((collection==='activityHistory'?value?.subjectRef:value?.activityRef)?.id!==target)fail('PILOT_RESOURCE_DENIED');continue;
    }
    if(w.path==='activityAttendanceRegistry/current')continue;
-   if(collection==='portalReaderResourceFences'&&['activities','activity_'+target].includes(id))continue;
+   if(collection==='portalReaderResourceFences'&&(id==='activities'||id==='cycles_catalog'||id==='activities_unclassified'||id==='activity_'+target||/^activities_cycle_[A-Za-z0-9_-]{1,128}$/.test(id)))continue;
    fail('PILOT_WRITE_DENIED');
   }
  }
@@ -58,7 +58,17 @@ function select(store,run,r,admit=false){
 }
 async function refresh(options,activityId,commandKey){
  const {recoverProjection}=require('./projection-recovery.cjs'),views=[];
- for(const viewId of ['activity_'+activityId,'activities'])views.push(await recoverProjection({...options,commandKey,body:{action:'projectionRecover',request:{viewId}}}));
+ let targets=['activity_'+activityId];
+ try{
+  if(commandKey?.operationId&&options.db){
+   const inv=(await options.db.doc((require('./environment.cjs').ROOT?require('./environment.cjs').ROOT+'/':'')+'commandProjectionInvalidations/'+commandKey.operationId).get()).data();
+   const selective=(inv?.fences||[]).filter(f=>f==='activities_unclassified'||f==='cycles_catalog'||/^activities_cycle_[A-Za-z0-9_-]{1,128}$/.test(f));
+   if(selective.length)targets.push(...selective.slice(0,2));
+  }
+ }catch{}
+ if(targets.length===1)targets.push('activities');
+ targets=[...new Set(targets)];
+ for(const viewId of targets)views.push(await recoverProjection({...options,commandKey,body:{action:'projectionRecover',request:{viewId}}}));
  return {state:views.every(v=>v.state==='CURRENT')?'CURRENT':'REBUILDING',viewIds:views.map(v=>v.viewId),views,rebuildRequired:views.some(v=>v.state!=='CURRENT')};
 }
 module.exports={ActivityStore,CONTROL,control,routes,types,prepareInput,commandInput,select,refresh};

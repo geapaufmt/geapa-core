@@ -1,0 +1,34 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isValidPublishedMediaDoc(data, env, mediaId) {
+      return data.id == mediaId
+        && data.schemaVersion == 'public-editorial-media-v1'
+        && data.published == true
+        && data.sanitized == true
+        && data.environment == env
+        && data.objectPath == ('public-editorial/' + env + '/' + mediaId);
+    }
+
+    function isPublishedEditorialMedia(env, mediaId) {
+      return firestore.exists(/databases/(default)/documents/publicEditorialMedia/$(mediaId))
+        && isValidPublishedMediaDoc(
+          firestore.get(/databases/(default)/documents/publicEditorialMedia/$(mediaId)).data,
+          env,
+          mediaId
+        );
+    }
+
+    match /public-editorial/{env}/{mediaId} {
+      allow get: if (env == 'dev' || env == 'prod')
+        && mediaId.matches('^edm_[a-f0-9]{28}$')
+        && isPublishedEditorialMedia(env, mediaId);
+      allow list: if false;
+      allow write: if false;
+    }
+
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

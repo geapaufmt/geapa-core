@@ -48,6 +48,9 @@ service cloud.firestore {
 
     // B02: synthetic representation of canonical/member protected collections (all fail-closed to client).
     match /canonicalEditorial/{document=**} { allow read, write: if false; }
+    match /canonicalEditorialMedia/{document=**} { allow read, write: if false; }
+    match /canonicalEditorialMediaIndex/{document=**} { allow read, write: if false; }
+    match /canonicalEditorialMediaOutbox/{document=**} { allow read, write: if false; }
     match /canonicalEditorialHistory/{document=**} { allow read, write: if false; }
     match /editorialReceipts/{document=**} { allow read, write: if false; }
     match /editorialAudit/{document=**} { allow read, write: if false; }

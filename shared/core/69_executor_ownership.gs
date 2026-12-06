@@ -132,8 +132,8 @@ function f4ActivityExecutorRoutes_(){
  function matches(get,r,v){
   const op=operation(r),id=r.payload?.activityRef?.id,a=get('canonicalActivities/'+id),create=op==='CREATE',type=create?r.payload.typeRef:a?.typeRef;
   const template=create&&!r.payload.cycleRef&&type?get('activityTypes/'+type.id):null,policy=template?.attendancePolicyRef?get('activityPolicies/'+template.attendancePolicyRef.id):null,cycle=create?r.payload.cycleRef||policy?.cycleRef:a?.cycleRef;
-  if(a?.presentationSessionRef||a?.recordMode==='HISTORICAL_PARTIAL')return false;
-  if(!cycle||!type||!v.cycleIds.includes(cycle.id)||!(v.typeIds.includes(type.id)||create&&v.originalModelUsage===true&&f4OriginalModelUsage_(get,get('activityTypes/'+type.id),cycle.id))||v.resourceIds.length&&!v.resourceIds.includes(id))return false;
+  if(a?.presentationSessionRef||a?.recordMode==='HISTORICAL_PARTIAL'||r.commandType==='ACT.ACTIVITY_REALIZE'&&r.payload?.finalizeAttendance===true)return false;
+  if(!cycle||!type||!v.cycleIds.includes(cycle.id)||!(v.typeIds.includes(type.id)||v.originalModelUsage===true&&f4OriginalModelUsage_(get,get('activityTypes/'+type.id),cycle.id))||v.resourceIds.length&&!v.resourceIds.includes(id))return false;
   const scope=get('activityExecutorScopes/'+cycle.id);
   N(f4ExecutionEnvironment_().scope(scope)&&scope.cycleId===cycle.id,'ACCESS_REVOKED');return true;
  }
@@ -154,12 +154,12 @@ function f4ActivityExecutorRoutes_(){
   const p=r.payload;
   if(op==='PUBLISH'&&v.publicationVisibilities)publication(v.publicationVisibilities,p.visibility||a?.publishedVisibility||'BOARD');
   if(op==='EDIT'){
-   editFields(r,a);
+   editFields(r,a,v);
   }else if(op==='CREATE'){
    N(p.decision?.reasonCode==='PORTAL_MODEL_CREATION'&&Object.keys(p).every(k=>['activityRef','typeRef','cycleRef','academicSemesterRef','attendancePolicyRef','title','location','startsAt','endsAt','status','details','modelContent','decision'].includes(k))&&p.status==='SCHEDULED','COMMAND_PAYLOAD_INVALID');
   }
  }
- function editFields(r,a){const p=r.payload;N(p.decision?.reasonCode==='PORTAL_ADMIN_EDIT'&&Object.keys(p).every(k=>['activityRef','typeRef','title','location','startsAt','endsAt','status','details','decision',...(a?.presentationSessionRef?['sessionRef','calendarAssessmentRef']:[])].includes(k))&&p.typeRef?.id===a?.typeRef?.id&&p.status===a?.status,'COMMAND_PAYLOAD_INVALID');}
+ function editFields(r,a,v){const p=r.payload;if(v?.routeId?.startsWith('ACTIVITY_REAL_')){N(p.decision?.reasonCode==='PORTAL_ADMIN_EDIT'&&Object.keys(p).every(k=>['activityRef','typeRef','title','location','startsAt','endsAt','status','details','decision'].includes(k))&&p.typeRef?.id===a?.typeRef?.id&&p.status===a?.status,'COMMAND_PAYLOAD_INVALID');return;}const allowed=['activityRef','typeRef','title','location','startsAt','endsAt','status','details','decision','attendancePolicyRef','academicSemesterRef','cycleRef','modelContent','guestParticipants','durationMinutes','countsAttendance','countsAbsence','allowsJustification','editReason','confirmed','presidentialDirectRectification',...(a?.presentationSessionRef?['sessionRef','calendarAssessmentRef']:[])];N(p.decision?.reasonCode==='PORTAL_ADMIN_EDIT'&&Object.keys(p).every(k=>allowed.includes(k))&&(!a?.realizationRef||!p.cycleRef||p.cycleRef?.id===a?.cycleRef?.id)&&(!a?.realizationRef||p.presidentialDirectRectification===true||p.typeRef?.id===a?.typeRef?.id)&&p.status===a?.status,'COMMAND_PAYLOAD_INVALID');}
  function publication(list,visibility){N(Array.isArray(list)&&list.length>0&&list.length<=3&&new Set(list).size===list.length&&list.every(v=>['BOARD','MEMBERS','PUBLIC'].includes(v))&&list.includes(visibility),'ACCESS_REVOKED');}
  return Object.freeze({operation,route,select,fields,editFields,publication,ids});
 }
