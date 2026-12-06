@@ -41,7 +41,7 @@ function provider({token,fetchImpl=fetch,timeoutMs=45000}){
   // overwrite a completed object. The fixed length bounds each session.
   // Bucket IAM and the authenticated Core enforce access. Object ACLs are
   // unnecessary and rejected by uniform-access buckets.
-  const cc=p.editorial===true&&p.cacheControl==='PUBLIC'&&PUBLIC_EDITORIAL_RE.test(p.objectName)?'public, max-age=3600, stale-while-revalidate=86400':'private, no-store';
+  const cc=p.editorial===true&&p.cacheControl==='PUBLIC'&&PUBLIC_EDITORIAL_RE.test(p.objectName)?'public, max-age=300, must-revalidate':'private, no-store';
   const r=await call(ORIGIN+'/upload/storage/v1/b/'+BUCKET+'/o?uploadType=resumable&ifGenerationMatch=0','POST',{'Content-Type':'application/json','X-Upload-Content-Type':p.descriptor.mime,'X-Upload-Content-Length':String(p.descriptor.size)},JSON.stringify({name:p.objectName,contentType:p.descriptor.mime,cacheControl:cc,metadata:{environment:require('./runtime-profile.cjs').profile.environment,effectId:p.effectId,sha256:p.descriptor.sha256}}));
   if(r.status!==200)fail('RECONCILIATION_REQUIRED');
   return {sessionUri:session(r.headers.get('location'))};

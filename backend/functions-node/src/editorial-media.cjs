@@ -200,6 +200,7 @@ async function handleMedia({ db, auth, appCheck, token, appCheckToken, origin, b
       fail('COMMAND_PAYLOAD_INVALID');
     }
     const out = await store.read(() => {
+      run('()=>f4EditorialCommands_().controlAnyEditorial(p=>nodeTx.get(p).data(),nodeConfig,nodeActor,Date.now(),true)');
       const d = store.hostRead('canonicalEditorialMediaOutbox/' + q.outboxId);
       if (!d || d.ownerUid !== identity.uid || d.projectId !== PROJECT || d.status !== 'RESERVED' || Date.now() > d.expiresAt) fail('AUTHORIZATION_DENIED');
       return d;

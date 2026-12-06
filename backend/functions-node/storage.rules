@@ -1,0 +1,14 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /public-editorial/{env}/{mediaId} {
+      allow get: if (env == 'dev' || env == 'prod') && mediaId.matches('^edm_[a-f0-9]{28}$');
+      allow list: if false;
+      allow write: if false;
+    }
+
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

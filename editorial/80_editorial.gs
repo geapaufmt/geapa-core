@@ -150,6 +150,13 @@ function f4EditorialCommands_(){
   return v;
  }
 
+ function assertMediaDimensions(get,size,width,height){
+  const cfg=PM.editorialMediaConfig(get),maxBytes=Math.min(cfg.hardMaxFileBytes,cfg.maxFileBytes),maxRes=Math.min(cfg.hardMaxResolutionPx,cfg.maxResolutionPx);
+  N(Number.isSafeInteger(size)&&size>=12&&size<=maxBytes,'VALIDATION_ERROR','MEDIA_SIZE_LIMIT');
+  N(Number.isSafeInteger(width)&&Number.isSafeInteger(height)&&width>=16&&height>=16&&width<=maxRes&&height<=maxRes&&width*height<=cfg.hardMaxPixels,'VALIDATION_ERROR','MEDIA_RESOLUTION_LIMIT');
+  return cfg;
+ }
+
  function validateMediaPrepareInput(get,o,raw){
   N(raw&&typeof raw==='object'&&!Array.isArray(raw),'COMMAND_PAYLOAD_INVALID');
   C.exact(raw,['action','content']);
@@ -159,12 +166,8 @@ function f4EditorialCommands_(){
   const name=A.text(c.name,180);
   N(name.length>0&&!/[\x00-\x1f\\/]/.test(name),'COMMAND_PAYLOAD_INVALID');
   N(ALLOWED_MEDIA_MIMES.includes(c.mime)&&ALLOWED_MEDIA_MIMES.includes(c.thumbMime),'VALIDATION_ERROR','MEDIA_FORMAT_UNSUPPORTED');
-  const cfg=PM.editorialMediaConfig(get);
-  const maxBytes=Math.min(cfg.hardMaxFileBytes,cfg.maxFileBytes);
-  const maxRes=Math.min(cfg.hardMaxResolutionPx,cfg.maxResolutionPx);
-  N(Number.isSafeInteger(c.size)&&c.size>=12&&c.size<=maxBytes,'VALIDATION_ERROR','MEDIA_SIZE_LIMIT');
+  const cfg=assertMediaDimensions(get,c.size,c.width,c.height);
   N(Number.isSafeInteger(c.thumbSize)&&c.thumbSize>=12&&c.thumbSize<=cfg.hardMaxThumbBytes,'VALIDATION_ERROR','MEDIA_THUMB_LIMIT');
-  N(Number.isSafeInteger(c.width)&&Number.isSafeInteger(c.height)&&c.width>=16&&c.height>=16&&c.width<=maxRes&&c.height<=maxRes&&c.width*c.height<=cfg.hardMaxPixels,'VALIDATION_ERROR','MEDIA_RESOLUTION_LIMIT');
   N(hex(c.sha256)&&hex(c.thumbSha256),'COMMAND_PAYLOAD_INVALID');
   const altText=A.text(c.altText||'',300);
   return {name,mime:c.mime,size:c.size,sha256:c.sha256,width:c.width,height:c.height,thumbMime:c.thumbMime,thumbSize:c.thumbSize,thumbSha256:c.thumbSha256,altText,cfg};
@@ -538,6 +541,7 @@ function f4EditorialCommands_(){
   for(const prefix of ['commandExecutorOwners','commandRequests','commandReceipts','commandLedger','editorialAudit'])N(!get(prefix+'/'+args.operationId),'OPERATION_CONFLICT');
   const obs=args.observed||{};
   N(obs.sha256===out.descriptor.sha256&&obs.size===out.descriptor.size&&obs.mime===out.descriptor.mime&&obs.width===out.descriptor.width&&obs.height===out.descriptor.height,'UNRESOLVED_DEPENDENCY');
+  assertMediaDimensions(get,obs.size,obs.width,obs.height);
   const idx=validateMediaIndex(get(mediaIndexPath));
   N(!get(mediaDocPath(out.mediaId)),'OPERATION_CONFLICT');
   const actorPersonId=auth.actor.actor.h.id,stamp=F.Timestamp.fromMillis(now);

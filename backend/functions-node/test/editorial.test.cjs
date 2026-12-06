@@ -166,3 +166,48 @@ test('index.cjs exposes editorialMediaTransfer, editorialMediaFinalize and edito
  })();
  a(editorialPlan.editorial);
 });
+
+test('workspace-storage tightens public editorial Cache-Control and storage.rules enforces private isolation and read-only public get',async()=>{
+ const WS=require('../src/workspace-storage.cjs');
+ const seen=[];
+ const mockProvider=WS.provider({
+  token:async()=>'tok',
+  fetchImpl:async(url,_init)=>{seen.push({url,body:JSON.parse(_init.body)});return {status:200,headers:new Headers({location:'https://storage.googleapis.com/upload/storage/v1/b/geapa-convergencia-dev.firebasestorage.app/o?uploadType=resumable&upload_id=u1'})};}
+ });
+ const pubId='edm_'+'1'.repeat(28);
+ await mockProvider.initiate({editorial:true,cacheControl:'PUBLIC',effectId:'1'.repeat(32),objectName:'public-editorial/dev/'+pubId,descriptor:{name:'hero.webp',mime:'image/webp',size:256,sha256:'2'.repeat(64)}});
+ await mockProvider.initiate({editorial:true,effectId:'3'.repeat(32),objectName:'act-dev/editorial/media/'+pubId,descriptor:{name:'priv.webp',mime:'image/webp',size:256,sha256:'2'.repeat(64)}});
+ a.equal(seen[0].body.cacheControl,'public, max-age=300, must-revalidate');
+ a.equal(seen[1].body.cacheControl,'private, no-store');
+
+ const rules=fs.readFileSync(p.resolve(__dirname,'../storage.rules'),'utf8');
+ a.match(rules,/rules_version\s*=\s*'2'/);
+ a.match(rules,/match\s+\/public-editorial\/\{env\}\/\{mediaId\}/);
+ a.match(rules,/allow get:\s*if\s*\(env == 'dev' \|\| env == 'prod'\)\s*&&\s*mediaId\.matches\('\^edm_\[a-f0-9\]\{28\}\$'\)/);
+ a.match(rules,/allow list:\s*if false/);
+ a.match(rules,/allow write:\s*if false/);
+ a.match(rules,/match\s+\/\{allPaths=\*\*\}\s*\{\s*allow read, write:\s*if false;\s*\}/);
+});
+
+test('completeMediaUpload enforces current institutional editorialMediaConfig bounds even on reserved outboxes',()=>{
+ const h=setupEditorial();
+ const mediaId='edm_'+'a'.repeat(28);
+ const outboxId='b'.repeat(32);
+ const opId='c'.repeat(32);
+ h.docs['canonicalEditorialMediaIndex/current']={schemaVersion:'canonical-editorial-media-index-v1',revision:1,items:[],updatedAt:h.now,updatedByPersonId:'PES-0001'};
+ h.docs['canonicalEditorialMediaOutbox/'+outboxId]={
+  schemaVersion:'canonical-editorial-media-outbox-v1',id:outboxId,mediaId,revision:1,status:'RESERVED',
+  projectId:PROJECT,environment:'DEV',bucket:PROJECT+'.firebasestorage.app',
+  objectName:'act-dev/editorial/media/'+mediaId,thumbObjectName:'act-dev/editorial/thumbs/'+mediaId,
+  publicObjectPath:'public-editorial/dev/'+mediaId,ownerUid:'CF_ADMIN',
+  descriptor:{name:'wide.webp',mime:'image/webp',size:700*1024,sha256:'d'.repeat(64),width:1800,height:1000},
+  thumbDescriptor:{mime:'image/webp',size:64,sha256:'e'.repeat(64)},
+  altText:'Teste',createdAt:h.now,expiresAt:h.now+3600000
+ };
+ h.docs['institutionalOperationalParameters/PORTAL_MIDIA_TAMANHO_MAX_KB']={schemaVersion:'institutional-operational-parameter-v1',id:'PORTAL_MIDIA_TAMANHO_MAX_KB',revision:1,value:512,mode:'DIRECT'};
+ h.docs['institutionalOperationalParameters/PORTAL_MIDIA_RESOLUCAO_MAX']={schemaVersion:'institutional-operational-parameter-v1',id:'PORTAL_MIDIA_RESOLUCAO_MAX',revision:1,value:1280,mode:'DIRECT'};
+ a.throws(()=>h.domain.run('(q)=>f4Firestore_().connect(nodeConfig).transaction(tx=>f4EditorialCommands_().completeMediaUpload(tx,{config:nodeConfig,identity:nodeActor,clock:()=>q.now},q.args))',{
+  now:h.now,
+  args:{operationId:opId,outboxId,observed:{sha256:'d'.repeat(64),size:700*1024,mime:'image/webp',width:1800,height:1000}}
+ }),/VALIDATION_ERROR/);
+});

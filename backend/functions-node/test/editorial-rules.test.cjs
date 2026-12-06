@@ -94,3 +94,53 @@ test('editorial public queries and client isolation under Firestore rules', {
     });
   }
 });
+
+test('editorial Storage rules allow public get on public-editorial and isolate private prefixes on Storage Emulator', {
+  skip: process.env.GEAPA_EDITORIAL_RULES_TEST !== '1' || !process.env.FIREBASE_STORAGE_EMULATOR_HOST
+}, async () => {
+  const storageOrigin = 'http://' + process.env.FIREBASE_STORAGE_EMULATOR_HOST;
+  const bucket = 'demo-geapa-functions-local.appspot.com';
+  const mediaId = 'edm_' + 'a'.repeat(28);
+  const pubObj = 'public-editorial/dev/' + mediaId;
+  const privObj = 'act-dev/editorial/media/' + mediaId;
+
+  // Admin/owner seed via Storage Emulator owner token
+  for (const obj of [pubObj, privObj]) {
+    const up = await fetch(`${storageOrigin}/v0/b/${bucket}/o?name=${encodeURIComponent(obj)}`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer owner', 'Content-Type': 'image/webp' },
+      body: Buffer.from('RIFF\x10\x00\x00\x00WEBPVP8L\x04\x00\x00\x00/\x00\x00\x00\x00', 'binary')
+    });
+    assert.equal(up.status, 200, 'seed ' + obj);
+  }
+
+  // Anonymous read allowed ONLY on valid public-editorial/{env}/edm_<28hex>
+  const pubGet = await fetch(`${storageOrigin}/v0/b/${bucket}/o/${encodeURIComponent(pubObj)}?alt=media`);
+  assert.equal(pubGet.status, 200);
+
+  // Anonymous read MUST be denied on private objects and non-canonical prefixes
+  const privGet = await fetch(`${storageOrigin}/v0/b/${bucket}/o/${encodeURIComponent(privObj)}?alt=media`);
+  assert.equal(privGet.status, 403);
+
+  // Bucket/prefix listing MUST be denied
+  const listRes = await fetch(`${storageOrigin}/v0/b/${bucket}/o?prefix=public-editorial/`);
+  assert.equal(listRes.status, 403);
+
+  // Authenticated client write MUST be denied everywhere
+  const signup = await fetch('http://127.0.0.1:9197/identitytoolkit.googleapis.com/v1/accounts:signUp?key=demo', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ returnSecureToken: true })
+  });
+  const { idToken } = await signup.json();
+  try {
+    const clientWrite = await fetch(`${storageOrigin}/v0/b/${bucket}/o?name=${encodeURIComponent('public-editorial/dev/edm_' + 'b'.repeat(28))}`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${idToken}`, 'Content-Type': 'image/webp' },
+      body: Buffer.from('x')
+    });
+    assert.equal(clientWrite.status, 403);
+  } finally {
+    await fetch('http://127.0.0.1:9197/identitytoolkit.googleapis.com/v1/accounts:delete?key=demo', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ idToken })
+    });
+  }
+});

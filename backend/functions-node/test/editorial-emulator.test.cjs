@@ -379,6 +379,18 @@ test('editorial CMS end-to-end on Firestore Emulator: authz, drafts, preview, pu
    a.equal(bucketObjects.has('public-editorial/dev/'+mediaId),false);
    a.equal((await ref('publicEditorialMedia/'+mediaId).get()).exists,false);
    a.equal(bucketObjects.has('act-dev/editorial/media/'+mediaId),true);
+   const aboutHist=(await ref('canonicalEditorialHistory/about').get()).data();
+   const tlHist=(await ref('canonicalEditorialHistory/timeline').get()).data();
+   a(aboutHist.events.length>=2);
+   a(tlHist.events.some(e=>e.action==='TIMELINE_UNPUBLISH'));
+
+   // Policy revocation mid-upload blocks editorialMediaTransfer at authorization boundary
+   const revMediaPrep=await prepare({action:'MEDIA_UPLOAD_PREPARE',content:{name:'revogado.png',mime:'image/png',size:mainBytes.length,sha256:crypto.createHash('sha256').update(Buffer.concat([mainBytes,Buffer.from([1])])).digest('hex'),width:1280,height:720,thumbMime:'image/png',thumbSize:thumbBytes.length,thumbSha256:thumbSha,altText:'Revogação'}});
+   const revMediaExec=await call('Execute',revMediaPrep.request,{provider:mockProvider});
+   const revOutboxId=revMediaExec.result.outboxId;
+   await ref('memberAuthzPolicies/EDITORIAL_POLICY').update({active:false});
+   await a.rejects(mediaCall('editorialMediaTransfer',{step:'start',outboxId:revOutboxId}),/AUTHORIZATION_DENIED|ACCESS_REVOKED/);
+   await ref('memberAuthzPolicies/EDITORIAL_POLICY').update({active:true});
 
    // Paginated library query honors parameter limit and text search
    const libView=await readAct({db,auth,appCheck,token:'synthetic-emulator-only',appCheckToken:'synthetic',origin:'https://geapa-convergencia-dev.web.app',body:{action:'actRead',request:{route:'/admin/conteudo-publico',params:{view:'mediaLibrary',query:'ufmt',statusFilter:'ALL',page:1}}}});
