@@ -1,6 +1,6 @@
 'use strict';
 const {Store,decode}=require('./firestore.cjs'),{createDomain}=require('./domain.cjs'),{authenticate,appCheckGate}=require('./auth.cjs'),{fence,fail,PROJECT,EXECUTOR,ROOT}=require('./environment.cjs');
-const CONFIGURABLE_IDS=new Set(['ATIVIDADES_DESTACAR_PROXIMA','ATIVIDADES_ITENS_POR_PAGINA','APRESENTACOES_ITENS_POR_PAGINA']);
+const CONFIGURABLE_IDS=new Set(['ATIVIDADES_DESTACAR_PROXIMA','ATIVIDADES_ITENS_POR_PAGINA','APRESENTACOES_ITENS_POR_PAGINA','PORTAL_MIDIA_TAMANHO_MAX_KB','PORTAL_MIDIA_RESOLUCAO_MAX','PORTAL_MIDIA_QUALIDADE_WEBP','PORTAL_MIDIA_ITENS_POR_PAGINA']);
 const PAGINATION_IDS=new Set(['ATIVIDADES_ITENS_POR_PAGINA','APRESENTACOES_ITENS_POR_PAGINA']);
 class ParameterStore extends Store{
  guard(){const c=this.hostRead('institutionalParameterControl/current');if(c?.projectId!==PROJECT||c.schemaVersion!=='institutional-parameter-control-v1'||c.executor!==EXECUTOR||c.publicationEnabled!==false||!c.actorUids?.includes(this.identity.uid)||c.appCheck?.mode!=='REQUIRED')fail('PILOT_DISABLED');if(this.pinned&&JSON.stringify(c)!==this.pinned)fail('ACCESS_REVOKED');this.pinned=JSON.stringify(c);this.control=c;return c;}

@@ -54,7 +54,7 @@ test('editorial public queries and client isolation under Firestore rules', {
         ['canonicalEditorial/EIXOS_CURRENT',403], ['canonicalEditorial/EIXOS_DRAFT',403],
         ['publicTimeline/'+id,200], ['publicDocuments/'+id,200], ['publicDocuments/'+id+'_future',200], ['publicTimeline/'+id+'_private',403],
         ['publicDocuments/'+id+'_old',403], ['publicDocuments/'+id+'_superseded',403], ['coreDevValidation/CF_DEV_EDIT_PILOT_V1/publicTimeline/'+id,403],
-        ['publicPages/unknown',403], ...['canonicalEditorial','canonicalEditorialHistory','editorialReceipts',
+        ['publicPages/unknown',403], ...['canonicalEditorial','canonicalEditorialHistory','canonicalEditorialMedia','canonicalEditorialMediaIndex','canonicalEditorialMediaOutbox','editorialReceipts',
           'editorialAudit','editorialRate','commandExecutorOwners','editorialControl'].map(c=>[c+'/'+id,403])
       ]) assert.equal((await fetch(root+'/'+path,{headers})).status,status,path);
       for (const path of ['publicPages/home','publicPages/'+axisId,'publicTimeline/'+id,'publicDocuments/'+id,'canonicalEditorial/home','editorialControl/current']) {

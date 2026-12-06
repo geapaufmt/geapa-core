@@ -20,6 +20,10 @@ const SCHEMA='geapa-public-v2.1';
     return /^https:\/\/[a-z0-9.-]+(?::443)?(?:[/?#]|$)/i.test(valueUrl) && !/^https:\/\/[^/]*@/i.test(valueUrl)
       ? valueUrl.slice(0, 2000) : '';
   }
+  function mediaId(value) {
+    var s = String(value || '').trim();
+    return /^edm_[a-f0-9]{28}$/.test(s) ? s : '';
+  }
   function sort(items) { return items.sort(function(a, b) { return a.order - b.order || a.id.localeCompare(b.id); }); }
   function section(value) {
     var s = value || {}, type = String(s.type || 'TEXT');
@@ -28,6 +32,7 @@ const SCHEMA='geapa-public-v2.1';
     // DOCUMENT_LIST e um slot do adapter, nunca texto normativo embutido.
     return { id: text(s.id, 100), type: type, title: text(s.title, 240), subtitle: text(s.subtitle, 600),
       text: type === 'DOCUMENT_LIST' ? '' : text(s.text), imageUrl: url(s.imageUrl, true),
+      imageMediaId: mediaId(s.imageMediaId), imageAlt: text(s.imageAlt || '', 300),
       buttonText: text(s.buttonText, 100), buttonUrl: url(s.buttonUrl), order: Number(s.order), published: true };
   }
   function page(value, id) {
@@ -61,10 +66,11 @@ const SCHEMA='geapa-public-v2.1';
     var title = text(t.title, 240);
     if (!title) throw new Error('PUBLIC_V2_INVALID_TIMELINE_ITEM');
     return { id: id, schemaVersion: SCHEMA, published: true, sanitized: true, year: year, date: civilDate(t.date),
-      title: title, description: text(t.description, 8000), imageUrl: url(t.imageUrl, true), order: order,
+      title: title, description: text(t.description, 8000), imageUrl: url(t.imageUrl, true),
+      imageMediaId: mediaId(t.imageMediaId), imageAlt: text(t.imageAlt || '', 300), order: order,
       sourceHash: text(t.sourceHash, 100), updatedAt: text(t.updatedAt, 40), revision: Number(t.revision || 0) };
   }
-return {page,timelineItem,text,url,civilDate,section};
+return {page,timelineItem,text,url,civilDate,section,mediaId};
 
   })());
 }

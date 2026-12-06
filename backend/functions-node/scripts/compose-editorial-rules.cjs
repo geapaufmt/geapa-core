@@ -16,20 +16,30 @@ function transformEditorialRules(source, meta = {}) {
   assert.ok(start > 0 && end > start && (devMarker === -1 || end < devMarker));
   const before = source.slice(start, end);
   // Retain existing DTO key allowlists, ID equality and size/type checks.
+  const mediaRule = source.includes('match /publicEditorialMedia/{id}')
+    ? ''
+    : "    match /publicEditorialMedia/{id} {\n" +
+      "      allow get: if database == '(default)'\n" +
+      "        && resource.data.id == id\n" +
+      "        && resource.data.schemaVersion == 'public-editorial-media-v1'\n" +
+      "        && resource.data.published == true\n" +
+      "        && resource.data.sanitized == true;\n" +
+      "      allow list, write: if false;\n" +
+      "    }\n";
   const after = before
     .replace("allow get: if resource.data.id == id && published(resource.data,'geapa-public-v2.1',", "allow get: if database == '(default)'\n        && (id in ['home','about','eixos-tematicos'] || id.matches('EIXOS_[0-9A-Za-z_-]{1,32}_EIXO_[A-Z0-9_]{1,27}'))\n        && (resource == null || (resource.data.id == id && published(resource.data,'geapa-public-v2.1',")
     .replace('resource.data.sections.size() <= 30;', 'resource.data.sections.size() <= 30));')
     .replaceAll('allow get: if resource.data.id == id', "allow get: if database == '(default)' && resource.data.id == id")
     .replaceAll("resource.data.status == 'VIGENTE'", "resource.data.status in ['VIGENTE','VIGENCIA_FUTURA']")
     .replace("published(resource.data,'geapa-public-document-v1',['id','schemaVersion','published','sanitized','type','title','summary','status','year','publicUrl','order'])", "published(resource.data,'geapa-public-document-v1',['id','schemaVersion','published','sanitized','type','code','title','summary','status','validityState','year','publicUrl','order','versionId','versionLabel','officialDenomination','editorialRevision','approvedOn','effectiveFrom','publishedAt','officialSha256','officialFileIntegrity','pendingEffectiveUpdate','upcomingVersion','historicalVersions','replacedInstruments'])")
-    .replaceAll('boundedQuery(100)', "database == '(default)' && boundedQuery(101)");
+    .replaceAll('boundedQuery(100)', "database == '(default)' && boundedQuery(101)") + mediaRule;
   assert.notEqual(after, before);
   const result = source.slice(0, start) + after + source.slice(end);
   assert.equal(result.replace(after, before), source, 'Unexpected changes outside the three root public matches');
   return {rules: result, manifest: {schemaVersion: 1, remoteActionsAuthorized: false,
     release: meta.release || 'synthetic-local', ruleset: meta.ruleset || 'synthetic-local', readAt: meta.readAt || null,
     sourceSha256: hash(source), composedSha256: hash(result),
-    changedScope: ['publicPages/{id}', 'publicTimeline/{id}', 'publicDocuments/{id}'],
+    changedScope: ['publicPages/{id}', 'publicTimeline/{id}', 'publicDocuments/{id}', 'publicEditorialMedia/{id}'],
     unchangedPrefixSha256: hash(source.slice(0, start)), unchangedSuffixSha256: hash(source.slice(end))}};
 }
 function compose(snapshot) {

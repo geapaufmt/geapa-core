@@ -12,7 +12,10 @@ class EditorialStore extends Store{
   this.pinned=JSON.stringify(c);this.control=c;return c;
  }
  io(raw){
-  if(JSON.parse(raw).kind==='pilotConfig')return JSON.stringify({root:ROOT,shared:true,executor:EXECUTOR,settings:{commands:[],policyIds:[],jobs:[]}});
+  const parsed=JSON.parse(raw);
+  if(parsed.kind==='pilotConfig')return JSON.stringify({root:ROOT,shared:true,executor:EXECUTOR,settings:{commands:[],policyIds:[],jobs:[]}});
+  if(parsed.kind==='editorialPublicStage'){this.stagedPublicMedia.push(parsed.item);return 'null';}
+  if(parsed.kind==='editorialPublicUnpublish'){this.unpublishedPublicMedia.push(parsed.item);return 'null';}
   return super.io(raw);
  }
  validateWrites(s){
@@ -22,13 +25,13 @@ class EditorialStore extends Store{
   const fixed=new Set([ratePath,'commandExecutorOwners/'+this.operationId,'editorialReceipts/'+this.operationId,'editorialAudit/'+this.operationId]);
   let hasReceipt=false,hasOwner=false,hasAudit=false;
   for(const w of s.writes){
-   const isPublicDelete=w.mode==='delete'&&(/^(publicPages\/(home|about)|publicTimeline\/[A-Za-z0-9_-]{1,48})$/.test(w.path));
+   const isPublicDelete=w.mode==='delete'&&(/^(publicPages\/(home|about)|publicTimeline\/[A-Za-z0-9_-]{1,48}|publicEditorialMedia\/edm_[a-f0-9]{28})$/.test(w.path));
    if(!isPublicDelete&&w.mode!=='set')fail('PILOT_WRITE_DENIED');
-   const isCanonical=/^canonicalEditorial\/(home|about|timeline|timeline_[A-Za-z0-9_-]{1,48})$/.test(w.path);
+   const isCanonical=/^canonicalEditorial\/(home|about|timeline|timeline_[A-Za-z0-9_-]{1,48})$/.test(w.path)||/^canonicalEditorialMedia\/edm_[a-f0-9]{28}$/.test(w.path)||w.path==='canonicalEditorialMediaIndex/current'||/^canonicalEditorialMediaOutbox\/[a-f0-9]{32}$/.test(w.path);
    const isVersion=/^canonicalEditorialHistory\/version_[a-f0-9]{32}$/.test(w.path);
    if(isVersion){const prevVer=this.hostRead(w.path);if(s.missing.size)return;if(prevVer)fail('OPERATION_CONFLICT');}
    const isHistory=isVersion||/^canonicalEditorialHistory\/(home|about|timeline)$/.test(w.path);
-   const isPublic=/^(publicPages\/(home|about)|publicTimeline\/[A-Za-z0-9_-]{1,48})$/.test(w.path);
+   const isPublic=/^(publicPages\/(home|about)|publicTimeline\/[A-Za-z0-9_-]{1,48}|publicEditorialMedia\/edm_[a-f0-9]{28})$/.test(w.path);
    if(!isCanonical&&!isHistory&&!isPublic&&!fixed.has(w.path))fail('PILOT_WRITE_DENIED');
    if(isPublicDelete)continue;
    const d=decode(w.data);
@@ -37,7 +40,7 @@ class EditorialStore extends Store{
     if(s.missing.size)return;
     if(d.revision!==prevRev+1)fail('REVISION_CONFLICT');
    }
-   if(w.path.endsWith('/'+this.operationId)){
+   if(w.path.endsWith('/'+this.operationId)&&!w.path.startsWith('canonicalEditorialMediaOutbox/')){
     const prevOp=this.hostRead(w.path);
     if(s.missing.size)return;
     if(d.ownerUid!==this.identity.uid||d.executor!==EXECUTOR||prevOp)fail('OPERATION_CONFLICT');
@@ -56,6 +59,9 @@ async function manageEditorial({db,auth,appCheck,token,appCheckToken,origin,body
  if(!body||Object.keys(body).sort().join()!=='action,request'||!['editorialPreview','editorialExecute','editorialStatus'].includes(body.action))fail('COMMAND_TYPE_INVALID');
  const identity=await authenticate(auth,token),store=new EditorialStore(db,identity),domain=createDomain(x=>store.io(x));
  store.action=body.action;store.operationId=body.request?.operationId;
+ store.stagedPublicMedia=[];store.unpublishedPublicMedia=[];
+ const env=fence();
+ const mediaHelper=require('./editorial-media.cjs');
  const run=(fn,x)=>JSON.parse(domain.run(fn,x));
  run('(x)=>{nodeIdentity(x);return null}',identity);
  await store.read(()=>store.guard());
@@ -64,8 +70,23 @@ async function manageEditorial({db,auth,appCheck,token,appCheckToken,origin,body
   await hooks.beforeCommit?.();
   await authenticate(auth,token);
   await appCheckGate(appCheck,appCheckToken,store.control,origin);
+  if(store.stagedPublicMedia.length){
+   const provider=await (env.emulator&&hooks.provider?hooks.provider:require('./workspace-storage.cjs').runtimeProvider());
+   await mediaHelper.promotePublicMedia(provider,store.stagedPublicMedia);
+   await authenticate(auth,token);
+   await appCheckGate(appCheck,appCheckToken,store.control,origin);
+  }
  };
- const result=await store.transaction(()=>run('(x)=>{const M=f4EditorialCommands_(),o={config:nodeConfig,identity:nodeActor,clock:Date.now};if(x.action==="editorialPreview"){f4Core_().exact(x.request,["operationId","input"]);f4Core_().need(f4Core_().op(x.request.operationId),"COMMAND_PAYLOAD_INVALID");const preview=M.preview(nodeTx,o,x.request.input,x.request.operationId),r={operationId:x.request.operationId,input:x.request.input,documentHash:preview.documentHash,epoch:preview.epoch,controlRevision:preview.controlRevision,validUntil:preview.validUntil};return {preview,request:{...r,digest:M.digest(nodeConfig,nodeActor.uid,r)}};}return M[x.action==="editorialExecute"?"execute":"status"](nodeTx,o,x.request);}',body));
+ const result=await store.transaction(()=>{
+  store.stagedPublicMedia=[];store.unpublishedPublicMedia=[];
+  return run('(x)=>{const M=f4EditorialCommands_(),o={config:nodeConfig,identity:nodeActor,clock:Date.now,stagePublicMedia:item=>__io(JSON.stringify({kind:"editorialPublicStage",item})),unpublishPublicMedia:item=>__io(JSON.stringify({kind:"editorialPublicUnpublish",item}))};if(x.action==="editorialPreview"){f4Core_().exact(x.request,["operationId","input"]);f4Core_().need(f4Core_().op(x.request.operationId),"COMMAND_PAYLOAD_INVALID");const preview=M.preview(nodeTx,o,x.request.input,x.request.operationId),r={operationId:x.request.operationId,input:x.request.input,documentHash:preview.documentHash,epoch:preview.epoch,controlRevision:preview.controlRevision,validUntil:preview.validUntil};return {preview,request:{...r,digest:M.digest(nodeConfig,nodeActor.uid,r)}};}return M[x.action==="editorialExecute"?"execute":"status"](nodeTx,o,x.request);}',body);
+ });
+ if(store.unpublishedPublicMedia.length){
+  try{
+   const provider=await (env.emulator&&hooks.provider?hooks.provider:require('./workspace-storage.cjs').runtimeProvider());
+   await mediaHelper.cleanupPublicMedia(provider,store.unpublishedPublicMedia);
+  }catch{/* Firestore public gate publicEditorialMedia/* is already removed atomically; best-effort GCS delete only. */}
+ }
  await hooks.afterCommit?.();
  await authenticate(auth,token);
  return {result,metrics:{...store.metrics,totalMs:performance.now()-started}};

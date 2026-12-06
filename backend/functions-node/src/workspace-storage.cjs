@@ -6,7 +6,19 @@ const {fail,PROJECT,SERVICE_ACCOUNT}=require('./environment.cjs');
 const BUCKET=PROJECT+'.firebasestorage.app',PREFIX=require('./runtime-profile.cjs').profile.prefix,MAXIMUM=50*1024*1024,CHUNK=4*1024*1024;
 const ORIGIN='https://storage.googleapis.com';
 const TYPES=new Set(['application/pdf','application/vnd.ms-powerpoint','application/vnd.openxmlformats-officedocument.presentationml.presentation','application/vnd.oasis.opendocument.presentation','image/jpeg','image/png','image/webp','application/msword','application/vnd.openxmlformats-officedocument.wordprocessingml.document']);
+const PUBLIC_EDITORIAL_RE=/^public-editorial\/(dev|prod)\/edm_[a-f0-9]{28}$/;
+function isEditorialObject(name){
+ return typeof name==='string'&&(new RegExp('^'+PREFIX.replace('/','\\/')+'editorial\\/(media|thumbs)\\/edm_[a-f0-9]{28}$').test(name)||PUBLIC_EDITORIAL_RE.test(name));
+}
+function editorialPlan(p){
+ const keys=p?Object.keys(p).sort().join():'';
+ if(!p||(keys!=='descriptor,editorial,effectId,objectName'&&keys!=='cacheControl,descriptor,editorial,effectId,objectName')||p.editorial!==true||!/^[a-f0-9]{32}$/.test(p.effectId)||!isEditorialObject(p.objectName))fail('DESTINATION_INVALID');
+ const d=p.descriptor;
+ if(!d||Object.keys(d).sort().join()!=='mime,name,sha256,size'||typeof d.name!=='string'||!d.name.trim()||d.name.length>240||/[\x00-\x1f\x7f]/.test(d.name)||!['image/jpeg','image/png','image/webp'].includes(d.mime)||!Number.isSafeInteger(d.size)||d.size<1||d.size>3145728||!/^[a-f0-9]{64}$/.test(d.sha256))fail('VALIDATION_ERROR');
+ return p;
+}
 function plan(p,readOnly=false){
+ if(p?.editorial===true)return editorialPlan(p);
  if(!p||Object.keys(p).sort().join()!=='descriptor,effectId,objectName'||!/^[a-f0-9]{32}$/.test(p.effectId)||p.objectName!==PREFIX+p.effectId&&!(readOnly&&require('./environment.cjs').PRODUCTION&&p.objectName==='act-history/'+p.effectId))fail('DESTINATION_INVALID');
  const d=p.descriptor;
  if(!d||Object.keys(d).sort().join()!=='mime,name,sha256,size'||typeof d.name!=='string'||!d.name.trim()||d.name.length>240||/[\x00-\x1f\x7f]/.test(d.name)||!TYPES.has(d.mime)||!Number.isSafeInteger(d.size)||d.size<1||d.size>MAXIMUM||!/^[a-f0-9]{64}$/.test(d.sha256))fail('VALIDATION_ERROR');
@@ -29,7 +41,8 @@ function provider({token,fetchImpl=fetch,timeoutMs=45000}){
   // overwrite a completed object. The fixed length bounds each session.
   // Bucket IAM and the authenticated Core enforce access. Object ACLs are
   // unnecessary and rejected by uniform-access buckets.
-  const r=await call(ORIGIN+'/upload/storage/v1/b/'+BUCKET+'/o?uploadType=resumable&ifGenerationMatch=0','POST',{'Content-Type':'application/json','X-Upload-Content-Type':p.descriptor.mime,'X-Upload-Content-Length':String(p.descriptor.size)},JSON.stringify({name:p.objectName,contentType:p.descriptor.mime,cacheControl:'private, no-store',metadata:{environment:require('./runtime-profile.cjs').profile.environment,effectId:p.effectId,sha256:p.descriptor.sha256}}));
+  const cc=p.editorial===true&&p.cacheControl==='PUBLIC'&&PUBLIC_EDITORIAL_RE.test(p.objectName)?'public, max-age=3600, stale-while-revalidate=86400':'private, no-store';
+  const r=await call(ORIGIN+'/upload/storage/v1/b/'+BUCKET+'/o?uploadType=resumable&ifGenerationMatch=0','POST',{'Content-Type':'application/json','X-Upload-Content-Type':p.descriptor.mime,'X-Upload-Content-Length':String(p.descriptor.size)},JSON.stringify({name:p.objectName,contentType:p.descriptor.mime,cacheControl:cc,metadata:{environment:require('./runtime-profile.cjs').profile.environment,effectId:p.effectId,sha256:p.descriptor.sha256}}));
   if(r.status!==200)fail('RECONCILIATION_REQUIRED');
   return {sessionUri:session(r.headers.get('location'))};
  }
@@ -77,7 +90,13 @@ function provider({token,fetchImpl=fetch,timeoutMs=45000}){
   const parts=[];let count=0;for await(const b of r.body||[]){count+=b.length;if(count>length)fail('UNRESOLVED_DEPENDENCY');parts.push(Buffer.from(b));}
   if(count!==length)fail('UNRESOLVED_DEPENDENCY');return Buffer.concat(parts);
  }
- return Object.freeze({initiate,progress,chunk,inspect,downloadRange});
+ async function deletePublicObject(objectName){
+  if(!PUBLIC_EDITORIAL_RE.test(objectName||''))fail('DESTINATION_INVALID');
+  const r=await call(ORIGIN+'/storage/v1/b/'+BUCKET+'/o/'+encodeURIComponent(objectName),'DELETE');
+  if(![200,204,404].includes(r.status))fail('RECONCILIATION_REQUIRED');
+  return {deleted:r.status!==404};
+ }
+ return Object.freeze({initiate,progress,chunk,inspect,downloadRange,deletePublicObject});
 }
 async function runtimeProvider(){
  const {fence,metadataIdentity}=require('./environment.cjs');if(fence().emulator)fail('DESTINATION_INVALID');await metadataIdentity();

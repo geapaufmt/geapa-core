@@ -239,6 +239,14 @@ function f4Schemas_() { return {
               "imageUrl": {
                 "type": "string"
               },
+              "imageMediaId": {
+                "type": "string",
+                "maxLength": 64
+              },
+              "imageAlt": {
+                "type": "string",
+                "maxLength": 300
+              },
               "buttonText": {
                 "type": "string"
               },
@@ -330,6 +338,14 @@ function f4Schemas_() { return {
         },
         "imageUrl": {
           "type": "string"
+        },
+        "imageMediaId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "imageAlt": {
+          "type": "string",
+          "maxLength": 300
         },
         "order": {
           "type": "integer"
