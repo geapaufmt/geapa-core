@@ -211,3 +211,33 @@ test('completeMediaUpload enforces current institutional editorialMediaConfig bo
   args:{operationId:opId,outboxId,observed:{sha256:'d'.repeat(64),size:700*1024,mime:'image/webp',width:1800,height:1000}}
  }),/VALIDATION_ERROR/);
 });
+
+test('compose-editorial-rules includes imageMediaId and imageAlt in publicTimeline allowlist without mutating prefix/suffix',()=>{
+ const {transformEditorialRules}=require('../scripts/compose-editorial-rules.cjs');
+ const sample = [
+  'rules_version = \'2\';',
+  'service cloud.firestore {',
+  '  match /databases/{database}/documents {',
+  "    match /publicPages/{id} {",
+  "      allow get: if resource.data.id == id && published(resource.data,'geapa-public-v2.1',",
+  "        ['id','schemaVersion','published','sanitized','title','subtitle','sections','sourceHash','sourceUpdatedAt','updatedAt','revision'])",
+  '        && resource.data.sections is list && resource.data.sections.size() > 0 && resource.data.sections.size() <= 30;',
+  '    }',
+  '    match /publicTimeline/{id} {',
+  "      allow get: if resource.data.id == id && published(resource.data,'geapa-public-v2.1',",
+  "        ['id','schemaVersion','published','sanitized','year','date','title','description','imageUrl','order','sourceHash','updatedAt','revision']);",
+  '      allow list: if boundedQuery(100);',
+  '    }',
+  '    match /publicDocuments/{id} {',
+  "      allow get: if resource.data.id == id && resource.data.status == 'VIGENTE' && published(resource.data,'geapa-public-document-v1',['id','schemaVersion','published','sanitized','type','title','summary','status','year','publicUrl','order']);",
+  '    }',
+  '    // B02: untouched suffix',
+  '    match /other/{id} { allow read, write: if false; }',
+  '  }',
+  '}'
+ ].join('\n');
+ const res = transformEditorialRules(sample);
+ a(res.rules.includes("['id','schemaVersion','published','sanitized','year','date','title','description','imageUrl','imageMediaId','imageAlt','order','sourceHash','updatedAt','revision']"));
+ a(res.rules.includes('match /publicEditorialMedia/{id}'));
+ a(res.rules.includes('// B02: untouched suffix'));
+});

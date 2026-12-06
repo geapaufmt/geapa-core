@@ -384,8 +384,52 @@ test('RH confirms admission with historical approvedOn before draft creation wit
  await candidate('SAVE',{profile:{cpf:'52998224725',birthDate:'2001-05-01',countryCode:'BR',stateCode:'MT',city:'Sinop',courseId:'AGRONOMIA_UFMT_SINOP'}});
  const terms=(await call('SYN_INVITEE','memberEnrollmentOpen',{})).result.data;
  await candidate('ACKNOWLEDGE',{accepted:true,termVersion:terms.normTermVersion,documents:terms.norms.map(({id,version})=>({id,version}))});
- await candidate('COMPLETE');
- assert.equal(enrollment().status,'COMPLETED');
- assert.equal(docs['memberLinks/V_'+id].type,'MEMBRO_INGRESSANTE');
- assert.equal(docs['memberLinks/V_'+id].startDate,day(0));
+  await candidate('COMPLETE');
+  assert.equal(enrollment().status,'COMPLETED');
+  assert.equal(docs['memberLinks/V_'+id].type,'MEMBRO_INGRESSANTE');
+  assert.equal(docs['memberLinks/V_'+id].startDate,day(0));
+});
+
+test('members_context exposes Core-derived admission and invitation capabilities without privilege escalation',async t=>{
+ const {docs,set,rh,registration}=await fixture('MEMBRO_INGRESSANTE',t);
+ const now=Date.now();
+ const reg=await rh('/admin/ingressos-membros/cadastrar',registration),id=reg.request.operationId;
+ await set('memberOperationalConfig/notifications',{...docs['memberOperationalConfig/notifications'],mode:'DRY_RUN'});
+ const reader=createDomain(raw=>{const q=JSON.parse(raw);if(q.kind==='get')return JSON.stringify(docs[q.path]?require('../src/firestore.cjs').encode(docs[q.path]):null);if(['guard','inspect','getAll'].includes(q.kind))return 'null';if(q.kind==='write'||q.kind==='set'){docs[q.path]=require('../src/firestore.cjs').decode(q.data);return 'null';}if(q.kind==='query')return JSON.stringify(Object.entries(docs).filter(([p])=>p.startsWith(q.plan.collection+'/')&&docs[p]).map(([p,d])=>({id:p.split('/')[1],path:p,data:require('../src/firestore.cjs').encode(d)})));throw Error('UNEXPECTED_'+q.kind);});
+ const readContext=()=>JSON.parse(reader.run('(now)=>f4MemberOperationalReader_({config:nodeConfig,identity:{uid:"CF_ADMIN",expiresAt:now+60000},clock:()=>now}).read({route:"/members/operational-context",params:{}})',now)).data;
+ const role=docs['memberRoleCatalog/CARGO-001'],fn=docs['memberFunctions/VIG-001'],pol=docs['memberAuthzPolicies/FAST_MEMBER_ROLE'];
+ // Case 1: Admin + RH active -> canRegister, canConfirmAdmission and canSendInvitation
+ const vigAdm={...fn,id:'VIG-002',idCargo:'CARGO-002',scopeKey:'ADMINISTRACAO'};
+ const roleAdm={...role,id:'CARGO-002',roleKey:'DIRETOR_ADMINISTRATIVO'};
+ const polAdm={...pol,id:'FAST_ADM',actorSelector:{...pol.actorSelector,roleKey:'DIRETOR_ADMINISTRATIVO',actorScope:'ADMINISTRACAO'}};
+ const head=docs['memberAggregateHeads/PES-000001'];
+ await set('memberFunctions/VIG-002',vigAdm);
+ await set('memberRoleCatalog/CARGO-002',roleAdm);
+ await set('memberAuthzPolicies/FAST_ADM',polAdm);
+ await set('memberAggregateHeads/PES-000001',{...head,paths:[...head.paths,'memberFunctions/VIG-002']});
+ await set('memberOperationalConfig/portal',{...docs['memberOperationalConfig/portal'],policyIds:[...docs['memberOperationalConfig/portal'].policyIds,'FAST_ADM']});
+ const bothCtx=readContext();
+ assert.equal(bothCtx.canRegister,true);
+ assert.equal(bothCtx.canConfirmAdmission,true);
+ assert.equal(bothCtx.canSendInvitation,true);
+ assert.equal(bothCtx.presidencyReviewRequired,false);
+ assert.equal(bothCtx.notificationMode,'DRY_RUN');
+
+ // Case 2: Presidency review required disables immediate invitation dispatch
+ await set('memberOperationalConfig/registration',{...docs['memberOperationalConfig/registration'],presidencyReview:{required:true,decisionRef:'SYN_PRES_REQ'}});
+ const reviewCtx=readContext();
+ assert.equal(reviewCtx.canConfirmAdmission,true);
+ assert.equal(reviewCtx.canSendInvitation,false);
+ assert.equal(reviewCtx.presidencyReviewRequired,true);
+ await set('memberOperationalConfig/registration',{...docs['memberOperationalConfig/registration'],presidencyReview:{required:false}});
+
+ // Case 3: Admin WITHOUT RH cannot escalate to admission confirmation
+ await set('memberFunctions/VIG-001',{...fn,endDatePlanned:fn.startDate,endDateReal:fn.startDate});
+ const adminOnlyCtx=readContext();
+ assert.equal(adminOnlyCtx.canRegister,true);
+ assert.equal(adminOnlyCtx.canConfirmAdmission,false);
+ assert.equal(adminOnlyCtx.canSendInvitation,true);
+ assert.equal(docs['memberEnrollments/'+id].approval.reference,registration.referenciaAprovacao);
+ const list=JSON.parse(reader.run('(now)=>f4MemberOperationalReader_({config:nodeConfig,identity:{uid:"CF_ADMIN",expiresAt:now+60000},clock:()=>now}).read({route:"/admin/ingressos-membros",params:{}})',now)).data;
+ assert.equal(list.items[0].approvedOn,'2026-10-01');
 });
