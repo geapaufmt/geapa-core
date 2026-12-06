@@ -81,12 +81,9 @@ async function manageEditorial({db,auth,appCheck,token,appCheckToken,origin,body
   store.stagedPublicMedia=[];store.unpublishedPublicMedia=[];
   return run('(x)=>{const M=f4EditorialCommands_(),o={config:nodeConfig,identity:nodeActor,clock:Date.now,stagePublicMedia:item=>__io(JSON.stringify({kind:"editorialPublicStage",item})),unpublishPublicMedia:item=>__io(JSON.stringify({kind:"editorialPublicUnpublish",item}))};if(x.action==="editorialPreview"){f4Core_().exact(x.request,["operationId","input"]);f4Core_().need(f4Core_().op(x.request.operationId),"COMMAND_PAYLOAD_INVALID");const preview=M.preview(nodeTx,o,x.request.input,x.request.operationId),r={operationId:x.request.operationId,input:x.request.input,documentHash:preview.documentHash,epoch:preview.epoch,controlRevision:preview.controlRevision,validUntil:preview.validUntil};return {preview,request:{...r,digest:M.digest(nodeConfig,nodeActor.uid,r)}};}return M[x.action==="editorialExecute"?"execute":"status"](nodeTx,o,x.request);}',body);
  });
- if(store.unpublishedPublicMedia.length){
-  try{
-   const provider=await (env.emulator&&hooks.provider?hooks.provider:require('./workspace-storage.cjs').runtimeProvider());
-   await mediaHelper.cleanupPublicMedia(provider,store.unpublishedPublicMedia);
-  }catch{/* Firestore public gate publicEditorialMedia/* is already removed atomically; best-effort GCS delete only. */}
- }
+ // publicEditorialMedia/{id} in Firestore is the authoritative public gate
+ // (removed atomically on unpublish). Preserve public bytes in Storage so a
+ // delayed cleanup never deletes bytes reused by concurrent republication.
  await hooks.afterCommit?.();
  await authenticate(auth,token);
  return {result,metrics:{...store.metrics,totalMs:performance.now()-started}};

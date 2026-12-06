@@ -254,7 +254,7 @@ test('editorial CMS end-to-end on Firestore Emulator: authz, drafts, preview, pu
    await seed();
    const {handleMedia}=require('../src/editorial-media.cjs');
    const bucketObjects=new Map(),sessions=new Map();
-   let seq=0;
+   let seq=0,deleteCalls=0;
    const mockProvider={
     async initiate(plan){
      if(bucketObjects.has(plan.objectName))throw Object.assign(Error('ALREADY_EXISTS'),{code:'OPERATION_CONFLICT'});
@@ -291,6 +291,7 @@ test('editorial CMS end-to-end on Firestore Emulator: authz, drafts, preview, pu
      return obj.bytes.subarray(offset,offset+len);
     },
     async deletePublicObject(objectName){
+     deleteCalls++;
      return {deleted:bucketObjects.delete(objectName)};
     }
    };
@@ -374,12 +375,22 @@ test('editorial CMS end-to-end on Firestore Emulator: authz, drafts, preview, pu
    a.equal(bucketObjects.has('public-editorial/dev/'+mediaId),true);
    a.equal((await ref('publicEditorialMedia/'+mediaId).get()).exists,true);
 
-   // Unpublish remaining timeline item -> revokes publicEditorialMedia + deletes public object, keeping private master & history!
+   // Unpublish remaining timeline item -> revokes publicEditorialMedia ONLY without deleting public GCS bytes or history!
    const unpubTl=await prepare({action:'TIMELINE_UNPUBLISH',itemId:tlId,expectedRevision:2});
    await call('Execute',unpubTl.request,{provider:mockProvider});
-   a.equal(bucketObjects.has('public-editorial/dev/'+mediaId),false);
+   a.equal(deleteCalls,0,'Unpublish must never physically delete public storage objects');
+   a.equal(bucketObjects.has('public-editorial/dev/'+mediaId),true,'Public bytes preserved behind Firestore gate');
    a.equal((await ref('publicEditorialMedia/'+mediaId).get()).exists,false);
    a.equal(bucketObjects.has('act-dev/editorial/media/'+mediaId),true);
+   // Republishing the same media reuses preserved public bytes and restores publicEditorialMedia/{id}
+   const repubTl=await prepare({action:'TIMELINE_PUBLISH',itemId:tlId,expectedRevision:3});
+   await call('Execute',repubTl.request,{provider:mockProvider});
+   a.equal(bucketObjects.has('public-editorial/dev/'+mediaId),true);
+   a.equal((await ref('publicEditorialMedia/'+mediaId).get()).exists,true);
+   const unpubTl2=await prepare({action:'TIMELINE_UNPUBLISH',itemId:tlId,expectedRevision:4});
+   await call('Execute',unpubTl2.request,{provider:mockProvider});
+   a.equal(deleteCalls,0);
+   a.equal((await ref('publicEditorialMedia/'+mediaId).get()).exists,false);
    const aboutHist=(await ref('canonicalEditorialHistory/about').get()).data();
    const tlHist=(await ref('canonicalEditorialHistory/timeline').get()).data();
    a(aboutHist.events.length>=2);

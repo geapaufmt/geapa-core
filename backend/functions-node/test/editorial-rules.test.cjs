@@ -155,6 +155,10 @@ test('editorial Storage rules enforce Firestore publicEditorialMedia gate on pub
     assert.equal((await fetch(`${storageOrigin}/v0/b/${bucket}/o/${encodeURIComponent(pubObj)}?alt=media`)).status, 403);
     assert.equal((await fetch(`${storageOrigin}/v0/b/${bucket}/o/${encodeURIComponent(reusedObj)}?alt=media`)).status, 200);
 
+    // 4b. Republication restores gate doc over preserved GCS bytes -> HTTP 200 immediately
+    await db.doc('publicEditorialMedia/' + mediaId).set(gateData(mediaId, 'dev', pubObj, { revision: 2 }));
+    assert.equal((await fetch(`${storageOrigin}/v0/b/${bucket}/o/${encodeURIComponent(pubObj)}?alt=media`)).status, 200);
+
     // 5. Anonymous read MUST be denied on private objects and prefix listing
     assert.equal((await fetch(`${storageOrigin}/v0/b/${bucket}/o/${encodeURIComponent(privObj)}?alt=media`)).status, 403);
     assert.equal((await fetch(`${storageOrigin}/v0/b/${bucket}/o?prefix=public-editorial/`)).status, 403);

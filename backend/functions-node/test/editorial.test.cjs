@@ -319,3 +319,180 @@ test('promotePublicMedia and editorialMediaAsset resolve real outboxId and thumb
  const masterRes=await handleMedia({db:{...db,projectId:DEMO},auth,appCheck,token:'tok',appCheckToken:'app',origin:'https://geapa-convergencia-dev.web.app',body:{action:'editorialMediaAsset',request:{mediaId,kind:'master'}},hooks:{provider:strictProvider}});
  a.equal(masterRes.result.sha256,masterSha);
 });
+
+test('[FIX-4.1] unpublish revokes publicEditorialMedia without physical deletion and survives concurrent republication',async()=>{
+ const h=setupEditorial();
+ const {manageEditorial}=require('../src/editorial-commands.cjs');
+ const mediaId='edm_'+'5'.repeat(28);
+ const outboxId='5'.repeat(32);
+ const pubPath='public-editorial/dev/'+mediaId;
+ const privPath='act-dev/editorial/media/'+mediaId;
+ const thumbPath='act-dev/editorial/thumbs/'+mediaId;
+ const master=Buffer.alloc(37);
+ Buffer.from([137,80,78,71,13,10,26,10]).copy(master,0);
+ master.writeUInt32BE(13,8);master.write('IHDR',12,4,'ascii');master.writeUInt32BE(120,16);master.writeUInt32BE(80,20);
+ master[24]=8;master[25]=6;Buffer.from('IEND').copy(master,33);
+ const masterSha=crypto.createHash('sha256').update(master).digest('hex');
+
+ const pubEffectId=crypto.createHash('sha256').update('pub|'+mediaId).digest('hex').slice(0,32);
+ const objects=new Map([
+  [privPath,{effectId:outboxId,bytes:master,mime:'image/png',sha256:masterSha,generation:'1'}],
+  [pubPath,{effectId:pubEffectId,bytes:master,mime:'image/png',sha256:masterSha,generation:'2'}]
+ ]);
+ let deleteCalls=0;
+ const provider={
+  async inspect(plan){
+   const obj=objects.get(plan.objectName);
+   if(!obj)return {outcome:'UNKNOWN',reason:'OBJECT_NOT_OBSERVED'};
+   if(obj.effectId!==plan.effectId)throw Object.assign(Error('UNRESOLVED_DEPENDENCY'),{code:'UNRESOLVED_DEPENDENCY'});
+   return {outcome:'CONFIRMED',provider:'GOOGLE_CLOUD_STORAGE',externalId:plan.objectName,versionId:obj.generation,sha256:obj.sha256,size:obj.bytes.length,mime:obj.mime};
+  },
+  async downloadRange(plan,_gen,offset,len){return objects.get(plan.objectName).bytes.subarray(offset,offset+len);},
+  async initiate(plan){return {sessionUri:'https://upload.example.invalid/'+encodeURIComponent(plan.objectName)};},
+  async chunk(){return {state:'UPLOADED'};},
+  async deletePublicObject(){deleteCalls++;return {deleted:true};}
+ };
+
+ h.docs['canonicalEditorialMediaIndex/current']={schemaVersion:'canonical-editorial-media-index-v1',revision:2,items:[{id:mediaId,revision:2,name:'foto.png',mime:'image/png',width:120,height:80,size:master.length,sha256:masterSha,thumbMime:'image/png',thumbSize:master.length,thumbSha256:masterSha,altText:'Foto',status:'PUBLISHED',draftTargets:['page:about'],publishedTargets:['page:about'],historyRefCount:1,createdAt:h.now,createdByPersonId:'PES-0001'}],updatedAt:h.now,updatedByPersonId:'PES-0001'};
+ h.docs['canonicalEditorialMedia/'+mediaId]={schemaVersion:'canonical-editorial-media-v1',id:mediaId,outboxId,revision:2,status:'PUBLISHED',projectId:PROJECT,environment:'DEV',bucket:PROJECT+'.firebasestorage.app',objectName:privPath,thumbObjectName:thumbPath,publicObjectPath:pubPath,name:'foto.png',mime:'image/png',size:master.length,sha256:masterSha,width:120,height:80,thumbMime:'image/png',thumbSize:master.length,thumbSha256:masterSha,altText:'Foto',draftTargets:['page:about'],publishedTargets:['page:about'],historyRefCount:1,createdAt:h.now,updatedAt:h.now,createdByPersonId:'PES-0001',updatedByPersonId:'PES-0001'};
+ h.docs['publicEditorialMedia/'+mediaId]={schemaVersion:'public-editorial-media-v1',id:mediaId,environment:'dev',bucket:PROJECT+'.firebasestorage.app',objectPath:pubPath,mime:'image/png',size:master.length,width:120,height:80,sha256:masterSha,published:true,sanitized:true,revision:2};
+ h.docs['canonicalEditorial/about']={schemaVersion:'canonical-editorial-page-v1',id:'about',revision:1,draftRevision:1,publishedRevision:1,hasDraft:false,published:true,draft:{title:'Sobre',subtitle:'Sub',sections:[{id:'sec1',type:'IMAGE_TEXT',title:'T',subtitle:'',text:'D',imageUrl:'',imageMediaId:mediaId,imageAlt:'Foto',buttonText:'',buttonUrl:'',order:1,published:true}]},publishedSnapshot:{title:'Sobre',subtitle:'Sub',sections:[{id:'sec1',type:'IMAGE_TEXT',title:'T',subtitle:'',text:'D',imageUrl:'',imageMediaId:mediaId,imageAlt:'Foto',buttonText:'',buttonUrl:'',order:1,published:true}]},updatedAt:h.now,updatedByPersonId:'PES-0001'};
+ h.docs['publicPages/about']={id:'about',schemaVersion:'geapa-public-v2.1',published:true,sanitized:true,title:'Sobre',subtitle:'Sub',sections:h.docs['canonicalEditorial/about'].publishedSnapshot.sections,sourceHash:'a'.repeat(64),sourceUpdatedAt:new Date(h.now),updatedAt:new Date(h.now),revision:1};
+ h.docs['editorialControl/current'].expiresAt=Date.now()+3600000;
+ h.docs['editorialControl/current'].startsAt=Date.now()-60000;
+
+ const stripRoot=pPath=>pPath.startsWith(ROOT+'/')?pPath.slice(ROOT.length+1):pPath;
+ const snap=ref=>{const k=stripRoot(typeof ref==='string'?ref:ref.path);return {exists:!!h.docs[k],updateTime:new Date(h.now),data:()=>h.docs[k]};};
+ const db={
+  projectId:DEMO,
+  doc:path=>({path}),
+  getAll:async(...refs)=>refs.map(snap),
+  runTransaction:fn=>fn({
+   get:async ref=>snap(ref),
+   getAll:async(...refs)=>refs.map(snap),
+   set:(ref,v)=>{const k=stripRoot(typeof ref==='string'?ref:ref.path);h.docs[k]=v;},
+   update:(ref,v)=>{const k=stripRoot(typeof ref==='string'?ref:ref.path);h.docs[k]={...(h.docs[k]||{}),...v};},
+   delete:ref=>{const k=stripRoot(typeof ref==='string'?ref:ref.path);delete h.docs[k];}
+  })
+ };
+ const auth={verifyIdToken:async()=>({uid:'CF_ADMIN',sub:'CF_ADMIN',aud:DEMO,iss:'https://securetoken.google.com/'+DEMO,exp:Math.floor(Date.now()/1000)+3600,iat:Math.floor(Date.now()/1000),auth_time:Math.floor(Date.now()/1000)})};
+ const appCheck={verifyToken:async()=>({appId:'SYN_APP'})};
+ Object.assign(process.env,{GEAPA_RUNTIME:'EMULATOR',GEAPA_PILOT_MODE:'SHARED_DEV',GCLOUD_PROJECT:DEMO,FUNCTIONS_EMULATOR:'true',FIRESTORE_EMULATOR_HOST:'127.0.0.1:8187',FIREBASE_AUTH_EMULATOR_HOST:'127.0.0.1:9197'});
+
+ const callEd=async(action,request,hooks)=>manageEditorial({db,auth,appCheck,token:'tok',appCheckToken:'app',origin:'https://geapa-convergencia-dev.web.app',body:{action,request},hooks});
+ const runOp=async(input,hooks={})=>{
+  const pRes=await callEd('editorialPreview',{operationId:crypto.randomBytes(16).toString('hex'),input},{provider:hooks.provider});
+  return callEd('editorialExecute',pRes.result.request,hooks);
+ };
+
+ // Simulate concurrent republication happening right after unpublish transaction commits
+ const unpubRes=await runOp({action:'PAGE_UNPUBLISH',pageId:'about',expectedRevision:1},{
+  provider,
+  afterCommit:async()=>{
+   await runOp({action:'PAGE_PUBLISH',pageId:'about',expectedRevision:2},{provider});
+  }
+ });
+ a.equal(unpubRes.result.action,'PAGE_UNPUBLISH');
+ a.equal(deleteCalls,0,'Unpublish must never physically delete public storage objects even with afterCommit concurrency');
+ a.equal(objects.has(pubPath),true);
+ a.equal(h.docs['publicEditorialMedia/'+mediaId]?.published,true,'Concurrent republication keeps publicEditorialMedia authorized and bytes intact');
+
+ // Standalone normal unpublish removes authorization gate while leaving bytes untouched
+ const unpub2=await runOp({action:'PAGE_UNPUBLISH',pageId:'about',expectedRevision:3},{provider});
+ a.equal(unpub2.result.action,'PAGE_UNPUBLISH');
+ a.equal(deleteCalls,0);
+ a.equal(objects.has(pubPath),true,'Bytes preserved without physical deletion');
+ a.equal(h.docs['publicEditorialMedia/'+mediaId],undefined,'Authorization doc removed atomically');
+});
+
+test('[FIX-4.2] controlAnyEditorial preserves authorized resourcePath for pages-only, timeline-only, dual and unauthorized editors',async()=>{
+ const {manageEditorial}=require('../src/editorial-commands.cjs');
+ const makeEnvHost=(mask,resources)=>{
+  const h=setupEditorial();
+  h.docs['memberAuthzPolicies/EDITORIAL_POLICY'].fieldMasks={PUBLIC_CONTENT_MANAGE:mask};
+  h.docs['memberAuthzPolicies/EDITORIAL_POLICY'].targets.allowedResources=resources;
+  h.docs['editorialControl/current'].expiresAt=Date.now()+3600000;
+  h.docs['editorialControl/current'].startsAt=Date.now()-60000;
+  const stripRoot=pPath=>pPath.startsWith(ROOT+'/')?pPath.slice(ROOT.length+1):pPath;
+  const snap=ref=>{const k=stripRoot(typeof ref==='string'?ref:ref.path);return {exists:!!h.docs[k],updateTime:new Date(h.now),data:()=>h.docs[k]};};
+  const db={
+   projectId:DEMO,
+   doc:path=>({path}),
+   getAll:async(...refs)=>refs.map(snap),
+   runTransaction:fn=>fn({
+    get:async ref=>snap(ref),
+    getAll:async(...refs)=>refs.map(snap),
+    set:(ref,v)=>{const k=stripRoot(typeof ref==='string'?ref:ref.path);h.docs[k]=v;},
+    update:(ref,v)=>{const k=stripRoot(typeof ref==='string'?ref:ref.path);h.docs[k]={...(h.docs[k]||{}),...v};},
+    delete:ref=>{const k=stripRoot(typeof ref==='string'?ref:ref.path);delete h.docs[k];}
+   })
+  };
+  const auth={verifyIdToken:async()=>({uid:'CF_ADMIN',sub:'CF_ADMIN',aud:DEMO,iss:'https://securetoken.google.com/'+DEMO,exp:Math.floor(Date.now()/1000)+3600,iat:Math.floor(Date.now()/1000),auth_time:Math.floor(Date.now()/1000)})};
+  const appCheck={verifyToken:async()=>({appId:'SYN_APP'})};
+  Object.assign(process.env,{GEAPA_RUNTIME:'EMULATOR',GEAPA_PILOT_MODE:'SHARED_DEV',GCLOUD_PROJECT:DEMO,FUNCTIONS_EMULATOR:'true',FIRESTORE_EMULATOR_HOST:'127.0.0.1:8187',FIREBASE_AUTH_EMULATOR_HOST:'127.0.0.1:9197'});
+  const callEd=(action,request)=>manageEditorial({db,auth,appCheck,token:'tok',appCheckToken:'app',origin:'https://geapa-convergencia-dev.web.app',body:{action,request}});
+  const completeInDomain=(outboxId,sha,w,ht,op)=>JSON.parse(h.domain.run('(q)=>{f4CommandExecutorId_=()=>"'+EXECUTOR+'";const M=f4EditorialCommands_(),o={config:nodeConfig,identity:{uid:"CF_ADMIN",expiresAt:q.now+60000},clock:()=>q.now};return M.preview(nodeTx,o,{action:"MEDIA_UPLOAD_PREPARE",content:{name:"s.png",mime:"image/png",size:128,sha256:q.sha,width:120,height:80,thumbMime:"image/png",thumbSize:64,thumbSha256:"'+'b'.repeat(64)+'",altText:"T"}},q.op).resourcePath;}',{now:h.now,sha,op}))&&outboxId;
+  return {h,callEd,completeInDomain};
+ };
+ const masterSha='a'.repeat(64),thumbSha='b'.repeat(64);
+ const prepInput={action:'MEDIA_UPLOAD_PREPARE',content:{name:'slide.png',mime:'image/png',size:128,sha256:masterSha,width:120,height:80,thumbMime:'image/png',thumbSize:64,thumbSha256:thumbSha,altText:'Teste'}};
+
+ // 1. Pages-only editor
+ {
+  const {h,callEd}=makeEnvHost(['pages'],['canonicalEditorial/pages']);
+  const op1=crypto.randomBytes(16).toString('hex');
+  const p1=await callEd('editorialPreview',{operationId:op1,input:prepInput});
+  a.equal(p1.result.preview.resourcePath,'canonicalEditorial/pages');
+  const ex1=await callEd('editorialExecute',p1.result.request);
+  a.equal(ex1.result.state,'COMPLETED');
+  a.equal(h.docs['editorialReceipts/'+op1].resourcePath,'canonicalEditorial/pages');
+  const st1=await callEd('editorialStatus',{operationId:op1,digest:p1.result.request.digest});
+  a.equal(st1.result.state,'COMPLETED');
+  const mediaId=ex1.result.mediaId;
+  h.docs['canonicalEditorialMedia/'+mediaId]={schemaVersion:'canonical-editorial-media-v1',id:mediaId,revision:1,status:'AVAILABLE',draftTargets:[],publishedTargets:[],historyRefCount:0,name:'slide.png',mime:'image/png',width:120,height:80,size:128,sha256:masterSha,thumbMime:'image/png',thumbSize:64,thumbSha256:thumbSha,altText:'Teste',createdAt:h.now,updatedAt:h.now,createdByPersonId:'PES-0001',updatedByPersonId:'PES-0001'};
+  h.docs['canonicalEditorialMediaIndex/current']={schemaVersion:'canonical-editorial-media-index-v1',revision:1,items:[{id:mediaId,revision:1,status:'AVAILABLE',name:'slide.png'}],updatedAt:h.now,updatedByPersonId:'PES-0001'};
+  const opArch=crypto.randomBytes(16).toString('hex');
+  const pa=await callEd('editorialPreview',{operationId:opArch,input:{action:'MEDIA_ARCHIVE',mediaId,expectedRevision:1}});
+  a.equal(pa.result.preview.resourcePath,'canonicalEditorial/pages');
+  const ea=await callEd('editorialExecute',pa.result.request);
+  a.equal(ea.result.media.status,'ARCHIVED');
+  await a.rejects(callEd('editorialPreview',{operationId:crypto.randomBytes(16).toString('hex'),input:{action:'TIMELINE_SAVE_DRAFT',itemId:null,expectedRevision:0,expectedIndexRevision:0,content:{year:2026,date:'',title:'T',description:'D',imageUrl:'',order:1}}}),/AUTHORIZATION_DENIED|M13_AUTHZ_DENIED/);
+ }
+
+ // 2. Timeline-only editor (regression case: previously failed with AUTHORIZATION_DENIED on execute!)
+ {
+  const {h,callEd}=makeEnvHost(['timeline'],['canonicalEditorial/timeline']);
+  const op1=crypto.randomBytes(16).toString('hex');
+  const p1=await callEd('editorialPreview',{operationId:op1,input:prepInput});
+  a.equal(p1.result.preview.resourcePath,'canonicalEditorial/timeline');
+  const ex1=await callEd('editorialExecute',p1.result.request);
+  a.equal(ex1.result.state,'COMPLETED');
+  a.equal(h.docs['editorialReceipts/'+op1].resourcePath,'canonicalEditorial/timeline');
+  const st1=await callEd('editorialStatus',{operationId:op1,digest:p1.result.request.digest});
+  a.equal(st1.result.state,'COMPLETED');
+  const mediaId=ex1.result.mediaId;
+  h.docs['canonicalEditorialMedia/'+mediaId]={schemaVersion:'canonical-editorial-media-v1',id:mediaId,revision:1,status:'AVAILABLE',draftTargets:[],publishedTargets:[],historyRefCount:0,name:'slide.png',mime:'image/png',width:120,height:80,size:128,sha256:masterSha,thumbMime:'image/png',thumbSize:64,thumbSha256:thumbSha,altText:'Teste',createdAt:h.now,updatedAt:h.now,createdByPersonId:'PES-0001',updatedByPersonId:'PES-0001'};
+  h.docs['canonicalEditorialMediaIndex/current']={schemaVersion:'canonical-editorial-media-index-v1',revision:1,items:[{id:mediaId,revision:1,status:'AVAILABLE',name:'slide.png'}],updatedAt:h.now,updatedByPersonId:'PES-0001'};
+  const opArch=crypto.randomBytes(16).toString('hex');
+  const pa=await callEd('editorialPreview',{operationId:opArch,input:{action:'MEDIA_ARCHIVE',mediaId,expectedRevision:1}});
+  a.equal(pa.result.preview.resourcePath,'canonicalEditorial/timeline');
+  const ea=await callEd('editorialExecute',pa.result.request);
+  a.equal(ea.result.media.status,'ARCHIVED');
+  await a.rejects(callEd('editorialPreview',{operationId:crypto.randomBytes(16).toString('hex'),input:{action:'PAGE_SAVE_DRAFT',pageId:'home',expectedRevision:0,content:{title:'H',subtitle:'',sections:[{id:'s1',type:'TEXT',title:'T',subtitle:'',text:'X',imageUrl:'',buttonText:'',buttonUrl:'',order:1,published:true}]}}}),/AUTHORIZATION_DENIED|M13_AUTHZ_DENIED/);
+ }
+
+ // 3. Dual editor (pages + timeline)
+ {
+  const {callEd}=makeEnvHost(['pages','timeline'],['canonicalEditorial/pages','canonicalEditorial/timeline']);
+  const p1=await callEd('editorialPreview',{operationId:crypto.randomBytes(16).toString('hex'),input:prepInput});
+  a.equal(p1.result.preview.resourcePath,'canonicalEditorial/pages');
+  const ex1=await callEd('editorialExecute',p1.result.request);
+  a.equal(ex1.result.state,'COMPLETED');
+ }
+
+ // 4. Unauthorized editor
+ {
+  const {callEd}=makeEnvHost([],[]);
+  await a.rejects(callEd('editorialPreview',{operationId:crypto.randomBytes(16).toString('hex'),input:prepInput}),/AUTHORIZATION_DENIED|M13_AUTHZ_DENIED/);
+ }
+});

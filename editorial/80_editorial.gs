@@ -42,7 +42,7 @@ function f4EditorialCommands_(){
  function controlAnyEditorial(get,config,identity,now,admit=true,inspection=false){
   let last=null;
   for(const resPath of ['canonicalEditorial/pages','canonicalEditorial/timeline']){
-   try{return control(get,config,identity,now,admit,resPath,inspection);}catch(e){if(!['AUTHORIZATION_DENIED','M13_AUTHZ_DENIED'].includes(e.code))throw e;last=e;}
+   try{return {...control(get,config,identity,now,admit,resPath,inspection),resourcePath:resPath};}catch(e){if(!['AUTHORIZATION_DENIED','M13_AUTHZ_DENIED'].includes(e.code))throw e;last=e;}
   }
   throw last||Object.assign(Error('AUTHORIZATION_DENIED'),{code:'AUTHORIZATION_DENIED'});
  }
@@ -192,7 +192,7 @@ function f4EditorialCommands_(){
   const get=p=>tx.get(p).data(),now=o.clock();
 
   if(input.action==='MEDIA_UPLOAD_PREPARE'){
-   const {c,auth}=controlAnyEditorial(get,o.config,o.identity,now,true);
+   const {c,auth,resourcePath}=controlAnyEditorial(get,o.config,o.identity,now,true);
    const validUntil=Math.min(auth.validUntil,f4ServiceAvailability_().bound(c,now+60000));
    const spec=validateMediaPrepareInput(get,o,input);
    const idx=validateMediaIndex(get(mediaIndexPath));
@@ -205,20 +205,20 @@ function f4EditorialCommands_(){
     }
     N(idx.items.length<500,'SCOPE_TOO_LARGE');
    }
-   return {action:input.action,targetId:targetMediaId,resourcePath:'canonicalEditorial/pages',beforeRevision:0,afterRevision:1,deduplicated:!!activeMatch,mediaSpec:spec,summary:(activeMatch?'Reutilização de mídia existente ':'Preparação de envio de mídia ')+spec.name+'.',documentHash:hash({control:{revision:c.revision,epoch:c.epoch},spec,activeId:activeMatch?.id||null,idxRev:idx.revision}),epoch:c.epoch,controlRevision:c.revision,validUntil,publicUpdate:false};
+   return {action:input.action,targetId:targetMediaId,resourcePath,beforeRevision:0,afterRevision:1,deduplicated:!!activeMatch,mediaSpec:spec,summary:(activeMatch?'Reutilização de mídia existente ':'Preparação de envio de mídia ')+spec.name+'.',documentHash:hash({control:{revision:c.revision,epoch:c.epoch},spec,activeId:activeMatch?.id||null,idxRev:idx.revision}),epoch:c.epoch,controlRevision:c.revision,validUntil,publicUpdate:false};
   }
 
   if(input.action==='MEDIA_ARCHIVE'){
    C.exact(input,['action','mediaId','expectedRevision']);
    N(mediaIdOk(input.mediaId)&&C.rev(input.expectedRevision)&&input.expectedRevision>0,'COMMAND_PAYLOAD_INVALID');
-   const {c,auth}=controlAnyEditorial(get,o.config,o.identity,now,true);
+   const {c,auth,resourcePath}=controlAnyEditorial(get,o.config,o.identity,now,true);
    const validUntil=Math.min(auth.validUntil,f4ServiceAvailability_().bound(c,now+60000));
    const idx=validateMediaIndex(get(mediaIndexPath));
    const media=validateMediaDoc(get(mediaDocPath(input.mediaId)),input.mediaId);
    N(media&&media.status!=='ARCHIVED','RESOURCE_NOT_FOUND');
    N(media.revision===input.expectedRevision,'REVISION_CONFLICT');
    N((media.publishedTargets||[]).length===0&&(media.draftTargets||[]).length===0&&Number(media.historyRefCount||0)===0,'DOMAIN_STATE_INVALID','MEDIA_STILL_REFERENCED');
-   return {action:input.action,targetId:input.mediaId,resourcePath:'canonicalEditorial/pages',beforeRevision:media.revision,afterRevision:media.revision+1,summary:'Arquivamento lógico da imagem sem referências '+media.name+'.',documentHash:hash({control:{revision:c.revision,epoch:c.epoch},media,idxRev:idx.revision}),epoch:c.epoch,controlRevision:c.revision,validUntil,publicUpdate:false};
+   return {action:input.action,targetId:input.mediaId,resourcePath,beforeRevision:media.revision,afterRevision:media.revision+1,summary:'Arquivamento lógico da imagem sem referências '+media.name+'.',documentHash:hash({control:{revision:c.revision,epoch:c.epoch},media,idxRev:idx.revision}),epoch:c.epoch,controlRevision:c.revision,validUntil,publicUpdate:false};
   }
 
   const isTimeline=input.action.startsWith('TIMELINE_');
@@ -524,7 +524,7 @@ function f4EditorialCommands_(){
   C.exact(args,['operationId','outboxId','observed']);
   N(C.op(args.operationId)&&C.op(args.outboxId),'COMMAND_PAYLOAD_INVALID');
   const get=p=>tx.get(p).data(),now=o.clock();
-  const {c,auth}=controlAnyEditorial(get,o.config,o.identity,now,true);
+  const {c,auth,resourcePath}=controlAnyEditorial(get,o.config,o.identity,now,true);
   const existingReceipt=get('editorialReceipts/'+args.operationId);
   if(existingReceipt){
    N(existingReceipt.ownerUid===o.identity.uid&&existingReceipt.projectId===o.config.projectId&&existingReceipt.executor===c.executor,'ACCESS_REVOKED');
@@ -555,7 +555,7 @@ function f4EditorialCommands_(){
   ];
   const result={state:'COMPLETED',operationId:args.operationId,action:'MEDIA_UPLOAD_COMPLETE',targetId:mediaDoc.id,revision:1,media:summarizeMedia(mediaDoc),publicUpdate:false};
   const digestVal=hash({projectId:o.config.projectId,ownerUid:o.identity.uid,commandType:TYPE,operationId:args.operationId,mediaId:mediaDoc.id});
-  const receipt={schemaVersion:'editorial-receipt-v1',projectId:o.config.projectId,operationId:args.operationId,ownerUid:o.identity.uid,actorPersonId,executor:c.executor,epoch:c.epoch,commandType:TYPE,action:'MEDIA_UPLOAD_COMPLETE',resourcePath:'canonicalEditorial/pages',targetId:mediaDoc.id,digest:digestVal,revisionBefore:0,revisionAfter:1,published:false,hasDraft:false,publicUpdate:false,result,state:'COMPLETED',at:now};
+  const receipt={schemaVersion:'editorial-receipt-v1',projectId:o.config.projectId,operationId:args.operationId,ownerUid:o.identity.uid,actorPersonId,executor:c.executor,epoch:c.epoch,commandType:TYPE,action:'MEDIA_UPLOAD_COMPLETE',resourcePath,targetId:mediaDoc.id,digest:digestVal,revisionBefore:0,revisionAfter:1,published:false,hasDraft:false,publicUpdate:false,result,state:'COMPLETED',at:now};
   const technicalWrites=[
    {path:'commandExecutorOwners/'+args.operationId,kind:'set',data:{schemaVersion:'institutional-command-owner-v1',routeId:'PUBLIC_CONTENT_MANAGE',operationId:args.operationId,commandType:TYPE,activityId:'canonicalEditorialMedia/'+mediaDoc.id,ownerUid:o.identity.uid,digest:digestVal,executor:c.executor,epoch:c.epoch,createdAt:stamp}},
    {path:'editorialReceipts/'+args.operationId,kind:'set',data:receipt},
