@@ -139,7 +139,8 @@ async function promotePublicMedia(provider, items = []) {
     const pubPlan = { editorial: true, effectId: pubEffectId, objectName: item.publicObjectPath, cacheControl: 'PUBLIC', descriptor: { name: item.mediaId, mime: item.mime, size: item.size, sha256: item.sha256 } };
     const existing = await provider.inspect(pubPlan);
     if (existing.outcome === 'CONFIRMED' && existing.sha256 === item.sha256) continue;
-    const privPlan = { editorial: true, effectId: item.mediaId.slice(4).padEnd(32, '0'), objectName: item.objectName, descriptor: { name: item.mediaId, mime: item.mime, size: item.size, sha256: item.sha256 } };
+    const privEffectId = /^[a-f0-9]{32}$/.test(item.outboxId || '') ? item.outboxId : item.mediaId.slice(4).padEnd(32, '0');
+    const privPlan = { editorial: true, effectId: privEffectId, objectName: item.objectName, descriptor: { name: item.mediaId, mime: item.mime, size: item.size, sha256: item.sha256 } };
     const privFound = await provider.inspect(privPlan);
     if (privFound.outcome !== 'CONFIRMED' || privFound.sha256 !== item.sha256) fail('RECONCILIATION_REQUIRED');
     const bytes = await downloadAll(provider, privPlan, privFound.versionId, item.size);
@@ -180,7 +181,11 @@ async function handleMedia({ db, auth, appCheck, token, appCheckToken, origin, b
       fail('COMMAND_PAYLOAD_INVALID');
     }
     const authz = await store.read(() => run('(q)=>f4EditorialCommands_().authorizeMediaAsset(p=>nodeTx.get(p).data(),{config:nodeConfig,identity:nodeActor,clock:Date.now},q)', q));
-    const plan = { editorial: true, effectId: authz.mediaId.slice(4).padEnd(32, '0'), objectName: authz.objectName, descriptor: { name: authz.name, mime: authz.mime, size: authz.size, sha256: authz.sha256 } };
+    const masterEffectId = /^[a-f0-9]{32}$/.test(authz.outboxId || '') ? authz.outboxId : authz.mediaId.slice(4).padEnd(32, '0');
+    const assetEffectId = authz.kind === 'thumb' && /^[a-f0-9]{32}$/.test(authz.outboxId || '')
+      ? crypto.createHash('sha256').update('thumb|' + authz.outboxId).digest('hex').slice(0, 32)
+      : masterEffectId;
+    const plan = { editorial: true, effectId: assetEffectId, objectName: authz.objectName, descriptor: { name: authz.name, mime: authz.mime, size: authz.size, sha256: authz.sha256 } };
     const found = await provider.inspect(plan);
     if (found.outcome !== 'CONFIRMED' || found.sha256 !== authz.sha256) fail('RECONCILIATION_REQUIRED');
     const bytes = await downloadAll(provider, plan, found.versionId, authz.size);

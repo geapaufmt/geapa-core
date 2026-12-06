@@ -369,7 +369,7 @@ function f4EditorialCommands_(){
    if(nextPub.length>0){
     const publicObjectPath='public-editorial/'+envTag+'/'+id;
     projectionWrites.push({path:publicMediaPath(id),kind:'set',data:{schemaVersion:'public-editorial-media-v1',id,environment:envTag,bucket,objectPath:publicObjectPath,mime:doc.mime,size:doc.size,width:doc.width,height:doc.height,sha256:doc.sha256,published:true,sanitized:true,revision:updatedDoc.revision}});
-    o.stagePublicMedia?.({mediaId:id,objectName:doc.objectName,publicObjectPath,mime:doc.mime,size:doc.size,sha256:doc.sha256});
+    o.stagePublicMedia?.({mediaId:id,outboxId:doc.outboxId||'',objectName:doc.objectName,publicObjectPath,mime:doc.mime,size:doc.size,sha256:doc.sha256});
    }else if(prevPub.length>0&&nextPub.length===0){
     if(get(publicMediaPath(id)))deletes.push({path:publicMediaPath(id),kind:'delete',data:null});
     o.unpublishPublicMedia?.({mediaId:id,publicObjectPath:'public-editorial/'+envTag+'/'+id});
@@ -574,7 +574,7 @@ function f4EditorialCommands_(){
   const m=validateMediaDoc(get(mediaDocPath(q.mediaId)),q.mediaId);
   N(m&&m.status!=='ARCHIVED','RESOURCE_NOT_FOUND');
   const isThumb=q.kind==='thumb';
-  return {mediaId:m.id,kind:q.kind,bucket:m.bucket,objectName:isThumb?m.thumbObjectName:m.objectName,mime:isThumb?m.thumbMime:m.mime,size:isThumb?m.thumbSize:m.size,sha256:isThumb?m.thumbSha256:m.sha256,name:m.name};
+  return {mediaId:m.id,outboxId:m.outboxId||'',kind:q.kind,bucket:m.bucket,objectName:isThumb?m.thumbObjectName:m.objectName,mime:isThumb?m.thumbMime:m.mime,size:isThumb?m.thumbSize:m.size,sha256:isThumb?m.thumbSha256:m.sha256,name:m.name};
  }
 
  function readView(options,params){

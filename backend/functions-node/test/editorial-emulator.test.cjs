@@ -275,7 +275,7 @@ test('editorial CMS end-to-end on Firestore Emulator: authz, drafts, preview, pu
      const total=cur+bytes.length;
      if(total===plan.descriptor.size){
       s.uploaded=true;
-      bucketObjects.set(plan.objectName,{bytes:Buffer.concat(s.chunks),mime:plan.descriptor.mime,sha256:crypto.createHash('sha256').update(Buffer.concat(s.chunks)).digest('hex'),generation:String(100+seq)});
+      bucketObjects.set(plan.objectName,{effectId:plan.effectId,bytes:Buffer.concat(s.chunks),mime:plan.descriptor.mime,sha256:crypto.createHash('sha256').update(Buffer.concat(s.chunks)).digest('hex'),generation:String(100+seq)});
       return {state:'UPLOADED'};
      }
      return {state:'UPLOADING'};
@@ -283,6 +283,7 @@ test('editorial CMS end-to-end on Firestore Emulator: authz, drafts, preview, pu
     async inspect(plan){
      const obj=bucketObjects.get(plan.objectName);
      if(!obj)return {outcome:'UNKNOWN',reason:'OBJECT_NOT_OBSERVED'};
+     if(obj.effectId!==plan.effectId)throw Object.assign(Error('UNRESOLVED_DEPENDENCY'),{code:'UNRESOLVED_DEPENDENCY'});
      return {outcome:'CONFIRMED',provider:'GOOGLE_CLOUD_STORAGE',externalId:plan.objectName,versionId:obj.generation,sha256:obj.sha256,size:obj.bytes.length,mime:obj.mime};
     },
     async downloadRange(plan,_gen,offset,len){

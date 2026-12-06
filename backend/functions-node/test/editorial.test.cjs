@@ -241,3 +241,73 @@ test('compose-editorial-rules includes imageMediaId and imageAlt in publicTimeli
  a(res.rules.includes('match /publicEditorialMedia/{id}'));
  a(res.rules.includes('// B02: untouched suffix'));
 });
+
+test('promotePublicMedia and editorialMediaAsset resolve real outboxId and thumb effectId without UNRESOLVED_DEPENDENCY',async()=>{
+ const h=setupEditorial();
+ const {promotePublicMedia,handleMedia}=require('../src/editorial-media.cjs');
+ const mediaId='edm_'+'1'.repeat(28);
+ const outboxId='a'.repeat(32);
+ const pubEffectId=crypto.createHash('sha256').update('pub|'+mediaId).digest('hex').slice(0,32);
+ const thumbEffectId=crypto.createHash('sha256').update('thumb|'+outboxId).digest('hex').slice(0,32);
+ const makePng=(w,fill)=>{
+  const buf=Buffer.alloc(37);
+  Buffer.from([137,80,78,71,13,10,26,10]).copy(buf,0);
+  buf.writeUInt32BE(13,8);buf.write('IHDR',12,4,'ascii');buf.writeUInt32BE(w,16);buf.writeUInt32BE(80,20);
+  buf[24]=8;buf[25]=6;buf.writeUInt32BE(0,29);Buffer.from('IEND').copy(buf,33);
+  buf[28]=fill;
+  return buf;
+ };
+ const master=makePng(120,7),thumb=makePng(60,3);
+ const masterSha=crypto.createHash('sha256').update(master).digest('hex');
+ const thumbSha=crypto.createHash('sha256').update(thumb).digest('hex');
+ const privPath='act-dev/editorial/media/'+mediaId,thumbPath='act-dev/editorial/thumbs/'+mediaId,pubPath='public-editorial/dev/'+mediaId;
+ const objects=new Map([
+  [privPath,{effectId:outboxId,bytes:master,mime:'image/png',sha256:masterSha,generation:'1'}],
+  [thumbPath,{effectId:thumbEffectId,bytes:thumb,mime:'image/png',sha256:thumbSha,generation:'2'}]
+ ]);
+ const strictProvider={
+  async inspect(plan){
+   const obj=objects.get(plan.objectName);
+   if(!obj)return {outcome:'UNKNOWN',reason:'OBJECT_NOT_OBSERVED'};
+   if(obj.effectId!==plan.effectId)throw Object.assign(Error('UNRESOLVED_DEPENDENCY'),{code:'UNRESOLVED_DEPENDENCY'});
+   return {outcome:'CONFIRMED',provider:'GOOGLE_CLOUD_STORAGE',externalId:plan.objectName,versionId:obj.generation,sha256:obj.sha256,size:obj.bytes.length,mime:obj.mime};
+  },
+  async downloadRange(plan,_gen,offset,len){return objects.get(plan.objectName).bytes.subarray(offset,offset+len);},
+  async initiate(plan){return {sessionUri:'https://upload.example.invalid/'+encodeURIComponent(plan.objectName)};},
+  async chunk(plan,uri,_offset,bytes){
+   const objName=decodeURIComponent(uri.split('/').pop());
+   objects.set(objName,{effectId:plan.effectId,bytes:Buffer.from(bytes),mime:plan.descriptor.mime,sha256:crypto.createHash('sha256').update(bytes).digest('hex'),generation:'3'});
+   return {state:'UPLOADED'};
+  }
+ };
+
+ await promotePublicMedia(strictProvider,[{mediaId,outboxId,objectName:privPath,publicObjectPath:pubPath,mime:'image/png',size:master.length,sha256:masterSha}]);
+ a.equal(objects.get(pubPath).effectId,pubEffectId);
+ a.equal(objects.get(pubPath).sha256,masterSha);
+ await a.rejects(promotePublicMedia(strictProvider,[{mediaId,outboxId:'9'.repeat(32),objectName:privPath,publicObjectPath:'public-editorial/dev/edm_'+'2'.repeat(28),mime:'image/png',size:master.length,sha256:masterSha}]),/UNRESOLVED_DEPENDENCY/);
+
+ h.docs['canonicalEditorialMedia/'+mediaId]={
+  schemaVersion:'canonical-editorial-media-v1',id:mediaId,outboxId,revision:2,status:'IN_DRAFT',
+  projectId:PROJECT,environment:'DEV',bucket:PROJECT+'.firebasestorage.app',
+  objectName:privPath,thumbObjectName:thumbPath,publicObjectPath:pubPath,
+  name:'foto.png',mime:'image/png',size:master.length,sha256:masterSha,width:120,height:80,
+  thumbMime:'image/png',thumbSize:thumb.length,thumbSha256:thumbSha,altText:'Teste',
+  createdAt:h.now,updatedAt:h.now
+ };
+ const stripRoot=pPath=>pPath.startsWith(ROOT+'/')?pPath.slice(ROOT.length+1):pPath;
+ const db={
+  projectId:PROJECT,
+  doc:path=>({path}),
+  runTransaction:fn=>fn({
+   get:async ref=>{const k=stripRoot(typeof ref==='string'?ref:ref.path);return {exists:!!h.docs[k],data:()=>h.docs[k]};},
+   set:(ref,v)=>{const k=stripRoot(typeof ref==='string'?ref:ref.path);h.docs[k]=v;},
+   update:(ref,v)=>{const k=stripRoot(typeof ref==='string'?ref:ref.path);h.docs[k]={...(h.docs[k]||{}),...v};}
+  })
+ };
+ const auth={verifyIdToken:async()=>({uid:'CF_ADMIN',sub:'CF_ADMIN',exp:Math.floor(h.now/1000)+3600,iat:Math.floor(h.now/1000),auth_time:Math.floor(h.now/1000)})};
+ const appCheck={verifyToken:async()=>({appId:'SYN_APP'})};
+ const thumbRes=await handleMedia({db,auth,appCheck,token:'tok',appCheckToken:'app',origin:'https://geapa-convergencia-dev.web.app',body:{action:'editorialMediaAsset',request:{mediaId,kind:'thumb'}},hooks:{provider:strictProvider}});
+ a.equal(thumbRes.result.sha256,thumbSha);
+ const masterRes=await handleMedia({db,auth,appCheck,token:'tok',appCheckToken:'app',origin:'https://geapa-convergencia-dev.web.app',body:{action:'editorialMediaAsset',request:{mediaId,kind:'master'}},hooks:{provider:strictProvider}});
+ a.equal(masterRes.result.sha256,masterSha);
+});
