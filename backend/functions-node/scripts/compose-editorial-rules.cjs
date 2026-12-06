@@ -6,7 +6,7 @@ const crypto = require('node:crypto');
 const assert = require('node:assert/strict');
 const hash = value => crypto.createHash('sha256').update(value).digest('hex');
 const EXPECTED_RELEASES = Object.freeze({
-  'projects/geapa-convergencia-dev/releases/cloud.firestore': 'f7333a2f341c4e5116ebe216cbb57b871eede89c936c7929eaa8188c037ac309',
+  'projects/geapa-convergencia-dev/releases/cloud.firestore': 'f157666bdd77d961406fa6a7e99c5736bde4acd7591cb08c756eaf3e253c64dc',
   'projects/portal-geapa/releases/cloud.firestore': 'f9efe7f017be45c9b3c27128bca10b961b2b13f2e39548f04619cdeb796fd4fe'
 });
 function transformEditorialRules(source, meta = {}) {
