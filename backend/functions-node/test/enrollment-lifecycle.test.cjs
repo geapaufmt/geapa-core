@@ -52,7 +52,7 @@ async function fixture(category,t){
   const auth={verifyIdToken:async()=>({uid,sub:uid,aud:DEMO,iss:'https://securetoken.google.com/'+DEMO,exp:Math.floor(now/1000)+3600,iat:Math.floor(now/1000),auth_time:Math.floor(now/1000),email,email_verified:true,...opts.claims})};
   try{return await executeMember({db,auth,appCheck,token:'synthetic',appCheckToken:'synthetic',origin:profile.origin,body:{action,request},hooks:opts.hooks});}
   finally{
-   if(real)for(const collection of ['memberEnrollments','memberEnrollmentIndexes','memberLinks','memberAuthBindings','memberCurrentStates','portalUsers','jobOutbox','memberAdmissionApprovals','memberAdmissionApprovalIndexes','memberIdentifiers','memberIdentifierClaims','memberNotificationIndexes','memberNotifications']){
+   if(real)for(const collection of ['memberEnrollments','memberEnrollmentIndexes','memberLinks','memberAuthBindings','memberCurrentStates','portalUsers','jobOutbox','memberAdmissionApprovals','memberAdmissionApprovalIndexes','memberIdentifiers','memberIdentifierClaims','memberNotificationIndexes','memberNotifications','memberAudit']){
     const snap=await db.collection(collection).get();for(const row of snap.docs)docs[row.ref.path]=row.data();
    }
   }
@@ -336,4 +336,56 @@ test('DEV technical draft window permits only its exact synthetic fixture and ne
  const closed=planDevDraft({docs,uid:'CF_ADMIN',personId:f.personId,registration:f.registration,expectedGrantRevision:4,close:true,now});for(const [p,v]of Object.entries(closed.writes))await set(p,v);
  await assert.rejects(prepare(payload),/ADMISSION_APPROVAL_REQUIRED|AUTHORIZATION_DENIED/);
  assert.equal(docs[gp].preregistrationWindow,undefined);assert.equal(Object.values(docs).filter(v=>v?.schemaVersion==='m1-memberLinks-v1'&&v.idPessoa===f.personId).length,0);
+});
+
+test('RH confirms admission with historical approvedOn before draft creation without activating link prematurely',async t=>{
+ const {docs,call,rh,submit,registration,set}=await fixture('MEMBRO_INGRESSANTE',t);
+ for(const path of Object.keys(docs).filter(p=>/^memberAdmissionApproval(s|Indexes)\//.test(p)))await set(path,null);
+ await set('memberExecutorScopes/SYN_ADMISSION',{...docs['memberExecutorScopes/SYN_ADMISSION'],personIds:[],approvalRefs:[],preregistrationDrafts:true});
+ const {categoriaIngresso,referenciaAprovacao,...basic}=registration,route='/admin/ingressos-membros/cadastrar';
+ const registered=await rh(route,basic),id=registered.request.operationId,person=registered.request.target.personId;
+ const enrollment=()=>docs['memberEnrollments/'+id];
+ const day=delta=>new Intl.DateTimeFormat('en-CA',{timeZone:'America/Cuiaba',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(Date.now()+delta*86400000));
+ const priorDate=day(-8),futureDate=day(1);
+ const confirm=(extra={})=>call('CF_ADMIN','memberPrepare',{operationId:op(),route:'/admin/ingressos-membros/convite',payload:{enrollmentId:id,revision:enrollment().revision,action:'CONFIRM_ADMISSION',membershipType:'MEMBRO_INGRESSANTE',approvedOn:priorDate,reason:'Decisão humana sintética anterior ao pré-cadastro',confirmed:true,...extra}});
+ for(const bad of [{approvedOn:futureDate},{approvedOn:'2026-02-30'},{approvedOn:'27/11/2026'},{approvedOn:'1899-12-31'},{reason:'   curta  '}]){
+  await assert.rejects(confirm(bad),/COMMAND_PAYLOAD_INVALID|DOMAIN_STATE_INVALID/);
+ }
+ const role=docs['memberRoleCatalog/CARGO-001'],fn=docs['memberFunctions/VIG-001'],pol=docs['memberAuthzPolicies/FAST_MEMBER_ROLE'];
+ for(const [rk,sc] of [['DIRETOR_ADMINISTRATIVO','ADMINISTRACAO'],['PRESIDENTE','PRESIDENCIA']]){
+  await set('memberRoleCatalog/CARGO-001',{...role,roleKey:rk});
+  await set('memberFunctions/VIG-001',{...fn,scopeKey:sc});
+  await set('memberAuthzPolicies/FAST_MEMBER_ROLE',{...pol,actorSelector:{...pol.actorSelector,roleKey:rk,actorScope:sc}});
+  await assert.rejects(confirm(),/ACCESS_REVOKED/);
+ }
+ await set('memberRoleCatalog/CARGO-001',role);await set('memberFunctions/VIG-001',fn);await set('memberAuthzPolicies/FAST_MEMBER_ROLE',pol);
+ const prepared=await confirm(),decisionOpId=prepared.request.operationId;
+ await assert.rejects(call('CF_ADMIN','memberExecute',prepared.request,{hooks:{afterCommit(){throw Error('LOST_RESPONSE');}}}),/LOST_RESPONSE/);
+ const recovered=await call('CF_ADMIN','memberRecover',prepared.key);
+ assert.equal(recovered.dto.receipt.state,'COMPLETED');
+ const approval=docs['memberAdmissionApprovals/AA_'+decisionOpId];
+ assert.equal(approval.active,true);
+ assert.equal(approval.approvedOn,priorDate);
+ assert.equal(approval.membershipType,'MEMBRO_INGRESSANTE');
+ assert.equal(enrollment().approval.approvedOn,priorDate);
+ assert.equal(enrollment().status,'PRE_REGISTERED');
+ assert.equal(Object.values(docs).filter(v=>v?.schemaVersion==='member-family-audit-v13'&&v.operationId===decisionOpId&&v.event==='INVITATION_CONFIRM_ADMISSION').length,1);
+ assert(!docs['memberLinks/V_'+id]);
+ assert(!docs['memberAuthBindings/SYN_INVITEE']);
+ const duplicate=await call('CF_ADMIN','memberExecute',prepared.request);
+ assert.equal(duplicate.dto.receipt.state,'COMPLETED');
+ assert.equal(Object.keys(docs).filter(p=>p.startsWith('memberAdmissionApprovals/')&&docs[p]).length,1);
+ await assert.rejects(confirm(),/DOMAIN_STATE_INVALID/);
+ await rh('/admin/ingressos-membros/convite',{enrollmentId:id,revision:enrollment().revision,action:'SEND',reason:'Convite sintético após decisão anterior'});
+ assert.equal(enrollment().status,'INVITED');
+ const candidate=(action,payload={})=>submit('SYN_INVITEE','memberEnrollmentPrepare',{revision:enrollment().revision,action,payload});
+ await call('SYN_INVITEE','memberEnrollmentOpen',{});
+ await candidate('ACCEPT');
+ await candidate('SAVE',{profile:{cpf:'52998224725',birthDate:'2001-05-01',countryCode:'BR',stateCode:'MT',city:'Sinop',courseId:'AGRONOMIA_UFMT_SINOP'}});
+ const terms=(await call('SYN_INVITEE','memberEnrollmentOpen',{})).result.data;
+ await candidate('ACKNOWLEDGE',{accepted:true,termVersion:terms.normTermVersion,documents:terms.norms.map(({id,version})=>({id,version}))});
+ await candidate('COMPLETE');
+ assert.equal(enrollment().status,'COMPLETED');
+ assert.equal(docs['memberLinks/V_'+id].type,'MEMBRO_INGRESSANTE');
+ assert.equal(docs['memberLinks/V_'+id].startDate,day(0));
 });
