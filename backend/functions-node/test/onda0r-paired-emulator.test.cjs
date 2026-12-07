@@ -27,7 +27,7 @@ const { READER_ROUTES, BLOCKED_OPERATIONAL_READER_ROUTES } = require('../src/can
 test('R0-09 & R0-10 (paired Portal + Firestore/Auth/Storage emulators): exact commit parity, transactional CAS/revocation/replay, pagination & telemetry isolation', {
   skip: process.env.GEAPA_ONDA0R_EMULATOR_TEST !== '1'
 }, async t => {
-  const fixtureSpec = JSON.parse(fs.readFileSync(path.join(__dirname, '../config/paired-portal-fixture.json'), 'utf8'));
+  const fixtureSpec = JSON.parse(fs.readFileSync(path.join(__dirname, '../config/paired-portal-fixture.json'), 'utf8').replace(/^\uFEFF/, ''));
   a.match(fixtureSpec.commit, /^[0-9a-f]{40}$/);
   a.ok(process.env.FIREBASE_STORAGE_EMULATOR_HOST, 'Storage emulator must run alongside Firestore/Auth in CI');
 
@@ -78,12 +78,21 @@ test('R0-09 & R0-10 (paired Portal + Firestore/Auth/Storage emulators): exact co
   const linkId = 'LINK_0';
   const caseId = cycle => JSON.parse(base.domain.run('x=>f4MemberAttendanceCases_().caseId(x.person,x.cycle)', { person: personId, cycle }));
 
-  // Rebind CF_ADMIN fixture records cleanly to real Auth Emulator UID
+  // Rebind CF_ADMIN fixture records cleanly to real Auth Emulator UID while preserving Firestore Timestamps
+  const cloneDocValue = v => {
+    if (typeof v === 'string') return v.replaceAll('CF_ADMIN', realUid);
+    if (v && typeof v === 'object' && v.constructor?.name === 'Timestamp') return new Timestamp(v.seconds, v.nanoseconds);
+    if (Array.isArray(v)) return v.map(cloneDocValue);
+    if (v && typeof v === 'object') {
+      const out = {};
+      for (const [pk, pv] of Object.entries(v)) out[pk] = cloneDocValue(pv);
+      return out;
+    }
+    return v;
+  };
   const docs = {};
   for (const [k, v] of Object.entries(rawDocs)) {
-    const newKey = k.replaceAll('CF_ADMIN', realUid);
-    const cloned = JSON.parse(JSON.stringify(v).replaceAll('CF_ADMIN', realUid));
-    docs[newKey] = cloned;
+    docs[k.replaceAll('CF_ADMIN', realUid)] = cloneDocValue(v);
   }
   const actor = docs['memberAuthBindings/' + realUid];
   const subject = docs['memberAuthzSubjects/' + actor.idPessoa];
@@ -96,6 +105,17 @@ test('R0-09 & R0-10 (paired Portal + Firestore/Auth/Storage emulators): exact co
     fieldMasks: sp.fieldMasks
   };
   const resources = ['memberLinks/' + linkId, 'memberAttendanceCases/' + caseId('C1')];
+  docs['memberAuthzPolicies/RH_CASE_READ'] = {
+    ...docs['memberAuthzPolicies/PEOPLE_POLICY'],
+    id: 'RH_CASE_READ',
+    capabilities: ['MEMBERS_CASE_READ'],
+    targets: { ...docs['memberAuthzPolicies/PEOPLE_POLICY'].targets, allowedResources: resources },
+    fieldMasks: { MEMBERS_CASE_READ: ['attendanceCases'] }
+  };
+  docs['memberAuthzPolicies/CF_DEV_ACT_POLICY'] = {
+    ...docs['memberAuthzPolicies/CF_DEV_ACT_POLICY'],
+    actorSelector: { kind: 'ROLE', roleKey: 'DIRETOR_RECURSOS_HUMANOS', group: 'DIRETORIA', actorScope: 'RECURSOS_HUMANOS' }
+  };
   docs['memberExplicitGrants/SYN_RH'] = {
     schemaVersion: 'member-explicit-grant-v13', id: 'SYN_RH', revision: 1, active: true, origin: 'SYN_TEST',
     approvalRef: 'SYN_APPROVAL', issuerRef: 'SYN_AUTHORITY', uid: realUid, idPessoa: actor.idPessoa,
@@ -107,7 +127,7 @@ test('R0-09 & R0-10 (paired Portal + Firestore/Auth/Storage emulators): exact co
   };
   docs['memberOperationalConfig/portal'] = {
     ...docs['memberOperationalConfig/portal'],
-    policyIds: ['PEOPLE_POLICY'],
+    policyIds: ['PEOPLE_POLICY', 'RH_CASE_READ'],
     commands: ['members.attendance.record', 'members.discipline.dismiss'],
     disciplineGrantIds: ['SYN_RH']
   };
@@ -303,11 +323,17 @@ test('R0-09 & R0-10 (paired Portal + Firestore/Auth/Storage emulators): exact co
       const stalePage = JSON.parse(domain.run('x=>f4ActivitiesOwnPresentationPage_(x.items,10,"APR_MISSING")', { items }));
       a.equal(stalePage.itens.length, 10);
 
-      // readAct with canonical route & unknown probe logged safely
+      // readAct with canonical routes & unknown probe logged safely
       const okReadLogs = [];
       const okRead = await callHttp('actRead', { route: '/act/context', params: {} }, { log: s => okReadLogs.push(JSON.parse(s)) });
       a.equal(okRead.body.route, '/act/context');
       a.equal(okReadLogs[0].route, '/act/context');
+
+      const rhReadLogs = [];
+      const rhRead = await callHttp('actRead', { route: '/admin/frequencia-rh/providencias', params: { cycleId: 'C1', personId } }, { log: s => rhReadLogs.push(JSON.parse(s)) });
+      a.equal(rhRead.body.route, '/admin/frequencia-rh/providencias');
+      a.equal(rhRead.body.result.data.items.length, 1);
+      a.equal(rhReadLogs[0].route, '/admin/frequencia-rh/providencias');
 
       const badReadLogs = [];
       const badRead = await callHttp('actRead', { route: '/evil/probe-in-emulator', params: {} }, { log: s => badReadLogs.push(JSON.parse(s)) });
