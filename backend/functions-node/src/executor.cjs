@@ -1,9 +1,10 @@
 'use strict';
 const {Store}=require('./firestore.cjs'),{createDomain}=require('./domain.cjs'),{fence,fail,ACTIVITY,EXECUTOR}=require('./environment.cjs');
 const pilot=require('./pilot.cjs'),{authenticate:verifyActor,appCheckGate}=require('./auth.cjs');
-async function execute({db,auth,token,body,appCheck,appCheckToken,origin,hooks={}}){
+async function execute({db,auth,token,body,appCheck,appCheckToken,origin,hooks={},telemetry=null}){
  const env=fence();if(!env.emulator&&Object.keys(hooks).length)fail('DESTINATION_INVALID');
- const started=performance.now(),phases={};let actor;
+ const started=performance.now(),phases={};let actor,store=null,request=null;
+ try{
  let priorOwner=null;let expanded=process.env.GEAPA_ACTIVITY_COMMANDS_ENABLED==='true';
  // A prior pilot receipt keeps its original adapter after the wider lane opens.
  // Never transfer an uncertain operation merely because Hosting changed routes.
@@ -22,13 +23,13 @@ async function execute({db,auth,token,body,appCheck,appCheckToken,origin,hooks={
  if(flowEnabled&&['ACT.ACTIVITY_SAVE','ACT.ACTIVITY_PUBLICATION_SET','ACT.ACTIVITY_REALIZE'].includes(flowType)){if(priorOwner)flow=!!priorOwner.routeId?.startsWith('ACT_FLOW_');else if(body.request.payload?.activityRef){await verifyActor(auth,token);if(db.projectId!==env.projectId)fail('DESTINATION_INVALID');const id=body.request.payload.activityRef.id;if(!/^[A-Za-z0-9_-]{1,128}$/.test(id))fail('COMMAND_PAYLOAD_INVALID');const a=(await db.doc('canonicalActivities/'+id).get()).data();flow=!!a?.presentationSessionRef||(flowType==='ACT.ACTIVITY_REALIZE'&&body.request.payload?.finalizeAttendance===true);}}
  if(flow)expanded=true;
  const adapter=flow?require('./act-flows.cjs'):expanded?require('./activity-commands.cjs'):pilot;
- const store=flow?new adapter.FlowStore(db):expanded?new adapter.ActivityStore(db):new Store(db),domain=createDomain(x=>store.io(x));
+ const storeInstance=flow?new adapter.FlowStore(db):expanded?new adapter.ActivityStore(db):new Store(db),domain=createDomain(x=>storeInstance.io(x));store=storeInstance;
  const run=(fn,x)=>{const v=domain.run(fn,x);return v===undefined?undefined:JSON.parse(v);};
  const phase=async(name,fn)=>{const t=performance.now();try{return await fn();}finally{phases[name]=(phases[name]||0)+performance.now()-t;}};
  const authenticate=()=>phase('authMs',async()=>{actor=await verifyActor(auth,token);store.identity=actor;run('(x)=>nodeIdentity(x)',actor);});
  await authenticate();
  if(!body||Object.keys(body).some(k=>!['action','request'].includes(k))||!body.request)fail('COMMAND_PAYLOAD_INVALID');
- let request,key,result;
+ let key,result;
  store.action=body.action;
  await store.read(()=>null);
  const appCheckSpec=JSON.stringify(store.control.appCheck);
@@ -92,5 +93,8 @@ async function execute({db,auth,token,body,appCheck,appCheckToken,origin,hooks={
   catch{projection={state:'STALE',rebuildRequired:true,retryAction:'recover',operationId:key.operationId};}
  }
  return {key,result,projection,metrics:{...store.metrics,...phases,totalMs:performance.now()-started}};
+ }finally{
+  if(telemetry&&typeof telemetry==='object'){Object.assign(telemetry,store?.metrics||{},phases);if(Array.isArray(request?.target?.expected))telemetry.dependencyCount=request.target.expected.length;}
+ }
 }
 module.exports={execute};

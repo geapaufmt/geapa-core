@@ -64,11 +64,12 @@ class MemberStore extends Store{
   }
  }
 }
-async function executeMember({db,auth,appCheck,token,appCheckToken,origin,body,hooks={},bindingAdmin=null}){
+async function executeMember({db,auth,appCheck,token,appCheckToken,origin,body,hooks={},bindingAdmin=null,telemetry=null}){
  const acceptedTypes=bindingAdmin?[...types,'members.binding.associate']:types;
  const started=performance.now(),env=fence();if(!env.emulator&&Object.keys(hooks).length)fail('DESTINATION_INVALID');
  if(!body||Object.keys(body).sort().join()!=='action,request'||!['memberPrepare','memberExecute','memberStatus','memberRecover','memberEnrollmentOpen','memberEnrollmentRead','memberEnrollmentPrepare','memberLegacyRegistrationStatus','memberRegistrationApproval'].includes(body.action))fail('COMMAND_TYPE_INVALID');
  const identity=await authenticate(auth,token),store=new MemberStore(db,identity),domain=createDomain(x=>store.io(x));
+ try{
  const run=(fn,v)=>{const r=domain.run(fn,v);return r===undefined?undefined:JSON.parse(r);};run('(x)=>nodeIdentity(x)',identity);
  // Candidate requests can only enter the invitation family and its owner-bound receipt.
  const receiptLookup=['memberRecover','memberStatus'].includes(body.action)&&body.request?.commandType==='members.onboarding.complete';
@@ -169,5 +170,8 @@ async function executeMember({db,auth,appCheck,token,appCheckToken,origin,body,h
   if(claim.state!=='CLAIMED')result=claim;else{await hooks.afterClaim?.(key);try{result=await store.transaction(guarded(()=>run('(x)=>pipeline.recovery.finalize(nodeTx,pipeline.recovery.authenticate("verified"),x.key,x.handle)',{key,handle:claim.handle})));}catch(e){await store.transaction(guarded(()=>run('(x)=>pipeline.recovery.release(nodeTx,pipeline.recovery.authenticate("verified"),x.key,x.handle)',{key,handle:claim.handle}))).catch(()=>{});throw e;}await hooks.afterCommit?.(key);}}
  const dto=await store.transaction(guarded(()=>run('(k)=>f4MemberConsumers_().createLocal({config:nodeConfig,recovery:pipeline.recovery}).status(nodeTx,pipeline.recovery.authenticate("verified"),k)',key)));
  return {key,result,dto,projection:{state:'INVALIDATED',rebuildRequired:true},metrics:{...store.metrics,totalMs:performance.now()-started}};
+ }finally{
+  if(telemetry&&typeof telemetry==='object')Object.assign(telemetry,store.metrics);
+ }
 }
 module.exports={MemberStore,executeMember,types,CONTROL,control};

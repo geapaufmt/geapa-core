@@ -7,6 +7,7 @@ const {authenticate,appCheckGate}=require('./auth.cjs');
 const {CONTROL,validateControl}=require('./projection-recovery.cjs');
 const {ROOT,fence,fail}=require('./environment.cjs');
 const {routes:bootstrapRoutes}=require('./member-readers.cjs');
+const MAX_SPECIALIZED_ROUTES=64;
 function control(c,uid,route,linkedSynthetic=false){
  validateControl(c);
  const temporary=linkedSynthetic||require('./dev-institutional-reader-scope.cjs').admitted(c,uid,route,Date.now(),require('./environment.cjs').PRODUCTION);
@@ -14,7 +15,7 @@ function control(c,uid,route,linkedSynthetic=false){
  if(['DEV_READERS_OPERATIONAL','PROD_READERS_OPERATIONAL'].includes(c.mode)&&['/admin/apresentacoes/cotas','/admin/apresentacoes/incidencia'].includes(route))fail('CONFIG_CAPABILITY_DISABLED');
  const r=c.specializedReaders;
  if(r?.enabled!==true||!Array.isArray(r.actorUids)||!r.actorUids.length||r.actorUids.length>(require('./environment.cjs').PRODUCTION?128:16)||!r.actorUids.includes(uid)&&!temporary||
- !Array.isArray(r.routes)||!r.routes.length||r.routes.length>((r.routes.includes('/admin/gestao-institucional')?49:48)+(r.routes.includes('/admin/ciclos-semestres/parametros')?1:0)+(r.routes.includes('/admin/frequencia-rh')?1:0)+(r.routes.includes('/admin/frequencia-rh/providencias')?1:0)+(r.routes.includes('/admin/conteudo-publico')?1:0)+(r.routes.includes('/admin/atividades')?1:0)+['/meu-vinculo/notificacoes','/meu-vinculo/notificacoes/leitura'].filter(route=>r.routes.includes(route)).length)||new Set(r.routes).size!==r.routes.length||!r.routes.includes(route))fail('PILOT_DISABLED');
+ !Array.isArray(r.routes)||!r.routes.length||r.routes.length>MAX_SPECIALIZED_ROUTES||r.routes.some(x=>typeof x!=='string'||!/^\/[a-z0-9/_-]{1,127}$/.test(x))||new Set(r.routes).size!==r.routes.length||!r.routes.includes(route))fail('PILOT_DISABLED');
  return c;
 }
 class ReaderStore extends Store{
@@ -57,13 +58,15 @@ function contract(body){
  if(q.route==='/atividades/chamada'&&Object.hasOwn(q,'readOnly')&&typeof q.readOnly!=='boolean')fail('COMMAND_PAYLOAD_INVALID');
  return q;
 }
-async function readAct({db,auth,appCheck,token,appCheckToken,origin,body,hooks={},workspacePhase=null}){
+async function readAct({db,auth,appCheck,token,appCheckToken,origin,body,hooks={},workspacePhase=null,telemetry=null}){
  const started=performance.now(),request=contract(body),timing={authMs:0,authCalls:0};
  if(!fence().emulator&&Object.keys(hooks).length)fail('DESTINATION_INVALID');
  const verify=async()=>{const t=performance.now();timing.authCalls++;try{return await authenticate(auth,token);}finally{timing.authMs+=performance.now()-t;}};
- const identity=await verify(),probe=new ReaderStore(db,identity,request),pinned=await probe.read(()=>probe.guard());
- const at=performance.now();await appCheckGate(appCheck,appCheckToken,pinned,origin);timing.appCheckMs=performance.now()-at;
- const store=new ReaderStore(db,identity,request,pinned),domain=createDomain(x=>store.io(x));
+ let probe=null,store=null;
+ try{
+  const identity=await verify();probe=new ReaderStore(db,identity,request);const pinned=await probe.read(()=>probe.guard());
+  const at=performance.now();await appCheckGate(appCheck,appCheckToken,pinned,origin);timing.appCheckMs=performance.now()-at;
+  store=new ReaderStore(db,identity,request,pinned);const domain=createDomain(x=>store.io(x));
  if(hooks.queryConcurrency===1)store.queryConcurrency=1;
  hooks.configureDomain?.(domain);
  const run=(fn,x)=>{const v=domain.run(fn,x);return v===undefined?undefined:JSON.parse(v);};
@@ -90,6 +93,9 @@ async function readAct({db,auth,appCheck,token,appCheckToken,origin,body,hooks={
   return result;
  });
  if(Buffer.byteLength(JSON.stringify(result))>(workspacePhase?36*1024*1024:700000))fail('SCOPE_TOO_LARGE');
- return {route:request.route,result,...(store.discoveryDiagnostics?{readDiscovery:{rounds:store.metrics.discoveryRounds,trace:store.discoveryTrace||[]}}:{}),metrics:{...store.metrics,...timing,controlReads:probe.metrics.reads,controlSdkCalls:probe.metrics.sdkCalls,totalMs:Math.round(performance.now()-started)}};
+  return {route:request.route,result,...(store.discoveryDiagnostics?{readDiscovery:{rounds:store.metrics.discoveryRounds,trace:store.discoveryTrace||[]}}:{}),metrics:{...store.metrics,...timing,controlReads:probe.metrics.reads,controlSdkCalls:probe.metrics.sdkCalls,totalMs:Math.round(performance.now()-started)}};
+ }finally{
+  if(telemetry&&typeof telemetry==='object')Object.assign(telemetry,timing,{controlReads:probe?.metrics?.reads||0,controlSdkCalls:probe?.metrics?.sdkCalls||0},store?store.metrics:{});
+ }
 }
-module.exports={readAct,ReaderStore,contract,control,bootstrapRoutes};
+module.exports={readAct,ReaderStore,contract,control,bootstrapRoutes,MAX_SPECIALIZED_ROUTES};
