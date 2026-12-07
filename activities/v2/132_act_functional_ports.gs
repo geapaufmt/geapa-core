@@ -436,7 +436,7 @@ function f4ActivityLifecycleDependencies_(cmd,ref,d,input,get,M){
  if(cmd==='ACTIVITY_PUBLICATION_SET'){
   const cancelOrReopen=['CANCEL','REOPEN'].includes(p.action);
   if(kind==='activity')return [d.cycleRef,d.realizationRef,...(cancelOrReopen&&d.presentationSessionRef?[d.presentationSessionRef]:[])].filter(Boolean);
-  if(kind==='cycle')return cancelOrReopen&&d.currentConfigRef?[d.currentConfigRef]:[];
+  if(kind==='cycle')return cancelOrReopen?[d.currentConfigRef,d.scheduledConfigRef&&d.scheduledConfigRef.kind!=='NONE'?d.scheduledConfigRef:null].filter(Boolean):[];
   return [];
  }
  const calendarEdit=['ACTIVITY_SAVE','ACTIVITY_RECTIFICATION_DECIDE'].includes(cmd);
@@ -460,11 +460,13 @@ function f4ActivityLifecycleDependencies_(cmd,ref,d,input,get,M){
  if(kind==='attendanceCollection')return [d.policyRef,d.frequencyBasis?.periodRef].filter(Boolean);
  if(kind==='attendancePolicy')return [d.frequencyBasis?.periodRef,d.proofUploadPolicyRef].filter(Boolean);
  if(kind==='cycle'){
-  if(!calendarEdit||!d.currentConfigRef)return [];
+  if(!calendarEdit)return [];
+  const cfgRefs=[d.currentConfigRef,d.scheduledConfigRef&&d.scheduledConfigRef.kind!=='NONE'?d.scheduledConfigRef:null].filter(Boolean);
+  if(!cfgRefs.length)return [];
   const needsCfg=!!(p.calendarAssessmentRef||p.sessionRef);
-  if(needsCfg)return [d.currentConfigRef];
+  if(needsCfg)return cfgRefs;
   const act=p.activityRef?.kind==='activity'?get(M.path(p.activityRef)):null;
-  return act?.presentationSessionRef?[d.currentConfigRef]:[];
+  return act?.presentationSessionRef?cfgRefs:[];
  }
  return [];
 }
@@ -483,7 +485,7 @@ function f4MaterialAndPhotoDependencies_(cmd,kind,d){
  if(kind==='correctionRequest')return [d.presentationRef,d.opportunityRef].filter(Boolean);
  if(kind==='outbox')return [d.artifactRef,d.policyRef,d.targetRef].filter(Boolean);
  if(kind==='policy')return [d.uploadPolicyRef,d.photoPolicyRef,...(Array.isArray(d.items)?d.items.map(i=>i?.ref):[])].filter(Boolean);
- if(kind==='cycle')return [d.currentConfigRef].filter(Boolean);
+ if(kind==='cycle')return [d.currentConfigRef,d.scheduledConfigRef&&d.scheduledConfigRef.kind!=='NONE'?d.scheduledConfigRef:null].filter(Boolean);
  if(kind==='config')return [d.parameters?.ordinaryMaterialRequirementRef].filter(Boolean);
  if(kind==='artifact')return [d.evidenceRef].filter(Boolean);
  return [];
