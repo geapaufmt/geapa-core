@@ -1,0 +1,495 @@
+{
+  "schemaVersion": 1,
+  "baseline": {
+    "coreMainCommit": "a4903b4640bb3694c8ef994b951b94d9d1aa11e8",
+    "prodProjectId": "portal-geapa",
+    "devProjectId": "geapa-convergencia-dev",
+    "prodCompositeIndexCount": 69,
+    "q9ProdIndexId": "CICAgOi3pZQK",
+    "q9DevIndexId": "CICAgJjF9oIL"
+  },
+  "policies": {
+    "prohibitForceDeploy": true,
+    "prohibitAutomaticIndexMutation": true,
+    "requireExplicitNameTieBreakerWhenDifferingFromLastFieldDirection": true
+  },
+  "dormantQueriesNotProvisionedInProd": [
+    {
+      "queryId": "Q21",
+      "source": "activities/v2/117_act_query_contracts.gs & 118_act_queries.gs",
+      "reason": "Consulta dormente ordenada por effectiveFrom DESC, number DESC (__name__ ASC) não emitida pelo reader-query.cjs atual (que usa __name__ ASC); existente em DEV (ASC) e com variante histórica DESC em PROD.",
+      "autoCreate": false,
+      "index": {
+        "collectionGroup": "configRevisions",
+        "queryScope": "COLLECTION",
+        "fields": [
+          {
+            "fieldPath": "effectiveFrom",
+            "order": "DESCENDING"
+          },
+          {
+            "fieldPath": "number",
+            "order": "DESCENDING"
+          },
+          {
+            "fieldPath": "__name__",
+            "order": "ASCENDING"
+          }
+        ]
+      }
+    },
+    {
+      "queryId": "Q15",
+      "source": "activities/v2/117_act_query_contracts.gs & 118_act_queries.gs",
+      "reason": "Consulta dormente em 118_act_queries.gs não emitida pelos adaptadores Node PROD; existente em DEV (ASC) e com variante histórica DESC em PROD. Não provisionar automaticamente até decisão da Onda 3A/4A.",
+      "autoCreate": false,
+      "index": {
+        "collectionGroup": "items",
+        "queryScope": "COLLECTION",
+        "fields": [
+          {
+            "fieldPath": "dateKnown",
+            "order": "ASCENDING"
+          },
+          {
+            "fieldPath": "generationId",
+            "order": "ASCENDING"
+          },
+          {
+            "fieldPath": "personId",
+            "order": "ASCENDING"
+          },
+          {
+            "fieldPath": "schemaVersion",
+            "order": "ASCENDING"
+          },
+          {
+            "fieldPath": "sourceMemberRevision",
+            "order": "ASCENDING"
+          },
+          {
+            "fieldPath": "viewKind",
+            "order": "ASCENDING"
+          },
+          {
+            "fieldPath": "occurrenceCivilDate",
+            "order": "DESCENDING"
+          },
+          {
+            "fieldPath": "__name__",
+            "order": "ASCENDING"
+          }
+        ]
+      }
+    },
+    {
+      "queryId": "Q15-unknown",
+      "source": "activities/v2/117_act_query_contracts.gs & 118_act_queries.gs",
+      "reason": "Consulta dormente em 118_act_queries.gs não emitida pelos adaptadores Node PROD; existente em DEV (ASC) e com variante histórica DESC em PROD. Não provisionar automaticamente até decisão da Onda 3A/4A.",
+      "autoCreate": false,
+      "index": {
+        "collectionGroup": "items",
+        "queryScope": "COLLECTION",
+        "fields": [
+          {
+            "fieldPath": "dateKnown",
+            "order": "ASCENDING"
+          },
+          {
+            "fieldPath": "generationId",
+            "order": "ASCENDING"
+          },
+          {
+            "fieldPath": "personId",
+            "order": "ASCENDING"
+          },
+          {
+            "fieldPath": "schemaVersion",
+            "order": "ASCENDING"
+          },
+          {
+            "fieldPath": "sourceMemberRevision",
+            "order": "ASCENDING"
+          },
+          {
+            "fieldPath": "viewKind",
+            "order": "ASCENDING"
+          },
+          {
+            "fieldPath": "recordedAt",
+            "order": "DESCENDING"
+          },
+          {
+            "fieldPath": "__name__",
+            "order": "ASCENDING"
+          }
+        ]
+      }
+    },
+    {
+      "queryId": "Q26",
+      "source": "activities/v2/117_act_query_contracts.gs & 118_act_queries.gs",
+      "reason": "Consulta dormente de rascunhos presentationUserDrafts não emitida pelos adaptadores Node PROD; existente em DEV (ASC) e com variante histórica DESC em PROD.",
+      "autoCreate": false,
+      "index": {
+        "collectionGroup": "presentationUserDrafts",
+        "queryScope": "COLLECTION",
+        "fields": [
+          {
+            "fieldPath": "draftKind",
+            "order": "ASCENDING"
+          },
+          {
+            "fieldPath": "ownerBindingVersion",
+            "order": "ASCENDING"
+          },
+          {
+            "fieldPath": "ownerPersonRef",
+            "order": "ASCENDING"
+          },
+          {
+            "fieldPath": "ownerUid",
+            "order": "ASCENDING"
+          },
+          {
+            "fieldPath": "schemaVersion",
+            "order": "ASCENDING"
+          },
+          {
+            "fieldPath": "editedAt",
+            "order": "DESCENDING"
+          },
+          {
+            "fieldPath": "__name__",
+            "order": "ASCENDING"
+          }
+        ]
+      }
+    }
+  ],
+  "prodOnlyHistoricalIndexes": [
+    {
+      "category": "LEGACY_V1_COLLECTION_INDEX",
+      "reason": "Índice histórico v1 preservado em PROD (não utilizado em DEV) para evitar qualquer remoção destrutiva.",
+      "preserveInProd": true,
+      "index": {
+        "collectionGroup": "activities",
+        "queryScope": "COLLECTION",
+        "fields": [
+          {
+            "fieldPath": "ativo",
+            "order": "ASCENDING"
+          },
+          {
+            "fieldPath": "environment",
+            "order": "ASCENDING"
+          },
+          {
+            "fieldPath": "schemaVersion",
+            "order": "ASCENDING"
+          },
+          {
+            "fieldPath": "portalReadContract",
+            "order": "ASCENDING"
+          },
+          {
+            "fieldPath": "activityFieldAuthorityVersion",
+            "order": "ASCENDING"
+          },
+          {
+            "fieldPath": "portalReadAudience",
+            "order": "ASCENDING"
+          },
+          {
+            "fieldPath": "portalReadReleaseAtMs",
+            "order": "ASCENDING"
+          },
+          {
+            "fieldPath": "__name__",
+            "order": "ASCENDING"
+          }
+        ]
+      }
+    },
+    {
+      "category": "HISTORICAL_DESC_TIE_BREAKER",
+      "reason": "Variante histórica em PROD com __name__ DESCENDING preservada integralmente para compatibilidade e proibição de remoção destrutiva.",
+      "preserveInProd": true,
+      "index": {
+        "collectionGroup": "calendarAssignments",
+        "queryScope": "COLLECTION",
+        "fields": [
+          {
+            "fieldPath": "unitRef",
+            "order": "ASCENDING"
+          },
+          {
+            "fieldPath": "createdAt",
+            "order": "DESCENDING"
+          },
+          {
+            "fieldPath": "__name__",
+            "order": "DESCENDING"
+          }
+        ]
+      }
+    },
+    {
+      "category": "HISTORICAL_DESC_TIE_BREAKER",
+      "reason": "Variante histórica em PROD com __name__ DESCENDING preservada integralmente para compatibilidade e proibição de remoção destrutiva.",
+      "preserveInProd": true,
+      "index": {
+        "collectionGroup": "configRevisions",
+        "queryScope": "COLLECTION",
+        "fields": [
+          {
+            "fieldPath": "effectiveFrom",
+            "order": "DESCENDING"
+          },
+          {
+            "fieldPath": "number",
+            "order": "DESCENDING"
+          },
+          {
+            "fieldPath": "__name__",
+            "order": "DESCENDING"
+          }
+        ]
+      }
+    },
+    {
+      "category": "HISTORICAL_DESC_TIE_BREAKER",
+      "reason": "Variante histórica em PROD com __name__ DESCENDING preservada integralmente para compatibilidade e proibição de remoção destrutiva.",
+      "preserveInProd": true,
+      "index": {
+        "collectionGroup": "items",
+        "queryScope": "COLLECTION",
+        "fields": [
+          {
+            "fieldPath": "dateKnown",
+            "order": "ASCENDING"
+          },
+          {
+            "fieldPath": "generationId",
+            "order": "ASCENDING"
+          },
+          {
+            "fieldPath": "personId",
+            "order": "ASCENDING"
+          },
+          {
+            "fieldPath": "schemaVersion",
+            "order": "ASCENDING"
+          },
+          {
+            "fieldPath": "sourceMemberRevision",
+            "order": "ASCENDING"
+          },
+          {
+            "fieldPath": "viewKind",
+            "order": "ASCENDING"
+          },
+          {
+            "fieldPath": "occurrenceCivilDate",
+            "order": "DESCENDING"
+          },
+          {
+            "fieldPath": "__name__",
+            "order": "DESCENDING"
+          }
+        ]
+      }
+    },
+    {
+      "category": "HISTORICAL_DESC_TIE_BREAKER",
+      "reason": "Variante histórica em PROD com __name__ DESCENDING preservada integralmente para compatibilidade e proibição de remoção destrutiva.",
+      "preserveInProd": true,
+      "index": {
+        "collectionGroup": "items",
+        "queryScope": "COLLECTION",
+        "fields": [
+          {
+            "fieldPath": "dateKnown",
+            "order": "ASCENDING"
+          },
+          {
+            "fieldPath": "generationId",
+            "order": "ASCENDING"
+          },
+          {
+            "fieldPath": "personId",
+            "order": "ASCENDING"
+          },
+          {
+            "fieldPath": "schemaVersion",
+            "order": "ASCENDING"
+          },
+          {
+            "fieldPath": "sourceMemberRevision",
+            "order": "ASCENDING"
+          },
+          {
+            "fieldPath": "viewKind",
+            "order": "ASCENDING"
+          },
+          {
+            "fieldPath": "recordedAt",
+            "order": "DESCENDING"
+          },
+          {
+            "fieldPath": "__name__",
+            "order": "DESCENDING"
+          }
+        ]
+      }
+    },
+    {
+      "category": "LEGACY_V1_COLLECTION_INDEX",
+      "reason": "Índice histórico v1 preservado em PROD (não utilizado em DEV) para evitar qualquer remoção destrutiva.",
+      "preserveInProd": true,
+      "index": {
+        "collectionGroup": "presentations",
+        "queryScope": "COLLECTION",
+        "fields": [
+          {
+            "fieldPath": "cicloSnapshot",
+            "order": "ASCENDING"
+          },
+          {
+            "fieldPath": "semestreSnapshot",
+            "order": "ASCENDING"
+          },
+          {
+            "fieldPath": "scheduledAt",
+            "order": "ASCENDING"
+          },
+          {
+            "fieldPath": "__name__",
+            "order": "ASCENDING"
+          }
+        ]
+      }
+    },
+    {
+      "category": "LEGACY_V1_COLLECTION_INDEX",
+      "reason": "Índice histórico v1 preservado em PROD (não utilizado em DEV) para evitar qualquer remoção destrutiva.",
+      "preserveInProd": true,
+      "index": {
+        "collectionGroup": "presentations",
+        "queryScope": "COLLECTION",
+        "fields": [
+          {
+            "fieldPath": "idPessoaApresentador",
+            "order": "ASCENDING"
+          },
+          {
+            "fieldPath": "scheduledAt",
+            "order": "DESCENDING"
+          },
+          {
+            "fieldPath": "__name__",
+            "order": "DESCENDING"
+          }
+        ]
+      }
+    },
+    {
+      "category": "LEGACY_V1_COLLECTION_INDEX",
+      "reason": "Índice histórico v1 preservado em PROD (não utilizado em DEV) para evitar qualquer remoção destrutiva.",
+      "preserveInProd": true,
+      "index": {
+        "collectionGroup": "presentations",
+        "queryScope": "COLLECTION",
+        "fields": [
+          {
+            "fieldPath": "statusTituloEixo",
+            "order": "ASCENDING"
+          },
+          {
+            "fieldPath": "ativo",
+            "order": "ASCENDING"
+          },
+          {
+            "fieldPath": "scheduledAt",
+            "order": "ASCENDING"
+          },
+          {
+            "fieldPath": "__name__",
+            "order": "ASCENDING"
+          }
+        ]
+      }
+    },
+    {
+      "category": "HISTORICAL_DESC_TIE_BREAKER",
+      "reason": "Variante histórica em PROD com __name__ DESCENDING preservada integralmente para compatibilidade e proibição de remoção destrutiva.",
+      "preserveInProd": true,
+      "index": {
+        "collectionGroup": "presentationUserDrafts",
+        "queryScope": "COLLECTION",
+        "fields": [
+          {
+            "fieldPath": "draftKind",
+            "order": "ASCENDING"
+          },
+          {
+            "fieldPath": "ownerBindingVersion",
+            "order": "ASCENDING"
+          },
+          {
+            "fieldPath": "ownerPersonRef",
+            "order": "ASCENDING"
+          },
+          {
+            "fieldPath": "ownerUid",
+            "order": "ASCENDING"
+          },
+          {
+            "fieldPath": "schemaVersion",
+            "order": "ASCENDING"
+          },
+          {
+            "fieldPath": "editedAt",
+            "order": "DESCENDING"
+          },
+          {
+            "fieldPath": "__name__",
+            "order": "DESCENDING"
+          }
+        ]
+      }
+    }
+  ],
+  "blockedCustodySpecs": [
+    {
+      "queryId": "Q18",
+      "collectionGroup": "migrationQuarantineCases",
+      "route": "CUSTODY",
+      "source": "activities/v2/118_act_queries.gs:5",
+      "reason": "Rota CUSTODY explicitamente bloqueada (MIGRATION_NOT_ENABLED) nos leitores canônicos."
+    },
+    {
+      "queryId": "Q27",
+      "collectionGroup": "migrationEvidence",
+      "route": "CUSTODY",
+      "source": "activities/v2/118_act_queries.gs:5",
+      "reason": "Rota CUSTODY explicitamente bloqueada (MIGRATION_NOT_ENABLED) nos leitores canônicos."
+    },
+    {
+      "queryId": "Q27-links",
+      "collectionGroup": "items",
+      "route": "CUSTODY",
+      "source": "activities/v2/118_act_queries.gs:5",
+      "reason": "Rota CUSTODY explicitamente bloqueada (MIGRATION_NOT_ENABLED) nos leitores canônicos."
+    }
+  ],
+  "unreferencedSyntacticBranches": [
+    {
+      "module": "backend/functions-node/src/member-query.cjs",
+      "line": 16,
+      "collectionGroup": "memberVoluntaryRequests",
+      "branchDescription": "O predicado compartilhado aceita sintaticamente filtro id > (GREATER_THAN) combinado com orderBy(createdAt DESC, id ASC), mas members/99_member_operational_reader.gs:182-190 pagina exclusivamente via cursor [Timestamp, id] (startAfter) e nunca emite filtro id > em memberVoluntaryRequests.",
+      "autoCreate": false
+    }
+  ]
+}
