@@ -62,8 +62,24 @@ service cloud.firestore {
     match /memberCurrentStates/{document=**} { allow read, write: if false; }
     match /memberFunctions/{document=**} { allow read, write: if false; }
     match /portalAccessStatus/{uid} {
-      allow read: if database == '(default)' && signedIn() && request.auth.uid == uid;
-      allow write: if false;
+      allow get: if database == '(default)' && signedIn() && request.auth.uid == uid;
+      allow list, write: if false;
+    }
+    match /coreDevValidation/ACT_FUNCTIONAL_20261008/portalAccessStatus/{uid} {
+      allow get: if database == '(default)' && signedIn() && request.auth.uid == uid;
+      allow list, write: if false;
+    }
+    match /coreDevValidation/ACT_FUNCTIONAL_20261008/publicMemberDirectoryIndex/{docId} {
+      allow get: if database == '(default)';
+      allow list, write: if false;
+    }
+    match /coreDevValidation/ACT_FUNCTIONAL_20261008/publicPresentations/{docId} {
+      allow get: if database == '(default)';
+      allow list, write: if false;
+    }
+    match /coreDevValidation/ACT_FUNCTIONAL_20261008/publicPages/{docId} {
+      allow get: if database == '(default)';
+      allow list, write: if false;
     }
     match /{document=**} {
       allow read, write: if false;

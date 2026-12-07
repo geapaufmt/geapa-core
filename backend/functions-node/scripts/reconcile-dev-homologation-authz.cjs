@@ -20,6 +20,7 @@ const { GoogleAuth, OAuth2Client } = require(path.join(__dirname, '../node_modul
 const { Firestore, Timestamp } = require(path.join(__dirname, '../node_modules/@google-cloud/firestore'));
 const { createDomain } = require('../src/domain.cjs');
 const { windowLive } = require('../src/execution-window.cjs');
+const { MAX_READ_POLICIES } = require('../src/projection-recovery.cjs');
 
 const DEV_PROJECT = 'geapa-convergencia-dev';
 const APPROVAL_REF = 'DEV_HOMOLOGATION_AUTHZ_PARITY';
@@ -182,7 +183,7 @@ function validatePlannedWrites(writes, now, options = {}) {
       assert.equal(rawDoc.browserEnabled, true, 'projectionRecoveryControl browserEnabled must be true');
       assert.equal(rawDoc.appCheck?.mode, 'REQUIRED', 'projectionRecoveryControl appCheck.mode must be REQUIRED');
       assert.ok(Array.isArray(rawDoc.actorUids) && rawDoc.actorUids.length > 0 && rawDoc.actorUids.length <= 16, 'projectionRecoveryControl actorUids out of bounds');
-      assert.ok(Array.isArray(rawDoc.policyIds) && rawDoc.policyIds.length > 0 && rawDoc.policyIds.length <= 32, 'projectionRecoveryControl policyIds out of bounds');
+      assert.ok(Array.isArray(rawDoc.policyIds) && rawDoc.policyIds.length > 0 && rawDoc.policyIds.length <= MAX_READ_POLICIES, 'projectionRecoveryControl policyIds out of bounds');
       assert.ok(Array.isArray(rawDoc.specializedReaders?.actorUids) && rawDoc.specializedReaders.actorUids.length <= 16, 'specializedReaders actorUids out of bounds');
       assert.equal(rawDoc.specializedReaders?.enabled, true, 'specializedReaders must be enabled');
       const live = run(`(x)=>{ ${hydrateTimestamps} const v = hydrate(x.v); return f4ServiceAvailability_().live(v, x.now) && f4ExecutorWindow_().live({...v, mode: 'DEV_SCOPED_OPERATIONAL'}, x.now); }`, { v: plain, now });
@@ -625,7 +626,7 @@ async function main() {
     const prCtrl = cur['projectionRecoveryControl/current'];
     assert.ok(prCtrl, 'projectionRecoveryControl/current missing');
     const nextPrPolicies = [...new Set([...(prCtrl.policyIds || []), ...ensuredActPolicies])];
-    assert.ok(nextPrPolicies.length <= 32, 'MAX_READ_POLICIES (32) exceeded in DEV');
+    assert.ok(nextPrPolicies.length <= MAX_READ_POLICIES, `MAX_READ_POLICIES (${MAX_READ_POLICIES}) exceeded in DEV`);
     const nextPrActors = uniqueSorted([...(prCtrl.actorUids || []), ...daUids, ...presUids, ...viceUids]);
     assert.ok(nextPrActors.length <= 16, 'DEV actorUids <= 16 exceeded');
     writes['projectionRecoveryControl/current'] = {

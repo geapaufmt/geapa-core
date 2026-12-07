@@ -103,8 +103,10 @@ test('runtime index.cjs exposes editorialPreview, editorialExecute, editorialSta
  a(idx.includes("'editorialPreview','editorialExecute','editorialStatus'"));
  a(idx.includes("require('./editorial-commands.cjs').manageEditorial(options)"));
  const readers=fs.readFileSync(p.resolve(__dirname,'../src/act-readers.cjs'),'utf8');
- a(readers.includes("r.routes.includes('/admin/conteudo-publico')"));
  a(readers.includes('canonicalEditorial|canonicalEditorialHistory'));
+ const {control}=require('../src/act-readers.cjs');
+ const c={schemaVersion:'activity-projection-recovery-v1',projectId:PROJECT,namespace:ROOT,enabled:true,revision:1,startsAt:Date.now()-1000,expiresAt:Date.now()+60000,readModelCommands:[],policyIds:['SYNTHETIC_POLICY'],browserEnabled:true,appCheck:{mode:'REQUIRED',appIds:['SYNTHETIC_APP']},specializedReaders:{enabled:true,actorUids:['SYNTHETIC_ACTOR'],routes:['/admin/conteudo-publico']}};
+ a.equal(control(c,'SYNTHETIC_ACTOR','/admin/conteudo-publico'),c);
 });
 
 test('editorial sanitizers restrict imageUrl to firebasestorage and bootstrap hints enforce live(edControl)',()=>{

@@ -36,7 +36,7 @@ if [[ -z "${GEAPA_AXIS_RULES_FILE:-}" && -f "test/fixtures/synthetic-full-base.r
 fi
 
 status=0
-for suite in test/enrollment-lifecycle.test.cjs test/*-emulator.test.cjs test/institutional-norm-management.test.cjs test/notification-center.test.cjs test/editorial-rules.test.cjs test/import-recognition-executor.test.cjs test/axis-rules-native.test.cjs test/axis-voting-native.test.cjs test/axis-management.test.cjs; do
+for suite in test/enrollment-lifecycle.test.cjs test/*-emulator.test.cjs test/institutional-norm-management.test.cjs test/notification-center.test.cjs test/editorial-rules.test.cjs test/import-recognition-executor.test.cjs test/axis-rules-native.test.cjs test/axis-voting-native.test.cjs test/axis-management.test.cjs test/editorial-composition.test.cjs; do
   # Some fixtures use the default database and enumerate whole collections.
   curl --noproxy '*' --fail --silent --show-error --output /dev/null --request DELETE "$documents"
   node --test "$suite" || status=1

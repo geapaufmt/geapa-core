@@ -5,6 +5,7 @@ const {Store,encode,decode}=require('./firestore.cjs');
 const {createDomain}=require('./domain.cjs');
 const {authenticate,appCheckGate}=require('./auth.cjs');
 const {PROJECT,ROOT,fence,fail,PRODUCTION}=require('./environment.cjs');
+const {viewTypeOf}=require('./canonical-catalogs.cjs');
 const CONTROL='projectionRecoveryControl/current',LEASE_MS=90000,WINDOW_MS=600000,MAX_BUILDS=6;
 const hash=s=>createHash('sha256').update(s).digest('hex');
 // Availability hints for the existing Portal controls, not executable commands.
@@ -12,7 +13,7 @@ const hash=s=>createHash('sha256').update(s).digest('hex');
 // The HTTP action allowlist and derived-only write guard remain independent.
 const MAX_READ_COMMAND_HINTS=128;
 // Finite registry accommodates cycle-scoped extensions without replacing live policies.
-const MAX_READ_POLICIES=32;
+const MAX_READ_POLICIES=64;
 function validateReadModelCommands(domain,commands){
  if(JSON.parse(domain.run('(commands)=>commands.every(c=>Object.prototype.hasOwnProperty.call(f4ActivitiesContracts_(),c))',commands))!==true)fail('PILOT_DISABLED');
 }
@@ -68,18 +69,21 @@ function contract(body){
  if(!body||!['projectionRecover','projectionStatus'].includes(body.action)||Object.keys(body).sort().join()!=='action,request'||!body.request||Object.keys(body.request).join()!=='viewId')fail('COMMAND_PAYLOAD_INVALID');
  const id=body.request.viewId;if(!(id==='frequency'&&process.env.GEAPA_ACT_FLOWS_ENABLED==='true')&&!isActivityViewId(id))fail('COMMAND_PAYLOAD_INVALID');return id;
 }
-async function recoverProjection({db,auth,appCheck,token,appCheckToken,origin,body,hooks={},commandKey}){
- const started=performance.now(),viewId=contract(body),timing={authCalls:0,authMs:0,appCheckMs:0};
+async function recoverProjection({db,auth,appCheck,token,appCheckToken,origin,body,hooks={},commandKey,telemetry=null}){
+ const started=performance.now(),viewId=contract(body),timing={authCalls:0,authMs:0};
  const verify=async()=>{const t=performance.now();timing.authCalls++;try{return await authenticate(auth,token);}finally{timing.authMs+=performance.now()-t;}};
- const identity=await verify();
- if(!fence().emulator&&Object.keys(hooks).length)fail('DESTINATION_INVALID');
- // Control is also read and pinned in every SDK transaction attempt.
- const probe=new RecoveryStore(db,identity,viewId),control=await probe.read(()=>probe.guard());
- const appStart=performance.now();await appCheckGate(appCheck,appCheckToken,control,origin);timing.appCheckMs=performance.now()-appStart;
- // Internal post-commit credit is backed by a terminal canonical command.
- // HTTP cannot supply it. Each operation/view has two attempts per window,
- // separate from the unchanged manual recovery budget and sharing its lease.
- const store=new RecoveryStore(db,identity,viewId,control,commandKey),domain=createDomain(x=>store.io(x));
+ let probe=null,store=null;
+ try{
+  const identity=await verify();
+  if(!fence().emulator&&Object.keys(hooks).length)fail('DESTINATION_INVALID');
+  // Control is also read and pinned in every SDK transaction attempt.
+  probe=new RecoveryStore(db,identity,viewId);const control=await probe.read(()=>probe.guard());
+  const appStart=performance.now();try{await appCheckGate(appCheck,appCheckToken,control,origin);}finally{timing.appCheckMs=performance.now()-appStart;}
+  if(telemetry&&typeof telemetry==='object')telemetry.viewType=viewTypeOf(viewId);
+  // Internal post-commit credit is backed by a terminal canonical command.
+  // HTTP cannot supply it. Each operation/view has two attempts per window,
+  // separate from the unchanged manual recovery budget and sharing its lease.
+  store=new RecoveryStore(db,identity,viewId,control,commandKey);const domain=createDomain(x=>store.io(x));
  const run=(fn,x)=>{const v=domain.run(fn,x);return v===undefined?undefined:JSON.parse(v);};run('(x)=>nodeIdentity(x)',identity);
  // Validate hint names against the unique Core catalog, not a second command list.
  validateReadModelCommands(domain,control.readModelCommands);
@@ -130,6 +134,9 @@ async function recoverProjection({db,auth,appCheck,token,appCheckToken,origin,bo
  }
  // A lost response is resolved by the same UID+view status selector, not a new
  // command ID. No projection data (especially private data) leaves this route.
- return {...decision,viewId,metrics:{...store.metrics,...timing,controlReads:probe.metrics.reads,controlSdkCalls:probe.metrics.sdkCalls,totalMs:performance.now()-started}};
+  return {...decision,viewId,metrics:{...store.metrics,...timing,controlReads:probe.metrics.reads,controlSdkCalls:probe.metrics.sdkCalls,totalMs:performance.now()-started}};
+ }finally{
+  if(telemetry&&typeof telemetry==='object')Object.assign(telemetry,timing,probe?{controlReads:probe.metrics.reads,controlSdkCalls:probe.metrics.sdkCalls}:{},store?store.metrics:{});
+ }
 }
-module.exports={recoverProjection,RecoveryStore,validateControl,contract,CONTROL,LEASE_MS,MAX_BUILDS,validateReadModelCommands};
+module.exports={recoverProjection,RecoveryStore,validateControl,contract,CONTROL,LEASE_MS,MAX_BUILDS,MAX_READ_POLICIES,validateReadModelCommands};

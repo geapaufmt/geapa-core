@@ -68,12 +68,13 @@ jobs:
           GEAPA_MODEL_FREQUENCY_EMULATOR_TEST: '1'
           GEAPA_NORM_EMULATOR_TEST: '1'
           GEAPA_NOTIFICATION_EMULATOR_TEST: '1'
+          GEAPA_ONDA0R_EMULATOR_TEST: '1'
           GEAPA_PARAMETER_TEST_DATABASE: 'parameters-v1'
           GEAPA_PEOPLE_EMULATOR_TEST: '1'
           GEAPA_PROJECTION_EMULATOR_TEST: '1'
           GEAPA_RH_EMULATOR_TEST: '1'
           GEAPA_THEME_EMULATOR_TEST: '1'
-        run: npx --no-install firebase emulators:exec --only firestore,auth --project demo-geapa-functions-local --config firebase.emulator.json "bash ../../tests/run-firestore-suites.sh"
+        run: npx --no-install firebase emulators:exec --only firestore,auth,storage --project demo-geapa-functions-local --config firebase.emulator.json "bash ../../tests/run-firestore-suites.sh"
       - name: Run the package regression suite
         if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
         run: npm test
