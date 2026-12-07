@@ -78,4 +78,16 @@ jobs:
       - name: Run the package regression suite
         if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
         run: npm test
+      - name: Run Onda 2R Firestore index self-check and command capacity harness
+        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
+        run: |
+          node scripts/compare-firestore-indexes.cjs --self-check
+          node test/command-capacity-harness.cjs --out-dir evidence/onda2r-capacity
+      - name: Upload Onda 2R command capacity report
+        if: always() && steps.bundle.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: onda2r-command-capacity-report
+          path: backend/functions-node/evidence/onda2r-capacity/
+          if-no-files-found: error
       - run: npm run release -- --prod
