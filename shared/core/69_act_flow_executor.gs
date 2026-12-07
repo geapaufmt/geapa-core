@@ -89,7 +89,7 @@ function f4ActCycleBoundary_(){
   if(!M.validPath(path))return false;
   const parts=path.split('/'),[col]=parts,d=get(path);
   if(!d||parts.length!==2)return false;
-  if(col==='presentationFlowCases'&&d.kind==='THEME_EXTRAORDINARY_SUBMITTED'&&d.presentationRef?.kind==='presentation'&&d.cycleRef?.kind==='cycle'){
+  if(col==='presentationFlowCases'&&['THEME_EXTRAORDINARY_SUBMITTED','DOCUMENTARY_MATERIAL_CONFERRED','DOCUMENTARY_PHOTO_CONFERRED'].includes(d.kind)&&d.presentationRef?.kind==='presentation'&&d.cycleRef?.kind==='cycle'){
    const id=historicalPresentationCycle(get,M.path(d.presentationRef));
    return !!id&&id===d.cycleRef.id&&s.cycleIds.includes(id);
   }
