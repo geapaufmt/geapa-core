@@ -66,10 +66,12 @@ class MemberStore extends Store{
 }
 async function executeMember({db,auth,appCheck,token,appCheckToken,origin,body,hooks={},bindingAdmin=null,telemetry=null}){
  const acceptedTypes=bindingAdmin?[...types,'members.binding.associate']:types;
- const started=performance.now(),env=fence();if(!env.emulator&&Object.keys(hooks).length)fail('DESTINATION_INVALID');
+ const started=performance.now(),env=fence(),phases={};if(!env.emulator&&Object.keys(hooks).length)fail('DESTINATION_INVALID');
  if(!body||Object.keys(body).sort().join()!=='action,request'||!['memberPrepare','memberExecute','memberStatus','memberRecover','memberEnrollmentOpen','memberEnrollmentRead','memberEnrollmentPrepare','memberLegacyRegistrationStatus','memberRegistrationApproval'].includes(body.action))fail('COMMAND_TYPE_INVALID');
- const identity=await authenticate(auth,token),store=new MemberStore(db,identity),domain=createDomain(x=>store.io(x));
+ const phase=async(name,fn)=>{const t=performance.now();try{return await fn();}finally{phases[name]=(phases[name]||0)+performance.now()-t;}};
+ let store=null,key=null,result=null;
  try{
+ const identity=await phase('authMs',()=>authenticate(auth,token));store=new MemberStore(db,identity);const domain=createDomain(x=>store.io(x));
  const run=(fn,v)=>{const r=domain.run(fn,v);return r===undefined?undefined:JSON.parse(r);};run('(x)=>nodeIdentity(x)',identity);
  // Candidate requests can only enter the invitation family and its owner-bound receipt.
  const receiptLookup=['memberRecover','memberStatus'].includes(body.action)&&body.request?.commandType==='members.onboarding.complete';
@@ -85,7 +87,7 @@ async function executeMember({db,auth,appCheck,token,appCheckToken,origin,body,h
   const enrollment=store.hostRead('memberEnrollments/'+person.slice(2));
   return !!enrollment&&run('(q)=>f4MemberExecutor_().enrollmentScope(()=>q.enrollment,q.person,q.refs)',{person,refs,enrollment});
  };
- await store.read(()=>store.guard());await appCheckGate(appCheck,appCheckToken,store.control,origin);store.beforeCommit=async()=>{await authenticate(auth,token);if(bindingAdmin)await bindingAdmin.recheck();};
+ await store.read(()=>store.guard());await phase('appCheckMs',()=>appCheckGate(appCheck,appCheckToken,store.control,origin));store.beforeCommit=async()=>{await phase('authMs',()=>authenticate(auth,token));if(bindingAdmin)await bindingAdmin.recheck();};
  if(body.action==='memberLegacyRegistrationStatus'){
   if(PRODUCTION)fail('DESTINATION_INVALID');
   store.terminalStatus=true;
@@ -134,22 +136,24 @@ async function executeMember({db,auth,appCheck,token,appCheckToken,origin,body,h
   if(store.candidate&&(r.commandType!=='members.onboarding.complete'||r.payload?.operation!=='ENROLLMENT'))fail('ACCESS_REVOKED');
   if(store.preparation)run('(q)=>{const f=f4MemberExecutor_(),v=f.route(nodeRead,nodeConfig,q.id);f4Core_().need(v.state==="ACTIVE"&&f4ExecutorWindow_().live(v,Date.now(),nodeActor.uid)&&(v.actorUids.includes(nodeActor.uid)||f.invitationActor(nodeRead,q.r,nodeActor.uid,v)),"ACCESS_REVOKED");}',{id:store.routeId,r});
  };
- let key,result;
+ let resultLocal;
  if(['memberEnrollmentOpen','memberEnrollmentRead'].includes(body.action)){
   if(Object.keys(body.request).length)fail('COMMAND_PAYLOAD_INVALID');
   store.opening=body.action==='memberEnrollmentOpen';store.preparation=store.opening;
-  try{result=await store.transaction(checked(()=>{if(store.opening){const opened=run('(v)=>f4MemberEnrollmentAccess_().establish(nodeTx,v,Date.now(),nodeConfig)',verified);store.personId=opened.personId;}else store.personId=run('()=>f4MemberEnrollmentAccess_().source(nodeRead,nodeActor.uid,Date.now()).enrollment.personId');return run('()=>f4MemberEnrollmentPortal_({config:nodeConfig,identity:nodeActor,clock:Date.now}).context({})');}));}catch(error){if(!store.opening||error.code!=='ACCESS_REVOKED')throw error;store.preparation=false;result=await store.transaction(checked(()=>{store.personId=store.hostRead('memberEnrollmentSessions/'+identity.uid)?.personId;return run('(v)=>f4MemberEnrollmentPortal_({config:nodeConfig,identity:nodeActor,clock:Date.now}).status(v)',verified);}));}
-  return {result,metrics:{...store.metrics,totalMs:performance.now()-started}};
+  try{resultLocal=await store.transaction(checked(()=>{if(store.opening){const opened=run('(v)=>f4MemberEnrollmentAccess_().establish(nodeTx,v,Date.now(),nodeConfig)',verified);store.personId=opened.personId;}else store.personId=run('()=>f4MemberEnrollmentAccess_().source(nodeRead,nodeActor.uid,Date.now()).enrollment.personId');return run('()=>f4MemberEnrollmentPortal_({config:nodeConfig,identity:nodeActor,clock:Date.now}).context({})');}));}catch(error){if(!store.opening||error.code!=='ACCESS_REVOKED')throw error;store.preparation=false;resultLocal=await store.transaction(checked(()=>{store.personId=store.hostRead('memberEnrollmentSessions/'+identity.uid)?.personId;return run('(v)=>f4MemberEnrollmentPortal_({config:nodeConfig,identity:nodeActor,clock:Date.now}).status(v)',verified);}));}
+  result=resultLocal;
+  return {result,metrics:{...store.metrics,...phases,totalMs:performance.now()-started}};
  }
  if(body.action==='memberPrepare'||body.action==='memberEnrollmentPrepare'){
   if(!PRODUCTION&&body.action==='memberPrepare'&&body.request?.route==='/admin/ingressos-membros/cadastrar'&&commandEnabled('members.ingress.execute')){
    store.terminalStatus=true;
    let dto;try{dto=await store.transaction(checked(()=>run('(q)=>f4DevAdministrativeAccess_().registrationStatus(nodeRead,nodeActor,Date.now(),q)',body.request)));}finally{store.terminalStatus=false;}
-   if(dto)return {recoveredExisting:true,dto,metrics:{...store.metrics,totalMs:performance.now()-started}};
+   if(dto)return {recoveredExisting:true,dto,metrics:{...store.metrics,...phases,totalMs:performance.now()-started}};
   }
   store.operationId=body.request.operationId;store.preparation=true;
-  try{result=await store.transaction(checked(()=>{const r=run(body.action==='memberEnrollmentPrepare'?'(q)=>f4MemberEnrollmentPortal_({config:nodeConfig,identity:nodeActor,clock:Date.now}).prepare(q)':'(q)=>f4MemberPortalPrepare_({config:nodeConfig,identity:nodeActor,clock:Date.now}).prepare(q)',body.request);select(r);return r;}));}finally{store.preparation=false;}
-  const key=await store.read(checked(()=>run('(r)=>({operationId:r.operationId,commandType:r.commandType,digest:f4MemberCommandCatalog_().digest(nodeConfig.projectId,{...r,ownerUid:nodeActor.uid,expectedRevisions:nodeRead("devProtectedInputs/"+r.operationId).expectedRevisions})})',result)));return {request:result,key,metrics:{...store.metrics,totalMs:performance.now()-started}};
+  try{resultLocal=await phase('prepareMs',()=>store.transaction(checked(()=>{const r=run(body.action==='memberEnrollmentPrepare'?'(q)=>f4MemberEnrollmentPortal_({config:nodeConfig,identity:nodeActor,clock:Date.now}).prepare(q)':'(q)=>f4MemberPortalPrepare_({config:nodeConfig,identity:nodeActor,clock:Date.now}).prepare(q)',body.request);select(r);return r;})));}finally{store.preparation=false;}
+  result=resultLocal;
+  const preparedKey=await store.read(checked(()=>run('(r)=>({operationId:r.operationId,commandType:r.commandType,digest:f4MemberCommandCatalog_().digest(nodeConfig.projectId,{...r,ownerUid:nodeActor.uid,expectedRevisions:nodeRead("devProtectedInputs/"+r.operationId).expectedRevisions})})',result)));key=preparedKey;return {request:result,key,metrics:{...store.metrics,...phases,totalMs:performance.now()-started}};
  }
  await store.read(checked(()=>run('()=>{globalThis.pipeline=nodePipeline();return null;}')));
  if(body.action==='memberExecute'){
@@ -158,20 +162,27 @@ async function executeMember({db,auth,appCheck,token,appCheckToken,origin,body,h
   const exists=await store.read(()=>!!store.hostRead('commandRequests/'+key.operationId));
   if(!exists){
    if(bindingAdmin&&!commandEnabled('members.binding.associate'))fail('PILOT_RESOURCE_DENIED');
-   const ticket=await store.transaction(checked(()=>run(bindingAdmin?'(r)=>{const a=nodeActor,m=f4MemberProtectedInputs_(),revisions=m.revisions(nodeRead,r,a);return pipeline.admission.issue(nodeTx,pipeline.admission.authenticate("verified"),{...r,ownerUid:a.uid,expectedRevisions:revisions});}':'(r)=>pipeline.admission.issueBrowser(nodeTx,pipeline.admission.authenticate("verified"),r)',body.request)));
-   await store.transaction(checked(()=>run('(t)=>{const C=f4Core_(),T=f4Firestore_().Timestamp,r={...t.requestEnvelope,ticketId:t.ticketId,receivedAt:T.fromMillis(Date.now()),state:"RECEIVED"},old=nodeRead("commandRequests/"+r.operationId),used=nodeRead("memberAdmissionUses/"+r.ticketId);f4ExecutorOwnership_().recover(nodeRead,{operationId:r.operationId,commandType:r.commandType,digest:r.digest},nodeActor.uid,nodeConfig,Date.now());if(old){C.need(old.ownerUid===r.ownerUid&&old.digest===r.digest,"OPERATION_CONFLICT");return;}C.need(!used,"OPERATION_CONFLICT");nodeTx.set("commandRequests/"+r.operationId,r);nodeTx.set("memberAdmissionUses/"+r.ticketId,{schemaVersion:"member-admission-use-v13",ticketId:r.ticketId,operationId:r.operationId,ownerUid:r.ownerUid,reservedAt:r.receivedAt});}',ticket)));
+   const ticket=await phase('admissionMs',()=>store.transaction(checked(()=>run(bindingAdmin?'(r)=>{const a=nodeActor,m=f4MemberProtectedInputs_(),revisions=m.revisions(nodeRead,r,a);return pipeline.admission.issue(nodeTx,pipeline.admission.authenticate("verified"),{...r,ownerUid:a.uid,expectedRevisions:revisions});}':'(r)=>pipeline.admission.issueBrowser(nodeTx,pipeline.admission.authenticate("verified"),r)',body.request))));
+   await phase('reserveMs',()=>store.transaction(checked(()=>run('(t)=>{const C=f4Core_(),T=f4Firestore_().Timestamp,r={...t.requestEnvelope,ticketId:t.ticketId,receivedAt:T.fromMillis(Date.now()),state:"RECEIVED"},old=nodeRead("commandRequests/"+r.operationId),used=nodeRead("memberAdmissionUses/"+r.ticketId);f4ExecutorOwnership_().recover(nodeRead,{operationId:r.operationId,commandType:r.commandType,digest:r.digest},nodeActor.uid,nodeConfig,Date.now());if(old){C.need(old.ownerUid===r.ownerUid&&old.digest===r.digest,"OPERATION_CONFLICT");return;}C.need(!used,"OPERATION_CONFLICT");nodeTx.set("commandRequests/"+r.operationId,r);nodeTx.set("memberAdmissionUses/"+r.ticketId,{schemaVersion:"member-admission-use-v13",ticketId:r.ticketId,operationId:r.operationId,ownerUid:r.ownerUid,reservedAt:r.receivedAt});}',ticket))));
   }
  }else key=body.request;
  if(!key||Object.keys(key).sort().join()!=='commandType,digest,operationId'||!acceptedTypes.includes(key.commandType)||!/^[a-f0-9]{32}$/.test(key.operationId)||!/^[a-f0-9]{64}$/.test(key.digest))fail('COMMAND_PAYLOAD_INVALID');
  const guarded=fn=>checked(()=>{const r=store.hostRead('commandRequests/'+key.operationId);if(!r)fail('NOT_FOUND');select(r);return fn();});
- await authenticate(auth,token);store.beforeCommit=async()=>{await authenticate(auth,token);if(bindingAdmin)await bindingAdmin.recheck();};
- if(body.action==='memberStatus')result=await store.transaction(guarded(()=>run('(k)=>pipeline.recovery.readStatus(nodeTx,pipeline.recovery.authenticate("verified"),k)',key)));
- else{const claim=await store.transaction(guarded(()=>run('(k)=>pipeline.recovery.claim(nodeTx,pipeline.recovery.authenticate("verified"),k,f4CommandExecutorId_())',key)));
-  if(claim.state!=='CLAIMED')result=claim;else{await hooks.afterClaim?.(key);try{result=await store.transaction(guarded(()=>run('(x)=>pipeline.recovery.finalize(nodeTx,pipeline.recovery.authenticate("verified"),x.key,x.handle)',{key,handle:claim.handle})));}catch(e){await store.transaction(guarded(()=>run('(x)=>pipeline.recovery.release(nodeTx,pipeline.recovery.authenticate("verified"),x.key,x.handle)',{key,handle:claim.handle}))).catch(()=>{});throw e;}await hooks.afterCommit?.(key);}}
+ await phase('authMs',()=>authenticate(auth,token));store.beforeCommit=async()=>{await phase('authMs',()=>authenticate(auth,token));if(bindingAdmin)await bindingAdmin.recheck();};
+ if(body.action==='memberStatus')result=await phase('statusMs',()=>store.transaction(guarded(()=>run('(k)=>pipeline.recovery.readStatus(nodeTx,pipeline.recovery.authenticate("verified"),k)',key))));
+ else{const claim=await phase('claimMs',()=>store.transaction(guarded(()=>run('(k)=>pipeline.recovery.claim(nodeTx,pipeline.recovery.authenticate("verified"),k,f4CommandExecutorId_())',key))));
+  if(claim.state!=='CLAIMED')result=claim;else{await hooks.afterClaim?.(key);try{result=await phase('finalizeMs',()=>store.transaction(guarded(()=>run('(x)=>pipeline.recovery.finalize(nodeTx,pipeline.recovery.authenticate("verified"),x.key,x.handle)',{key,handle:claim.handle}))));}catch(e){await store.transaction(guarded(()=>run('(x)=>pipeline.recovery.release(nodeTx,pipeline.recovery.authenticate("verified"),x.key,x.handle)',{key,handle:claim.handle}))).catch(()=>{});throw e;}await hooks.afterCommit?.(key);}}
  const dto=await store.transaction(guarded(()=>run('(k)=>f4MemberConsumers_().createLocal({config:nodeConfig,recovery:pipeline.recovery}).status(nodeTx,pipeline.recovery.authenticate("verified"),k)',key)));
- return {key,result,dto,projection:{state:'INVALIDATED',rebuildRequired:true},metrics:{...store.metrics,totalMs:performance.now()-started}};
+ return {key,result,dto,projection:{state:'INVALIDATED',rebuildRequired:true},metrics:{...store.metrics,...phases,totalMs:performance.now()-started}};
  }finally{
-  if(telemetry&&typeof telemetry==='object')Object.assign(telemetry,store.metrics);
+  if(telemetry&&typeof telemetry==='object'){
+   Object.assign(telemetry,store?.metrics||{},phases);
+   const opId=key?.operationId||store?.operationId;
+   if(typeof opId==='string'&&/^[a-f0-9]{32}$/.test(opId))telemetry.operationId=opId;
+   const cmd=key?.commandType||store?.prepared?.commandType;
+   if(typeof cmd==='string')telemetry.commandType=cmd;
+   if(typeof body?.request?.route==='string')telemetry.route=body.request.route;
+  }
  }
 }
 module.exports={MemberStore,executeMember,types,CONTROL,control};

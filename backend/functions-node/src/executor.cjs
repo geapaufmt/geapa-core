@@ -3,7 +3,7 @@ const {Store}=require('./firestore.cjs'),{createDomain}=require('./domain.cjs'),
 const pilot=require('./pilot.cjs'),{authenticate:verifyActor,appCheckGate}=require('./auth.cjs');
 async function execute({db,auth,token,body,appCheck,appCheckToken,origin,hooks={},telemetry=null}){
  const env=fence();if(!env.emulator&&Object.keys(hooks).length)fail('DESTINATION_INVALID');
- const started=performance.now(),phases={};let actor,store=null,request=null;
+ const started=performance.now(),phases={};let actor,store=null,request=null,key=null,validatedRequest=null;
  try{
  let priorOwner=null;let expanded=process.env.GEAPA_ACTIVITY_COMMANDS_ENABLED==='true';
  // A prior pilot receipt keeps its original adapter after the wider lane opens.
@@ -29,11 +29,11 @@ async function execute({db,auth,token,body,appCheck,appCheckToken,origin,hooks={
  const authenticate=()=>phase('authMs',async()=>{actor=await verifyActor(auth,token);store.identity=actor;run('(x)=>nodeIdentity(x)',actor);});
  await authenticate();
  if(!body||Object.keys(body).some(k=>!['action','request'].includes(k))||!body.request)fail('COMMAND_PAYLOAD_INVALID');
- let key,result;
+ let result;
  store.action=body.action;
  await store.read(()=>null);
  const appCheckSpec=JSON.stringify(store.control.appCheck);
- const appCheckState=await appCheckGate(appCheck,appCheckToken,store.control,origin);
+ const appCheckState=await phase('appCheckMs',()=>appCheckGate(appCheck,appCheckToken,store.control,origin));
  const checked=fn=>()=>{const c=store.guard();if(JSON.stringify(c.appCheck)!==appCheckSpec)fail('ACCESS_REVOKED');if(c.appCheck.mode==='REQUIRED'&&appCheckState!=='VERIFIED')fail('APP_CHECK_REQUIRED');return fn();};
  const guarded=fn=>checked(()=>{if(key){const saved=store.hostRead('commandRequests/'+key.operationId);if(saved){adapter.commandInput(saved,expanded?undefined:store.hostRead('canonicalActivities/'+ACTIVITY));if(expanded)adapter.select(store,run,saved);}run('(k)=>nodePilotOperation(k,false)',key);}return fn();});
  if(body.action==='activityRoute'){
@@ -57,12 +57,14 @@ async function execute({db,auth,token,body,appCheck,appCheckToken,origin,hooks={
   await store.read(checked(()=>adapter.preparation(store,run,body.request,body.action==='flowPortalPrepare')));
   store.preparation=true;try{request=await phase('prepareMs',()=>store.transaction(checked(()=>run('(x)=>nodeFlowPrepare(x)',{input:body.request,portal:body.action==='flowPortalPrepare'}))));}finally{store.preparation=false;}
   await store.read(checked(()=>adapter.select(store,run,request,true)));
+  validatedRequest=request;
   return {request,metrics:{...store.metrics,...phases,totalMs:performance.now()-started}};
  }
  if(body.action==='prepare'){
   adapter.prepareInput(body.request);
   request=await phase('prepareMs',()=>store.read(checked(()=>run('(x)=>nodePrepare(x)',body.request))));
   await store.read(checked(()=>{adapter.commandInput(request,expanded?undefined:store.hostRead('canonicalActivities/'+ACTIVITY));if(expanded)adapter.select(store,run,request,body.action==='prepare');}));
+  validatedRequest=request;
   return {request,metrics:{...store.metrics,...phases,totalMs:performance.now()-started}};
  }
  await store.read(checked(()=>run('()=>{globalThis.pipeline=nodePipeline();return null;}')));
@@ -70,6 +72,7 @@ async function execute({db,auth,token,body,appCheck,appCheckToken,origin,hooks={
   request=body.request;await store.read(checked(()=>{adapter.commandInput(request,expanded?undefined:store.hostRead('canonicalActivities/'+ACTIVITY));if(expanded)adapter.select(store,run,request,body.action==='prepare');}));if(!expanded&&request.commandType!=='ACT.ACTIVITY_SAVE')fail('COMMAND_TYPE_INVALID');
   // Recovery precedes admission: replay must not require a fresh ticket or effect.
   key=await store.read(checked(()=>run('(r)=>{const C=f4Core_();C.exact(r,["schemaVersion","operationId","commandType","target","payload","evidenceRefs","decisionRef"]);f4ActivitiesPipeline_().validate(r);C.need((f4ActFlowExecutor_().supports(r)&&r.target.expected.length>0)||r.target.expected.some(e=>e.kind==="activity"&&e.id===r.payload.activityRef?.id&&(Number.isSafeInteger(e.revision)&&e.revision>0||e.exists===false)),"COMMAND_TYPE_INVALID");return {operationId:r.operationId,commandType:r.commandType,digest:f4SharedCommandCatalog_().digest(nodeConfig.projectId,{...r,ownerUid:nodeActor.uid,expectedRevisions:[]})};}',request)));
+  validatedRequest=request;
   const exists=await store.read(()=>run('(k)=>!!nodeRead("commandRequests/"+k.operationId)',key));
   if(!exists){store.action='admit';const ticket=await phase('admissionMs',()=>store.transaction(checked(()=>run('(r)=>pipeline.admission.issueBrowser(nodeTx,pipeline.admission.authenticate("verified"),r)',request))));
    key=await phase('reserveMs',()=>store.transaction(checked(()=>run('(t)=>{const F=f4Firestore_(),C=f4Core_(),q={...t.requestEnvelope,ticketId:t.ticketId,receivedAt:F.Timestamp.fromMillis(Date.now()),state:"RECEIVED"},old=nodeTx.get("commandRequests/"+q.operationId).data(),use=nodeTx.get("memberAdmissionUses/"+q.ticketId).data();const key={operationId:q.operationId,commandType:q.commandType,digest:q.digest};nodePilotOperation(key,!old);if(old){C.need(old.digest===q.digest&&old.ownerUid===q.ownerUid,"OPERATION_CONFLICT");}else{C.need(!use,"OPERATION_CONFLICT");nodeTx.set("commandRequests/"+q.operationId,q);nodeTx.set("memberAdmissionUses/"+q.ticketId,{schemaVersion:"member-admission-use-v13",ticketId:q.ticketId,operationId:q.operationId,ownerUid:q.ownerUid,reservedAt:q.receivedAt});}return {operationId:q.operationId,commandType:q.commandType,digest:q.digest};}',ticket))));store.action='recover';
@@ -94,7 +97,15 @@ async function execute({db,auth,token,body,appCheck,appCheckToken,origin,hooks={
  }
  return {key,result,projection,metrics:{...store.metrics,...phases,totalMs:performance.now()-started}};
  }finally{
-  if(telemetry&&typeof telemetry==='object'){Object.assign(telemetry,store?.metrics||{},phases);if(Array.isArray(request?.target?.expected))telemetry.dependencyCount=request.target.expected.length;}
+  if(telemetry&&typeof telemetry==='object'){
+   Object.assign(telemetry,store?.metrics||{},phases);
+   const opId=key?.operationId||validatedRequest?.operationId;
+   if(typeof opId==='string'&&/^[a-f0-9]{32}$/.test(opId))telemetry.operationId=opId;
+   const cmd=key?.commandType||validatedRequest?.commandType;
+   if(typeof cmd==='string')telemetry.commandType=cmd;
+   if(typeof body?.request?.route==='string')telemetry.route=body.request.route;
+   if(Array.isArray(validatedRequest?.target?.expected))telemetry.dependencyCount=validatedRequest.target.expected.length;
+  }
  }
 }
 module.exports={execute};

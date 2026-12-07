@@ -69,12 +69,17 @@ class Store {
     const pending=[...s.pendingQueries],width=this.queryConcurrency===4?4:1;
     for(let offset=0;offset<pending.length;offset+=width){
      const group=pending.slice(offset,offset+width);
-     const snapshots=await Promise.all(group.map(([,query])=>this.measure(()=>native?native.get(query):query.get())));
+     this.metrics.queryAttempts=(this.metrics.queryAttempts||0)+group.length;
+     const outcomes=await Promise.allSettled(group.map(([,query])=>this.measure(()=>native?native.get(query):query.get())));
+     let firstError=null;
      for(let index=0;index<group.length;index++){
-     const [key]=group[index],snap=snapshots[index];this.metrics.queryCalls=(this.metrics.queryCalls||0)+1;this.metrics.reads+=snap.size;this.metrics.emptyQueries=(this.metrics.emptyQueries||0)+(snap.empty?1:0);
-     const rows=snap.docs.map(d=>{const path=d.ref.path.slice(ROOT?ROOT.length+1:0),data=d.data(),encoded=encode(data),stamp=encode(d.updateTime).timestampValue;this.ref(path);s.cache.set(path,{exists:true,encoded,stamp,revision:data.revision??data.sourceRevision??null});return {path,data:encoded,updateTime:stamp};});
-     s.queries.set(key,rows);
+      const outcome=outcomes[index];
+      if(outcome.status!=='fulfilled'){this.metrics.queryFailures=(this.metrics.queryFailures||0)+1;if(!firstError)firstError=outcome.reason;continue;}
+      const [key]=group[index],snap=outcome.value;this.metrics.queryCalls=(this.metrics.queryCalls||0)+1;this.metrics.reads+=snap.size;this.metrics.emptyQueries=(this.metrics.emptyQueries||0)+(snap.empty?1:0);
+      const rows=snap.docs.map(d=>{const path=d.ref.path.slice(ROOT?ROOT.length+1:0),data=d.data(),encoded=encode(data),stamp=encode(d.updateTime).timestampValue;this.ref(path);s.cache.set(path,{exists:true,encoded,stamp,revision:data.revision??data.sourceRevision??null});return {path,data:encoded,updateTime:stamp};});
+      s.queries.set(key,rows);
      }
+     if(firstError)throw firstError;
     }
    }
    if(s.missing.size){const paths=[...s.missing].filter(p=>!s.cache.has(p));if(s.cache.size+paths.length>720)fail('SCOPE_TOO_LARGE');for(let i=0;i<paths.length;i+=180){const part=paths.slice(i,i+180);this.metrics.reads+=part.length;const docs=await this.measure(()=> (native||this.db).getAll(...part.map(p=>this.ref(p))));for(let j=0;j<part.length;j++){const d=docs[j],data=d.exists?d.data():undefined;s.cache.set(part[j],{exists:d.exists,encoded:d.exists?encode(data):null,stamp:d.exists?encode(d.updateTime).timestampValue:null,revision:data?.revision??data?.sourceRevision??null});}}continue;}

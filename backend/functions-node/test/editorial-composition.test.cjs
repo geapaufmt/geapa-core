@@ -1,7 +1,10 @@
 'use strict';
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const {Firestore, Timestamp} = require('@google-cloud/firestore');
+const {transformEditorialRules} = require('../scripts/compose-editorial-rules.cjs');
 
 test('full rules composition preserves owner, member directory, projections and private isolation', {
   skip: process.env.GEAPA_EDITORIAL_COMPOSITION_TEST !== '1'
@@ -13,6 +16,22 @@ test('full rules composition preserves owner, member directory, projections and 
   const db = new Firestore({projectId: project});
   const root = `http://127.0.0.1:8187/v1/projects/${project}/databases/(default)/documents/`;
   const authRoot = 'http://127.0.0.1:9197/identitytoolkit.googleapis.com/v1/accounts:';
+  const rulesUrl = `http://127.0.0.1:8187/emulator/v1/projects/${project}:securityRules`;
+  const baseRules = fs.readFileSync(path.join(__dirname, 'fixtures/synthetic-full-base.rules'), 'utf8');
+  const composedRules = process.env.GEAPA_AXIS_RULES_FILE && fs.existsSync(process.env.GEAPA_AXIS_RULES_FILE)
+    ? fs.readFileSync(process.env.GEAPA_AXIS_RULES_FILE, 'utf8')
+    : transformEditorialRules(baseRules, {release: 'synthetic-full-base', ruleset: 'synthetic'}).rules;
+  const putRules = async content => {
+    const resp = await fetch(rulesUrl, {
+      method: 'PUT',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({rules: {files: [{name: 'firestore.rules', content}]}})
+    });
+    assert.equal(resp.status, 200);
+    const report = await resp.json();
+    assert.equal(Boolean(report.issues?.some(i => i.severity === 'ERROR')), false, JSON.stringify(report));
+  };
+  await putRules(composedRules);
   const users = [];
   const records = {};
   try {
@@ -58,5 +77,6 @@ test('full rules composition preserves owner, member directory, projections and 
   } finally {
     const batch=db.batch();for(const p of Object.keys(records))batch.delete(db.doc(p));await batch.commit();await db.terminate();
     for(const u of users) await fetch(authRoot+'delete?key=demo',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({idToken:u.idToken})});
+    await putRules(fs.readFileSync(path.join(__dirname, 'firestore.rules'), 'utf8'));
   }
 });

@@ -9,6 +9,10 @@ const { readerQuery } = require('../src/reader-query.cjs');
 const MODULES_TO_RESET = [
   '../src/runtime-profile.cjs',
   '../src/environment.cjs',
+  '../src/auth.cjs',
+  '../src/pilot.cjs',
+  '../src/dev-institutional-reader-scope.cjs',
+  '../src/dev-linked-reader-scope.cjs',
   '../src/workspace-storage.cjs',
   '../src/execution-window.cjs',
   '../src/act-cycle-scope.cjs',
@@ -16,6 +20,11 @@ const MODULES_TO_RESET = [
   '../src/firestore.cjs',
   '../src/projection-recovery.cjs',
   '../src/member-readers.cjs',
+  '../src/workspace-download.cjs',
+  '../src/act-flows.cjs',
+  '../src/activity-commands.cjs',
+  '../src/member-executor.cjs',
+  '../src/canonical-catalogs.cjs',
   '../src/act-readers.cjs',
   '../src/http.cjs',
   '../src/executor.cjs'
@@ -384,8 +393,9 @@ test('Frente C (PRB-11): projectionRecoveryControl supports up to 64 policyIds a
     const { PROJECT, ROOT } = require('../src/environment.cjs');
     a.equal(MAX_READ_POLICIES, 64);
     a.equal(MAX_SPECIALIZED_ROUTES, 64);
+    const { READER_ROUTES } = require('../src/canonical-catalogs.cjs');
     const now = Date.now();
-    const baseRoutes = Array.from({ length: 56 }, (_, i) => `/rota/teste-${i}`);
+    const baseRoutes = [...READER_ROUTES].filter(r => r !== '/act/context').slice(0, 55);
     const mk = (policyIds, routes = baseRoutes) => ({
       schemaVersion: 'activity-projection-recovery-v1',
       projectId: PROJECT,
@@ -411,12 +421,13 @@ test('Frente C (PRB-11): projectionRecoveryControl supports up to 64 policyIds a
     a(validateControl(mk(policies64)));
     a.throws(() => validateControl(mk(policies65)), /PILOT_DISABLED/);
 
-    // act-readers accepts 57..64 routes regardless of specific optional route combinations
+    // act-readers accepts canonical routes (up to 64 total capacity) and rejects non-catalog/duplicate routes
     a(control(mk(policies33, baseRoutes), 'UID_1', '/act/context'));
-    const routes64 = Array.from({ length: 63 }, (_, i) => `/rota/r-${i}`);
-    a(control(mk(policies33, routes64), 'UID_1', '/act/context'));
-    const routes65 = Array.from({ length: 64 }, (_, i) => `/rota/r-${i}`);
-    a.throws(() => control(mk(policies33, routes65), 'UID_1', '/act/context'), /PILOT_DISABLED/);
+    const allCanonical = [...READER_ROUTES].filter(r => r !== '/act/context');
+    a(control(mk(policies33, allCanonical), 'UID_1', '/act/context'));
+    const overflowRoutes = [...allCanonical, ...allCanonical].slice(0, 64);
+    a.throws(() => control(mk(policies33, overflowRoutes), 'UID_1', '/act/context'), /PILOT_DISABLED/);
+    a.throws(() => control(mk(policies33, ['/rota/non-canonical']), 'UID_1', '/act/context'), /PILOT_DISABLED/);
     a.throws(() => control(mk(policies33, ['invalid-no-slash']), 'UID_1', '/act/context'), /PILOT_DISABLED/);
     a.throws(() => control(mk(policies33, ['/admin/apresentacoes/cotas']), 'UID_1', '/admin/apresentacoes/cotas'), /CONFIG_CAPABILITY_DISABLED/);
   });
@@ -654,4 +665,303 @@ test('Frente G (PRB-15): http.cjs logs environment/component, httpStatus, route,
       }
     });
   }
+});
+
+test('R0-01 (telemetry provenance): http.cjs sanitizes unknown routes/commandTypes/viewIds and coerces non-string operationId to null', async () => {
+  await withTargetEnv('EMULATOR', async () => {
+    const { handler, ORIGIN } = require('../src/http.cjs');
+    const logs = [];
+    const res = { headers: {}, set(k, v) { this.headers[k] = v; }, status(n) { this.statusCode = n; return this; }, json(v) { this.body = v; return this; } };
+    const evilReq = {
+      method: 'POST',
+      headers: { origin: ORIGIN, authorization: 'Bearer TOKEN_ABC', 'content-type': 'application/json' },
+      body: {
+        action: 'actRead',
+        request: {
+          route: '/evil/synthetic-probe',
+          commandType: 'FAKE.INJECTED_COMMAND',
+          viewId: 'evil_view_probe',
+          operationId: { toString: () => 'a'.repeat(32) }
+        }
+      }
+    };
+    await handler({
+      runtime: async () => ({}),
+      execute: async () => {
+        const err = Object.assign(Error('denied'), { code: 'PILOT_DISABLED' });
+        throw err;
+      },
+      actions: ['actRead'],
+      log: s => logs.push(JSON.parse(s))
+    })(evilReq, res);
+
+    a.equal(res.statusCode, 403);
+    a.ok(res.headers['X-GEAPA-Correlation-ID']);
+    const log = logs[0];
+    a.equal(log.route, 'UNKNOWN');
+    a.equal(log.commandType, 'UNKNOWN');
+    a.equal(log.viewType, undefined);
+    a.equal(log.operationId, null);
+    const serialized = JSON.stringify(logs);
+    a(!serialized.includes('/evil/synthetic-probe'));
+    a(!serialized.includes('FAKE.INJECTED_COMMAND'));
+    a(!serialized.includes('evil_view_probe'));
+
+    // Also validate preserved 405 Method Not Allowed with throwing log
+    const res405 = { headers: {}, set(k, v) { this.headers[k] = v; }, status(n) { this.statusCode = n; return this; }, json(v) { this.body = v; return this; } };
+    await handler({
+      runtime: async () => ({}),
+      execute: async () => ({ ok: true }),
+      actions: ['actRead'],
+      log: () => { throw Error('LOGGER_DOWN'); }
+    })({ method: 'GET', headers: {} }, res405);
+    a.equal(res405.statusCode, 405);
+    a.deepEqual(res405.body, { error: { code: 'COMMAND_TYPE_INVALID' } });
+  });
+});
+
+test('R0-02 (logger isolation): throwing logger before or after executor completion cannot alter response, receipt, or trigger double execution', async () => {
+  await withTargetEnv('EMULATOR', async () => {
+    const { handler, ORIGIN } = require('../src/http.cjs');
+    const opId = 'f'.repeat(32);
+
+    // 1) Success path: logger throws after execute returns terminal receipt
+    let execCountSuccess = 0;
+    const resOk = { headers: {}, set(k, v) { this.headers[k] = v; }, status(n) { this.statusCode = n; return this; }, json(v) { this.body = v; return this; } };
+    await handler({
+      runtime: async () => ({}),
+      execute: async ({ telemetry }) => {
+        execCountSuccess++;
+        telemetry.operationId = opId;
+        return {
+          key: { operationId: opId, commandType: 'ACT.ACTIVITY_SAVE', digest: 'd'.repeat(64) },
+          result: { state: 'COMPLETED', receiptId: 'REC_01' },
+          metrics: { reads: 4, writes: 2 }
+        };
+      },
+      actions: ['execute'],
+      log: () => { throw Error('CLOUD_LOGGING_SINK_FAILURE'); }
+    })({
+      method: 'POST',
+      headers: { origin: ORIGIN, authorization: 'Bearer OK_TOKEN', 'content-type': 'application/json' },
+      body: { action: 'execute', request: { operationId: opId, commandType: 'ACT.ACTIVITY_SAVE' } }
+    }, resOk);
+    a.equal(execCountSuccess, 1);
+    a.equal(resOk.statusCode, undefined); // res.json sets body directly with default 200
+    a.equal(resOk.body.result.state, 'COMPLETED');
+    a.equal(resOk.body.result.receiptId, 'REC_01');
+
+    // 2) Error path: execute throws AFTER runtime, logger throws too
+    let execCountErr = 0;
+    const resErr = { headers: {}, set(k, v) { this.headers[k] = v; }, status(n) { this.statusCode = n; return this; }, json(v) { this.body = v; return this; } };
+    await handler({
+      runtime: async () => ({}),
+      execute: async () => {
+        execCountErr++;
+        throw Object.assign(Error('conflict'), { code: 'REVISION_CONFLICT' });
+      },
+      actions: ['execute'],
+      log: () => { throw Error('LOGGER_CRASH'); }
+    })({
+      method: 'POST',
+      headers: { origin: ORIGIN, authorization: 'Bearer OK_TOKEN', 'content-type': 'application/json' },
+      body: { action: 'execute', request: { operationId: opId, commandType: 'ACT.ACTIVITY_SAVE' } }
+    }, resErr);
+    a.equal(execCountErr, 1);
+    a.equal(resErr.statusCode, 409);
+    a.deepEqual(resErr.body, { error: { code: 'REVISION_CONFLICT' } });
+  });
+});
+
+test('R0-03 (canonical reader allowlist): validates 58 Core reader+download routes, DEV 56 / PROD 54 real subsets, and blocks unknown regex-matching or disabled routes', async () => {
+  await withTargetEnv('EMULATOR', () => {
+    const { control } = require('../src/act-readers.cjs');
+    const { PROJECT, ROOT } = require('../src/environment.cjs');
+    const { READER_ROUTES, BLOCKED_OPERATIONAL_READER_ROUTES, ACT_READER_ROUTES, MEMBER_READER_ROUTES, DOWNLOAD_READER_ROUTES, COMMAND_TYPES } = require('../src/canonical-catalogs.cjs');
+
+    const domain = createDomain(() => 'null');
+    const gsActRoutes = JSON.parse(domain.run('()=>f4ActivitiesPortalReaderRoutes_()'));
+    a.deepEqual([...ACT_READER_ROUTES].sort(), [...gsActRoutes].sort());
+    a.deepEqual([...DOWNLOAD_READER_ROUTES].sort(), [...require('../src/workspace-download.cjs').routes].sort());
+    a.deepEqual([...MEMBER_READER_ROUTES].sort(), [...require('../src/member-readers.cjs').routes].sort());
+    const expectedCmds = [...new Set([
+      ...require('../src/act-flows.cjs').types,
+      ...require('../src/activity-commands.cjs').types,
+      ...require('../src/member-executor.cjs').types,
+      'members.binding.associate'
+    ])].sort();
+    a.deepEqual([...COMMAND_TYPES].sort(), expectedCmds);
+    a.equal(ACT_READER_ROUTES.length, 37);
+    a.equal(MEMBER_READER_ROUTES.length, 18);
+    a.equal(DOWNLOAD_READER_ROUTES.length, 3);
+    a.equal(READER_ROUTES.size, 58);
+
+    const nonBlocked56 = [...READER_ROUTES].filter(r => !BLOCKED_OPERATIONAL_READER_ROUTES.has(r));
+    const prodSubset54 = nonBlocked56.filter(r => r !== '/admin/frequencia-rh' && r !== '/admin/frequencia-rh/providencias');
+    a.equal(nonBlocked56.length, 56);
+    a.equal(prodSubset54.length, 54);
+
+    const baseControl = routes => ({
+      schemaVersion: 'activity-projection-recovery-v1',
+      projectId: PROJECT,
+      namespace: ROOT,
+      enabled: true,
+      revision: 1,
+      startsAt: Date.now() - 1000,
+      expiresAt: Date.now() + 60000,
+      readModelCommands: [],
+      policyIds: ['SYN_POLICY'],
+      browserEnabled: true,
+      appCheck: { mode: 'REQUIRED', appIds: ['SYN_APP'] },
+      specializedReaders: { enabled: true, actorUids: ['UID_1'], routes }
+    });
+
+    a.ok(control(baseControl(nonBlocked56), 'UID_1', '/v2/apresentacoes/material/arquivo'));
+    a.ok(control(baseControl(prodSubset54), 'UID_1', '/meu-vinculo/notificacoes'));
+    // Syntactically valid regex route NOT in Core catalog MUST fail closed
+    a.throws(() => control(baseControl(['/act/context', '/evil/synthetic']), 'UID_1', '/act/context'), /PILOT_DISABLED/);
+    // Blocked operational route in operational mode fails with CONFIG_CAPABILITY_DISABLED
+    a.throws(() => control({
+      ...baseControl(['/admin/apresentacoes/cotas']),
+      mode: 'DEV_READERS_OPERATIONAL',
+      availabilityMode: 'PERMANENT',
+      expiresAt: null,
+      actorUids: ['UID_1']
+    }, 'UID_1', '/admin/apresentacoes/cotas'), /CONFIG_CAPABILITY_DISABLED/);
+  });
+});
+
+test('R0-04 (reconciler MAX_READ_POLICIES=64): validates policy limits at 32, 33, 64 (pass) and 65 (fail) across Core control and reconciler script', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const { MAX_READ_POLICIES, validateControl } = require('../src/projection-recovery.cjs');
+  const { PROJECT, ROOT } = require('../src/environment.cjs');
+
+  a.equal(MAX_READ_POLICIES, 64);
+  const reconcilerSource = fs.readFileSync(path.join(__dirname, '../scripts/reconcile-dev-homologation-authz.cjs'), 'utf8');
+  a(reconcilerSource.includes('MAX_READ_POLICIES'), 'reconciler must import and use MAX_READ_POLICIES');
+  a(!reconcilerSource.includes('<= 32'), 'reconciler must not hardcode <= 32');
+
+  const mkCtrl = n => ({
+    schemaVersion: 'activity-projection-recovery-v1',
+    projectId: PROJECT,
+    namespace: ROOT,
+    enabled: true,
+    revision: 1,
+    startsAt: Date.now() - 1000,
+    expiresAt: Date.now() + 60000,
+    readModelCommands: [],
+    policyIds: Array.from({ length: n }, (_, i) => `POL_${i}`),
+    browserEnabled: true,
+    appCheck: { mode: 'REQUIRED', appIds: ['SYN_APP'] }
+  });
+  for (const okCount of [32, 33, 64]) a.equal(validateControl(mkCtrl(okCount)).policyIds.length, okCount);
+  a.throws(() => validateControl(mkCtrl(65)), /PILOT_DISABLED/);
+});
+
+test('R0-08 (partial metrics accuracy): records App Check failure timing, Promise.allSettled batch attempts/failures, and concurrent isolated telemetry', async () => {
+  await withTargetEnv('EMULATOR', async () => {
+    const { Store } = require('../src/firestore.cjs');
+    const { readAct } = require('../src/act-readers.cjs');
+    const { handler, ORIGIN } = require('../src/http.cjs');
+    const { PROJECT, DEMO } = require('../src/environment.cjs');
+
+    // 1) Partial batch query failure (queryConcurrency=4) counts queryAttempts=2, queryCalls=1, queryFailures=1, emptyQueries=1
+    const store = new Store({ projectId: DEMO, doc: p => p }, { uid: 'UID_1' });
+    store.queryConcurrency = 4;
+    store.guard = () => ({});
+    let callN = 0;
+    const goodQuery = {
+      get: async () => ({ size: 0, empty: true, docs: [] })
+    };
+    const badQuery = {
+      get: async () => { throw Error('FIRESTORE_UNAVAILABLE'); }
+    };
+    await a.rejects(() => store.evaluate(() => {
+      store.active.pendingQueries.set('q1', goodQuery);
+      store.active.pendingQueries.set('q2', badQuery);
+      callN++;
+      return 'never';
+    }, {
+      get: async q => q.get(),
+      getAll: async (...refs) => refs.map(r => ({ exists: false, id: r }))
+    }), /FIRESTORE_UNAVAILABLE/);
+    a.equal(callN, 1);
+    a.equal(store.metrics.queryAttempts, 2);
+    a.equal(store.metrics.queryCalls, 1);
+    a.equal(store.metrics.queryFailures, 1);
+    a.equal(store.metrics.emptyQueries, 1);
+
+    // 2) readAct records appCheckMs even when App Check fails
+    const ctrl = {
+      schemaVersion: 'activity-projection-recovery-v1',
+      projectId: PROJECT,
+      namespace: '',
+      enabled: true,
+      revision: 1,
+      startsAt: Date.now() - 1000,
+      expiresAt: Date.now() + 60000,
+      readModelCommands: [],
+      policyIds: ['SYN_POLICY'],
+      browserEnabled: true,
+      appCheck: { mode: 'REQUIRED', appIds: ['SYN_APP'] },
+      specializedReaders: { enabled: true, actorUids: ['UID_1'], routes: ['/act/context'] }
+    };
+    const fakeDb = {
+      projectId: DEMO,
+      doc: p => p,
+      getAll: async (...refs) => refs.map(r => (r === 'projectionRecoveryControl/current'
+        ? { exists: true, data: () => ctrl, updateTime: { seconds: 1, nanoseconds: 0 } }
+        : { exists: false, id: r }))
+    };
+    const telemetry = {};
+    await a.rejects(() => readAct({
+      db: fakeDb,
+      auth: { verifyIdToken: async () => ({ uid: 'UID_1', sub: 'UID_1', aud: DEMO, iss: 'https://securetoken.google.com/' + DEMO, iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 3600, auth_time: Math.floor(Date.now() / 1000) }) },
+      appCheck: { verifyToken: async () => { throw Error('appcheck_fail'); } },
+      token: 'tok',
+      appCheckToken: 'bad',
+      origin: ORIGIN,
+      body: { action: 'actRead', request: { route: '/act/context', params: {} } },
+      telemetry
+    }), /APP_CHECK_INVALID/);
+    a.ok(Number.isFinite(telemetry.appCheckMs) && telemetry.appCheckMs >= 0);
+
+    // 3) Concurrent HTTP calls keep isolated metrics & never leak dependencyCount on unvalidated preparation failure
+    const logsA = [];
+    const logsB = [];
+    const mkRes = () => ({ headers: {}, set(k, v) { this.headers[k] = v; }, status(n) { this.statusCode = n; return this; }, json(v) { this.body = v; return this; } });
+    await Promise.all([
+      handler({
+        runtime: async () => ({}),
+        execute: async ({ telemetry: t }) => {
+          Object.assign(t, { reads: 11, queryAttempts: 2, queryCalls: 2, queryFailures: 0, dependencyCount: 7 });
+          return { request: { commandType: 'ACT.CALENDAR_RESERVE', target: { expected: new Array(7).fill({}) } }, metrics: { reads: 11 } };
+        },
+        actions: ['flowPortalPrepare'],
+        log: s => logsA.push(JSON.parse(s))
+      })({
+        method: 'POST',
+        headers: { origin: ORIGIN, authorization: 'Bearer T1', 'content-type': 'application/json' },
+        body: { action: 'flowPortalPrepare', request: { route: '/v2/apresentacoes/agenda', commandType: 'ACT.CALENDAR_RESERVE', operationId: 'a'.repeat(32) } }
+      }, mkRes()),
+      handler({
+        runtime: async () => ({}),
+        execute: async ({ telemetry: t }) => {
+          Object.assign(t, { reads: 3, queryAttempts: 1, queryCalls: 0, queryFailures: 1 });
+          throw Object.assign(Error('prep_fail'), { code: 'COMMAND_PAYLOAD_INVALID' });
+        },
+        actions: ['flowPortalPrepare'],
+        log: s => logsB.push(JSON.parse(s))
+      })({
+        method: 'POST',
+        headers: { origin: ORIGIN, authorization: 'Bearer T2', 'content-type': 'application/json' },
+        body: { action: 'flowPortalPrepare', request: { route: '/v2/apresentacoes/agenda', commandType: 'ACT.CALENDAR_RESERVE', operationId: 'b'.repeat(32) } }
+      }, mkRes())
+    ]);
+    a.equal(logsA[0].metrics.dependencyCount, 7);
+    a.equal(logsA[0].metrics.queryFailures, 0);
+    a.equal(logsB[0].metrics.dependencyCount, undefined);
+    a.equal(logsB[0].metrics.queryFailures, 1);
+  });
 });

@@ -69,7 +69,7 @@ function contract(body){
  const id=body.request.viewId;if(!(id==='frequency'&&process.env.GEAPA_ACT_FLOWS_ENABLED==='true')&&!isActivityViewId(id))fail('COMMAND_PAYLOAD_INVALID');return id;
 }
 async function recoverProjection({db,auth,appCheck,token,appCheckToken,origin,body,hooks={},commandKey,telemetry=null}){
- const started=performance.now(),viewId=contract(body),timing={authCalls:0,authMs:0,appCheckMs:0};
+ const started=performance.now(),viewId=contract(body),timing={authCalls:0,authMs:0};
  const verify=async()=>{const t=performance.now();timing.authCalls++;try{return await authenticate(auth,token);}finally{timing.authMs+=performance.now()-t;}};
  let probe=null,store=null;
  try{
@@ -77,7 +77,7 @@ async function recoverProjection({db,auth,appCheck,token,appCheckToken,origin,bo
   if(!fence().emulator&&Object.keys(hooks).length)fail('DESTINATION_INVALID');
   // Control is also read and pinned in every SDK transaction attempt.
   probe=new RecoveryStore(db,identity,viewId);const control=await probe.read(()=>probe.guard());
-  const appStart=performance.now();await appCheckGate(appCheck,appCheckToken,control,origin);timing.appCheckMs=performance.now()-appStart;
+  const appStart=performance.now();try{await appCheckGate(appCheck,appCheckToken,control,origin);}finally{timing.appCheckMs=performance.now()-appStart;}
   // Internal post-commit credit is backed by a terminal canonical command.
   // HTTP cannot supply it. Each operation/view has two attempts per window,
   // separate from the unchanged manual recovery budget and sharing its lease.
