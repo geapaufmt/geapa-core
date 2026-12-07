@@ -2,7 +2,7 @@
 // run through shared Core commands; bytes never enter the command ledger.
 function f4ActivitiesWorkspaceUpload_(options){
  const M=f4ActivitiesModel_(),N=M.need,C=f4Core_(),F=f4Firestore_(),db=F.connect(options.config),clock=options.clock||Date.now;
- N(f4DevBoundary_().permit(options.config)&&typeof options.authorize==='function'&&typeof options.providerFor==='function','DESTINATION_INVALID');
+ N(f4OperationalDestination_(options.config)&&typeof options.authorize==='function'&&typeof options.providerFor==='function','DESTINATION_INVALID');
  const handles=new WeakMap(),core=f4ActivitiesSharedSystemCommands_(options.pipeline,{resolve:h=>handles.get(h)});
  const get=p=>db.get(p),hash=v=>C.hash(F.encode(v));
  function source(ref,reader=get){

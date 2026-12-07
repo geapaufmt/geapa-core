@@ -64,7 +64,7 @@ function f4ActivitiesFunctionalPorts_(options){
   if(cmd==='DRAFT_SAVE'){const r=M.ref('draft',input.payload.draftId||M.hash({operationId:input.operationId,kind:'draft'}).slice(0,32));selected.set(M.path(r),r);}
   const expectedRefs=new Map(selected),originalCreation=cmd==='ACTIVITY_SAVE'&&!get(M.path(input.payload.activityRef))&&get(M.path(input.payload.typeRef))?.governance?.schemaVersion==='original-activity-model-v1';
   if(f4AttendanceScope_(cmd)&&cmd!=='ACTIVITY_ADMIN_REVIEW'){
-   for(const a of input.payload.activityRefs||[]){const r=M.ref('attendanceCollection',a.id);expectedRefs.set(M.path(r),r);}const activity=input.payload.activityRef;if(activity)expectedRefs.set(M.path(M.ref('attendanceCollection',activity.id)),M.ref('attendanceCollection',activity.id));
+   for(const a of input.payload.activityRefs||[]){const r=M.ref('attendanceCollection',a.id);expectedRefs.set(M.path(r),r);}const activity=input.payload.activityRef;if(activity&&(cmd!=='ACTIVITY_REALIZE'||input.payload.finalizeAttendance===true))expectedRefs.set(M.path(M.ref('attendanceCollection',activity.id)),M.ref('attendanceCollection',activity.id));
    if(cmd==='ATTENDANCE_ENROLL'){const r=M.ref('attendance','a_'+M.hash({activity:activity.id,person:input.payload.personRef.id}).slice(0,32));expectedRefs.set(M.path(r),r);}
   }
   if(cmd==='CYCLE_CREATE'){const r=M.ref('cycle',M.hash({operationId:input.operationId,kind:'cycle'}).slice(0,32));expectedRefs.set(M.path(r),r);}
@@ -78,9 +78,9 @@ function f4ActivitiesFunctionalPorts_(options){
   while(documents.size<expectedRefs.size){
    N(expectedRefs.size<=48,'SCOPE_TOO_LARGE','PREPARATION_DEPENDENCIES');
    const pending=[...expectedRefs].filter(([path])=>!documents.has(path)),values=db.getMany(pending.map(([path])=>path));
-   pending.forEach(([path,ref],index)=>{const d=values[index];documents.set(path,d);if(cmd==='ACTIVITY_IMPORT_RECOGNIZE'){if(snapshot)snapshot.set(path,d);return;}if(snapshot)snapshot.set(path,d);if(['ATTENDANCE_ROSTER_APPLY','ATTENDANCE_SAVE_DRAFT','ATTENDANCE_FINALIZE','ATTENDANCE_EXTRAORDINARY_AUTHORIZE','ATTENDANCE_EXTRAORDINARY_REVOKE'].includes(cmd))return;if(d){const parameterRefs=f4CycleParameterDependencies_(cmd,ref,d);if(parameterRefs!==null){refs(parameterRefs,expectedRefs);return;}const themeRefs=f4ThemeSubmissionDependencies_(cmd,ref.kind,d);if(themeRefs!==null){refs(themeRefs,expectedRefs);return;}const workflowRefs=f4JustificationWorkflowDependencies_(cmd,ref.kind,d);if(workflowRefs!==null){refs(workflowRefs,expectedRefs);if(d.activityRef?.kind==='activity'){const r=M.ref('attendanceCollection',d.activityRef.id);expectedRefs.set(M.path(r),r);}return;}}if(cmd==='ACTIVITY_REPLACE'){if(ref.kind==='activity'&&d)for(const r of [d.realizationRef,d.cycleRef||M.ref('cycle',d.cycleId)].filter(Boolean))expectedRefs.set(M.path(r),r);return;}if(originalCreation&&['activityType','attendancePolicy','cycle'].includes(ref.kind)){if(ref.kind==='activityType'&&d?.attendancePolicyRef)expectedRefs.set(M.path(d.attendancePolicyRef),d.attendancePolicyRef);return;}if(['ACTIVITY_MODEL_DRAFT_SAVE','ACTIVITY_MODEL_APPROVE','ACTIVITY_MODEL_AVAILABILITY_SET','ACTIVITY_MODEL_USAGE_SET'].includes(cmd)){if(ref.kind==='activityType'&&d?.attendancePolicyRef)expectedRefs.set(M.path(d.attendancePolicyRef),d.attendancePolicyRef);return;}if(cmd==='CYCLE_FREQUENCY_PLAN_RECOGNIZE'){if(d&&ref.kind==='policy'&&ref.id===input.payload.recognitionRef?.id){for(const r of [d.normativePolicyRef,...(d.sources||[]).map(x=>x.ref)].filter(Boolean))expectedRefs.set(M.path(r),r);}return;}if(cmd==='ACTIVITY_PROMOTE_OPERATIONAL'){if(ref.kind==='activity'&&d){const r=d.administrativeReview?.cycleRef;N(r,'UNRESOLVED_DEPENDENCY','REVIEW_NOT_INITIALIZED');expectedRefs.set(M.path(r),r);}if(ref.kind==='activityType'&&d?.attendancePolicyRef)expectedRefs.set(M.path(d.attendancePolicyRef),d.attendancePolicyRef);return;}if(d&&cmd==='ACTIVITY_ADMIN_REVIEW'&&ref.kind==='activity'){const r=d.administrativeReview?.cycleRef;N(r,'UNRESOLVED_DEPENDENCY','REVIEW_NOT_INITIALIZED');expectedRefs.set(M.path(r),r);}else if(d&&ref.kind==='activity'&&['ACTIVITY_SAVE','ACTIVITY_REALIZE','ACTIVITY_PUBLICATION_SET','ACTIVITY_REPLACE','ACTIVITY_RECTIFICATION_PROPOSE','ACTIVITY_RECTIFICATION_DECIDE','ACTIVITY_RECTIFICATION_REVOKE'].includes(cmd)){for(const r of [d.cycleRef,d.presentationSessionRef,d.realizationRef,d.administrativeReview?.cycleRef,M.ref('attendanceCollection',d.id)])if(r?.kind&&r.id){const rp=M.path(r);if(M.validPath(rp))expectedRefs.set(rp,r);}if(d.presentationSessionRef&&['ACTIVITY_SAVE','ACTIVITY_RECTIFICATION_DECIDE'].includes(cmd)){const s=get(M.path(d.presentationSessionRef));for(const sl of (s?.slots||[]).slice(0,4)){const u=sl?.unitRef&&get(M.path(sl.unitRef));for(const ur of [sl?.unitRef,u?.assignmentRef,u?.presentationRef])if(ur?.kind&&ur.id){const rp=M.path(ur);if(M.validPath(rp))expectedRefs.set(rp,ur);}}}}else if(d&&ref.kind==='rectification'&&['ACTIVITY_RECTIFICATION_DECIDE','ACTIVITY_RECTIFICATION_REVOKE'].includes(cmd)){for(const r of [d.activityRef,d.cycleRef])if(r?.kind&&r.id){const rp=M.path(r);if(M.validPath(rp))expectedRefs.set(rp,r);}const act=d.activityRef?.id&&get(M.path(d.activityRef));const nextTypeRef=cmd==='ACTIVITY_RECTIFICATION_DECIDE'&&d.proposedChanges?.idConfigModelo?M.ref('activityType',d.proposedChanges.idConfigModelo):null;for(const r of [act?.typeRef,nextTypeRef,act?.presentationSessionRef,act?.realizationRef,act&&M.ref('attendanceCollection',act.id)])if(r?.kind&&r.id){const rp=M.path(r);if(M.validPath(rp))expectedRefs.set(rp,r);}}else if(d&&cmd!=='ACTIVITY_ADMIN_REVIEW')refs(d,expectedRefs,true);if(d&&ref.kind==='cycle'&&cmd!=='ACTIVITY_ADMIN_REVIEW'){const r=M.ref('capacity',ref.id);expectedRefs.set(M.path(r),r);}if(d?.activityRef?.kind==='activity'){const r=M.ref('attendanceCollection',d.activityRef.id);expectedRefs.set(M.path(r),r);}});
+   pending.forEach(([path,ref],index)=>{const d=values[index];documents.set(path,d);if(cmd==='ACTIVITY_IMPORT_RECOGNIZE'){if(snapshot)snapshot.set(path,d);return;}if(snapshot)snapshot.set(path,d);if(['ATTENDANCE_ROSTER_APPLY','ATTENDANCE_SAVE_DRAFT','ATTENDANCE_FINALIZE','ATTENDANCE_EXTRAORDINARY_AUTHORIZE','ATTENDANCE_EXTRAORDINARY_REVOKE'].includes(cmd))return;if(d){const parameterRefs=f4CycleParameterDependencies_(cmd,ref,d);if(parameterRefs!==null){refs(parameterRefs,expectedRefs);return;}const themeRefs=f4ThemeSubmissionDependencies_(cmd,ref.kind,d);if(themeRefs!==null){refs(themeRefs,expectedRefs);return;}const matPhotoRefs=f4MaterialAndPhotoDependencies_(cmd,ref.kind,d);if(matPhotoRefs!==null){refs(matPhotoRefs,expectedRefs);return;}const lifecycleRefs=f4ActivityLifecycleDependencies_(cmd,ref,d,input,get,M);if(lifecycleRefs!==null){refs(lifecycleRefs,expectedRefs);if(ref.kind==='cycle'&&((cmd==='ACTIVITY_PUBLICATION_SET'&&['CANCEL','REOPEN'].includes(input.payload.action))||(['ACTIVITY_SAVE','ACTIVITY_RECTIFICATION_DECIDE'].includes(cmd)&&(input.payload.calendarAssessmentRef||input.payload.sessionRef)))){const r=M.ref('capacity',ref.id);expectedRefs.set(M.path(r),r);}return;}const workflowRefs=f4JustificationWorkflowDependencies_(cmd,ref.kind,d);if(workflowRefs!==null){refs(workflowRefs,expectedRefs);if(d.activityRef?.kind==='activity'){const r=M.ref('attendanceCollection',d.activityRef.id);expectedRefs.set(M.path(r),r);}return;}}if(cmd==='ACTIVITY_REPLACE'){if(ref.kind==='activity'&&d)for(const r of [d.realizationRef,d.cycleRef||M.ref('cycle',d.cycleId)].filter(Boolean))expectedRefs.set(M.path(r),r);return;}if(originalCreation&&['activityType','attendancePolicy','cycle'].includes(ref.kind)){if(ref.kind==='activityType'&&d?.attendancePolicyRef)expectedRefs.set(M.path(d.attendancePolicyRef),d.attendancePolicyRef);return;}if(['ACTIVITY_MODEL_DRAFT_SAVE','ACTIVITY_MODEL_APPROVE','ACTIVITY_MODEL_AVAILABILITY_SET','ACTIVITY_MODEL_USAGE_SET'].includes(cmd)){if(ref.kind==='activityType'&&d?.attendancePolicyRef)expectedRefs.set(M.path(d.attendancePolicyRef),d.attendancePolicyRef);return;}if(cmd==='CYCLE_FREQUENCY_PLAN_RECOGNIZE'){if(d&&ref.kind==='policy'&&ref.id===input.payload.recognitionRef?.id){for(const r of [d.normativePolicyRef,...(d.sources||[]).map(x=>x.ref)].filter(Boolean))expectedRefs.set(M.path(r),r);}return;}if(cmd==='ACTIVITY_PROMOTE_OPERATIONAL'){if(ref.kind==='activity'&&d){const r=d.administrativeReview?.cycleRef;N(r,'UNRESOLVED_DEPENDENCY','REVIEW_NOT_INITIALIZED');expectedRefs.set(M.path(r),r);}if(ref.kind==='activityType'&&d?.attendancePolicyRef)expectedRefs.set(M.path(d.attendancePolicyRef),d.attendancePolicyRef);return;}if(d&&cmd==='ACTIVITY_ADMIN_REVIEW'&&ref.kind==='activity'){const r=d.administrativeReview?.cycleRef;N(r,'UNRESOLVED_DEPENDENCY','REVIEW_NOT_INITIALIZED');expectedRefs.set(M.path(r),r);}else if(d&&cmd!=='ACTIVITY_ADMIN_REVIEW')refs(d,expectedRefs,true);if(d&&ref.kind==='cycle'&&cmd!=='ACTIVITY_ADMIN_REVIEW'){const r=M.ref('capacity',ref.id);expectedRefs.set(M.path(r),r);}if(d?.activityRef?.kind==='activity'){const r=M.ref('attendanceCollection',d.activityRef.id);expectedRefs.set(M.path(r),r);}});
   }
-  if(['ATTENDANCE_ROSTER_APPLY','ATTENDANCE_SAVE_DRAFT','ATTENDANCE_FINALIZE'].includes(cmd)||cmd==='ACTIVITY_REALIZE'&&input.payload.finalizeAttendance===true||!f4AttendanceScope_(cmd)||input.payload.calendarAssessmentRef||input.payload.sessionRef){const r=M.ref('capacity','registry');expectedRefs.set(M.path(r),r);documents.set(M.path(r),get(M.path(r)));}
+  if(['ATTENDANCE_ROSTER_APPLY','ATTENDANCE_SAVE_DRAFT','ATTENDANCE_FINALIZE'].includes(cmd)||cmd==='ACTIVITY_REALIZE'&&input.payload.finalizeAttendance===true||!f4AttendanceScope_(cmd)||(cmd==='ACTIVITY_PUBLICATION_SET'&&['CANCEL','REOPEN'].includes(input.payload.action))||input.payload.calendarAssessmentRef||input.payload.sessionRef){const r=M.ref('capacity','registry');expectedRefs.set(M.path(r),r);documents.set(M.path(r),get(M.path(r)));}
   function addExpected(ref){const path=M.path(ref);if(!expectedRefs.has(path)){expectedRefs.set(path,ref);documents.set(path,get(path));}}
   // Calendar materialization reads the assignment created earlier in the same
   // atomic command. Fence its absence as well as every existing dependency.
@@ -399,7 +399,7 @@ function f4JustificationWorkflowDependencies_(command,kind,d){
 // The normal handler still reads/validates authority, deadlines and revisions.
 function f4ThemeSubmissionDependencies_(command,kind,d){
  if(command.startsWith('THEME_EXTRAORDINARY_')||command.startsWith('THEME_REGULARIZE')){if(kind==='cycle')return [d.currentConfigRef,d.scheduledConfigRef,f4ActivitiesModel_().ref('capacity',d.id)].filter(Boolean);if(kind==='config')return [d.parameters?.axisRefs,d.parameters?.clockPolicyRef,d.parameters?.preAgendaPolicyRef,d.parameters?.ordinaryMaterialRequirementRef].filter(Boolean);if(command==='THEME_REGULARIZE_ADMIN'){
-   if(kind==='presentation')return [d.unitRef,d.cycleRef?.kind==='cycle'?d.cycleRef:null,d.activityRef?.resolution==='RESOLVED'?d.activityRef.ref:null,d.realizationRef,d.materialRequirementRef,d.photoPolicyRef,d.lastThemeRegularizationRef].filter(Boolean);
+   if(kind==='presentation')return [d.unitRef,d.cycleRef?.kind==='cycle'?d.cycleRef:null,d.activityRef?.resolution==='RESOLVED'?d.activityRef.ref:null,d.realizationRef,d.materialRequirementRef,d.photoPolicyRef,d.photo?.policyRef,d.photo?.artifactRef,d.documentaryMaterial?.artifactRef,d.lastThemeRegularizationRef].filter(Boolean);
    if(kind==='activity')return [d.cycleRef,d.realizationRef].filter(Boolean);
    if(kind==='policy')return [d.uploadPolicyRef,d.photoPolicyRef].filter(Boolean);
    if(kind==='requirement')return [d.uploadPolicyRef].filter(Boolean);
@@ -420,4 +420,73 @@ function f4ThemeSubmissionDependencies_(command,kind,d){
  if(review&&kind==='policy')return [d.uploadPolicyRef,...(d.basisRevisionVector||[]).map(v=>v.ref)].filter(Boolean);
  const fields={unit:['personRef','cycleRef','obligationRef','preAgendaBasisRef','assignmentRef','thematicRequestRef','quotaOccupancyRef',...(review?['presentationRef']:[])],assignment:['unitRef','cycleRef','sessionRef'],session:['cycleRef','activityRef'],activity:['cycleRef'],flow:['cycleRef','personRef','unitRef','activityRef','policyRef','requestRef'],capacity:[],policy:[],obligation:[],...(review?{presentation:[],quota:['unitRef','cycleRef','axisRef'],bucket:['queueManifestRef','priorityResolutionRef']}: {})}[kind];
  return fields?fields.map(k=>d[k]).filter(Boolean):null;
+}
+
+// Activity lifecycle commands fence only the documents their handlers actually
+// read, preventing multi-activity or multi-axis fan-out on large cycles.
+function f4ActivityLifecycleDependencies_(cmd,ref,d,input,get,M){
+ if(!['ACTIVITY_REALIZE','ACTIVITY_PUBLICATION_SET','ACTIVITY_SAVE','ACTIVITY_RECTIFICATION_PROPOSE','ACTIVITY_RECTIFICATION_DECIDE','ACTIVITY_RECTIFICATION_REVOKE'].includes(cmd))return null;
+ const kind=ref.kind,p=input.payload||{};
+ if(cmd==='ACTIVITY_REALIZE'){
+  if(kind==='activity')return [d.cycleRef,d.realizationRef,...(p.finalizeAttendance===true?[M.ref('attendanceCollection',d.id)]:[])].filter(Boolean);
+  if(kind==='attendanceCollection')return p.finalizeAttendance===true?[d.policyRef,d.frequencyBasis?.periodRef,d.rosterSourceRef].filter(Boolean):[];
+  if(kind==='attendancePolicy')return [d.frequencyBasis?.periodRef].filter(Boolean);
+  return [];
+ }
+ if(cmd==='ACTIVITY_PUBLICATION_SET'){
+  const cancelOrReopen=['CANCEL','REOPEN'].includes(p.action);
+  if(kind==='activity')return [d.cycleRef,d.realizationRef,...(cancelOrReopen&&d.presentationSessionRef?[d.presentationSessionRef]:[])].filter(Boolean);
+  if(kind==='cycle')return cancelOrReopen?[d.currentConfigRef,d.scheduledConfigRef&&d.scheduledConfigRef.kind!=='NONE'?d.scheduledConfigRef:null].filter(Boolean):[];
+  return [];
+ }
+ const calendarEdit=['ACTIVITY_SAVE','ACTIVITY_RECTIFICATION_DECIDE'].includes(cmd);
+ if(kind==='activity'){
+  const out=[d.cycleRef,d.typeRef,d.realizationRef,d.administrativeReview?.cycleRef,M.ref('attendanceCollection',d.id),...(calendarEdit&&d.presentationSessionRef?[d.presentationSessionRef]:[])];
+  if(calendarEdit&&d.presentationSessionRef){
+   const s=get(M.path(d.presentationSessionRef));
+   for(const sl of (s?.slots||[]).slice(0,4)){
+    const u=sl?.unitRef&&get(M.path(sl.unitRef));
+    for(const ur of [sl?.unitRef,u?.assignmentRef,u?.presentationRef])if(ur?.kind&&ur.id)out.push(ur);
+   }
+  }
+  return out.filter(r=>r?.kind&&r.id);
+ }
+ if(kind==='rectification'){
+  const act=d.activityRef?.id&&get(M.path(d.activityRef));
+  const nextTypeRef=cmd==='ACTIVITY_RECTIFICATION_DECIDE'&&d.proposedChanges?.idConfigModelo?M.ref('activityType',d.proposedChanges.idConfigModelo):null;
+  return [d.activityRef,d.cycleRef,act?.typeRef,nextTypeRef,act?.presentationSessionRef,act?.realizationRef,act&&M.ref('attendanceCollection',act.id)].filter(r=>r?.kind&&r.id);
+ }
+ if(kind==='activityType')return [d.attendancePolicyRef].filter(Boolean);
+ if(kind==='attendanceCollection')return [d.policyRef,d.frequencyBasis?.periodRef].filter(Boolean);
+ if(kind==='attendancePolicy')return [d.frequencyBasis?.periodRef,d.proofUploadPolicyRef].filter(Boolean);
+ if(kind==='cycle'){
+  if(!calendarEdit)return [];
+  const cfgRefs=[d.currentConfigRef,d.scheduledConfigRef&&d.scheduledConfigRef.kind!=='NONE'?d.scheduledConfigRef:null].filter(Boolean);
+  if(!cfgRefs.length)return [];
+  const needsCfg=!!(p.calendarAssessmentRef||p.sessionRef);
+  if(needsCfg)return cfgRefs;
+  const act=p.activityRef?.kind==='activity'?get(M.path(p.activityRef)):null;
+  return act?.presentationSessionRef?cfgRefs:[];
+ }
+ return [];
+}
+
+// Material and photo operations fence their presentation, requirement, policy,
+// submission, review and outbox artifacts without traversing unrelated cycle docs.
+function f4MaterialAndPhotoDependencies_(cmd,kind,d){
+ if(!['ARTIFACT_UPLOAD_REQUEST','MATERIAL_SUBMIT','MATERIAL_CORRECTION_SUBMIT','MATERIAL_REVIEW','MATERIAL_RECEIVE','MATERIAL_FINAL_EVALUATE','MATERIAL_EXCEPTION','MATERIAL_CORRECTION_REQUEST','PHOTO_UPLOAD_REQUEST','PHOTO_SUBMIT','PHOTO_REVIEW'].includes(cmd))return null;
+ if(kind==='presentation')return [d.unitRef,d.cycleRef?.kind==='cycle'?d.cycleRef:null,d.activityRef?.resolution==='RESOLVED'?d.activityRef.ref:null,d.materialRequirementRef,d.realizationRef,d.photoPolicyRef,d.photo?.policyRef,d.photo?.artifactRef,d.photo?.effectRef].filter(Boolean);
+ if(kind==='activity')return [d.cycleRef].filter(Boolean);
+ if(kind==='unit')return [d.cycleRef,d.presentationRef,d.assignmentRef].filter(Boolean);
+ if(kind==='requirement')return [d.presentationRef,d.cycleRef,d.uploadPolicyRef,d.currentSubmissionRef,d.currentReviewRef,d.currentRegularizationRef,d.currentCorrectionRequestRef,...(d.receiptRefs||[])].filter(Boolean);
+ if(kind==='submission')return [d.presentationRef,d.requirementRef,d.correctionOpportunityRef,...(d.artifactRefs||[])].filter(Boolean);
+ if(kind==='review')return [d.presentationRef,d.submissionRef].filter(Boolean);
+ if(kind==='opportunity')return [d.presentationRef,d.requirementRef,d.correctionRequestRef].filter(Boolean);
+ if(kind==='correctionRequest')return [d.presentationRef,d.opportunityRef].filter(Boolean);
+ if(kind==='outbox')return [d.artifactRef,d.policyRef,d.targetRef].filter(Boolean);
+ if(kind==='policy')return [d.uploadPolicyRef,d.photoPolicyRef,...(Array.isArray(d.items)?d.items.map(i=>i?.ref):[])].filter(Boolean);
+ if(kind==='cycle')return [d.currentConfigRef,d.scheduledConfigRef&&d.scheduledConfigRef.kind!=='NONE'?d.scheduledConfigRef:null].filter(Boolean);
+ if(kind==='config')return [d.parameters?.ordinaryMaterialRequirementRef].filter(Boolean);
+ if(kind==='artifact')return [d.evidenceRef].filter(Boolean);
+ return [];
 }

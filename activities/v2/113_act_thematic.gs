@@ -80,10 +80,56 @@ function f4ActivitiesThemeExtraordinary_(x){
   const e=p.institutionalEvidence;
   if(!required&&e===undefined)return {};
   N(e&&typeof e==='object','INCOMPLETE_REQUEST','INSTITUTIONAL_CONTENT_EVIDENCE_REQUIRED');
-  f4Core_().exact(e,['reference','receivedAt']);
-  const reference=text(e.reference);
-  N(Number.isSafeInteger(e.receivedAt)&&e.receivedAt>0&&e.receivedAt<=now,'VALIDATION_ERROR','INSTITUTIONAL_RECEIPT_DATE');
-  return {institutionalEvidence:{reference,receivedAt:M.stamp(e.receivedAt),attestedAt:M.stamp(now),attestedBy:x.actor.personRef,contentHash:M.hash(content)}};
+  const precision=e.receivedAtPrecision||'EXACT';
+  N(['EXACT','DATE_ONLY','UNKNOWN_HISTORICAL'].includes(precision),'VALIDATION_ERROR','INSTITUTIONAL_RECEIPT_PRECISION');
+  const reference=text(e.reference,240);
+  if(precision==='EXACT'){
+   f4Core_().exact(e,['reference','receivedAt',...(Object.hasOwn(e,'receivedAtPrecision')?['receivedAtPrecision']:[])]);
+   N(Number.isSafeInteger(e.receivedAt)&&e.receivedAt>0&&e.receivedAt<=now,'VALIDATION_ERROR','INSTITUTIONAL_RECEIPT_DATE');
+   return {institutionalEvidence:{reference,receivedAt:M.stamp(e.receivedAt),receivedAtPrecision:'EXACT',attestedAt:M.stamp(now),attestedBy:x.actor.personRef,contentHash:M.hash(content)}};
+  }
+  if(precision==='DATE_ONLY'){
+   f4Core_().exact(e,['reference','receivedAtPrecision','receivedDate']);
+   M.civil(e.receivedDate);
+   N(M.gap(e.receivedDate,M.day(now))>=0,'VALIDATION_ERROR','INSTITUTIONAL_RECEIPT_DATE');
+   return {institutionalEvidence:{reference,receivedAt:null,receivedDate:e.receivedDate,receivedAtPrecision:'DATE_ONLY',attestedAt:M.stamp(now),attestedBy:x.actor.personRef,contentHash:M.hash(content)}};
+  }
+  f4Core_().exact(e,['reference','receivedAtPrecision']);
+  return {institutionalEvidence:{reference,receivedAt:null,receivedAtPrecision:'UNKNOWN_HISTORICAL',attestedAt:M.stamp(now),attestedBy:x.actor.personRef,contentHash:M.hash(content)}};
+ }
+ function conferHistoricalDeliverable(v){
+  const isPhoto=p.section==='PHOTO_CONFERENCE';
+  N(p.section==='MATERIAL_CONFERENCE'||isPhoto,'VALIDATION_ERROR');
+  N(p.confirmed===true,'HUMAN_DECISION_REQUIRED');
+  const pr=v.pr,prRef=p.presentationRef;
+  N(v.historicalPresentation&&pr&&pr.recordMode==='HISTORICAL_PARTIAL'&&!pr.unitRef&&!pr.continuity&&!pr.materialRequirementRef,'INVALID_STATE_TRANSITION','HISTORICAL_PRESENTATION_REQUIRED');
+  N(!['titleOrObject','summary','principalAxisRef','secondaryAxisRef','fileDescriptor','effectRef','institutionalEvidence','unitRef'].some(k=>k in p),'VALIDATION_ERROR');
+  N(Number.isSafeInteger(p.fileRevision),'VALIDATION_ERROR');
+  const expectedRev=isPhoto?(pr.photo?.revision||0):(pr.documentaryMaterial?.revision||0);
+  N(expectedRev===p.fileRevision,'STALE_REVISION','DOCUMENT_CHANGED');
+  const existingConf=isPhoto?pr.documentaryPhotoConference:pr.documentaryMaterialConference;
+  N(!existingConf||existingConf.state!=='CONFERRED','INVALID_STATE_TRANSITION',isPhoto?'PHOTO_ALREADY_CONFERRED':'MATERIAL_ALREADY_CONFERRED');
+  const notes=p.reason!==undefined&&String(p.reason).trim()?text(p.reason,2000):'';
+  const ev=pr.provenanceHead&&x.get(M.path(pr.provenanceHead));
+  if(!isPhoto){
+   const historicalLink=typeof ev?.literal?.LINK_MATERIAL_APRESENTACAO==='string'?ev.literal.LINK_MATERIAL_APRESENTACAO.trim():'';
+   const hasCanonical=!!pr.documentaryMaterial?.artifactRef;
+   if(hasCanonical){const art=x.load(pr.documentaryMaterial.artifactRef,true);N(art.presentationRef?.id===pr.id,'UNRESOLVED_DEPENDENCY','MATERIAL_FILE_PROVENANCE');}
+   N(hasCanonical||historicalLink,'UNRESOLVED_DEPENDENCY','MATERIAL_FILE_REQUIRED');
+   const sourceKind=hasCanonical?'ADMIN_REGULARIZED':'HISTORICAL_IMPORT';
+   const rec=x.event('flow',{kind:'DOCUMENTARY_MATERIAL_CONFERRED',mode:v.mode,personRef:pr.personRef.ref,presentationRef:prRef,activityRef:pr.activityRef.ref,cycleRef:x.cycleRef,actor:x.actor,recordedAt:M.stamp(now),operationId:x.operationId,section:'MATERIAL_CONFERENCE',sourceKind,...(hasCanonical?{artifactRef:pr.documentaryMaterial.artifactRef}:{}),...(historicalLink?{historicalLink}:{}),...(notes?{notes}:{})});
+   x.revision(prRef,{...pr,documentaryMaterialConference:{state:'CONFERRED',sourceKind,conferredAt:M.stamp(now),conferredBy:x.actor.personRef,conferredByUid:x.actor.uid,...(hasCanonical?{artifactRef:pr.documentaryMaterial.artifactRef}:{}),...(historicalLink?{historicalLink}:{}),...(notes?{notes}:{}),recordRef:rec,operationId:x.operationId}});
+   return {recordRef:rec,state:'CONFERRED',sourceKind};
+  }
+  const hasCanonical=!!pr.photo?.artifactRef;
+  if(hasCanonical){const art=x.load(pr.photo.artifactRef,true);N(art.presentationRef?.id===pr.id,'UNRESOLVED_DEPENDENCY','PHOTO_FILE_PROVENANCE');}
+  const photoLink=typeof pr.photo?.link==='string'?pr.photo.link.trim():'',historicalLink=typeof ev?.literal?.LINK_FOTO_REUNIAO==='string'?ev.literal.LINK_FOTO_REUNIAO.trim():'';
+  N(hasCanonical||photoLink||historicalLink,'UNRESOLVED_DEPENDENCY','PHOTO_FILE_REQUIRED');
+  const sourceKind=pr.photo?'ADMIN_REGULARIZED':'HISTORICAL_IMPORT';
+  const resolvedLink=photoLink||historicalLink;
+  const rec=x.event('flow',{kind:'DOCUMENTARY_PHOTO_CONFERRED',mode:v.mode,personRef:pr.personRef.ref,presentationRef:prRef,activityRef:pr.activityRef.ref,cycleRef:x.cycleRef,actor:x.actor,recordedAt:M.stamp(now),operationId:x.operationId,section:'PHOTO_CONFERENCE',sourceKind,...(hasCanonical?{artifactRef:pr.photo.artifactRef}:{}),...(resolvedLink?{historicalLink:resolvedLink}:{}),...(notes?{notes}:{})});
+  x.revision(prRef,{...pr,documentaryPhotoConference:{state:'CONFERRED',sourceKind,conferredAt:M.stamp(now),conferredBy:x.actor.personRef,conferredByUid:x.actor.uid,...(hasCanonical?{artifactRef:pr.photo.artifactRef}:{}),...(resolvedLink?{historicalLink:resolvedLink}:{}),...(notes?{notes}:{}),recordRef:rec,operationId:x.operationId}});
+  return {recordRef:rec,state:'CONFERRED',sourceKind};
  }
  function directContext(v){
   N(p.confirmed===true,'HUMAN_DECISION_REQUIRED');
@@ -96,7 +142,7 @@ function f4ActivitiesThemeExtraordinary_(x){
  }
  function submit(admin){
   if(admin)administrative();else N(x.actor.kind==='PORTAL_AUTHENTICATED_MEMBER','AUTHORIZATION_DENIED');
-  const direct=admin&&p.reason!==undefined,v=state(direct),u=v.u,g=u?.extraordinaryTheme;
+  const conference=admin&&['MATERIAL_CONFERENCE','PHOTO_CONFERENCE'].includes(p.section),direct=admin&&(p.reason!==undefined||conference),v=state(direct),u=v.u,g=u?.extraordinaryTheme;
   function ensurePresentationMaterialized(){
    if(v.historicalPresentation||v.pr||v.mode!=='REALIZED')return v;
    const cfg=x.config(),templateRef=cfg.parameters?.ordinaryMaterialRequirementRef;
@@ -111,6 +157,7 @@ function f4ActivitiesThemeExtraordinary_(x){
    v.u=load(p.unitRef);v.pr=load(prRef);v.justMaterialized=true;return v;
   }
   if(admin&&p.section!==undefined){
+   if(conference)return conferHistoricalDeliverable(v);
    N(direct,'INCOMPLETE_REQUEST');
    ensurePresentationMaterialized();
    return f4ActivitiesAdministrativeFile_(x,v,directContext(v),documentation);
