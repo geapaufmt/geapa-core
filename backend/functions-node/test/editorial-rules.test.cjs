@@ -85,13 +85,17 @@ test('editorial public queries and client isolation under Firestore rules', {
       assert.equal((await query('publicDocuments',withoutStatus,101)).status,403);
     }
   } finally {
-    const cleanup = db.batch();
-    for (const path of Object.keys(records)) cleanup.delete(db.doc(path));
-    await cleanup.commit();
-    await db.terminate();
-    await fetch('http://127.0.0.1:9197/identitytoolkit.googleapis.com/v1/accounts:delete?key=demo',{
-      method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({idToken})
-    });
+    try {
+      const cleanup = db.batch();
+      for (const p of Object.keys(records)) cleanup.delete(db.doc(p));
+      await cleanup.commit();
+    } catch {}
+    try { await db.terminate(); } catch {}
+    try {
+      await fetch('http://127.0.0.1:9197/identitytoolkit.googleapis.com/v1/accounts:delete?key=demo', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ idToken })
+      });
+    } catch {}
   }
 });
 
@@ -106,16 +110,6 @@ test('editorial Storage rules enforce Firestore publicEditorialMedia gate on pub
   const pubObj = 'public-editorial/dev/' + mediaId;
   const reusedObj = 'public-editorial/dev/' + reusedMediaId;
   const privObj = 'act-dev/editorial/media/' + mediaId;
-
-  // Admin/owner seed via Storage Emulator owner token
-  for (const obj of [pubObj, reusedObj, privObj]) {
-    const up = await fetch(`${storageOrigin}/v0/b/${bucket}/o?name=${encodeURIComponent(obj)}`, {
-      method: 'POST',
-      headers: { Authorization: 'Bearer owner', 'Content-Type': 'image/webp' },
-      body: Buffer.from('RIFF\x10\x00\x00\x00WEBPVP8L\x04\x00\x00\x00/\x00\x00\x00\x00', 'binary')
-    });
-    assert.equal(up.status, 200, 'seed ' + obj);
-  }
 
   const gateData = (id, env, objPath, overrides = {}) => ({
     schemaVersion: 'public-editorial-media-v1',
@@ -135,6 +129,15 @@ test('editorial Storage rules enforce Firestore publicEditorialMedia gate on pub
   });
 
   try {
+    // Admin/owner seed via Storage Emulator owner token
+    for (const obj of [pubObj, reusedObj, privObj]) {
+      const up = await fetch(`${storageOrigin}/v0/b/${bucket}/o?name=${encodeURIComponent(obj)}`, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer owner', 'Content-Type': 'image/webp' },
+        body: Buffer.from('RIFF\x10\x00\x00\x00WEBPVP8L\x04\x00\x00\x00/\x00\x00\x00\x00', 'binary')
+      });
+      assert.equal(up.status, 200, 'seed ' + obj);
+    }
     // 1. Unpublished / unreferenced object MUST be denied even when bytes exist in public-editorial/dev/
     assert.equal((await fetch(`${storageOrigin}/v0/b/${bucket}/o/${encodeURIComponent(pubObj)}?alt=media`)).status, 403);
 
@@ -181,8 +184,16 @@ test('editorial Storage rules enforce Firestore publicEditorialMedia gate on pub
       });
     }
   } finally {
-    await db.doc('publicEditorialMedia/' + mediaId).delete().catch(() => {});
-    await db.doc('publicEditorialMedia/' + reusedMediaId).delete().catch(() => {});
-    await db.terminate();
+    try { await db.doc('publicEditorialMedia/' + mediaId).delete(); } catch {}
+    try { await db.doc('publicEditorialMedia/' + reusedMediaId).delete(); } catch {}
+    for (const obj of [pubObj, reusedObj, privObj]) {
+      try {
+        await fetch(`${storageOrigin}/v0/b/${bucket}/o/${encodeURIComponent(obj)}`, {
+          method: 'DELETE',
+          headers: { Authorization: 'Bearer owner' }
+        });
+      } catch {}
+    }
+    try { await db.terminate(); } catch {}
   }
 });

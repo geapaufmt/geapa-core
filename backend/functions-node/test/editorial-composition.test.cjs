@@ -31,10 +31,10 @@ test('full rules composition preserves owner, member directory, projections and 
     const report = await resp.json();
     assert.equal(Boolean(report.issues?.some(i => i.severity === 'ERROR')), false, JSON.stringify(report));
   };
-  await putRules(composedRules);
   const users = [];
   const records = {};
   try {
+    await putRules(composedRules);
     for (let i=0;i<2;i++) {
       const response = await fetch(authRoot+'signUp?key=demo', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({returnSecureToken:true})});
       assert.equal(response.status,200); users.push(await response.json());
@@ -75,8 +75,20 @@ test('full rules composition preserves owner, member directory, projections and 
       }
     }
   } finally {
-    const batch=db.batch();for(const p of Object.keys(records))batch.delete(db.doc(p));await batch.commit();await db.terminate();
-    for(const u of users) await fetch(authRoot+'delete?key=demo',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({idToken:u.idToken})});
-    await putRules(fs.readFileSync(path.join(__dirname, 'firestore.rules'), 'utf8'));
+    try {
+      const keys = Object.keys(records);
+      if (keys.length) {
+        const batch = db.batch();
+        for (const p of keys) batch.delete(db.doc(p));
+        await batch.commit();
+      }
+    } catch {}
+    try { await db.terminate(); } catch {}
+    for (const u of users) {
+      try {
+        await fetch(authRoot + 'delete?key=demo', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ idToken: u.idToken }) });
+      } catch {}
+    }
+    try { await putRules(fs.readFileSync(path.join(__dirname, 'firestore.rules'), 'utf8')); } catch {}
   }
 });

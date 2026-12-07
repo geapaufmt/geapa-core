@@ -583,7 +583,10 @@ test('Frente G (PRB-15): http.cjs logs environment/component, httpStatus, route,
         };
         await handler({
           runtime: async () => ({}),
-          execute: async () => ({ ok: true, metrics: { reads: 12, writes: 0, queryCalls: 2, emptyQueries: 1, firestoreMs: 44 } }),
+          execute: async ({ telemetry }) => {
+            telemetry.route = '/atividades/listar';
+            return { ok: true, metrics: { reads: 12, writes: 0, queryCalls: 2, emptyQueries: 1, firestoreMs: 44 } };
+          },
           actions: ['actRead'],
           log: s => logs.push(JSON.parse(s))
         })(req, res);
@@ -613,7 +616,7 @@ test('Frente G (PRB-15): http.cjs logs environment/component, httpStatus, route,
         await handler({
           runtime: async () => ({}),
           execute: async ({ telemetry }) => {
-            Object.assign(telemetry, { reads: 9, queryCalls: 3, dependencyCount: 49 });
+            Object.assign(telemetry, { viewType: 'activities_cycle', reads: 9, queryCalls: 3, dependencyCount: 49 });
             const err = Object.assign(Error('PRIVATE_USER_EMAIL_secret@example.invalid'), { code: 9 });
             throw err;
           },
@@ -653,7 +656,7 @@ test('Frente G (PRB-15): http.cjs logs environment/component, httpStatus, route,
         await handler({
           runtime: async () => ({}),
           execute: async ({ telemetry }) => {
-            Object.assign(telemetry, { reads: 15, dependencyCount: 18 });
+            Object.assign(telemetry, { route: '/v2/apresentacoes/agenda', reads: 15, dependencyCount: 18 });
             return { request: { commandType: 'ACT.CALENDAR_RESERVE', target: { expected: new Array(18).fill({}) } }, metrics: { reads: 15 } };
           },
           actions: ['flowPortalPrepare'],
@@ -698,8 +701,8 @@ test('R0-01 (telemetry provenance): http.cjs sanitizes unknown routes/commandTyp
     a.equal(res.statusCode, 403);
     a.ok(res.headers['X-GEAPA-Correlation-ID']);
     const log = logs[0];
-    a.equal(log.route, 'UNKNOWN');
-    a.equal(log.commandType, 'UNKNOWN');
+    a.equal(log.route, undefined);
+    a.equal(log.commandType, undefined);
     a.equal(log.viewType, undefined);
     a.equal(log.operationId, null);
     const serialized = JSON.stringify(logs);
@@ -963,5 +966,286 @@ test('R0-08 (partial metrics accuracy): records App Check failure timing, Promis
     a.equal(logsA[0].metrics.queryFailures, 0);
     a.equal(logsB[0].metrics.dependencyCount, undefined);
     a.equal(logsB[0].metrics.queryFailures, 1);
+  });
+});
+
+test('R0-01/R0-02/R0-08 remediation: server-provenance telemetry, async rejecting logger isolation, real executor preliminary timing, and catalog/reconciler verification', async () => {
+  await withTargetEnv('EMULATOR', async () => {
+    const { handler, ORIGIN } = require('../src/http.cjs');
+    const { execute } = require('../src/executor.cjs');
+    const { executeMember } = require('../src/member-executor.cjs');
+    const { download } = require('../src/workspace-download.cjs');
+    const { ACT_COMMAND_TYPES, MEMBER_COMMAND_TYPES, COMMAND_TYPES, ALL_PORTAL_ROUTES } = require('../src/canonical-catalogs.cjs');
+    const { DEMO, PROJECT } = require('../src/environment.cjs');
+    const { validatePlannedWrites } = require('../scripts/reconcile-dev-homologation-authz.cjs');
+
+    const mkRes = () => ({ headers: {}, set(k, v) { this.headers[k] = v; }, status(n) { this.statusCode = n; return this; }, json(v) { this.body = v; return this; } });
+
+    // 1) Client canonical-looking route/commandType/operationId on unauthenticated error NEVER enters log as trusted
+    {
+      const logs = [];
+      const res = mkRes();
+      await handler({
+        runtime: async () => ({}),
+        execute: async ({ telemetry }) => {
+          telemetry.authCalls = 1;
+          telemetry.authMs = 4;
+          throw Object.assign(Error('auth_required'), { code: 'AUTH_BINDING_INVALID' });
+        },
+        actions: ['actRead'],
+        log: s => logs.push(JSON.parse(s))
+      })({
+        method: 'POST',
+        headers: { origin: ORIGIN, authorization: 'Bearer INVALID_TOKEN', 'content-type': 'application/json' },
+        body: {
+          action: 'actRead',
+          request: {
+            route: '/act/context',
+            commandType: 'ACT.ACTIVITY_SAVE',
+            operationId: 'a'.repeat(32)
+          }
+        }
+      }, res);
+      a.equal(res.statusCode, 401);
+      a.equal(logs[0].route, undefined);
+      a.equal(logs[0].commandType, undefined);
+      a.equal(logs[0].operationId, null);
+      a.equal(logs[0].metrics.authCalls, 1);
+      a.equal(logs[0].metrics.reads, undefined);
+    }
+
+    // 2) memberStatus with invalid token + unrelated route omits route & commandType and emits operationId: null
+    {
+      const logs = [];
+      const res = mkRes();
+      await handler({
+        runtime: async () => ({}),
+        execute: async ({ telemetry }) => {
+          telemetry.authCalls = 1;
+          telemetry.authMs = 2;
+          throw Object.assign(Error('auth_invalid'), { code: 'AUTH_BINDING_INVALID' });
+        },
+        actions: ['memberStatus'],
+        log: s => logs.push(JSON.parse(s))
+      })({
+        method: 'POST',
+        headers: { origin: ORIGIN, authorization: 'Bearer BAD_TOKEN', 'content-type': 'application/json' },
+        body: {
+          action: 'memberStatus',
+          request: { route: '/act/context', operationId: 'b'.repeat(32), commandType: 'members.voluntary.submit', digest: 'c'.repeat(64) }
+        }
+      }, res);
+      a.equal(res.statusCode, 401);
+      a.equal(logs[0].route, undefined);
+      a.equal(logs[0].commandType, undefined);
+      a.equal(logs[0].operationId, null);
+    }
+
+    // 3) Cross-action mismatch: flowPortalPrepare + client member commandType fails closed and never emits ACT or Member command label
+    {
+      const logs = [];
+      const res = mkRes();
+      await handler({
+        runtime: async () => ({}),
+        execute: async () => { throw Object.assign(Error('bad_cmd'), { code: 'COMMAND_TYPE_INVALID' }); },
+        actions: ['flowPortalPrepare'],
+        log: s => logs.push(JSON.parse(s))
+      })({
+        method: 'POST',
+        headers: { origin: ORIGIN, authorization: 'Bearer T', 'content-type': 'application/json' },
+        body: {
+          action: 'flowPortalPrepare',
+          request: { route: '/v2/apresentacoes/agenda', commandType: 'members.voluntary.submit' }
+        }
+      }, res);
+      a.equal(res.statusCode, 403);
+      a.equal(logs[0].route, undefined);
+      a.equal(logs[0].commandType, undefined);
+    }
+
+    // 4) Async Promise-rejecting logger sink cannot reject handler response or cause unhandledRejection
+    {
+      const unhandled = [];
+      const onUnhandled = err => unhandled.push(err);
+      process.on('unhandledRejection', onUnhandled);
+      try {
+        const resOk = mkRes();
+        await handler({
+          runtime: async () => ({}),
+          execute: async ({ telemetry }) => {
+            telemetry.operationId = 'e'.repeat(32);
+            return {
+              key: { operationId: 'e'.repeat(32), commandType: 'ACT.ACTIVITY_SAVE', digest: 'd'.repeat(64) },
+              result: { state: 'COMPLETED', receiptId: 'REC_ASYNC' },
+              metrics: { reads: 2, writes: 1 }
+            };
+          },
+          actions: ['execute'],
+          log: () => Promise.reject(Error('ASYNC_LOGGER_DOWN'))
+        })({
+          method: 'POST',
+          headers: { origin: ORIGIN, authorization: 'Bearer OK', 'content-type': 'application/json' },
+          body: { action: 'execute', request: { operationId: 'e'.repeat(32), commandType: 'ACT.ACTIVITY_SAVE' } }
+        }, resOk);
+        a.equal(resOk.body.result.state, 'COMPLETED');
+
+        const resErr = mkRes();
+        await handler({
+          runtime: async () => ({}),
+          execute: async () => { throw Object.assign(Error('conflict'), { code: 'REVISION_CONFLICT' }); },
+          actions: ['execute'],
+          log: () => Promise.reject(Error('ASYNC_LOGGER_DOWN_ERR'))
+        })({
+          method: 'POST',
+          headers: { origin: ORIGIN, authorization: 'Bearer OK', 'content-type': 'application/json' },
+          body: { action: 'execute', request: { operationId: 'e'.repeat(32), commandType: 'ACT.ACTIVITY_SAVE' } }
+        }, resErr);
+        a.equal(resErr.statusCode, 409);
+        await new Promise(r => setImmediate(r));
+        a.equal(unhandled.length, 0);
+      } finally {
+        process.off('unhandledRejection', onUnhandled);
+      }
+    }
+
+    // 5) Real executor.cjs captures preliminary auth + preliminary owner read timing without fabricating zeros
+    {
+      const prevExpanded = process.env.GEAPA_ACTIVITY_COMMANDS_ENABLED;
+      const prevFlows = process.env.GEAPA_ACT_FLOWS_ENABLED;
+      process.env.GEAPA_ACTIVITY_COMMANDS_ENABLED = 'true';
+      process.env.GEAPA_ACT_FLOWS_ENABLED = 'true';
+      try {
+        const telemetryAuthFail = {};
+        await a.rejects(() => execute({
+          db: { projectId: DEMO, doc: p => p, get: async () => ({ exists: false }) },
+          auth: { verifyIdToken: async () => { throw Object.assign(Error('bad_token'), { code: 'auth/invalid-id-token' }); } },
+          appCheck: { verifyToken: async () => ({}) },
+          token: 'bad',
+          appCheckToken: 'app',
+          origin: ORIGIN,
+          body: { action: 'execute', request: { commandType: 'ACT.ACTIVITY_SAVE', operationId: 'a'.repeat(32), target: { expected: [] }, payload: { activityRef: { id: 'ACT_OTHER' } }, evidenceRefs: [], decisionRef: null } },
+          telemetry: telemetryAuthFail
+        }), /AUTH_BINDING_INVALID/);
+        a.equal(telemetryAuthFail.authCalls, 1);
+        a.ok(telemetryAuthFail.authMs >= 0);
+        a.equal(telemetryAuthFail.reads, undefined);
+        a.equal(telemetryAuthFail.commandType, undefined);
+
+        const telemetryPrelimOwner = {};
+        const opId = 'c'.repeat(32);
+        await a.rejects(() => execute({
+          db: {
+            projectId: DEMO,
+            doc: p => ({ path: p, get: async () => ({ exists: p.endsWith(opId), data: () => ({ ownerUid: 'UID_OWNER_1', activityId: 'ACT_X' }) }) })
+          },
+          auth: { verifyIdToken: async () => ({ uid: 'UID_OTHER_2', sub: 'UID_OTHER_2', aud: DEMO, iss: 'https://securetoken.google.com/' + DEMO, iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 3600, auth_time: Math.floor(Date.now() / 1000) }) },
+          appCheck: { verifyToken: async () => ({}) },
+          token: 'tok2',
+          appCheckToken: 'app',
+          origin: ORIGIN,
+          body: { action: 'status', request: { operationId: opId, commandType: 'ACT.ACTIVITY_SAVE', digest: 'd'.repeat(64) } },
+          telemetry: telemetryPrelimOwner
+        }), /ACCESS_REVOKED/);
+        a.equal(telemetryPrelimOwner.authCalls, 1);
+        a.equal(telemetryPrelimOwner.reads, 1);
+        a.equal(telemetryPrelimOwner.sdkCalls, 1);
+        a.ok(telemetryPrelimOwner.firestoreMs >= 0);
+        a.equal(telemetryPrelimOwner.operationId, undefined);
+        a.equal(telemetryPrelimOwner.commandType, undefined);
+      } finally {
+        process.env.GEAPA_ACTIVITY_COMMANDS_ENABLED = prevExpanded;
+        process.env.GEAPA_ACT_FLOWS_ENABLED = prevFlows;
+      }
+    }
+
+    // 6) Real member-executor.cjs early auth failure captures authCalls: 1 and authMs without fabricated zero reads
+    {
+      const telemetryMemberFail = {};
+      await a.rejects(() => executeMember({
+        db: { projectId: DEMO, doc: p => p },
+        auth: { verifyIdToken: async () => { throw Object.assign(Error('bad_member_token'), { code: 'auth/invalid-id-token' }); } },
+        appCheck: { verifyToken: async () => ({}) },
+        token: 'bad',
+        appCheckToken: 'app',
+        origin: ORIGIN,
+        body: { action: 'memberStatus', request: { operationId: 'a'.repeat(32), commandType: 'members.voluntary.submit', digest: 'b'.repeat(64) } },
+        telemetry: telemetryMemberFail
+      }), /AUTH_BINDING_INVALID/);
+      a.equal(telemetryMemberFail.authCalls, 1);
+      a.ok(telemetryMemberFail.authMs >= 0);
+      a.equal(telemetryMemberFail.reads, undefined);
+      a.equal(telemetryMemberFail.commandType, undefined);
+    }
+
+    // 7) Real workspace-download.cjs telemetry before plan resolution emits no route or providerMs
+    {
+      const prevWs = process.env.GEAPA_ACT_WORKSPACE_ENABLED;
+      process.env.GEAPA_ACT_WORKSPACE_ENABLED = 'true';
+      try {
+        const telemetryWs = {};
+        const ctrl = {
+          schemaVersion: 'activity-projection-recovery-v1',
+          projectId: PROJECT,
+          namespace: '',
+          enabled: true,
+          revision: 1,
+          startsAt: Date.now() - 1000,
+          expiresAt: Date.now() + 60000,
+          readModelCommands: [],
+          policyIds: ['SYN_POLICY'],
+          browserEnabled: true,
+          appCheck: { mode: 'REQUIRED', appIds: ['SYN_APP'] },
+          specializedReaders: { enabled: true, actorUids: ['UID_1'], routes: ['/v2/apresentacoes/material/arquivo'] }
+        };
+        await a.rejects(() => download({
+          db: { projectId: DEMO, doc: p => p, getAll: async (...refs) => refs.map(r => (r === 'projectionRecoveryControl/current' ? { exists: true, data: () => ctrl, updateTime: { seconds: 1, nanoseconds: 0 } } : { exists: false, id: r })) },
+          auth: { verifyIdToken: async () => ({ uid: 'UID_1', sub: 'UID_1', aud: DEMO, iss: 'https://securetoken.google.com/' + DEMO, iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 3600, auth_time: Math.floor(Date.now() / 1000) }) },
+          appCheck: { verifyToken: async () => { throw Error('appcheck_fail'); } },
+          token: 'tok',
+          appCheckToken: 'bad',
+          origin: ORIGIN,
+          body: { action: 'workspaceDownload', request: { route: '/v2/apresentacoes/material/arquivo', params: {} } },
+          telemetry: telemetryWs
+        }), /APP_CHECK_INVALID/);
+        a.equal(telemetryWs.route, undefined);
+        a.equal(telemetryWs.providerMs, undefined);
+        a.equal(telemetryWs.authCalls, 1);
+        a.ok(telemetryWs.appCheckMs >= 0);
+        a.ok(telemetryWs.controlReads >= 1);
+        a.ok(telemetryWs.controlSdkCalls >= 1);
+        a.equal(telemetryWs.reads, undefined);
+      } finally {
+        process.env.GEAPA_ACT_WORKSPACE_ENABLED = prevWs;
+      }
+    }
+
+    // 8) Exact catalog sizes (89 ACT + 10 Member = 99 commands; 129 total portal routes) & reconciler.validatePlannedWrites 32/33/64/65
+    a.equal(ACT_COMMAND_TYPES.size, 89);
+    a.equal(MEMBER_COMMAND_TYPES.size, 10);
+    a.equal(COMMAND_TYPES.size, 99);
+    a.equal(ALL_PORTAL_ROUTES.size, 129);
+
+    const now = Date.now();
+    const mkRecoveryWrite = n => ({
+      'projectionRecoveryControl/current': {
+        schemaVersion: 'activity-projection-recovery-v1',
+        projectId: 'geapa-convergencia-dev',
+        namespace: '',
+        enabled: true,
+        revision: 1,
+        startsAt: now - 1000,
+        expiresAt: now + 60000,
+        readModelCommands: [],
+        policyIds: Array.from({ length: n }, (_, i) => `POL_${i}`),
+        actorUids: ['UID_1'],
+        specializedReaders: { enabled: true, actorUids: ['UID_1'], routes: ['/act/context'] },
+        browserEnabled: true,
+        appCheck: { mode: 'REQUIRED', appIds: ['SYN_APP'] }
+      }
+    });
+    for (const okCount of [32, 33, 64]) {
+      validatePlannedWrites(mkRecoveryWrite(okCount), now);
+    }
+    a.throws(() => validatePlannedWrites(mkRecoveryWrite(65), now), /policyIds out of bounds/);
   });
 });

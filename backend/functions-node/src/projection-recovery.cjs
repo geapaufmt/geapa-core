@@ -5,6 +5,7 @@ const {Store,encode,decode}=require('./firestore.cjs');
 const {createDomain}=require('./domain.cjs');
 const {authenticate,appCheckGate}=require('./auth.cjs');
 const {PROJECT,ROOT,fence,fail,PRODUCTION}=require('./environment.cjs');
+const {viewTypeOf}=require('./canonical-catalogs.cjs');
 const CONTROL='projectionRecoveryControl/current',LEASE_MS=90000,WINDOW_MS=600000,MAX_BUILDS=6;
 const hash=s=>createHash('sha256').update(s).digest('hex');
 // Availability hints for the existing Portal controls, not executable commands.
@@ -78,6 +79,7 @@ async function recoverProjection({db,auth,appCheck,token,appCheckToken,origin,bo
   // Control is also read and pinned in every SDK transaction attempt.
   probe=new RecoveryStore(db,identity,viewId);const control=await probe.read(()=>probe.guard());
   const appStart=performance.now();try{await appCheckGate(appCheck,appCheckToken,control,origin);}finally{timing.appCheckMs=performance.now()-appStart;}
+  if(telemetry&&typeof telemetry==='object')telemetry.viewType=viewTypeOf(viewId);
   // Internal post-commit credit is backed by a terminal canonical command.
   // HTTP cannot supply it. Each operation/view has two attempts per window,
   // separate from the unchanged manual recovery budget and sharing its lease.
@@ -134,7 +136,7 @@ async function recoverProjection({db,auth,appCheck,token,appCheckToken,origin,bo
  // command ID. No projection data (especially private data) leaves this route.
   return {...decision,viewId,metrics:{...store.metrics,...timing,controlReads:probe.metrics.reads,controlSdkCalls:probe.metrics.sdkCalls,totalMs:performance.now()-started}};
  }finally{
-  if(telemetry&&typeof telemetry==='object')Object.assign(telemetry,timing,{controlReads:probe?.metrics?.reads||0,controlSdkCalls:probe?.metrics?.sdkCalls||0},store?store.metrics:{});
+  if(telemetry&&typeof telemetry==='object')Object.assign(telemetry,timing,probe?{controlReads:probe.metrics.reads,controlSdkCalls:probe.metrics.sdkCalls}:{},store?store.metrics:{});
  }
 }
 module.exports={recoverProjection,RecoveryStore,validateControl,contract,CONTROL,LEASE_MS,MAX_BUILDS,MAX_READ_POLICIES,validateReadModelCommands};

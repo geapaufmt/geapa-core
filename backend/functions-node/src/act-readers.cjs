@@ -97,7 +97,9 @@ async function readAct({db,auth,appCheck,token,appCheckToken,origin,body,hooks={
  if(Buffer.byteLength(JSON.stringify(result))>(workspacePhase?36*1024*1024:700000))fail('SCOPE_TOO_LARGE');
   return {route:request.route,result,...(store.discoveryDiagnostics?{readDiscovery:{rounds:store.metrics.discoveryRounds,trace:store.discoveryTrace||[]}}:{}),metrics:{...store.metrics,...timing,controlReads:probe.metrics.reads,controlSdkCalls:probe.metrics.sdkCalls,totalMs:Math.round(performance.now()-started)}};
  }finally{
-  if(telemetry&&typeof telemetry==='object')Object.assign(telemetry,timing,{controlReads:probe?.metrics?.reads||0,controlSdkCalls:probe?.metrics?.sdkCalls||0},store?store.metrics:{});
+  if(telemetry&&typeof telemetry==='object'){
+   Object.assign(telemetry,timing,probe?{controlReads:probe.metrics.reads,controlSdkCalls:probe.metrics.sdkCalls}:{},store?store.metrics:{});
+  }
  }
 }
 module.exports={readAct,ReaderStore,contract,control,bootstrapRoutes,MAX_SPECIALIZED_ROUTES};

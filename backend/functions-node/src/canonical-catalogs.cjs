@@ -141,12 +141,21 @@ const PORTAL_WRITE_AND_PREPARE_ROUTES = Object.freeze([
   '/v2/justificativas/enviar'
 ]);
 
+const WRITE_AND_PREPARE_ROUTES = new Set([
+  ...PORTAL_WRITE_AND_PREPARE_ROUTES,
+  '/v2/apresentacoes/finalizacao',
+  '/v2/apresentacoes/realizacao',
+  '/v2/apresentacoes/compatibilidade',
+  '/v2/apresentacoes/agenda',
+  '/v2/apresentacoes/reorganizacao'
+]);
+
 const ALL_PORTAL_ROUTES = new Set([
   ...READER_ROUTES,
   ...PORTAL_WRITE_AND_PREPARE_ROUTES
 ]);
 
-const COMMAND_TYPES = new Set([
+const ACT_COMMAND_TYPES = new Set([
   'ACT.THEME_EXTRAORDINARY_AUTHORIZE',
   'ACT.THEME_EXTRAORDINARY_REVOKE',
   'ACT.THEME_REGULARIZE',
@@ -235,7 +244,10 @@ const COMMAND_TYPES = new Set([
   'ACT.ATTENDANCE_PROOF_UPLOAD_REQUEST',
   'ACT.AXIS_CONTENT_SAVE',
   'ACT.AXIS_CONTENT_PUBLISH',
-  'ACT.AXIS_CONTENT_VOTE',
+  'ACT.AXIS_CONTENT_VOTE'
+]);
+
+const MEMBER_COMMAND_TYPES = new Set([
   'members.attendance.record',
   'members.discipline.dismiss',
   'members.self.update',
@@ -248,6 +260,12 @@ const COMMAND_TYPES = new Set([
   'members.binding.associate'
 ]);
 
+// Total 99 entries: 89 ACT command types + 10 Member command types.
+const COMMAND_TYPES = new Set([
+  ...ACT_COMMAND_TYPES,
+  ...MEMBER_COMMAND_TYPES
+]);
+
 const ROUTE_ACTIONS = new Set([
   'actRead',
   'workspaceDownload',
@@ -256,6 +274,25 @@ const ROUTE_ACTIONS = new Set([
   'flowPrepare',
   'flowPortalPrepare',
   'memberPrepare',
+  'memberEnrollmentPrepare'
+]);
+
+const ACT_COMMAND_ACTIONS = new Set([
+  'prepare',
+  'execute',
+  'status',
+  'recover',
+  'preview',
+  'flowPreview',
+  'flowPrepare',
+  'flowPortalPrepare'
+]);
+
+const MEMBER_COMMAND_ACTIONS = new Set([
+  'memberPrepare',
+  'memberExecute',
+  'memberStatus',
+  'memberRecover',
   'memberEnrollmentPrepare'
 ]);
 
@@ -300,6 +337,28 @@ const OPERATION_ACTIONS = new Set([
   'storageFinalize'
 ]);
 
+function resolveValidatedRouteForAction(action, raw) {
+  if (typeof raw !== 'string' || !raw || !action || !ROUTE_ACTIONS.has(action)) return null;
+  if (action === 'actRead') return READER_ROUTES.has(raw) ? raw : null;
+  if (action === 'workspaceDownload') return DOWNLOAD_READER_ROUTES.includes(raw) ? raw : null;
+  return WRITE_AND_PREPARE_ROUTES.has(raw) ? raw : null;
+}
+
+function resolveCanonicalCommandTypeForAction(action, raw) {
+  if (typeof raw !== 'string' || !raw || !action) return null;
+  if (ACT_COMMAND_ACTIONS.has(action)) return ACT_COMMAND_TYPES.has(raw) ? raw : null;
+  if (MEMBER_COMMAND_ACTIONS.has(action)) return MEMBER_COMMAND_TYPES.has(raw) ? raw : null;
+  return null;
+}
+
+function viewTypeOf(v) {
+  if (typeof v !== 'string' || !v) return null;
+  if (['activities', 'cycles_catalog', 'activities_unclassified', 'frequency'].includes(v)) return v;
+  if (/^activities_cycle_[A-Za-z0-9_-]{1,128}$/.test(v)) return 'activities_cycle';
+  if (/^activity_[A-Za-z0-9_-]{1,128}$/.test(v)) return 'activity';
+  return 'UNKNOWN';
+}
+
 function resolveCanonicalRoute(action, raw, verified = false) {
   if (typeof raw !== 'string' || !raw) return null;
   if (verified) return ALL_PORTAL_ROUTES.has(raw) ? raw : 'UNKNOWN';
@@ -323,9 +382,16 @@ module.exports = {
   READER_ROUTES,
   BLOCKED_OPERATIONAL_READER_ROUTES,
   ALL_PORTAL_ROUTES,
+  ACT_COMMAND_TYPES,
+  MEMBER_COMMAND_TYPES,
   COMMAND_TYPES,
   ROUTE_ACTIONS,
+  ACT_COMMAND_ACTIONS,
+  MEMBER_COMMAND_ACTIONS,
   OPERATION_ACTIONS,
+  viewTypeOf,
+  resolveValidatedRouteForAction,
+  resolveCanonicalCommandTypeForAction,
   resolveCanonicalRoute,
   resolveCanonicalCommandType
 };
