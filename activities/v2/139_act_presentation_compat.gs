@@ -87,7 +87,7 @@ function f4ActivitiesPresentationCompat_(options){
   const matConf=pr.documentaryMaterialConference?.state==='CONFERRED'?pr.documentaryMaterialConference:null;
   const rawStatusMaterial=text('STATUS_ENVIO_MATERIAL');
   const photoPol=cycRef&&f4ActivitiesPhotoPolicy_(get,pr,cycRef).policy,photoEnabled=!!photoPol&&photoPol.usage==='PRESENTATION_PHOTO'&&photoPol.approved===true&&photoPol.active===true;
-  const hasPhoto=!!(pr.photo||links.FOTO_REUNIAO);
+  const hasPhoto=!!((pr.photo&&pr.photo.state!=='DISPENSED'&&(pr.photo.artifactRef||pr.photo.link))||links.FOTO_REUNIAO);
   const canonicalPhotoArtifact=pr.photo?.artifactRef?doc(pr.photo.artifactRef):null;
   const canonicalPhotoValid=!pr.photo?.artifactRef||(!!canonicalPhotoArtifact&&canonicalPhotoArtifact.presentationRef?.id===pr.id);
   const photoConf=pr.documentaryPhotoConference?.state==='CONFERRED'?pr.documentaryPhotoConference:null;
@@ -474,7 +474,7 @@ function activityAttendanceCollectionsPath(id){return 'activityAttendanceCollect
    const eligibleRealized=!!activity&&activity.recordMode==='NEW_V2'&&activity.status==='OCCURRED'&&activity.sourceSnapshotState!=='ABSENT_FROM_CURRENT_SNAPSHOT'&&!!rz?.recognized&&!!rz.occurred&&!!c&&c.recordMode!=='HISTORICAL_PARTIAL'&&(activity.historicalPresentationRefs||[]).some(r=>r.id===pr.id);
    const openOrOperable=!!cycRef&&!!c&&c.recordMode!=='HISTORICAL_PARTIAL'&&(eligibleRealized||c.status==='OPEN'||pr.photoPolicyRef);
    const cfgReq=(eligibleRealized&&!hasMaterial)?cfg?.parameters?.ordinaryMaterialRequirementRef&&doc(cfg.parameters.ordinaryMaterialRequirementRef):null,upPol=cfgReq?.uploadPolicyRef&&doc(cfgReq.uploadPolicyRef),matPolOk=!!upPol&&upPol.approved===true&&upPol.active===true&&upPol.workspace?.enabled===true;
-   const hasPhoto=!!(pr.photo||links.FOTO_REUNIAO);
+   const hasPhoto=!!((pr.photo&&pr.photo.state!=='DISPENSED'&&(pr.photo.artifactRef||pr.photo.link))||links.FOTO_REUNIAO);
    const photoPol=(!hasPhoto&&openOrOperable)?f4ActivitiesPhotoPolicy_(get,pr,cycRef).policy:null,photoEnabled=!!photoPol&&photoPol.usage==='PRESENTATION_PHOTO'&&photoPol.approved===true&&photoPol.active===true;
    const photoBoardOk=photoEnabled&&photoPol.allowBoardUpload===true&&photoPol.workspace?.enabled===true;
    if(!title)pushUnique(pendencias,tituloPlaceholder?'Título real da apresentação pendente (registro com marcador genérico "Apresentação de Membro")':'Título da apresentação pendente');
