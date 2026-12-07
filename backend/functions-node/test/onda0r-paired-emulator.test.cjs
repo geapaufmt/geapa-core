@@ -21,7 +21,8 @@ const { handler, ORIGIN } = require('../src/http.cjs');
 const { executeMember } = require('../src/member-executor.cjs');
 const { readAct } = require('../src/act-readers.cjs');
 const { readerQuery } = require('../src/reader-query.cjs');
-const { encode } = require('../src/firestore.cjs');
+const { Store, encode, decode } = require('../src/firestore.cjs');
+const { createDomain } = require('../src/domain.cjs');
 const { READER_ROUTES, BLOCKED_OPERATIONAL_READER_ROUTES } = require('../src/canonical-catalogs.cjs');
 
 test('R0-09 & R0-10 (paired Portal + Firestore/Auth/Storage emulators): exact commit parity, transactional CAS/revocation/replay, pagination & telemetry isolation', {
@@ -52,7 +53,7 @@ test('R0-09 & R0-10 (paired Portal + Firestore/Auth/Storage emulators): exact co
     const adminVinculoSrc = fs.readFileSync(path.join(portalRoot, 'src/modules/admin-solicitacoes-vinculo.js'), 'utf8');
     a.ok(adminVinculoSrc.includes('hasCanonicalMinutesDivergence'));
     a.ok(adminVinculoSrc.includes('maxlength="4000"'));
-    a.ok(adminVinculoSrc.includes('case \'homologar-efetivar-desligamento\': return 10;'));
+    a.ok(adminVinculoSrc.includes("return String(action || '') === 'homologar-efetivar-desligamento' ? 10 : 20;"));
     const prodRoutesJson = JSON.parse(fs.readFileSync(path.join(portalRoot, 'dist/prod/assets/act-command/act-flow-executor-routes.json'), 'utf8'));
     a.ok(prodRoutesJson.routes.includes('/admin/ciclos-semestres/frequencia/reconhecer'));
     a.ok(!prodRoutesJson.routes.includes('/admin/ciclos-semestres/frequencia/salvar'));
@@ -175,11 +176,31 @@ test('R0-09 & R0-10 (paired Portal + Firestore/Auth/Storage emulators): exact co
   docs['calendarAssignments/CA_B'] = { id: 'CA_B', unitRef: { kind: 'unit', id: 'U_TIE_A' }, createdAt: sameTs, state: 'ACTIVE' };
   docs['calendarAssignments/CA_A'] = { id: 'CA_A', unitRef: { kind: 'unit', id: 'U_TIE_A' }, createdAt: sameTs, state: 'ACTIVE' };
   docs['calendarAssignments/CA_C'] = { id: 'CA_C', unitRef: { kind: 'unit', id: 'U_TIE_A' }, createdAt: Timestamp.fromMillis(now - 9000), state: 'ACTIVE' };
+  const expectedPageIds = [];
+  for (let i = 1; i <= 14; i++) {
+    const id = 'U-2026-' + String(i).padStart(4, '0');
+    expectedPageIds.push(id);
+    docs['presentationUnitHeads/' + id] = {
+      id, revision: 1, recordMode: 'NEW_V2',
+      personRef: { kind: 'person', id: 'PES-PAGE-01' },
+      cycleRef: { kind: 'cycle', id: 'CYC_2026' }
+    };
+  }
+  for (let i = 1; i <= 13; i++) {
+    const id = 'APR-2026-1-' + String(i).padStart(4, '0');
+    expectedPageIds.push(id);
+    docs['canonicalPresentations/' + id] = {
+      id, revision: 1, recordMode: 'HISTORICAL_PARTIAL',
+      personRef: { resolution: 'RESOLVED', ref: { kind: 'person', id: 'PES-PAGE-01' } },
+      activityRef: { resolution: 'RESOLVED', ref: { kind: 'activity', id: 'ATV-2026-1-' + String(i).padStart(4, '0') } }
+    };
+  }
+  expectedPageIds.sort((x, y) => (x < y ? -1 : x > y ? 1 : 0));
 
   let revokeToken = false;
   const auth = {
     verifyIdToken: async (tok, checkRevoked) => {
-      if (revokeToken || checkRevoked !== true) throw Error('REVOKED');
+      if (revokeToken || checkRevoked !== true) throw Object.assign(Error('auth/id-token-revoked'), { code: 'auth/id-token-revoked' });
       const res = await fetch(authRoot + 'lookup?key=demo', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ idToken: tok })
@@ -278,61 +299,89 @@ test('R0-09 & R0-10 (paired Portal + Firestore/Auth/Storage emulators): exact co
         log: s => emitted.push(JSON.parse(s)),
         hooks: { afterClaim: async () => { revokeToken = true; } }
       });
-      a.equal(revokedExec.statusCode, 403);
+      a.equal(revokedExec.statusCode, 401);
+      a.equal(revokedExec.body.error.code, 'AUTH_BINDING_INVALID');
+      a.equal((await db.doc('memberAttendanceCases/' + caseId('C1')).get()).data().revision, 1);
       a.equal(emitted[0].commandType, 'members.attendance.record');
       a.equal(emitted[0].operationId, opRev);
       revokeToken = false;
     });
 
     await t.test('real Firestore query for calendarAssignments handles ties and cursor + readAct telemetry', async () => {
-      const firstPage = await readerQuery(db, {
+      const q1 = readerQuery(db, {
         collection: 'calendarAssignments',
         filters: [{ field: 'unitRef', op: 'EQUAL', value: encode({ kind: 'unit', id: 'U_TIE_A' }) }],
         order: [{ field: 'createdAt', direction: 'DESCENDING' }, { field: '__name__', direction: 'ASCENDING' }],
         limit: 2
-      });
-      a.deepEqual(firstPage.rows.map(r => r.path), ['calendarAssignments/CA_A', 'calendarAssignments/CA_B']);
-      a.ok(firstPage.nextCursor);
+      }, decode);
+      const snap1 = await q1.get();
+      a.deepEqual(snap1.docs.map(d => 'calendarAssignments/' + d.id), ['calendarAssignments/CA_A', 'calendarAssignments/CA_B']);
+      const lastDoc = snap1.docs.at(-1);
+      const nextCursor = [
+        encode(lastDoc.data().createdAt),
+        { referenceValue: 'projects/' + PROJECT + '/databases/(default)/documents/calendarAssignments/' + lastDoc.id }
+      ];
 
-      const secondPage = await readerQuery(db, {
+      const q2 = readerQuery(db, {
         collection: 'calendarAssignments',
         filters: [{ field: 'unitRef', op: 'EQUAL', value: encode({ kind: 'unit', id: 'U_TIE_A' }) }],
         order: [{ field: 'createdAt', direction: 'DESCENDING' }, { field: '__name__', direction: 'ASCENDING' }],
         limit: 2,
-        cursor: firstPage.nextCursor
-      });
-      a.deepEqual(secondPage.rows.map(r => r.path), ['calendarAssignments/CA_C']);
+        cursor: nextCursor
+      }, decode);
+      const snap2 = await q2.get();
+      a.deepEqual(snap2.docs.map(d => 'calendarAssignments/' + d.id), ['calendarAssignments/CA_C']);
 
-      // f4ActivitiesOwnPresentationPage_ contract across 10, 15, 20, 25 and boundary/stale cursors
-      const domain = base.domain;
-      const items = Array.from({ length: 27 }, (_, i) => ({
-        idApresentacao: 'APR_' + String(i + 1).padStart(3, '0'),
-        ordemCiclo: i + 1,
-        tituloAtual: 'Tema ' + (i + 1)
-      }));
+      // f4ActivitiesOwnPresentationPage_ against real Firestore Emulator across [10, 15, 20, 25], empty & stale fence cursor
+      const pageStore = new Store(db, { uid: realUid });
+      pageStore.specializedReaders = true;
+      pageStore.guard = () => {
+        pageStore.control = { policyIds: ['CF_DEV_ACT_POLICY'] };
+        return pageStore.control;
+      };
+      const pageDomain = createDomain(raw => pageStore.io(raw));
+      const runPage = (pId, cursor, pageSize, fence = 7) => pageStore.read(() => JSON.parse(pageDomain.run(x =>
+        f4ActivitiesOwnPresentationPage_({
+          db: nodeDb,
+          config: { projectId: x.projectId },
+          personId: x.pId,
+          fence: x.fence,
+          cursor: x.cursor,
+          includeHistorical: true,
+          pageSize: x.pageSize
+        }), { projectId: PROJECT, pId, cursor, pageSize, fence })));
+
       for (const perPage of [10, 15, 20, 25]) {
-        const p1 = JSON.parse(domain.run('x=>f4ActivitiesOwnPresentationPage_(x.items,x.perPage,null)', { items, perPage }));
-        a.equal(p1.itens.length, perPage);
-        a.equal(p1.paginacao.temMais, true);
-        const p2 = JSON.parse(domain.run('x=>f4ActivitiesOwnPresentationPage_(x.items,x.perPage,x.cursor)', { items, perPage, cursor: p1.paginacao.proximoCursor }));
-        a.equal(p2.itens[0].idApresentacao, items[perPage].idApresentacao);
+        let cursor = null;
+        const collected = [];
+        for (let guard = 0; guard < 5; guard++) {
+          const out = await runPage('PES-PAGE-01', cursor, perPage);
+          collected.push(...out.items.map(i => i.id));
+          if (!out.pagination.hasMore) {
+            a.equal(out.pagination.nextCursor, null);
+            break;
+          }
+          a.ok(out.pagination.nextCursor);
+          cursor = out.pagination.nextCursor;
+        }
+        a.deepEqual(collected, expectedPageIds, 'Real emulator pagination mismatch for pageSize=' + perPage);
       }
-      const emptyPage = JSON.parse(domain.run('()=>f4ActivitiesOwnPresentationPage_([],20,null)'));
-      a.deepEqual(emptyPage.itens, []);
-      a.equal(emptyPage.paginacao.temMais, false);
-      const stalePage = JSON.parse(domain.run('x=>f4ActivitiesOwnPresentationPage_(x.items,10,"APR_MISSING")', { items }));
-      a.equal(stalePage.itens.length, 10);
 
-      // readAct with canonical routes & unknown probe logged safely
-      const okReadLogs = [];
-      const okRead = await callHttp('actRead', { route: '/act/context', params: {} }, { log: s => okReadLogs.push(JSON.parse(s)) });
-      a.equal(okRead.body.route, '/act/context');
-      a.equal(okReadLogs[0].route, '/act/context');
+      const emptyOut = await runPage('PES-EMPTY-01', null, 20);
+      a.deepEqual(emptyOut.items, []);
+      a.equal(emptyOut.pagination.hasMore, false);
+      a.equal(emptyOut.pagination.nextCursor, null);
 
+      const first10 = await runPage('PES-PAGE-01', null, 10, 7);
+      await a.rejects(() => runPage('PES-PAGE-01', first10.pagination.nextCursor, 10, 8), /STALE_REVISION/);
+
+      // readAct with canonical route (reading the case committed in subtest 1) & unknown probe logged safely
       const rhReadLogs = [];
       const rhRead = await callHttp('actRead', { route: '/admin/frequencia-rh/providencias', params: { cycleId: 'C1', personId } }, { log: s => rhReadLogs.push(JSON.parse(s)) });
+      a.equal(rhRead.statusCode, undefined, JSON.stringify(rhRead.body));
       a.equal(rhRead.body.route, '/admin/frequencia-rh/providencias');
       a.equal(rhRead.body.result.data.items.length, 1);
+      a.equal(rhRead.body.result.data.items[0].cycleId, 'C1');
       a.equal(rhReadLogs[0].route, '/admin/frequencia-rh/providencias');
 
       const badReadLogs = [];
