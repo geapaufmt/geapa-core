@@ -11,9 +11,9 @@ function f4ActivitiesMemberActivityCompat_(options,all,temporal){
   let intent={operationId:input.operationId,commandType:'ACT.MEMBER_PRESENTATION_ACTIVITY_CREATE',payload:{...p,assessmentRef:M.ref('assessment','pending_'+input.operationId)}};
   let authorized=ports.prepare(intent);ports.authorizePrepared(get,authorized);
   const cycle=get(M.path(selection.cycleRef)),head=get('presentationCapacityHeads/'+cycle.id),registry=get('presentationCapacityHeads/registry');
-  if(!(head?.state==='SEALED'&&head.synchronizedMembersEpoch===registry?.membersEpoch&&head.synchronizedCycleRegistryEpoch===registry?.cycleRegistryEpoch&&M.ms(head.validUntil)>clock()+5000)){const jobs=options.jobs||[],index=jobs.findIndex(j=>j.kind==='CAPACITY_SYNC'&&j.cycleId===cycle.id);N(index>=0&&options.pipeline,'UNRESOLVED_DEPENDENCY','CAPACITY_REFRESH_NOT_CONFIGURED');f4ActivitiesConfiguredJobs_({config:options.config,db,pipeline:options.pipeline,jobs,clock}).run(index);}
-  authorized=ports.prepare(intent);const authorize=reader=>{ports.authorizePrepared(reader,authorized);return true;};
-  const proof=f4ActivitiesPreparation_({db,clock,capacitySource:f4ActivitiesCapacitySource_({db,clock,config:options.config}),authorize,executionGate:()=>authorize(get)}).prepareCapacity(null,selection.cycleRef,cycle.currentConfigRef,{});
+  if(!(head?.state==='SEALED'&&head.synchronizedMembersEpoch===registry?.membersEpoch&&head.synchronizedCycleRegistryEpoch===registry?.cycleRegistryEpoch&&M.ms(head.validUntil)>clock()+5000)){const jobs=options.jobs||[],index=jobs.findIndex(j=>j.kind==='CAPACITY_SYNC'&&j.cycleId===cycle.id);N(index>=0&&options.pipeline,'UNRESOLVED_DEPENDENCY','CAPACITY_REFRESH_NOT_CONFIGURED');f4ActivitiesConfiguredJobs_({config:options.config,db,pipeline:options.pipeline,jobs,clock}).run(index);authorized=ports.prepare(intent);}
+  const authorize=reader=>{ports.authorizePrepared(reader,authorized);return true;};
+  const proof=f4ActivitiesPreparation_({db,clock,capacitySource:f4ActivitiesCapacitySource_({db,clock,config:options.config}),authorize,prefetchAuthority:tx=>ports.prefetchAuthority(tx),executionGate:()=>authorize(get)}).prepareCapacity(null,selection.cycleRef,cycle.currentConfigRef,{});
   return ports.prepare({...intent,payload:{...p,assessmentRef:proof}});
  }
  return {read,creation,prepare};

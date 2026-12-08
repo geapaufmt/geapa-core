@@ -35,3 +35,23 @@ function f4ActivitiesMemberActivityPerson_(get,ref,at){
  N(state.state==='MEMBRO_EFETIVO'&&!state.blocked,'AUTHORIZATION_DENIED','PRESENTER_NOT_EFFECTIVE_AT_DATE');
  return docs[M.path(ref)];
 }
+// Member presentation activity creation fences only the activity model, call
+// policy, open cycle/config/capacity, target unit/obligation (and approved
+// theme/material template when auto-materializing) and absence of the new
+// activity/session/assignment without traversing unrelated session or axis graphs.
+function f4MemberPresentationActivityDependencies_(cmd,ref,d,input,get,M){
+ if(cmd!=='MEMBER_PRESENTATION_ACTIVITY_CREATE')return null;
+ const p=input.payload||{},kind=ref.kind;
+ if(kind==='activityType')return f4ValidDependencyRefs_([d.attendancePolicyRef]);
+ if(kind==='cycle')return f4ValidDependencyRefs_([d.currentConfigRef,d.scheduledConfigRef,M.ref('capacity',ref.id),M.ref('capacity','registry')]);
+ if(kind==='config'){
+  const u=p.unitRef?.kind==='unit'?get(M.path(p.unitRef)):null;
+  const needsMaterialTemplate=!!(u&&!u.presentationRef&&u.thematicRequestRef&&get(M.path(u.thematicRequestRef))?.workflowState==='APPROVED');
+  return f4ValidDependencyRefs_([f4CalendarConfigurationPredecessorRef_(d),needsMaterialTemplate?d.parameters?.ordinaryMaterialRequirementRef:null]);
+ }
+ if(kind==='unit')return f4ValidDependencyRefs_([d.cycleRef,d.obligationRef,d.preAgendaBasisRef,!d.presentationRef?d.thematicRequestRef:null,!d.assignmentRef&&ref.id===p.unitRef?.id?M.ref('assignment',M.hash({operationId:input.operationId,unit:ref.id}).slice(0,32)):null]);
+ if(kind==='assessment')return f4ValidDependencyRefs_([d.cycleRef,d.configRef,...(d.basisRevisionVector||[]).map(b=>b?.ref)]);
+ if(kind==='policy')return f4ValidDependencyRefs_([d.uploadPolicyRef,...(d.basisRevisionVector||[]).map(b=>b?.ref)]);
+ if(['activity','session','attendancePolicy','academicSemester','obligation','thematic','assignment','capacity','attendanceRegistry','presentation','dynamic','flow','claim'].includes(kind))return [];
+ return null;
+}

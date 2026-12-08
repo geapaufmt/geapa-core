@@ -20,3 +20,41 @@ function f4ActivitiesCalendar_(x){
  COMPOSITION_CONFIRM(){return changes(false);},CALENDAR_SWAP_CONFIRM(){return changes(true);}
  };
 }
+// Calendar reservation and release fence only the target unit/assignment,
+// target session (plus its activity and co-occupant unit heads), cycle config/
+// capacity and optional materialization/dynamic roots without quota bucket scans.
+function f4CalendarAllocationDependencies_(cmd,ref,d,input,get,M){
+ if(!['CALENDAR_RESERVE','CALENDAR_RELEASE'].includes(cmd))return null;
+ const p=input.payload||{},kind=ref.kind;
+ if(cmd==='CALENDAR_RESERVE'){
+  if(kind==='unit'){
+   if(ref.id!==p.unitRef?.id)return f4ValidDependencyRefs_([d.cycleRef]);
+   return f4ValidDependencyRefs_([d.cycleRef,d.assignmentRef,d.presentationRef,d.obligationRef,d.preAgendaBasisRef,!d.presentationRef?d.thematicRequestRef:null,!d.assignmentRef?M.ref('assignment',M.hash({operationId:input.operationId,unit:ref.id}).slice(0,32)):null]);
+  }
+  if(kind==='session')return f4ValidDependencyRefs_([d.cycleRef,d.activityRef,...(d.slots||[]).map(sl=>sl?.unitRef),d.exclusiveUnitRef]);
+  if(kind==='cycle')return f4ValidDependencyRefs_([d.currentConfigRef,d.scheduledConfigRef,M.ref('capacity',ref.id),M.ref('capacity','registry')]);
+  if(kind==='config'){
+   const u=p.unitRef?.kind==='unit'?get(M.path(p.unitRef)):null;
+   const needsMaterialTemplate=!!(u&&!u.presentationRef&&u.thematicRequestRef&&get(M.path(u.thematicRequestRef))?.workflowState==='APPROVED');
+   return f4ValidDependencyRefs_([f4CalendarConfigurationPredecessorRef_(d),needsMaterialTemplate?d.parameters?.ordinaryMaterialRequirementRef:null,d.parameters?.planningMode==='RECOGNIZED_PREAGENDA'?d.parameters?.preAgendaPolicyRef:null]);
+  }
+  if(kind==='assessment')return f4ValidDependencyRefs_([d.cycleRef,d.configRef,...(d.basisRevisionVector||[]).map(b=>b?.ref)]);
+  if(kind==='flow')return d.kind==='HISTORICAL_PREAGENDA'?f4ValidDependencyRefs_([d.cycleRef,d.policyRef,d.activityRef]):f4ValidDependencyRefs_([d.cycleRef,d.unitRef,d.sessionRef]);
+  if(kind==='policy')return f4ValidDependencyRefs_([d.uploadPolicyRef,...(d.basisRevisionVector||[]).map(b=>b?.ref)]);
+  if(['assignment','obligation','thematic','presentation','activity','capacity','attendanceRegistry','dynamic','claim'].includes(kind))return [];
+  return null;
+ }
+ const targetAsg=p.assignmentRef?.kind==='assignment'?get(M.path(p.assignmentRef)):null;
+ const releasingUnitId=targetAsg?.unitRef?.id;
+ if(kind==='assignment')return f4ValidDependencyRefs_([d.cycleRef,d.unitRef,d.sessionRef]);
+ if(kind==='unit'){
+  if(ref.id!==releasingUnitId)return f4ValidDependencyRefs_([d.cycleRef]);
+  return f4ValidDependencyRefs_([d.cycleRef,d.presentationRef,d.dynamicOccupancyRef]);
+ }
+ if(kind==='dynamic')return f4ValidDependencyRefs_([d.cycleRef,d.sessionRef]);
+ if(kind==='session')return f4ValidDependencyRefs_([d.cycleRef,d.activityRef,...(d.slots||[]).map(sl=>sl?.unitRef)]);
+ if(kind==='cycle')return f4ValidDependencyRefs_([d.currentConfigRef,d.scheduledConfigRef,M.ref('capacity',ref.id),M.ref('capacity','registry')]);
+ if(kind==='config')return f4ValidDependencyRefs_([f4CalendarConfigurationPredecessorRef_(d)]);
+ if(['presentation','activity','capacity','policy','flow','claim','obligation','thematic'].includes(kind))return [];
+ return null;
+}
