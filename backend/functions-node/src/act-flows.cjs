@@ -206,11 +206,11 @@ function preparation(store,run,input,portal){
 async function refresh(options,unused,key){
  // The axis catalog, draft and public pages commit in the same native transaction.
  if(['ACT.AXIS_CONTENT_SAVE','ACT.AXIS_CONTENT_PUBLISH','ACT.AXIS_CONTENT_VOTE'].includes(key.commandType))return {state:'CURRENT',views:[],rebuildRequired:false};
- const {recoverProjection}=require('./projection-recovery.cjs');
- const snapshots=await options.db.getAll(options.db.doc('commandProjectionInvalidations/'+key.operationId),options.db.doc('memberAuthBindings/'+options.identityUid));
+ const {recoverProjection,isActivityViewId}=require('./projection-recovery.cjs'),{ROOT}=require('./environment.cjs'),prefix=ROOT?ROOT+'/':'';
+ const snapshots=await options.db.getAll(options.db.doc(prefix+'commandProjectionInvalidations/'+key.operationId),options.db.doc(prefix+'memberAuthBindings/'+options.identityUid));
  const invalidation=snapshots[0].data(),binding=snapshots[1].data();
  const ids=(invalidation?.fences||[]).filter(id=>!id.startsWith('frequency_')||id==='frequency_'+binding?.idPessoa).map(id=>id.startsWith('frequency_')?'frequency':id);
- const supported=ids.filter(id=>id==='frequency'||id==='activities'||/^activity_[A-Za-z0-9_-]+$/.test(id));
+ const supported=ids.filter(id=>id==='frequency'||isActivityViewId(id));
  // Independent UID+view leases and publication CAS allow two derived views to
  // rebuild concurrently. Bound fan-out; settle failures without losing the
  // successful view or changing the terminal business receipt.

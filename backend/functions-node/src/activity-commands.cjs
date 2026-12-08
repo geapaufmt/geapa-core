@@ -57,18 +57,20 @@ function select(store,run,r,admit=false){
  if(admit)run('(x)=>{const routes=f4ActivityExecutorRoutes_(),v=routes.route(nodeRead,nodeConfig,x.id),now=Date.now();f4Core_().need(v.state==="ACTIVE"&&v.executor===f4CommandExecutorId_()&&v.actorUids.includes(nodeActor.uid)&&f4ExecutorWindow_().live(v,now),"ACCESS_REVOKED");routes.fields(nodeRead,x.r,v);}',{id:selected,r});
 }
 async function refresh(options,activityId,commandKey){
- const {recoverProjection}=require('./projection-recovery.cjs'),views=[];
+ const {recoverProjection}=require('./projection-recovery.cjs');
  let targets=['activity_'+activityId];
  try{
   if(commandKey?.operationId&&options.db){
    const inv=(await options.db.doc((require('./environment.cjs').ROOT?require('./environment.cjs').ROOT+'/':'')+'commandProjectionInvalidations/'+commandKey.operationId).get()).data();
    const selective=(inv?.fences||[]).filter(f=>f==='activities_unclassified'||f==='cycles_catalog'||/^activities_cycle_[A-Za-z0-9_-]{1,128}$/.test(f));
-   if(selective.length)targets.push(...selective.slice(0,2));
+   if(selective.length)targets.push(...selective.slice(0,3));
   }
  }catch{}
  if(targets.length===1)targets.push('activities');
  targets=[...new Set(targets)];
- for(const viewId of targets)views.push(await recoverProjection({...options,commandKey,body:{action:'projectionRecover',request:{viewId}}}));
- return {state:views.every(v=>v.state==='CURRENT')?'CURRENT':'REBUILDING',viewIds:views.map(v=>v.viewId),views,rebuildRequired:views.some(v=>v.state!=='CURRENT')};
+ // Bounded fan-out matching independent UID+view leases and publication CAS.
+ const views=new Array(targets.length);let cursor=0;
+ await Promise.all(Array.from({length:Math.min(2,targets.length)},async()=>{while(cursor<targets.length){const i=cursor++,viewId=targets[i];try{views[i]=await recoverProjection({...options,commandKey,body:{action:'projectionRecover',request:{viewId}}});}catch{views[i]={viewId,state:'STALE',rebuildRequired:true,retryAction:'recover'};}}}));
+ return {state:views.every(v=>v.state==='CURRENT')?'CURRENT':'STALE',viewIds:views.map(v=>v.viewId),views,rebuildRequired:views.some(v=>v.state!=='CURRENT')};
 }
 module.exports={ActivityStore,CONTROL,control,routes,types,prepareInput,commandInput,select,refresh};

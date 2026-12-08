@@ -10,12 +10,20 @@ function f4ActivitiesActivityCompat_(options){
  function recheck(a){ports.recheckAuthority(a);}
  const iso=t=>t?new Date(M.ms(t)).toISOString():'';
  const hour=t=>Utilities.formatDate(new Date(M.ms(t)),'America/Cuiaba','HH:mm');
- function priorJustification(a,c,personId){
+ function priorJustification(a,c,personId,read=p=>db.get(p)){
   if(['HISTORICAL_PARTIAL','HISTORICAL_RECOGNIZED'].includes(a.recordMode)||!c||!personId)return {};
-  const id='a_'+M.hash({activity:a.id,person:personId}).slice(0,32),fact=db.get('activityAttendance/'+id),jr=fact?.pendingJustificationRef||fact?.lastJustificationRef,j=jr&&db.get(M.path(jr)),now=clock();
+  const id='a_'+M.hash({activity:a.id,person:personId}).slice(0,32),fact=read('activityAttendance/'+id),jr=fact?.pendingJustificationRef||fact?.lastJustificationRef,j=jr&&read(M.path(jr)),now=clock();
   return {podeJustificarAusenciaFutura:!!(a.typeSnapshot.allowsJustification&&now<M.ms(a.startsAt)&&c.justificationOpensAt&&now>=M.ms(c.justificationOpensAt)&&!j&&fact?.applicableAtDate!==false&&a.status==='SCHEDULED'),justificativaPreviaEnviada:!!j&&j.state==='PREVIOUS',statusJustificativaPrevia:j?.state==='PREVIOUS'?'PREVIA':'',mensagemJustificativaPrevia:j?'Acompanhe em Meu vínculo > Minha frequência.':''};
  }
- function dto(a,c,admin,read=p=>db.get(p),listProjection=false){const value=f4ActivityPortalDto_(a,c,admin,clock,f4ActivityPublishedPresentations_(a,p=>db.get(p)),read);if(admin&&['HISTORICAL_PARTIAL','HISTORICAL_RECOGNIZED'].includes(a.recordMode)&&a.provenanceHead)Object.assign(value,f4ActivityHistoricalDetails_(a,read));if(admin&&f4ActivityHasHistoricalRelations_(a)){value.qtdApresentacoes=a.historicalPresentationRefs?.length||0;value.possuiApresentacoes=value.qtdApresentacoes>0;}if(admin&&a.presentationSessionRef){try{const related=f4ActivitiesPresentationCompat_(options).activityRelations(a,{listProjection});value.apresentacoes=related.apresentacoes;value.envolvidos=related.envolvidos;value.pendencias=related.pendencias;value.qtdApresentacoes=Number.isInteger(related.qtdApresentacoes)?related.qtdApresentacoes:related.apresentacoes.length;value.possuiApresentacoes=value.qtdApresentacoes>0;}catch(e){if(!['AUTHORIZATION_DENIED','AUTH_BINDING_INVALID','M13_AUTHZ_DENIED'].includes(e.code))throw e;value.pendencias=[{tipo:'APRESENTACAO',status:'CONSULTA_RESTRITA'}];}}if(admin){value.podeEditar=value.podeEditar&&ports.commandAvailable('ACTIVITY_SAVE');value.podeConferir=value.podeConferir===true&&ports.commandAvailable('ACTIVITY_ADMIN_REVIEW');value.podeRegistrarChamadaAgora=value.podeRegistrarChamadaAgora&&ports.commandAvailable('ATTENDANCE_FINALIZE');value.podeRegistrarChamada=value.podeRegistrarChamada&&ports.commandAvailable('ATTENDANCE_FINALIZE');}return value;}
+ function prefetchPriorJustifications(rows,collectionsMap,personId,cacheMap){
+  if(!personId||!rows.length)return;
+  const allFactPaths=[...new Set(rows.filter(a=>!['HISTORICAL_PARTIAL','HISTORICAL_RECOGNIZED'].includes(a.recordMode)&&collectionsMap.get(a.id)).map(a=>'activityAttendance/a_'+M.hash({activity:a.id,person:personId}).slice(0,32)))];
+  const missingFactPaths=allFactPaths.filter(p=>!cacheMap.has(p));
+  for(let i=0;i<missingFactPaths.length;i+=180){const part=missingFactPaths.slice(i,i+180),vals=db.getMany(part);part.forEach((p,j)=>cacheMap.set(p,vals[j]));}
+  const justPaths=[...new Set(allFactPaths.map(p=>{const f=cacheMap.get(p),jr=f?.pendingJustificationRef||f?.lastJustificationRef;return jr?M.path(jr):null;}).filter(p=>p&&!cacheMap.has(p)))];
+  for(let i=0;i<justPaths.length;i+=180){const part=justPaths.slice(i,i+180),vals=db.getMany(part);part.forEach((p,j)=>cacheMap.set(p,vals[j]));}
+ }
+ function dto(a,c,admin,read=p=>db.get(p),listProjection=false,precomputedRelations=null){const value=f4ActivityPortalDto_(a,c,admin,clock,f4ActivityPublishedPresentations_(a,read),read);if(admin&&['HISTORICAL_PARTIAL','HISTORICAL_RECOGNIZED'].includes(a.recordMode)&&a.provenanceHead)Object.assign(value,f4ActivityHistoricalDetails_(a,read));if(admin&&f4ActivityHasHistoricalRelations_(a)){value.qtdApresentacoes=a.historicalPresentationRefs?.length||0;value.possuiApresentacoes=value.qtdApresentacoes>0;}if(admin&&a.presentationSessionRef){try{const related=precomputedRelations||f4ActivitiesPresentationCompat_(options).activityRelations(a,{listProjection});value.apresentacoes=related.apresentacoes;value.envolvidos=related.envolvidos;value.pendencias=related.pendencias;value.qtdApresentacoes=Number.isInteger(related.qtdApresentacoes)?related.qtdApresentacoes:related.apresentacoes.length;value.possuiApresentacoes=value.qtdApresentacoes>0;}catch(e){if(!['AUTHORIZATION_DENIED','AUTH_BINDING_INVALID','M13_AUTHZ_DENIED'].includes(e.code))throw e;value.pendencias=[{tipo:'APRESENTACAO',status:'CONSULTA_RESTRITA'}];}}if(admin){value.podeEditar=value.podeEditar&&ports.commandAvailable('ACTIVITY_SAVE');value.podeConferir=value.podeConferir===true&&ports.commandAvailable('ACTIVITY_ADMIN_REVIEW');value.podeRegistrarChamadaAgora=value.podeRegistrarChamadaAgora&&ports.commandAvailable('ATTENDANCE_FINALIZE');value.podeRegistrarChamada=value.podeRegistrarChamada&&ports.commandAvailable('ATTENDANCE_FINALIZE');}return value;}
 
  function all(collection,filters=[],maxPages=4){const pageSize=['canonicalActivities','presentationArtifacts'].includes(collection)?100:20;let cursor,rows=[];for(let i=0;i<maxPages;i++){const page=db.query({collection,filters,limit:pageSize,order:[{field:'__name__',direction:'ASCENDING'}],...(cursor?{cursor:[cursor]}:{})});rows.push(...page);if(page.length<pageSize)return rows;cursor=new F.DocumentReference('projects/'+options.config.projectId+'/databases/(default)/documents/'+(f4DevBoundary_().root?f4DevBoundary_().root+'/':'')+page[page.length-1].path);}N(false,'SCOPE_TOO_LARGE','ACTIVITY_LIST_REQUIRES_PAGING');}
  function docPrefix(){return 'projects/'+options.config.projectId+'/databases/(default)/documents/'+(f4DevBoundary_().root?f4DevBoundary_().root+'/':'');}
@@ -119,19 +127,61 @@ function f4ActivitiesActivityCompat_(options){
    return okIds;
   };
   const hasFilter=Boolean(searchNorm||semesterId||statusOp||statusPub||vis||modelo||tipo||subtipo||pendencia||modo);
-  const fastCanonical=!hasFilter&&order==='canonical';
+  const rawStatus=a=>a.recordMode==='HISTORICAL_PARTIAL'?(a.legacyStatus||'NAO_INFORMADO'):({SCHEDULED:'PLANEJADA',OCCURRED:'REALIZADA',REALIZED:'REALIZADA',NOT_OCCURRED:'NAO_REALIZADA',CANCELLED:'CANCELADA',ARCHIVED:'ARQUIVADA'}[a.status]||'NAO_INFORMADO');
+  const rawPub=a=>a.publicationStatus==='PUBLICADO'?'PUBLICADA':(a.publicationStatus||'');
+  const rawVis=a=>a.publicationStatus==='OCULTA'?'OCULTA':({BOARD:'DIRETORIA',MEMBERS:'MEMBROS',PUBLIC:'PUBLICA'}[a.publishedVisibility||'BOARD']||'DIRETORIA');
+  const todayDay=M.day(clock()),semEvidence=new Map(),sessFetched=new Set(),targetSemLabel=semesterId?(cycleSemesters.find(s=>s.id===semesterId)?.label||semesterId):'';
+  const filterChunk=rows=>{
+   let cands=rows.filter(a=>{
+    if(!isAdminRoute&&!projectionPair&&!visible(a))return false;
+    if(modo==='proximas'&&(rawStatus(a)!=='PLANEJADA'||(a.civilDate&&a.civilDate<todayDay)))return false;
+    if(modo==='historico'&&(rawStatus(a)==='PLANEJADA'&&(!a.civilDate||a.civilDate>=todayDay)))return false;
+    if(statusOp&&rawStatus(a)!==statusOp)return false;
+    if(statusPub&&rawPub(a)!==statusPub)return false;
+    if(vis&&rawVis(a)!==vis)return false;
+    if(modelo&&(a.typeRef?.id||'')!==modelo)return false;
+    if(tipo&&(a.typeSnapshot?.portalModel?.type||'')!==tipo)return false;
+    if(subtipo&&(a.typeSnapshot?.portalModel?.subtype||'')!==subtipo)return false;
+    if(searchNorm){
+     const hay=PG.normalizeSearchText([a.id,a.title,a.location,a.civilDate,a.typeSnapshot?.name,a.typeSnapshot?.portalModel?.type,a.typeSnapshot?.portalModel?.subtype,a.details?.responsavelInterno,a.details?.descricaoPublica].filter(Boolean).join(' '));
+     if(!hay.includes(searchNorm))return false;
+    }
+    return true;
+   });
+   if(semesterId&&cands.length){
+    const evIds=[...new Set(cands.filter(a=>!a.academicSemesterId&&a.provenanceHead?.id).map(a=>'migrationEvidence/'+a.provenanceHead.id))].filter(p=>!semEvidence.has(p));
+    for(let i=0;i<evIds.length;i+=180){const part=evIds.slice(i,i+180),vals=db.getMany(part);part.forEach((p,j)=>semEvidence.set(p,vals[j]));}
+    cands=cands.filter(a=>{
+     const ev=a.provenanceHead?.id?semEvidence.get('migrationEvidence/'+a.provenanceHead.id):null;
+     const litSem=ev?.literal?.ANO&&ev?.literal?.SEMESTRE?ev.literal.ANO+'/'+ev.literal.SEMESTRE:'';
+     return a.academicSemesterId===semesterId||litSem===targetSemLabel||a.academicSemesterId===targetSemLabel;
+    });
+   }
+   if(pendencia&&isAdminRoute&&cands.length){
+    const sessPaths=[...new Set(cands.map(a=>a.presentationSessionRef).filter(Boolean).map(M.path))].filter(p=>!sessFetched.has(p));
+    for(let i=0;i<sessPaths.length;i+=180){const part=sessPaths.slice(i,i+180);db.getMany(part);part.forEach(p=>sessFetched.add(p));}
+    cands=cands.filter(a=>{
+     if(!a.presentationSessionRef&&!(a.historicalPresentationRefs||[]).length)return false;
+     const rel=relations(a);
+     return (rel.pendencias||[]).some(p=>p.tipo===pendencia&&!['APROVADO','DISPENSADO','CONSULTA_RESTRITA','FECHADA'].includes(p.status));
+    });
+   }
+   return cands;
+  };
+  const fastCanonical=order==='canonical';
   let pageRows=[],adminPageIds=new Set(),hasMore=false,totalItems=null,afterCursorId=cursor?.afterId||null,scanExhausted=false;
   if(fastCanonical){
    const collected=[],memberCollected=[];
    let scanCursor=afterCursorId?refDoc('canonicalActivities/'+afterCursorId):null;
-   const targetCount=pageSize+1,chunkLimit=Math.min(100,Math.max(targetCount,isUnclassified||(!scope.admin&&!projectionPair)?35:targetCount));
+   const targetCount=pageSize+1,chunkLimit=hasFilter?Math.min(100,Math.max(50,targetCount*3)):Math.min(100,Math.max(targetCount,isUnclassified||(!scope.admin&&!projectionPair)?35:targetCount));
    for(let scan=0;scan<40;scan++){
     const rawBatch=db.query({collection:'canonicalActivities',filters:baseFilters,limit:chunkLimit,order:[{field:'__name__',direction:'ASCENDING'}],...(scanCursor?{cursor:[scanCursor]}:{})}).map(r=>r.data);
     if(!rawBatch.length){scanExhausted=true;break;}
     scanCursor=refDoc('canonicalActivities/'+rawBatch[rawBatch.length-1].id);
     const activeBatch=rawBatch.filter(a=>a.sourceSnapshotState!=='ABSENT_FROM_CURRENT_SNAPSHOT'&&isEligibleUnclassified(a));
-    const authOk=scope.admin?authorizeAdminBatch(activeBatch):new Set();
-    for(const a of activeBatch){
+    const candidateBatch=hasFilter?filterChunk(activeBatch):activeBatch;
+    const authOk=scope.admin?authorizeAdminBatch(candidateBatch):new Set();
+    for(const a of candidateBatch){
      const adminOk=scope.admin&&authOk.has(a.id),visOk=visible(a);
      if(projectionPair){
       if(adminOk||visOk)collected.push({a,adminOk,visOk});
@@ -159,46 +209,7 @@ function f4ActivitiesActivityCompat_(options){
     if(batch.length<100)break;
     scanCursor=refDoc('canonicalActivities/'+batch[batch.length-1].id);
    }
-   const rawStatus=a=>a.recordMode==='HISTORICAL_PARTIAL'?(a.legacyStatus||'NAO_INFORMADO'):({SCHEDULED:'PLANEJADA',OCCURRED:'REALIZADA',REALIZED:'REALIZADA',NOT_OCCURRED:'NAO_REALIZADA',CANCELLED:'CANCELADA',ARCHIVED:'ARQUIVADA'}[a.status]||'NAO_INFORMADO');
-   const rawPub=a=>a.publicationStatus==='PUBLICADO'?'PUBLICADA':(a.publicationStatus||'');
-   const rawVis=a=>a.publicationStatus==='OCULTA'?'OCULTA':({BOARD:'DIRETORIA',MEMBERS:'MEMBROS',PUBLIC:'PUBLICA'}[a.publishedVisibility||'BOARD']||'DIRETORIA');
-   const todayDay=M.day(clock());
-   let semEvidence=new Map();
-   if(semesterId){
-    const evIds=[...new Set(allInCycle.filter(a=>!a.academicSemesterId&&a.provenanceHead?.id).map(a=>'migrationEvidence/'+a.provenanceHead.id))];
-    for(let i=0;i<evIds.length;i+=180){const part=evIds.slice(i,i+180),vals=db.getMany(part);part.forEach((p,j)=>semEvidence.set(p,vals[j]));}
-   }
-   const targetSemLabel=semesterId?(cycleSemesters.find(s=>s.id===semesterId)?.label||semesterId):'';
-   let candidates=allInCycle.filter(a=>{
-    if(!isAdminRoute&&!visible(a))return false;
-    if(modo==='proximas'&&(rawStatus(a)!=='PLANEJADA'||(a.civilDate&&a.civilDate<todayDay)))return false;
-    if(modo==='historico'&&(rawStatus(a)==='PLANEJADA'&&(!a.civilDate||a.civilDate>=todayDay)))return false;
-    if(statusOp&&rawStatus(a)!==statusOp)return false;
-    if(statusPub&&rawPub(a)!==statusPub)return false;
-    if(vis&&rawVis(a)!==vis)return false;
-    if(modelo&&(a.typeRef?.id||'')!==modelo)return false;
-    if(tipo&&(a.typeSnapshot?.portalModel?.type||'')!==tipo)return false;
-    if(subtipo&&(a.typeSnapshot?.portalModel?.subtype||'')!==subtipo)return false;
-    if(semesterId){
-     const ev=a.provenanceHead?.id?semEvidence.get('migrationEvidence/'+a.provenanceHead.id):null;
-     const litSem=ev?.literal?.ANO&&ev?.literal?.SEMESTRE?ev.literal.ANO+'/'+ev.literal.SEMESTRE:'';
-     if(a.academicSemesterId!==semesterId&&litSem!==targetSemLabel&&a.academicSemesterId!==targetSemLabel)return false;
-    }
-    if(searchNorm){
-     const hay=PG.normalizeSearchText([a.id,a.title,a.location,a.civilDate,a.typeSnapshot?.name,a.typeSnapshot?.portalModel?.type,a.typeSnapshot?.portalModel?.subtype,a.details?.responsavelInterno,a.details?.descricaoPublica].filter(Boolean).join(' '));
-     if(!hay.includes(searchNorm))return false;
-    }
-    return true;
-   });
-   if(pendencia&&isAdminRoute){
-    const sessPaths=[...new Set(candidates.map(a=>a.presentationSessionRef).filter(Boolean).map(M.path))];
-    for(let i=0;i<sessPaths.length;i+=180)db.getMany(sessPaths.slice(i,i+180));
-    candidates=candidates.filter(a=>{
-     if(!a.presentationSessionRef&&!(a.historicalPresentationRefs||[]).length)return false;
-     const rel=relations(a);
-     return (rel.pendencias||[]).some(p=>p.tipo===pendencia&&!['APROVADO','DISPENSADO','CONSULTA_RESTRITA','FECHADA'].includes(p.status));
-    });
-   }
+   let candidates=hasFilter?filterChunk(allInCycle):allInCycle.filter(a=>isAdminRoute||visible(a));
    candidates.sort((x,y)=>{
     if(order==='date-desc')return String(y.civilDate||'').localeCompare(String(x.civilDate||''))||x.id.localeCompare(y.id);
     if(order==='date-asc')return String(x.civilDate||'9999-99-99').localeCompare(String(y.civilDate||'9999-99-99'))||x.id.localeCompare(y.id);
@@ -220,8 +231,10 @@ function f4ActivitiesActivityCompat_(options){
   }
   const evidence=new Map(),evPaths=[...new Set(pageRows.flatMap(a=>[...(a.provenanceHead?.id?['migrationEvidence/'+a.provenanceHead.id]:[]),...(a.academicSemesterId?['academicSemesters/'+a.academicSemesterId]:[])]))];
   for(let i=0;i<evPaths.length;i+=180){const part=evPaths.slice(i,i+180),vals=db.getMany(part);part.forEach((p,j)=>evidence.set(p,vals[j]));}
+  const memberRowsForPJ=pageRows.filter(a=>projectionPair?visible(a):!isAdminRoute);
+  prefetchPriorJustifications(memberRowsForPJ,collections,scope.auth.personId,evidence);
   const literal=p=>evidence.has(p)?evidence.get(p):db.get(p);
-  const memberList=pageRows.filter(a=>projectionPair?visible(a):!isAdminRoute).map(a=>f4ActivityProjectionCalendarRow_({...dto(a,collections.get(a.id),false,literal),...priorJustification(a,collections.get(a.id),scope.auth.personId)},false));
+  const memberList=memberRowsForPJ.map(a=>f4ActivityProjectionCalendarRow_({...dto(a,collections.get(a.id),false,literal),...priorJustification(a,collections.get(a.id),scope.auth.personId,literal)},false));
   const adminList=(projectionPair&&scope.admin||isAdminRoute)?pageRows.filter(a=>adminPageIds.has(a.id)).map(a=>f4ActivityProjectionCalendarRow_(dto(a,collections.get(a.id),true,literal,true),true)):null;
   const lastRow=pageRows.length?pageRows[pageRows.length-1]:null;
   const nextCursor=hasMore?(fastCanonical?(lastRow?PG.makeCursor({afterId:lastRow.id,page:currentPage+1,pageSize,scopeKey,fenceRevision,filtersHash,direction:'NEXT'}):null):PG.makeCursor({offset:(cursor?.offset||0)+pageSize,page:currentPage+1,pageSize,scopeKey,fenceRevision,filtersHash,direction:'NEXT'})):null;
@@ -257,10 +270,10 @@ function f4ActivitiesActivityCompat_(options){
   else if(['/atividades/detalhe','/admin/atividades/detalhe'].includes(route)){
    N(M.id(params.idAtividade),'VALIDATION_ERROR');const a=db.get('canonicalActivities/'+params.idAtividade);N(a&&a.sourceSnapshotState!=='ABSENT_FROM_CURRENT_SNAPSHOT'&&(scope.admin||a.publicationStatus==='PUBLICADO'&&['PUBLIC','MEMBERS'].includes(a.publishedVisibility)),'AUTHORIZATION_DENIED');
    if(admin)relatedProofs.push(ports.readAuthority(['canonicalActivities/'+a.id],false,'ACTIVITY_BOARD_READ'));
-   const collection=db.get('activityAttendanceCollections/'+a.id),item={...dto(a,collection,scope.admin),...priorJustification(a,collection,scope.auth.personId)};if(!admin){const related=relations(a);item.documentosConsultados=true;item.documentosEstado=related.pendencias.some(p=>p.status==='CONSULTA_RESTRITA')?'RESTRICTED':'AVAILABLE';if(item.documentosEstado==='AVAILABLE'){item.apresentacoesPublicas=f4ActivityDocumentaryRows_(related.apresentacoes);item.apresentacoes=item.apresentacoesPublicas;}}
-   let relData=null,editPolicy=null,canFinalizeOnRealize=false,modelosDisponiveis=[],semestresDisponiveis=[],ciclosDisponiveis=[],propostasRetificacao=[];
+   const collection=db.get('activityAttendanceCollections/'+a.id);
+   let relData=admin?relations(a):null,editPolicy=null,canFinalizeOnRealize=false,modelosDisponiveis=[],semestresDisponiveis=[],ciclosDisponiveis=[],propostasRetificacao=[];
+   const item={...dto(a,collection,scope.admin,undefined,false,a.presentationSessionRef?relData:null),...priorJustification(a,collection,scope.auth.personId)};if(!admin){const related=relations(a);item.documentosConsultados=true;item.documentosEstado=related.pendencias.some(p=>p.status==='CONSULTA_RESTRITA')?'RESTRICTED':'AVAILABLE';if(item.documentosEstado==='AVAILABLE'){item.apresentacoesPublicas=f4ActivityDocumentaryRows_(related.apresentacoes);item.apresentacoes=item.apresentacoesPublicas;}}
    if(admin){
-    relData=relations(a);
     const readFn=p=>db.get(p);
     item.dimensoesOperacionais=f4ActivityDimensions_(a,collection,relData.apresentacoes||item.apresentacoes||[],readFn,clock());
     editPolicy=f4ActivityEditPolicy_().evaluate({a,c:collection,get:readFn,ports,clock,board:true,actorPersonId:scope.auth.personId,config:options.config});
@@ -308,8 +321,9 @@ function f4ActivitiesActivityCompat_(options){
    // Historical provenance is fetched once per page group; no cache survives this read.
    const evidence=new Map(),paths=[...new Set(rows.flatMap(a=>[...(a.provenanceHead?['migrationEvidence/'+a.provenanceHead.id]:[]),...(a.academicSemesterId?['academicSemesters/'+a.academicSemesterId]:[])]))];
    for(let i=0;i<paths.length;i+=180){const batch=paths.slice(i,i+180),values=db.getMany(batch);batch.forEach((p,j)=>evidence.set(p,values[j]));}
+   prefetchPriorJustifications(rows.filter(a=>!projectionPair||visible(a)),collections,scope.auth.personId,evidence);
    const literal=p=>evidence.has(p)?evidence.get(p):db.get(p);
-   const list=rows.filter(a=>!projectionPair||visible(a)).map(a=>({...dto(a,collections.get(a.id),projectionPair?false:scope.admin,literal),...priorJustification(a,collections.get(a.id),scope.auth.personId)}));
+   const list=rows.filter(a=>!projectionPair||visible(a)).map(a=>({...dto(a,collections.get(a.id),projectionPair?false:scope.admin,literal),...priorJustification(a,collections.get(a.id),scope.auth.personId,literal)}));
    // The private projection needs both existing contracts. Preserve the admin
    // rows before the normal history enrichments; do not rerun the whole list.
    const adminList=projectionPair&&scope.admin?rows.filter(a=>adminIds.has(a.id)).map(a=>dto(a,collections.get(a.id),true,literal,true)):null;

@@ -4,7 +4,7 @@ const {PROJECT,ROOT,fail}=require('./environment.cjs');
 // Only plans emitted by the Core reader producers. Never exposed in HTTP.
 const material=['presentationMaterialSubmissions','presentationMaterialReviews','presentationMaterialReceipts','presentationCorrectionOpportunities','presentationMaterialRegularizations'];
 const shapes={
- memberGovernanceBoards:[[]],memberFunctions:[['idDiretoria']],commandExecutorRoutes:[[]],canonicalPresentations:[['personRef.ref.id'],['recordMode']],canonicalActivities:[[],['cycleRef'],['status'],['recordMode']],memberAggregateHeads:[[]],activityTypes:[[]],activityPolicies:[[],['cycleRef']],activityAttachmentPolicies:[[]],
+ memberGovernanceBoards:[[]],memberFunctions:[['idDiretoria']],commandExecutorRoutes:[[]],canonicalPresentations:[['personRef.ref.id'],['recordMode']],canonicalActivities:[[],['cycleRef'],['cycleId'],['academicSemesterId'],['status'],['recordMode']],memberAggregateHeads:[[]],activityTypes:[[]],activityPolicies:[[],['cycleRef']],activityAttachmentPolicies:[[]],
  academicSemesters:[[]],activityExceptionalJustificationWindows:[[]],presentationCycles:[[]],memberAttendanceCases:[['cycleId']],
  presentationPolicyReferences:[[],['cycleRef'],['cycleRef','usage']],
  presentationSessions:[['cycleRef']],presentationObligations:[['cycleRef']],
@@ -18,7 +18,7 @@ function readerQuery(db,p,decode){
  const members=require('./member-query.cjs').memberQuery(db,p,decode);if(members)return members;
  const configHistory=/^presentationCycles\/[A-Za-z0-9_-]{1,48}\/configRevisions$/.test(p?.collection||''),allowed=configHistory?[[]]:shapes[p?.collection];
  if(!p||Object.keys(p).some(k=>!['collection','filters','limit','order','cursor'].includes(k))||!allowed||
- !Number.isInteger(p.limit)||p.limit<1||p.limit>(configHistory?21:['canonicalActivities','presentationArtifacts'].includes(p.collection)?100:['presentationUnitHeads','canonicalPresentations'].includes(p.collection)?26:20)||!Array.isArray(p.filters)||
+ !Number.isInteger(p.limit)||p.limit<1||p.limit>(configHistory?21:['canonicalActivities','presentationArtifacts','activityAttendance'].includes(p.collection)?100:['presentationUnitHeads','canonicalPresentations'].includes(p.collection)?26:20)||!Array.isArray(p.filters)||
  !allowed.some(shape=>JSON.stringify(shape)===JSON.stringify(p.filters.map(f=>f.field))))fail('QUERY_NOT_IN_PILOT');
  const calendar=p.collection==='calendarAssignments',order=calendar?[{field:'createdAt',direction:'DESCENDING'},{field:'__name__',direction:'ASCENDING'}]:[{field:'__name__',direction:'ASCENDING'}];
  if(JSON.stringify(p.order)!==JSON.stringify(order))fail('QUERY_NOT_IN_PILOT');
@@ -27,7 +27,7 @@ function readerQuery(db,p,decode){
   if(Object.keys(f).sort().join()!=='field,op,value'||f.op!=='EQUAL')fail('QUERY_NOT_IN_PILOT');
   const v=decode(f.value),kind={cycleRef:'cycle',personRef:'person',unitRef:'unit',presentationRef:'presentation'}[f.field];
   if(kind){if(v?.kind!==kind||Object.keys(v).length!==2||!/^[A-Za-z0-9_-]{1,48}$/.test(v.id))fail('QUERY_NOT_IN_PILOT');}
-  else if(['idDiretoria','cycleId'].includes(f.field)){if(typeof v!=='string'||!/^[A-Za-z0-9_-]{1,48}$/.test(v))fail('QUERY_NOT_IN_PILOT');}
+  else if(['idDiretoria','cycleId','academicSemesterId'].includes(f.field)){if(typeof v!=='string'||!/^[A-Za-z0-9_-]{1,48}$/.test(v))fail('QUERY_NOT_IN_PILOT');}
   else if(f.field==='personRef.ref.id'){if(typeof v!=='string'||!/^[A-Za-z0-9_-]{1,48}$/.test(v))fail('QUERY_NOT_IN_PILOT');}
   else if(f.field==='ownerPersonRef'){if(typeof v!=='string'||!/^[A-Za-z0-9_-]{1,48}$/.test(v))fail('QUERY_NOT_IN_PILOT');}
   else if(f.field==='activityRef.id'){if(typeof v!=='string'||!/^[A-Za-z0-9_-]{1,128}$/.test(v))fail('QUERY_NOT_IN_PILOT');}
@@ -35,7 +35,7 @@ function readerQuery(db,p,decode){
   else if(f.field==='status'){if(v!=='OCCURRED')fail('QUERY_NOT_IN_PILOT');}
   else if(f.field==='workflowState'){if(v!=='WAITING')fail('QUERY_NOT_IN_PILOT');}
   else if(f.field==='usage'){if(!['MATERIAL_PROVIDER','PRESENTATION_PHOTO'].includes(v))fail('QUERY_NOT_IN_PILOT');}
-  else if(f.field==='recordMode'){if(v!=='HISTORICAL_PARTIAL')fail('QUERY_NOT_IN_PILOT');}
+  else if(f.field==='recordMode'){if(!['HISTORICAL_PARTIAL','HISTORICAL_RECOGNIZED'].includes(v))fail('QUERY_NOT_IN_PILOT');}
   else if(f.field==='activityRef'){if(v?.resolution!=='RESOLVED'||v.ref?.kind!=='activity'||Object.keys(v).length!==2||Object.keys(v.ref).length!==2||!/^[A-Za-z0-9_-]{1,128}$/.test(v.ref.id))fail('QUERY_NOT_IN_PILOT');}
   else fail('QUERY_NOT_IN_PILOT');
   q=q.where(f.field,'==',v);
