@@ -79,7 +79,7 @@ function f4ActivitiesFunctionalPorts_(options){
    N(expectedRefs.size<=48,'SCOPE_TOO_LARGE','PREPARATION_DEPENDENCIES');
    const pending=[...expectedRefs].filter(([path])=>!documents.has(path)),values=db.getMany(pending.map(([path])=>path));
    pending.forEach(([path],index)=>{const d=values[index];documents.set(path,d);if(snapshot)snapshot.set(path,d);});
-   pending.forEach(([path,ref])=>{const d=documents.get(path);if(cmd==='ACTIVITY_IMPORT_RECOGNIZE')return;if(['ATTENDANCE_ROSTER_APPLY','ATTENDANCE_SAVE_DRAFT','ATTENDANCE_FINALIZE','ATTENDANCE_EXTRAORDINARY_AUTHORIZE','ATTENDANCE_EXTRAORDINARY_REVOKE'].includes(cmd))return;if(d){const parameterRefs=f4CycleParameterDependencies_(cmd,ref,d);if(parameterRefs!==null){refs(parameterRefs,expectedRefs);return;}const themeRefs=f4ThemeSubmissionDependencies_(cmd,ref.kind,d);if(themeRefs!==null){refs(themeRefs,expectedRefs);return;}const matPhotoRefs=f4MaterialAndPhotoDependencies_(cmd,ref.kind,d);if(matPhotoRefs!==null){refs(matPhotoRefs,expectedRefs);return;}const lifecycleRefs=f4ActivityLifecycleDependencies_(cmd,ref,d,input,get,M);if(lifecycleRefs!==null){refs(lifecycleRefs,expectedRefs);if(ref.kind==='cycle'&&((cmd==='ACTIVITY_PUBLICATION_SET'&&['CANCEL','REOPEN'].includes(input.payload.action))||(['ACTIVITY_SAVE','ACTIVITY_RECTIFICATION_DECIDE'].includes(cmd)&&(input.payload.calendarAssessmentRef||input.payload.sessionRef)))){const r=M.ref('capacity',ref.id);expectedRefs.set(M.path(r),r);}return;}const workflowRefs=f4JustificationWorkflowDependencies_(cmd,ref.kind,d);if(workflowRefs!==null){refs(workflowRefs,expectedRefs);if(d.activityRef?.kind==='activity'){const r=M.ref('attendanceCollection',d.activityRef.id);expectedRefs.set(M.path(r),r);}return;}const calendarReorgRefs=f4CalendarReorganizationDependencies_(cmd,ref,d,input,get,M);if(calendarReorgRefs!==null){refs(calendarReorgRefs,expectedRefs);return;}const jointCompatRefs=f4JointAndCompatibilityDependencies_(cmd,ref,d,input,get,M);if(jointCompatRefs!==null){refs(jointCompatRefs,expectedRefs);return;}}if(cmd==='ACTIVITY_REPLACE'){if(ref.kind==='activity'&&d)for(const r of [d.realizationRef,d.cycleRef||M.ref('cycle',d.cycleId)].filter(Boolean))expectedRefs.set(M.path(r),r);return;}if(originalCreation&&['activityType','attendancePolicy','cycle'].includes(ref.kind)){if(ref.kind==='activityType'&&d?.attendancePolicyRef)expectedRefs.set(M.path(d.attendancePolicyRef),d.attendancePolicyRef);return;}if(['ACTIVITY_MODEL_DRAFT_SAVE','ACTIVITY_MODEL_APPROVE','ACTIVITY_MODEL_AVAILABILITY_SET','ACTIVITY_MODEL_USAGE_SET'].includes(cmd)){if(ref.kind==='activityType'&&d?.attendancePolicyRef)expectedRefs.set(M.path(d.attendancePolicyRef),d.attendancePolicyRef);return;}if(cmd==='CYCLE_FREQUENCY_PLAN_RECOGNIZE'){if(d&&ref.kind==='policy'&&ref.id===input.payload.recognitionRef?.id){for(const r of [d.normativePolicyRef,...(d.sources||[]).map(x=>x.ref)].filter(Boolean))expectedRefs.set(M.path(r),r);}return;}if(cmd==='ACTIVITY_PROMOTE_OPERATIONAL'){if(ref.kind==='activity'&&d){const r=d.administrativeReview?.cycleRef;N(r,'UNRESOLVED_DEPENDENCY','REVIEW_NOT_INITIALIZED');expectedRefs.set(M.path(r),r);}if(ref.kind==='activityType'&&d?.attendancePolicyRef)expectedRefs.set(M.path(d.attendancePolicyRef),d.attendancePolicyRef);return;}if(d&&cmd==='ACTIVITY_ADMIN_REVIEW'&&ref.kind==='activity'){const r=d.administrativeReview?.cycleRef;N(r,'UNRESOLVED_DEPENDENCY','REVIEW_NOT_INITIALIZED');expectedRefs.set(M.path(r),r);}else if(d&&cmd!=='ACTIVITY_ADMIN_REVIEW')refs(d,expectedRefs,true);if(d&&ref.kind==='cycle'&&cmd!=='ACTIVITY_ADMIN_REVIEW'){const r=M.ref('capacity',ref.id);expectedRefs.set(M.path(r),r);}if(d?.activityRef?.kind==='activity'){const r=M.ref('attendanceCollection',d.activityRef.id);expectedRefs.set(M.path(r),r);}});
+   pending.forEach(([path,ref])=>{const d=documents.get(path);if(cmd==='ACTIVITY_IMPORT_RECOGNIZE')return;if(['ATTENDANCE_ROSTER_APPLY','ATTENDANCE_SAVE_DRAFT','ATTENDANCE_FINALIZE','ATTENDANCE_EXTRAORDINARY_AUTHORIZE','ATTENDANCE_EXTRAORDINARY_REVOKE'].includes(cmd))return;if(d){const parameterRefs=f4CycleParameterDependencies_(cmd,ref,d);if(parameterRefs!==null){refs(parameterRefs,expectedRefs);return;}const themeRefs=f4ThemeSubmissionDependencies_(cmd,ref.kind,d);if(themeRefs!==null){refs(themeRefs,expectedRefs);return;}const matPhotoRefs=f4MaterialAndPhotoDependencies_(cmd,ref.kind,d);if(matPhotoRefs!==null){refs(matPhotoRefs,expectedRefs);return;}const lifecycleRefs=f4ActivityLifecycleDependencies_(cmd,ref,d,input,get,M);if(lifecycleRefs!==null){refs(lifecycleRefs,expectedRefs);if(ref.kind==='cycle'&&((cmd==='ACTIVITY_PUBLICATION_SET'&&['CANCEL','REOPEN'].includes(input.payload.action))||(['ACTIVITY_SAVE','ACTIVITY_RECTIFICATION_DECIDE'].includes(cmd)&&(input.payload.calendarAssessmentRef||input.payload.sessionRef)))){const r=M.ref('capacity',ref.id);expectedRefs.set(M.path(r),r);}return;}const workflowRefs=f4JustificationWorkflowDependencies_(cmd,ref.kind,d);if(workflowRefs!==null){refs(workflowRefs,expectedRefs);if(d.activityRef?.kind==='activity'){const r=M.ref('attendanceCollection',d.activityRef.id);expectedRefs.set(M.path(r),r);}return;}const calendarReorgRefs=f4CalendarReorganizationDependencies_(cmd,ref,d,input,get,M);if(calendarReorgRefs!==null){refs(calendarReorgRefs,expectedRefs);return;}const jointCompatRefs=f4JointAndCompatibilityDependencies_(cmd,ref,d,input,get,M);if(jointCompatRefs!==null){refs(jointCompatRefs,expectedRefs);return;}const pubApproveRefs=f4PublicationApproveDependencies_(cmd,ref,d,input);if(pubApproveRefs!==null){refs(pubApproveRefs,expectedRefs);return;}}if(cmd==='ACTIVITY_REPLACE'){if(ref.kind==='activity'&&d)for(const r of [d.realizationRef,d.cycleRef||M.ref('cycle',d.cycleId)].filter(Boolean))expectedRefs.set(M.path(r),r);return;}if(originalCreation&&['activityType','attendancePolicy','cycle'].includes(ref.kind)){if(ref.kind==='activityType'&&d?.attendancePolicyRef)expectedRefs.set(M.path(d.attendancePolicyRef),d.attendancePolicyRef);return;}if(['ACTIVITY_MODEL_DRAFT_SAVE','ACTIVITY_MODEL_APPROVE','ACTIVITY_MODEL_AVAILABILITY_SET','ACTIVITY_MODEL_USAGE_SET'].includes(cmd)){if(ref.kind==='activityType'&&d?.attendancePolicyRef)expectedRefs.set(M.path(d.attendancePolicyRef),d.attendancePolicyRef);return;}if(cmd==='CYCLE_FREQUENCY_PLAN_RECOGNIZE'){if(d&&ref.kind==='policy'&&ref.id===input.payload.recognitionRef?.id){for(const r of [d.normativePolicyRef,...(d.sources||[]).map(x=>x.ref)].filter(Boolean))expectedRefs.set(M.path(r),r);}return;}if(cmd==='ACTIVITY_PROMOTE_OPERATIONAL'){if(ref.kind==='activity'&&d){const r=d.administrativeReview?.cycleRef;N(r,'UNRESOLVED_DEPENDENCY','REVIEW_NOT_INITIALIZED');expectedRefs.set(M.path(r),r);}if(ref.kind==='activityType'&&d?.attendancePolicyRef)expectedRefs.set(M.path(d.attendancePolicyRef),d.attendancePolicyRef);return;}if(d&&cmd==='ACTIVITY_ADMIN_REVIEW'&&ref.kind==='activity'){const r=d.administrativeReview?.cycleRef;N(r,'UNRESOLVED_DEPENDENCY','REVIEW_NOT_INITIALIZED');expectedRefs.set(M.path(r),r);}else if(d&&cmd!=='ACTIVITY_ADMIN_REVIEW')refs(d,expectedRefs,true);if(d&&ref.kind==='cycle'&&cmd!=='ACTIVITY_ADMIN_REVIEW'){const r=M.ref('capacity',ref.id);expectedRefs.set(M.path(r),r);}if(d?.activityRef?.kind==='activity'){const r=M.ref('attendanceCollection',d.activityRef.id);expectedRefs.set(M.path(r),r);}});
   }
   if(['ATTENDANCE_ROSTER_APPLY','ATTENDANCE_SAVE_DRAFT','ATTENDANCE_FINALIZE'].includes(cmd)||cmd==='ACTIVITY_REALIZE'&&input.payload.finalizeAttendance===true||!f4AttendanceScope_(cmd)||(cmd==='ACTIVITY_PUBLICATION_SET'&&['CANCEL','REOPEN'].includes(input.payload.action))||input.payload.calendarAssessmentRef||input.payload.sessionRef){const r=M.ref('capacity','registry');expectedRefs.set(M.path(r),r);documents.set(M.path(r),get(M.path(r)));}
   function addExpected(ref){const path=M.path(ref);if(!expectedRefs.has(path)){expectedRefs.set(path,ref);documents.set(path,get(path));}}
@@ -94,7 +94,7 @@ function f4ActivitiesFunctionalPorts_(options){
    if(path===M.path(input.payload.unitRef||M.ref('unit','NONE'))&&['THEME_SUBMIT','THEME_REGULARIZE','THEME_REGULARIZE_ADMIN'].includes(cmd))addExpected(d.thematicRequestRef||M.ref('thematic',M.hash({unit:d.id,cycle:d.cycleRef.id}).slice(0,32)));
    if(cmd==='THEME_REGULARIZE_ADMIN'&&input.payload.presentationRef&&path.startsWith('canonicalActivities/')&&d.presentationSessionRef){const sess=get(M.path(d.presentationSessionRef));if(sess){addExpected(d.presentationSessionRef);for(const sl of sess.slots||[]){const u=sl?.unitRef&&get(M.path(sl.unitRef));if(u&&!u.presentationRef&&u.preAgendaBasisRef){addExpected(sl.unitRef);if(u.thematicRequestRef)addExpected(u.thematicRequestRef);}}}}
    if(cmd==='DYNAMIC_DECIDE'&&path.startsWith('presentationUnitHeads/')&&d.cycleRef)addExpected(d.dynamicOccupancyRef||M.ref('dynamic',M.hash({unit:d.id,cycle:d.cycleRef.id}).slice(0,32)));
-   if(!['CALENDAR_CHANGE_PROPOSE','CALENDAR_CHANGE_CONFIRM','COMPATIBILITY_DECIDE','JOINT_PROPOSE','COMPOSITION_CONFIRM','JOINT_CONSENT'].includes(cmd)&&d.cycleRef?.kind&&d.cycleRef?.id){const cycle=documents.get(M.path(d.cycleRef)),cfg=cycle?.currentConfigRef&&documents.get(M.path(cycle.currentConfigRef));if(cfg?.parameters.quota)for(const axis of [d.principalAxisRef,d.candidate?.principalAxisRef,cmd==='THEME_REGULARIZE_ADMIN'&&path.startsWith('presentationUnitHeads/')?d.documentaryTheme?.principalAxisRef:null,path.startsWith('presentationQuotaOccupancies/')?d.axisRef:null,['THEME_SUBMIT','THEME_REGULARIZE','THEME_REGULARIZE_ADMIN'].includes(cmd)&&path.startsWith('presentationUnitHeads/')?input.payload.principalAxisRef:null,cmd==='THEME_VALIDATE'&&path.startsWith('presentationThematicRequests/')?input.payload.reviewedContent?.principalAxisRef:null].filter(Boolean))addExpected(M.ref('bucket',M.hash({cycle:d.cycleRef.id,axis:axis.id}).slice(0,32)));}
+   if(!['CALENDAR_CHANGE_PROPOSE','CALENDAR_CHANGE_CONFIRM','COMPATIBILITY_DECIDE','JOINT_PROPOSE','COMPOSITION_CONFIRM','JOINT_CONSENT','PUBLICATION_APPROVE'].includes(cmd)&&d.cycleRef?.kind&&d.cycleRef?.id){const cycle=documents.get(M.path(d.cycleRef)),cfg=cycle?.currentConfigRef&&documents.get(M.path(cycle.currentConfigRef));if(cfg?.parameters.quota)for(const axis of [d.principalAxisRef,d.candidate?.principalAxisRef,cmd==='THEME_REGULARIZE_ADMIN'&&path.startsWith('presentationUnitHeads/')?d.documentaryTheme?.principalAxisRef:null,path.startsWith('presentationQuotaOccupancies/')?d.axisRef:null,['THEME_SUBMIT','THEME_REGULARIZE','THEME_REGULARIZE_ADMIN'].includes(cmd)&&path.startsWith('presentationUnitHeads/')?input.payload.principalAxisRef:null,cmd==='THEME_VALIDATE'&&path.startsWith('presentationThematicRequests/')?input.payload.reviewedContent?.principalAxisRef:null].filter(Boolean))addExpected(M.ref('bucket',M.hash({cycle:d.cycleRef.id,axis:axis.id}).slice(0,32)));}
   }
   N(expectedRefs.size<=48,'SCOPE_TOO_LARGE','PREPARATION_DEPENDENCIES');
   const expected=[...expectedRefs].map(([path,ref])=>({...ref,...(documents.get(path)?{revision:documents.get(path).revision}:{exists:false})}));
@@ -539,6 +539,28 @@ function f4CalendarReorganizationDependencies_(cmd,ref,d,input,get,M){
  return null;
 }
 
+// Publication approval fences only the operational check basis, publication
+// policy, target presentations (at most 2) and their direct unit/assignment/
+// session/thematic/axis/final-confirmation chain without traversing full cycle graphs.
+function f4PublicationApproveDependencies_(cmd,ref,d,input){
+ if(cmd!=='PUBLICATION_APPROVE')return null;
+ const p=input.payload||{},kind=ref.kind;
+ if(kind==='flow'||(kind==='policy'&&ref.id===p.operationalCheckRef?.id)){
+  if(kind==='policy'||d.kind==='OPERATIONAL_CHECK'||ref.id===p.operationalCheckRef?.id)return f4ValidDependencyRefs_([d.cycleRef,d.presentationRef,...(d.presentationRefs||[]),...(d.basisRevisionVector||[]).map(v=>v?.ref)]);
+  return [];
+ }
+ if(kind==='policy')return [];
+ if(kind==='cycle')return f4ValidDependencyRefs_([d.currentConfigRef,d.scheduledConfigRef]);
+ if(kind==='config')return f4ValidDependencyRefs_([f4CalendarConfigurationPredecessorRef_(d),d.parameters?.publicationPolicyRef]);
+ if(kind==='presentation')return f4ValidDependencyRefs_([d.cycleRef,d.unitRef,d.finalConfirmationRef]);
+ if(kind==='unit')return f4ValidDependencyRefs_([d.cycleRef,d.assignmentRef,d.thematicRequestRef,d.dynamicOccupancyRef]);
+ if(kind==='assignment')return f4ValidDependencyRefs_([d.cycleRef,d.sessionRef]);
+ if(kind==='thematic')return f4ValidDependencyRefs_([d.cycleRef,d.principalAxisRef]);
+ if(kind==='session')return f4ValidDependencyRefs_([d.cycleRef]);
+ if(['publication','dynamic','activity','axis','capacity'].includes(kind))return [];
+ return null;
+}
+
 // Joint proposal, consent, composition confirmation and compatibility decisions
 // fence shared sessions, pair units, assignments, thematic heads and criteria
 // without traversing unrelated material/photo/academic graphs or quota buckets.
@@ -584,5 +606,27 @@ function f4JointAndCompatibilityDependencies_(cmd,ref,d,input,get,M){
   if(['presentation','dynamic','capacity'].includes(kind))return [];
   return null;
  }
+ return null;
+}
+
+// Publication approval fences only the operational check basis, publication
+// policy, target presentations (at most 2) and their direct unit/assignment/
+// session/thematic/axis/final-confirmation chain without traversing full cycle graphs.
+function f4PublicationApproveDependencies_(cmd,ref,d,input){
+ if(cmd!=='PUBLICATION_APPROVE')return null;
+ const p=input.payload||{},kind=ref.kind;
+ if(kind==='flow'||(kind==='policy'&&ref.id===p.operationalCheckRef?.id)){
+  if(kind==='policy'||d.kind==='OPERATIONAL_CHECK'||ref.id===p.operationalCheckRef?.id)return f4ValidDependencyRefs_([d.cycleRef,d.presentationRef,...(d.presentationRefs||[]),...(d.basisRevisionVector||[]).map(v=>v?.ref)]);
+  return [];
+ }
+ if(kind==='policy')return [];
+ if(kind==='cycle')return f4ValidDependencyRefs_([d.currentConfigRef,d.scheduledConfigRef]);
+ if(kind==='config')return f4ValidDependencyRefs_([f4CalendarConfigurationPredecessorRef_(d),d.parameters?.publicationPolicyRef]);
+ if(kind==='presentation')return f4ValidDependencyRefs_([d.cycleRef,d.unitRef,d.finalConfirmationRef]);
+ if(kind==='unit')return f4ValidDependencyRefs_([d.cycleRef,d.assignmentRef,d.thematicRequestRef,d.dynamicOccupancyRef]);
+ if(kind==='assignment')return f4ValidDependencyRefs_([d.cycleRef,d.sessionRef]);
+ if(kind==='thematic')return f4ValidDependencyRefs_([d.cycleRef,d.principalAxisRef]);
+ if(kind==='session')return f4ValidDependencyRefs_([d.cycleRef]);
+ if(['publication','dynamic','activity','axis','capacity'].includes(kind))return [];
  return null;
 }

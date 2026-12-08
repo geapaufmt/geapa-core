@@ -700,3 +700,192 @@ test('Lote 4A-1b NEGATIVE & CONCURRENT: non-participant, duplicate consent, stal
   h.docs['memberAuthzPolicies/POL_ACT_PRES_PRES'].active = false;
   assert.throws(() => h.executePlan(prepPolRevoke.request, false), /AUTHORIZATION_DENIED|M13_AUTHZ_DENIED|ACCESS_REVOKED/);
 });
+
+test('Lote 4A-1c positive: PUBLICATION_APPROVE for 1 and 2 presentations with ORDINARY/DYNAMIC format and sanitized views', () => {
+  let prevPub5Rev = 0;
+  const h = makeOnda4aHarness(({ docs, fx }) => {
+    docs['presentationPolicyReferences/EIXO_DENSE'] = {
+      id: 'EIXO_DENSE', revision: 1, active: true, approved: true,
+      usage: 'THEMATIC_AXIS', label: 'Eixo Tematico Sintetico'
+    };
+    docs['presentationDynamicOccupancies/DYN_DENSE_6'].state = 'ACTIVE';
+    prevPub5Rev = docs['publicPresentations/APR_DENSE_5']?.revision || 0;
+    for (const i of [5, 6]) {
+      docs['presentationThematicRequests/THM_DENSE_' + i].principalAxisRef = ref('policy', 'EIXO_DENSE');
+      docs['presentationThematicRequests/THM_DENSE_' + i].submittedRevisionRef = { id: 'TR_DENSE_' + i, number: 1 };
+      docs['presentationThematicRequests/THM_DENSE_' + i].acceptedRevisionRef = { id: 'TR_DENSE_' + i, number: 1 };
+      const pr = docs['canonicalPresentations/APR_DENSE_' + i];
+      pr.title = 'Apresentacao Publicada ' + i;
+      pr.thematicRevisionRef = { id: 'TR_DENSE_' + i, number: 1 };
+      const confId = 'FLW_FIN_' + i;
+      docs['presentationFlowCases/' + confId] = {
+        id: confId, kind: 'FINAL_CONFIRMATION', state: 'CONFIRMED', revision: 1,
+        cycleRef: ref('cycle', fx.cycleId), presentationRef: ref('presentation', 'APR_DENSE_' + i),
+        thematicRevisionRef: { id: 'TR_DENSE_' + i, number: 1 }, title: pr.title
+      };
+      pr.finalConfirmationRef = ref('flow', confId);
+      const chkId = 'CHK_PUB_' + i;
+      const basisVector = [
+        { ref: ref('presentation', 'APR_DENSE_' + i), revision: pr.revision },
+        { ref: ref('session', 'SESS_DENSE_' + i), revision: docs['presentationSessions/SESS_DENSE_' + i].revision },
+        { ref: ref('thematic', 'THM_DENSE_' + i), revision: docs['presentationThematicRequests/THM_DENSE_' + i].revision },
+        { ref: ref('assignment', 'ASG_DENSE_' + i), revision: docs['calendarAssignments/ASG_DENSE_' + i].revision },
+        { ref: ref('cycle', fx.cycleId), revision: docs['presentationCycles/' + fx.cycleId].revision },
+        { ref: ref('config', fx.configId, fx.cycleId), revision: docs[`presentationCycles/${fx.cycleId}/configRevisions/${fx.configId}`].revision }
+      ];
+      docs['presentationFlowCases/' + chkId] = {
+        id: chkId, kind: 'OPERATIONAL_CHECK', state: 'APPROVED', revision: 1,
+        cycleRef: ref('cycle', fx.cycleId), presentationRef: ref('presentation', 'APR_DENSE_' + i),
+        presentationRefs: [ref('presentation', 'APR_DENSE_5'), ref('presentation', 'APR_DENSE_6')],
+        basisRevisionVector: basisVector, checks: { all: true }
+      };
+    }
+  });
+
+  // 1 presentation (ORDINARY format)
+  const allFields = ['title', 'civilDate', 'approvedFormat', 'authorizedAxis', 'permittedDisplay'];
+  const prep1 = h.prepare('ACT.PUBLICATION_APPROVE', {
+    presentationRefs: [ref('presentation', 'APR_DENSE_5')],
+    operationalCheckRef: ref('flow', 'CHK_PUB_5'),
+    approvedPublicScope: 'PUBLIC',
+    publicFieldSelection: allFields
+  });
+  assert.ok(prep1.request.target.expected.length <= 48);
+  const exec1 = h.executePlan(prep1.request, true);
+  assert.equal(exec1.response.businessState, 'COMMIT_APPLIED');
+  const pub5 = h.docs['publicPresentations/APR_DENSE_5'];
+  assert.equal(pub5.published, true);
+  assert.equal(pub5.sanitized, true);
+  assert.equal(pub5.approvedFormat, 'ORDINARY');
+  assert.equal(pub5.authorizedAxis, 'EIXO_DENSE');
+  assert.equal(pub5.authorizedAxisLabel, 'Eixo Tematico Sintetico');
+  assert.equal(pub5.permittedDisplay, 'Exibição nominal autorizada');
+  assert.equal(pub5.revision, prevPub5Rev + 1);
+  assert.equal(pub5.personRef, undefined);
+  assert.ok(h.docs['presentationPublicationSnapshots/' + exec1.response.result.snapshotRef.id]);
+
+  // 2 presentations simultaneously (re-approves APR_DENSE_5 + approves APR_DENSE_6 DYNAMIC)
+  const prevEpoch = h.docs['activityAttendanceRegistry/current']?.epoch || 0;
+  const prep2 = h.prepare('ACT.PUBLICATION_APPROVE', {
+    presentationRefs: [ref('presentation', 'APR_DENSE_5'), ref('presentation', 'APR_DENSE_6')],
+    operationalCheckRef: ref('flow', 'CHK_PUB_5'),
+    approvedPublicScope: 'PUBLIC',
+    publicFieldSelection: allFields
+  });
+  assert.ok(prep2.request.target.expected.length <= 48, `2-pres PUB expected=${prep2.request.target.expected.length}`);
+  const exec2 = h.executePlan(prep2.request, true);
+  assert.equal(exec2.response.businessState, 'COMMIT_APPLIED');
+  assert.equal(h.docs['publicPresentations/APR_DENSE_5'].revision, prevPub5Rev + 2);
+  assert.equal(h.docs['publicPresentations/APR_DENSE_6'].approvedFormat, 'DYNAMIC');
+  assert.equal(h.docs['activityAttendanceRegistry/current'].epoch, prevEpoch + 1);
+});
+
+test('Lote 4A-1c negative, concurrency, revocation and stress boundaries: PUBLICATION_APPROVE', () => {
+  const h = makeOnda4aHarness(({ docs, fx }) => {
+    docs['presentationPolicyReferences/EIXO_DENSE'] = {
+      id: 'EIXO_DENSE', revision: 1, active: true, approved: true, usage: 'THEMATIC_AXIS', label: 'Eixo Sintetico'
+    };
+    if (!docs['publicPresentations/APR_DENSE_5']) {
+      docs['publicPresentations/APR_DENSE_5'] = {
+        publicId: 'APR_DENSE_5', schemaVersion: 1, published: true, sanitized: true, cycleId: fx.cycleId, revision: 1
+      };
+    }
+    for (const i of [5, 6]) {
+      docs['presentationThematicRequests/THM_DENSE_' + i].principalAxisRef = ref('policy', 'EIXO_DENSE');
+      docs['presentationThematicRequests/THM_DENSE_' + i].submittedRevisionRef = { id: 'TR_DENSE_' + i, number: 1 };
+      docs['presentationThematicRequests/THM_DENSE_' + i].acceptedRevisionRef = { id: 'TR_DENSE_' + i, number: 1 };
+      const pr = docs['canonicalPresentations/APR_DENSE_' + i];
+      pr.title = 'Titulo Sintetico ' + i;
+      pr.thematicRevisionRef = { id: 'TR_DENSE_' + i, number: 1 };
+      docs['presentationFlowCases/FLW_FIN_' + i] = {
+        id: 'FLW_FIN_' + i, kind: 'FINAL_CONFIRMATION', state: 'CONFIRMED', revision: 1,
+        cycleRef: ref('cycle', fx.cycleId), presentationRef: ref('presentation', 'APR_DENSE_' + i),
+        thematicRevisionRef: { id: 'TR_DENSE_' + i, number: 1 }, title: pr.title
+      };
+      pr.finalConfirmationRef = ref('flow', 'FLW_FIN_' + i);
+      docs['presentationFlowCases/CHK_PUB_' + i] = {
+        id: 'CHK_PUB_' + i, kind: 'OPERATIONAL_CHECK', state: 'APPROVED', revision: 1,
+        cycleRef: ref('cycle', fx.cycleId), presentationRef: ref('presentation', 'APR_DENSE_' + i),
+        basisRevisionVector: [
+          { ref: ref('presentation', 'APR_DENSE_' + i), revision: pr.revision },
+          { ref: ref('session', 'SESS_DENSE_' + i), revision: docs['presentationSessions/SESS_DENSE_' + i].revision },
+          { ref: ref('thematic', 'THM_DENSE_' + i), revision: docs['presentationThematicRequests/THM_DENSE_' + i].revision },
+          { ref: ref('assignment', 'ASG_DENSE_' + i), revision: docs['calendarAssignments/ASG_DENSE_' + i].revision },
+          { ref: ref('cycle', fx.cycleId), revision: docs['presentationCycles/' + fx.cycleId].revision },
+          { ref: ref('config', fx.configId, fx.cycleId), revision: docs[`presentationCycles/${fx.cycleId}/configRevisions/${fx.configId}`].revision }
+        ],
+        checks: { all: true }
+      };
+    }
+  });
+
+  const basePayload = {
+    presentationRefs: [ref('presentation', 'APR_DENSE_5')],
+    operationalCheckRef: ref('flow', 'CHK_PUB_5'),
+    approvedPublicScope: 'PUBLIC',
+    publicFieldSelection: ['title', 'civilDate']
+  };
+
+  // Wrong publicScope -> PUBLICATION_GATE
+  const rScope = h.executePlan(h.prepare('ACT.PUBLICATION_APPROVE', {
+    ...basePayload, approvedPublicScope: 'INTERNAL_ONLY'
+  }).request, false);
+  assert.equal(rScope.response.businessState, 'REJECTED');
+  assert.equal(rScope.response.error.reasonCode, 'PUBLICATION_GATE');
+
+  // Unapproved operational check
+  h.docs['presentationFlowCases/CHK_PUB_5'].state = 'OPEN';
+  assert.equal(h.executePlan(h.prepare('ACT.PUBLICATION_APPROVE', basePayload).request, false).response.businessState, 'REJECTED');
+  h.docs['presentationFlowCases/CHK_PUB_5'].state = 'APPROVED';
+
+  // Presentation not covered by readiness check -> READINESS_SCOPE
+  const rReadiness = h.executePlan(h.prepare('ACT.PUBLICATION_APPROVE', {
+    ...basePayload, presentationRefs: [ref('presentation', 'APR_DENSE_6')]
+  }).request, false);
+  assert.equal(rReadiness.response.businessState, 'REJECTED');
+  assert.equal(rReadiness.response.error.reasonCode, 'READINESS_SCOPE');
+
+  // Legacy / historical partial mode rejected before any write -> HISTORICAL_RECORD_REQUIRES_RECONCILIATION
+  h.docs['canonicalPresentations/APR_DENSE_5'].recordMode = 'HISTORICAL_PARTIAL';
+  assert.throws(
+    () => h.executePlan(h.prepare('ACT.PUBLICATION_APPROVE', basePayload).request, false),
+    /UNRESOLVED_DEPENDENCY/
+  );
+  h.docs['canonicalPresentations/APR_DENSE_5'].recordMode = 'NEW_V2';
+
+  // Missing finalConfirmationRef -> LEGACY_PUBLICATION_GATE
+  const savedFinalRef = h.docs['canonicalPresentations/APR_DENSE_5'].finalConfirmationRef;
+  delete h.docs['canonicalPresentations/APR_DENSE_5'].finalConfirmationRef;
+  const rUnconf = h.executePlan(h.prepare('ACT.PUBLICATION_APPROVE', basePayload).request, false);
+  assert.equal(rUnconf.response.businessState, 'REJECTED');
+  assert.equal(rUnconf.response.error.reasonCode, 'LEGACY_PUBLICATION_GATE');
+  h.docs['canonicalPresentations/APR_DENSE_5'].finalConfirmationRef = savedFinalRef;
+
+  // Concurrent mutation on basisRevisionVector element & publication policy & prior publication fails CAS
+  for (const path of [
+    'presentationSessions/SESS_DENSE_5',
+    'presentationThematicRequests/THM_DENSE_5',
+    'calendarAssignments/ASG_DENSE_5',
+    'presentationPolicyReferences/POL_PUB_DENSE',
+    'publicPresentations/APR_DENSE_5'
+  ]) {
+    const prep = h.prepare('ACT.PUBLICATION_APPROVE', basePayload);
+    h.docs[path].revision++;
+    assert.throws(() => h.executePlan(prep.request, false), /STALE_REVISION/, `Expected STALE_REVISION when ${path} mutates`);
+    if (path === 'presentationFlowCases/CHK_PUB_5') continue;
+  }
+
+  // Policy revocation blocks commit
+  const prepRevoke = h.prepare('ACT.PUBLICATION_APPROVE', basePayload);
+  h.docs['memberAuthzPolicies/POL_ACT_ADMIN_PRES'].active = false;
+  h.docs['memberAuthzPolicies/POL_ACT_PRES_PRES'].active = false;
+  assert.throws(() => h.executePlan(prepRevoke.request, false), /AUTHORIZATION_DENIED|M13_AUTHZ_DENIED|ACCESS_REVOKED/);
+
+  // Stress batch of 12 presentations must fail closed
+  assert.throws(() => h.prepare('ACT.PUBLICATION_APPROVE', {
+    presentationRefs: Array.from({ length: 12 }, (_, i) => ref('presentation', 'APR_DENSE_' + i)),
+    operationalCheckRef: ref('policy', 'MANIFEST_DENSE'),
+    approvedPublicScope: ['title'],
+    publicFieldSelection: ['title']
+  }), /SCOPE_TOO_LARGE/);
+});
