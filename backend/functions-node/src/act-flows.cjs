@@ -106,7 +106,9 @@ class FlowStore extends ActivityStore{
    if(col==='presentationMemberViews'&&w.path==='presentationMemberViews/'+id&&w.mode==='set'){
     const prior=this.hostRead(w.path);if(s.missing.size)return;
     const sameBase=!!prior&&[...new Set([...Object.keys(prior),...Object.keys(d)])].every(k=>['state','viewEpoch','rebuildDueAt'].includes(k)||JSON.stringify(encode(prior[k]??null))===JSON.stringify(encode(d[k]??null)));
-    const touched=s.writes.some(ow=>{if(ow.mode!=='set')return false;const [oc]=ow.path.split('/'),od=decode(ow.data);return ['presentationUnitHeads','canonicalPresentations','presentationObligations','presentationMaterialRequirements','presentationCorrectionOpportunities'].includes(oc)&&od?.personRef?.id===id||oc==='canonicalActivities'&&roots.has('canonicalActivities/'+od?.id);});
+    const unitOwner=uid=>uid&&this.hostRead('presentationUnitHeads/'+uid)?.personRef?.id;
+    const touched=s.writes.some(ow=>{if(ow.mode!=='set'||ow.path.split('/').length!==2)return false;const [oc]=ow.path.split('/'),od=decode(ow.data);if(['presentationUnitHeads','canonicalPresentations','presentationObligations','presentationMaterialRequirements','presentationCorrectionOpportunities','calendarAssignments','presentationThematicRequests','presentationDynamicOccupancies'].includes(oc))return od?.personRef?.id===id||unitOwner(od?.unitRef?.id)===id;if(oc==='presentationSessions'){const oldSess=this.hostRead(ow.path);return [...(od?.slots||[]),...(oldSess?.slots||[])].some(sl=>unitOwner(sl?.unitRef?.id)===id);}if(oc==='canonicalActivities')return roots.has('canonicalActivities/'+od?.id)||Boolean(boundary&&od?.presentationSessionRef?.id&&allowed('canonicalActivities/'+od?.id,true)&&(this.hostRead('presentationSessions/'+od.presentationSessionRef.id)?.slots||[]).some(sl=>unitOwner(sl?.unitRef?.id)===id));return false;});
+    if(s.missing.size)return;
     if(!sameBase||d.state!=='INVALIDATED'||d.viewEpoch!==prior.viewEpoch+1||!touched)fail('PILOT_WRITE_DENIED');
     continue;
    }
