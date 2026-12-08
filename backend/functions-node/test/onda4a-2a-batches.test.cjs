@@ -1,0 +1,601 @@
+'use strict';
+
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { Timestamp } = require('firebase-admin/firestore');
+
+const { createDomain } = require('../src/domain.cjs');
+const { encode, decode } = require('../src/firestore.cjs');
+
+const clone = (v) => (v === undefined ? undefined : decode(encode(v)));
+const ref = (kind, id, parent) => (parent ? { kind, id, parent } : { kind, id });
+
+function loadDenseHarnessBuilder() {
+  const testDir = __dirname;
+  const src = fs.readFileSync(path.join(testDir, 'command-capacity-harness.cjs'), 'utf8');
+  const fn = new Function(
+    'require', '__dirname', '__filename', 'module', 'exports',
+    src + '\nreturn { buildDenseInstitutionalFixture };'
+  );
+  const mod = { exports: {} };
+  return fn(
+    (id) => require(id.startsWith('.') ? path.resolve(testDir, id) : id),
+    testDir,
+    path.join(testDir, 'command-capacity-harness.cjs'),
+    mod,
+    mod.exports
+  );
+}
+
+const { buildDenseInstitutionalFixture } = loadDenseHarnessBuilder();
+
+function makeOnda4a2aHarness(mutateFx = null) {
+  const fx = buildDenseInstitutionalFixture();
+  const docs = clone(fx.docs);
+  const now = fx.now;
+  const cycleId = fx.cycleId;
+
+  const dayStr = (offsetDays) =>
+    new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/Cuiaba', year: 'numeric', month: '2-digit', day: '2-digit'
+    }).format(new Date(now + offsetDays * 86400000));
+
+  docs['presentationCycles/' + cycleId].civilEnd = '2027-12-31';
+  docs['presentationCycles/' + cycleId].scheduledConfigRef = ref('NONE', 'NONE');
+  docs['presentationCapacityHeads/' + cycleId].synchronizedMembersEpoch = docs['presentationCapacityHeads/registry'].membersEpoch;
+  docs['presentationCapacityHeads/' + cycleId].synchronizedCycleRegistryEpoch = docs['presentationCapacityHeads/registry'].cycleRegistryEpoch;
+  docs['presentationCapacityHeads/' + cycleId].validUntil = Timestamp.fromMillis(now + 86400000);
+
+  const cfgPath = `presentationCycles/${cycleId}/configRevisions/${fx.configId}`;
+  docs[cfgPath].parameters.reorganizationWindow = {
+    opensAt: now - 3600000,
+    endsAtExclusive: now + 86400000 * 30
+  };
+  docs[cfgPath].parameters.ordinaryMaterialRequirementRef = ref('policy', 'POL_MAT_TPL_DENSE');
+
+  const tmpDomain = createDomain(() => 'null');
+  const domainHash = (val) => JSON.parse(tmpDomain.run((v) => f4ActivitiesModel_().hash(v), val));
+  const domainCoreHash = (val) => JSON.parse(tmpDomain.run((v) => f4Core_().hash(f4Firestore_().encode(v)), val));
+
+  docs['presentationPolicyReferences/POL_MAT_TPL_DENSE'] = {
+    id: 'POL_MAT_TPL_DENSE', revision: 1, approved: true, active: true,
+    state: 'SEALED', complete: true,
+    items: [{ kind: 'SLIDES', required: true }],
+    finalEndExclusive: Timestamp.fromMillis(now + 86400000 * 40),
+    uploadPolicyRef: ref('policy', 'POL_UPLOAD_DENSE')
+  };
+  docs['presentationPolicyReferences/POL_MAT_TPL_DENSE'].digest = domainHash(docs['presentationPolicyReferences/POL_MAT_TPL_DENSE'].items);
+
+  docs['activityPolicies/' + fx.attPolId] = {
+    id: fx.attPolId, revision: 1, recordMode: 'NEW_V2', cycleRef: ref('cycle', cycleId),
+    approved: true, active: true, opensBeforeMinutes: 30, closesAfterMinutes: 60,
+    previousJustificationDays: 2, justificationAfterDays: 5, acceptLateJustification: true,
+    frequencyBasis: { unit: 'ACTIVITY', justifiedMode: 'EXCLUDE', excusedMode: 'EXCLUDE' }
+  };
+  docs['activityTypes/' + fx.presTypeId] = {
+    id: fx.presTypeId, revision: 1, recordMode: 'NEW_V2', name: 'Apresentacao Semanal',
+    countsAttendance: true, countsAbsence: true, durationMinutes: 60, visibility: 'MEMBERS',
+    allowsJustification: true, status: 'ACTIVE', attendancePolicyRef: ref('attendancePolicy', fx.attPolId),
+    portalModel: {
+      type: 'ACADEMICO', subtype: 'APRESENTACAO_MEMBRO', group: 'APRESENTACOES',
+      description: 'Apresentacao de membro', principalRole: 'APRESENTADOR', materialInstructions: 'Enviar slides',
+      generatesCertificate: true, requiresTitle: false, requiresAxis: false, allowsSecondaryAxis: false,
+      requiresPrincipal: true, allowsExternalPrincipal: false, allowsMemberPrincipal: true, allowsProfessorPrincipal: false,
+      requiresPrincipalEmail: false, requiresPrincipalInstitution: false, requiresMaterial: true,
+      showCalendar: true, showUpcoming: true, reviewBeforePublish: false, memberPresentation: true,
+      allowedPrincipalTypes: ['MEMBRO'], materialExtensions: ['pdf'], maxMaterialMb: 10, displayOrder: 1
+    }
+  };
+
+  for (let i = 5; i < 16; i++) {
+    const sessId = 'SESS_DENSE_' + i;
+    const actId = 'ATV_PRES_DENSE_' + i;
+    const unitId = 'UNIT_DENSE_' + i;
+    const presId = 'APR_DENSE_' + i;
+    const dStr = dayStr(12 + (i - 5));
+    docs['presentationSessions/' + sessId].civilDate = dStr;
+    docs['presentationSessions/' + sessId].compositionRevision = 1;
+    docs['presentationSessions/' + sessId].configRevision = 1;
+    docs['canonicalActivities/' + actId].civilDate = dStr;
+    docs['canonicalActivities/' + actId].status = 'SCHEDULED';
+    docs['canonicalActivities/' + actId].startsAt = now + (12 + (i - 5)) * 86400000;
+    docs['canonicalActivities/' + actId].endsAt = now + (12 + (i - 5)) * 86400000 + 3600000;
+    delete docs['canonicalPresentations/' + presId].realizationRef;
+    docs['presentationDynamicOccupancies/DYN_DENSE_' + i].state = 'RELEASED';
+    if (docs['canonicalPresentations/' + presId].unitRef) {
+      docs['canonicalPresentations/' + presId].assignmentRef = ref('assignment', 'ASG_DENSE_' + i);
+      docs['canonicalPresentations/' + presId].sessionRef = ref('session', sessId);
+    }
+    docs['presentationThematicRequests/THM_DENSE_' + i].workflowState = 'APPROVED';
+    docs['presentationThematicRequests/THM_DENSE_' + i].submittedRevisionRef = { kind: 'thematicRevision', id: 'THM_DENSE_' + i, number: 1 };
+    docs['presentationThematicRequests/THM_DENSE_' + i].acceptedRevisionRef = { kind: 'thematicRevision', id: 'THM_DENSE_' + i, number: 1 };
+    docs['activityAgendaViews/' + actId] = { id: actId, schemaVersion: 'act-activity-agenda-v1', sourceActivityRevision: 2 };
+    docs['presentationMemberViews/' + docs['presentationUnitHeads/' + unitId].personRef.id] = {
+      id: docs['presentationUnitHeads/' + unitId].personRef.id, state: 'READY', viewEpoch: 1
+    };
+  }
+
+  for (let i = 16; i < 19; i++) {
+    const sessId = 'SESS_DENSE_' + i;
+    const actId = 'ATV_PRES_DENSE_' + i;
+    const dStr = dayStr(25 + (i - 16));
+    docs['presentationSessions/' + sessId].civilDate = dStr;
+    docs['presentationSessions/' + sessId].compositionRevision = 1;
+    docs['presentationSessions/' + sessId].configRevision = 1;
+    docs['presentationSessions/' + sessId].slots = [];
+    docs['canonicalActivities/' + actId].civilDate = dStr;
+    docs['canonicalActivities/' + actId].status = 'SCHEDULED';
+    docs['canonicalActivities/' + actId].startsAt = now + (25 + (i - 16)) * 86400000;
+    docs['canonicalActivities/' + actId].endsAt = now + (25 + (i - 16)) * 86400000 + 3600000;
+    docs['activityAgendaViews/' + actId] = { id: actId, schemaVersion: 'act-activity-agenda-v1', sourceActivityRevision: 2 };
+  }
+
+  // Unit 20 (approved theme -> materializes) & Unit 21 (no theme yet)
+  docs['presentationObligations/OBL_DENSE_20'] = {
+    id: 'OBL_DENSE_20', revision: 1, recordMode: 'NEW_V2', cycleRef: ref('cycle', cycleId),
+    personRef: docs['presentationUnitHeads/UNIT_DENSE_20'].personRef, unitRef: ref('unit', 'UNIT_DENSE_20'),
+    incidenceState: 'INCIDENT', result: 'PENDING'
+  };
+  docs['presentationUnitHeads/UNIT_DENSE_20'].obligationRef = ref('obligation', 'OBL_DENSE_20');
+  docs['presentationUnitHeads/UNIT_DENSE_20'].thematicRequestRef = ref('thematic', 'THM_DENSE_20');
+  docs['presentationUnitHeads/UNIT_DENSE_20'].principalAxisRef = ref('policy', fx.axisCodes[0]);
+  docs['presentationThematicRequests/THM_DENSE_20'] = {
+    id: 'THM_DENSE_20', revision: 1, recordMode: 'NEW_V2', cycleRef: ref('cycle', cycleId),
+    unitRef: ref('unit', 'UNIT_DENSE_20'), personRef: docs['presentationUnitHeads/UNIT_DENSE_20'].personRef,
+    principalAxisRef: ref('policy', fx.axisCodes[0]), workflowState: 'APPROVED',
+    submittedRevisionRef: { kind: 'thematicRevision', id: 'THM_DENSE_20', number: 1 },
+    acceptedRevisionRef: { kind: 'thematicRevision', id: 'THM_DENSE_20', number: 1 },
+    candidate: { titleOrObject: 'Materializacao Densa 20', summary: 'Resumo 20', principalAxisRef: ref('policy', fx.axisCodes[0]) },
+    priorityBasis: { completeAt: now - 5000 }
+  };
+  docs['presentationMemberViews/' + docs['presentationUnitHeads/UNIT_DENSE_20'].personRef.id] = {
+    id: docs['presentationUnitHeads/UNIT_DENSE_20'].personRef.id, state: 'READY', viewEpoch: 1
+  };
+
+  docs['presentationObligations/OBL_DENSE_21'] = {
+    id: 'OBL_DENSE_21', revision: 1, recordMode: 'NEW_V2', cycleRef: ref('cycle', cycleId),
+    personRef: docs['presentationUnitHeads/UNIT_DENSE_21'].personRef, unitRef: ref('unit', 'UNIT_DENSE_21'),
+    incidenceState: 'INCIDENT', result: 'PENDING'
+  };
+  docs['presentationUnitHeads/UNIT_DENSE_21'].obligationRef = ref('obligation', 'OBL_DENSE_21');
+  docs['presentationMemberViews/' + docs['presentationUnitHeads/UNIT_DENSE_21'].personRef.id] = {
+    id: docs['presentationUnitHeads/UNIT_DENSE_21'].personRef.id, state: 'READY', viewEpoch: 1
+  };
+
+  // Continuity setup on UNIT_DENSE_0 + ATV_DENSE_IMP + APR_HIST_1 + SESS_DENSE_0 (rooted in POL_ACT_ADMIN_ROOTED)
+  const contPid = docs['presentationUnitHeads/UNIT_DENSE_0'].personRef.id;
+  const contDate = dayStr(35);
+  delete docs['presentationUnitHeads/UNIT_DENSE_0'].presentationRef;
+  docs['presentationDynamicOccupancies/DYN_DENSE_0'].state = 'RELEASED';
+  docs['presentationSessions/SESS_DENSE_0'].civilDate = contDate;
+  docs['presentationSessions/SESS_DENSE_0'].compositionRevision = 1;
+  docs['presentationSessions/SESS_DENSE_0'].configRevision = 1;
+  docs['presentationSessions/SESS_DENSE_0'].activityRef = ref('activity', 'ATV_DENSE_IMP');
+  docs['presentationSessions/SESS_DENSE_0'].slots = [{ unitRef: ref('unit', 'UNIT_DENSE_0'), assignmentRef: ref('assignment', 'ASG_DENSE_0') }];
+  docs['calendarAssignments/ASG_DENSE_0'].assignedCivilDate = contDate;
+  docs['presentationThematicRequests/THM_DENSE_0'].workflowState = 'APPROVED';
+  docs['presentationThematicRequests/THM_DENSE_0'].submittedRevisionRef = { kind: 'thematicRevision', id: 'THM_DENSE_0', number: 1 };
+  docs['presentationThematicRequests/THM_DENSE_0'].acceptedRevisionRef = { kind: 'thematicRevision', id: 'THM_DENSE_0', number: 1 };
+  docs['migrationEvidence/EVID_IMP_1'] = {
+    id: 'EVID_IMP_1', revision: 1, provenanceHead: ref('evidence', 'EVID_IMP_1'),
+    literal: { ID_APRESENTACAO: 'APR_HIST_1', ID_ATIVIDADE: 'ATV_DENSE_IMP' }
+  };
+  docs['canonicalActivities/ATV_DENSE_IMP'] = {
+    id: 'ATV_DENSE_IMP', revision: 1, recordMode: 'NEW_V2', cycleRef: ref('cycle', cycleId),
+    typeRef: ref('activityType', fx.presTypeId), status: 'SCHEDULED', civilDate: contDate,
+    startsAt: now + 35 * 86400000, endsAt: now + 35 * 86400000 + 3600000,
+    personRef: ref('person', contPid),
+    presentationSessionRef: ref('session', 'SESS_DENSE_0'),
+    promotion: { fromMode: 'HISTORICAL_PARTIAL', operationId: 'f'.repeat(32) },
+    historicalPresentationRefs: [ref('presentation', 'APR_HIST_1')],
+    administrativeReview: { state: 'APPROVED', cycleRef: ref('cycle', cycleId) }
+  };
+  docs['canonicalPresentations/APR_HIST_1'] = {
+    id: 'APR_HIST_1', revision: 1, recordMode: 'HISTORICAL_PARTIAL',
+    cycleRef: ref('cycle', cycleId),
+    personRef: { resolution: 'RESOLVED', ref: ref('person', contPid) },
+    activityRef: { resolution: 'RESOLVED', ref: ref('activity', 'ATV_DENSE_IMP') },
+    provenanceHead: ref('evidence', 'EVID_IMP_1'),
+    evidenceScope: ['EVID_IMP_1']
+  };
+  docs['presentationMemberViews/' + contPid] = { id: contPid, state: 'READY', viewEpoch: 1 };
+
+  for (const [uid, pid] of [['UID_PARTNER', fx.memberIds[5]], ['UID_OUTSIDER', fx.memberIds[7]]]) {
+    docs['memberCurrentStates/' + pid].startsAt = Timestamp.fromMillis(now - 86400000);
+    docs['memberCurrentStates/' + pid].validUntil = Timestamp.fromMillis(now + 86400000 * 30);
+    docs['memberCurrentStates/' + pid].asOf = Timestamp.fromMillis(now - 1000);
+    const b = {
+      ...clone(docs['memberAuthBindings/CF_ADMIN']),
+      id: uid, uid, idPessoa: pid, revision: 1, bindingVersion: 1, sourceRevision: 1
+    };
+    docs['memberAuthBindings/' + uid] = b;
+    docs['portalUsers/' + uid] = decode(JSON.parse(tmpDomain.run((arg) => {
+      const M = f4MemberRepository_();
+      return codec.encode(M.bindingView(codec.decode(arg.b), codec.decode(arg.p)));
+    }, { b: encode(b), p: encode(docs['memberIdentities/' + pid]) })));
+  }
+
+  if (mutateFx) mutateFx({ docs, fx, now, dayStr, cycleId });
+
+  const stats = { reads: 0, getAllCalls: 0, writes: 0, paths: new Set() };
+  const domain = createDomain((raw) => {
+    const req = JSON.parse(raw);
+    if (req.kind === 'guard') return 'null';
+    if (req.kind === 'get') {
+      stats.reads++;
+      stats.paths.add(req.path);
+      return JSON.stringify(docs[req.path] ? encode(docs[req.path]) : null);
+    }
+    if (req.kind === 'getAll') { stats.getAllCalls++; return 'null'; }
+    if (req.kind === 'write') {
+      stats.writes++;
+      if (req.mode === 'delete') delete docs[req.path];
+      else docs[req.path] = decode(req.data);
+      return 'null';
+    }
+    if (req.kind === 'query') {
+      const col = req.plan.collection;
+      const rows = Object.entries(docs)
+        .filter(([p]) => p.split('/').length === 2 && p.startsWith(col + '/'))
+        .filter(([, d]) => (req.plan.filters || []).every((flt) =>
+          JSON.stringify(flt.field.split('.').reduce((o, k) => o?.[k], d)) === JSON.stringify(decode(flt.value))
+        ))
+        .sort(([a], [b]) => a.localeCompare(b))
+        .slice(0, req.plan.limit || 20);
+      stats.reads += Math.max(1, rows.length);
+      rows.forEach(([p]) => stats.paths.add(p));
+      return JSON.stringify(rows.map(([p, d]) => ({ path: p, data: encode(d) })));
+    }
+    if (req.kind === 'inspect') {
+      return JSON.stringify({ environment: 'DEV', projectId: 'geapa-convergencia-dev', database: '(default)', readSet: [...stats.paths] });
+    }
+    if (req.kind === 'preparationClock') return JSON.stringify(now);
+    return 'null';
+  });
+
+  function sealAssessment(id, proposedChange) {
+    const head = docs['presentationCapacityHeads/' + cycleId];
+    const reg = docs['presentationCapacityHeads/registry'];
+    docs['presentationCapacityAssessments/' + id] = {
+      id, revision: 1, recordMode: 'NEW_V2', schemaVersion: 'act-incidence-coverage-v1',
+      state: 'SEALED', complete: true, approved: true, items: [], digest: domainHash([]),
+      sourceCoverageComplete: true, preservesAcquiredRights: true, feasible: true,
+      cycleRef: ref('cycle', cycleId), configRef: docs['presentationCycles/' + cycleId].currentConfigRef,
+      membersEpoch: reg.membersEpoch, cycleRegistryEpoch: reg.cycleRegistryEpoch, basisEpoch: head.capacityEpoch,
+      proposedChange, proposedChangeDigest: domainHash(proposedChange), validUntil: now + 86400000
+    };
+    return ref('assessment', id);
+  }
+
+  let opCounter = 1;
+  const nextOpId = () => String(opCounter++).padStart(32, 'd');
+
+  function prepare(commandType, payload, opts = {}) {
+    stats.reads = 0; stats.getAllCalls = 0; stats.writes = 0; stats.paths.clear();
+    const uid = opts.uid || 'CF_ADMIN';
+    const operationId = opts.operationId || nextOpId();
+    const request = JSON.parse(domain.run((arg) => {
+      const ports = f4ActivitiesFunctionalPorts_({
+        config: { environment: 'DEV', projectId: 'geapa-convergencia-dev', database: '(default)', host: 'firestore.googleapis.com', port: 443 },
+        identity: { uid: arg.uid, expiresAt: arg.now + 3600000 },
+        settings: { commands: [arg.commandType.slice(4)], policyIds: arg.policyIds },
+        clock: () => arg.now
+      });
+      return ports.prepare({ operationId: arg.operationId, commandType: arg.commandType, payload: arg.payload });
+    }, { commandType, payload, operationId, uid, now, policyIds: fx.actPolicyIds }));
+    return { request, metrics: { reads: stats.reads, uniqueReads: stats.paths.size, rounds: stats.getAllCalls, writes: stats.writes } };
+  }
+
+  function executePlan(request, apply = true, opts = {}) {
+    const uid = opts.uid || 'CF_ADMIN';
+    const execNow = opts.clockMs || now;
+    const out = decode(JSON.parse(domain.run((x) => {
+      const docsMap = Object.fromEntries(x.docs.map(([p, d]) => [p, codec.decode(d)]));
+      const get = (p) => docsMap[p];
+      const M = f4ActivitiesModel_();
+      const identity = { uid: x.uid, expiresAt: x.now + 3600000 };
+      const q = f4ActivitiesPipeline_().authorization(get, x.request, identity, x.now, identity.expiresAt)[0];
+      const access = f4SharedAuthz_().authorize(get, q, x.now);
+      const auth = {
+        identity: () => ({
+          b: access.binding, h: access.actor.h, s: get('memberCurrentStates/' + access.binding.idPessoa),
+          actor: { uid: identity.uid, personId: access.binding.idPessoa, personRef: M.ref('person', access.binding.idPessoa), bindingVersion: access.binding.bindingVersion },
+          authorityBasis: access.proof
+        }),
+        ordinary: (g, u, scope, cap) => {
+          M.need(cap === q.capability && scope === q.target.scopeKey, 'AUTHORIZATION_DENIED');
+          f4SharedAuthz_().recheck(g, q, access.proof, x.now);
+          return { g: { entries: { [cap]: access.proof } } };
+        }
+      };
+      const raw = {
+        get: (p) => ({ data: () => get(p) }),
+        getAll: (ps) => ps.map((p) => ({ data: () => get(p) }))
+      };
+      const principalKind = (x.request.target.authorization.kind === 'SELF' ||
+        (x.request.target.authorization.kind === 'DEV_ADMIN' && x.request.target.authorization.actorScope === 'SELF'))
+        ? 'PORTAL_AUTHENTICATED_MEMBER'
+        : 'BOARD_ACTOR';
+      return codec.encode(f4ActivitiesCreate_({
+        db: { transaction: () => { throw new Error('NO_REMOTE'); } },
+        clock: () => x.now,
+        authority: auth,
+        principals: { resolve: () => ({ uid: identity.uid, kind: principalKind }) },
+        executionGate: () => {}
+      }).plan(raw, {}, f4ActivitiesPipeline_().command(x.request)));
+    }, { docs: Object.entries(docs).map(([p, d]) => [p, encode(d)]), request, uid, now: execNow })));
+
+    if (apply && out.response.businessState === 'COMMIT_APPLIED') {
+      for (const w of out.writes) {
+        if (w.kind === 'delete') delete docs[w.path];
+        else docs[w.path] = w.data;
+      }
+    }
+    return out;
+  }
+
+  return { fx, docs, now, cycleId, domain, stats, domainHash, domainCoreHash, sealAssessment, prepare, executePlan };
+}
+
+// --- COMMIT 1: MEMBER_PRESENTATION_ACTIVITY_CREATE & PRESENTATION_CONTINUITY_CONNECT ---
+
+test('Onda 4A-2a POSITIVE: MEMBER_PRESENTATION_ACTIVITY_CREATE commits atomically with materialization, absence fences, single viewEpoch bump & compat deduplication', () => {
+  const h = makeOnda4a2aHarness();
+  const assessRef = h.sealAssessment('ASSESS_CREATE_OK', {});
+  const unitPid = h.docs['presentationUnitHeads/UNIT_DENSE_20'].personRef.id;
+  const viewEpochBefore = h.docs['presentationMemberViews/' + unitPid].viewEpoch;
+
+  const prep = h.prepare('ACT.MEMBER_PRESENTATION_ACTIVITY_CREATE', {
+    activityRef: ref('activity', 'ATV_NEW_2A_1'),
+    typeRef: ref('activityType', h.fx.presTypeId),
+    cycleRef: ref('cycle', h.cycleId),
+    unitRef: ref('unit', 'UNIT_DENSE_20'),
+    sessionRef: ref('session', 'SESS_NEW_2A_1'),
+    assessmentRef: assessRef,
+    startsAt: h.now + 20 * 86400000,
+    endsAt: h.now + 20 * 86400000 + 3600000,
+    location: 'Auditorio Central',
+    details: { formato: 'PRESENCIAL' },
+    decision: { reasonCode: 'PORTAL_MODEL_CREATION', reason: 'Criacao de apresentacao de membro' }
+  });
+
+  assert.ok(prep.request.target.expected.length <= 16, `Expected <= 16 deps, got ${prep.request.target.expected.length}`);
+  assert.equal(prep.metrics.writes, 0, 'No quota queue side writes during preparation');
+  assert.equal(prep.request.target.expected.some((e) => ['bucket', 'submission', 'review', 'opportunity', 'frequencyPeriod'].includes(e.kind)), false);
+  assert.equal(prep.request.target.expected.some((e) => e.kind === 'activity' && e.id === 'ATV_NEW_2A_1' && e.exists === false), true);
+  assert.equal(prep.request.target.expected.some((e) => e.kind === 'session' && e.id === 'SESS_NEW_2A_1' && e.exists === false), true);
+  assert.equal(prep.request.target.expected.some((e) => e.kind === 'assignment' && e.exists === false), true);
+  assert.equal(prep.request.target.expected.some((e) => e.kind === 'thematic' && e.id === 'THM_DENSE_20'), true);
+  assert.equal(prep.request.target.expected.some((e) => e.kind === 'policy' && e.id === 'POL_MAT_TPL_DENSE'), true);
+
+  const out = h.executePlan(prep.request, true);
+  assert.equal(out.response.businessState, 'COMMIT_APPLIED', JSON.stringify(out.response));
+  const res = out.response.result;
+  assert.equal(h.docs['canonicalActivities/ATV_NEW_2A_1'].presentationSessionRef.id, 'SESS_NEW_2A_1');
+  assert.equal(h.docs['presentationSessions/SESS_NEW_2A_1'].slots.length, 1);
+  assert.equal(h.docs['calendarAssignments/' + res.assignmentRef.id].status, 'CONFIRMED');
+  assert.ok(h.docs['presentationUnitHeads/UNIT_DENSE_20'].presentationRef, 'Materializes canonicalPresentation');
+  assert.equal(h.docs['activityAgendaViews/ATV_NEW_2A_1'].sourceActivityRevision, 1);
+  assert.equal(h.docs['presentationMemberViews/' + unitPid].state, 'INVALIDATED');
+  assert.equal(h.docs['presentationMemberViews/' + unitPid].viewEpoch, viewEpochBefore + 1, 'Single-step viewEpoch bump');
+
+  // Compat wrapper avoids redundant ports.prepare when capacity head is already SEALED and fresh
+  const compatOut = JSON.parse(h.domain.run((arg) => {
+    const origPorts = f4ActivitiesFunctionalPorts_({
+      config: { environment: 'DEV', projectId: 'geapa-convergencia-dev', database: '(default)', host: 'firestore.googleapis.com', port: 443 },
+      identity: { uid: 'CF_ADMIN', expiresAt: arg.now + 3600000 },
+      settings: { commands: ['MEMBER_PRESENTATION_ACTIVITY_CREATE'], policyIds: arg.policyIds },
+      clock: () => arg.now
+    });
+    let prepareCalls = 0;
+    const wrappedPorts = { ...origPorts, prepare: (i) => { prepareCalls++; return origPorts.prepare(i); } };
+    const F = f4Firestore_(), db = F.connect({ environment: 'DEV', projectId: 'geapa-convergencia-dev', database: '(default)', host: 'firestore.googleapis.com', port: 443 });
+    const compat = f4ActivitiesMemberActivityCompat_({
+      config: { environment: 'DEV', projectId: 'geapa-convergencia-dev', database: '(default)', host: 'firestore.googleapis.com', port: 443 },
+      ports: wrappedPorts,
+      clock: () => arg.now
+    }, () => [], () => ({ startsAt: arg.startsAt, endsAt: arg.endsAt }));
+    // Override preparation capacity source to avoid full member population scan in compat unit check
+    const origPrep = f4ActivitiesPreparation_;
+    f4ActivitiesPreparation_ = () => ({ prepareCapacity: () => arg.assessRef });
+    try {
+      const req = compat.prepare({
+        operationId: '1'.padStart(32, 'e'),
+        payload: { atividade: { local: 'Auditorio' } }
+      }, {
+        type: db.get('activityTypes/' + arg.presTypeId),
+        memberSelection: { cycleRef: { kind: 'cycle', id: arg.cycleId }, unitRef: { kind: 'unit', id: 'UNIT_DENSE_21' } },
+        temporal: { startsAt: arg.startsAt, endsAt: arg.endsAt },
+        details: { formato: 'PRESENCIAL' }
+      });
+      return { prepareCalls, expectedLen: req.target.expected.length };
+    } finally {
+      f4ActivitiesPreparation_ = origPrep;
+    }
+  }, { now: h.now, policyIds: h.fx.actPolicyIds, presTypeId: h.fx.presTypeId, cycleId: h.cycleId, startsAt: h.now + 20 * 86400000, endsAt: h.now + 20 * 86400000 + 3600000, assessRef }));
+  assert.equal(compatOut.prepareCalls, 2, 'Compat should call ports.prepare once for auth intent and once for final assessment');
+});
+
+test('Onda 4A-2a NEGATIVE: MEMBER_PRESENTATION_ACTIVITY_CREATE enforces missing obligation, existing activity conflict, stale revision, concurrent modification & unauthorized actor', () => {
+  // 1. Missing obligationRef
+  {
+    const h = makeOnda4a2aHarness(({ docs }) => { delete docs['presentationUnitHeads/UNIT_DENSE_21'].obligationRef; });
+    const assessRef = h.sealAssessment('ASSESS_NO_OBL', {});
+    const prep = h.prepare('ACT.MEMBER_PRESENTATION_ACTIVITY_CREATE', {
+      activityRef: ref('activity', 'ATV_NEW_2A_2'), typeRef: ref('activityType', h.fx.presTypeId),
+      cycleRef: ref('cycle', h.cycleId), unitRef: ref('unit', 'UNIT_DENSE_21'),
+      sessionRef: ref('session', 'SESS_NEW_2A_2'), assessmentRef: assessRef,
+      startsAt: h.now + 20 * 86400000, endsAt: h.now + 20 * 86400000 + 3600000,
+      location: 'Sala 2', details: { formato: 'PRESENCIAL' },
+      decision: { reasonCode: 'PORTAL_MODEL_CREATION', reason: 'Sem obrigacao' }
+    });
+    const out = h.executePlan(prep.request, false);
+    assert.equal(out.response.businessState, 'REJECTED');
+    assert.equal(out.response.error.reasonCode, 'APPROVED_INCIDENCE_REQUIRED');
+    assert.equal(out.writes.length, 0);
+  }
+
+  // 2. Existing activityRef/sessionRef conflict
+  {
+    const h = makeOnda4a2aHarness();
+    const assessRef = h.sealAssessment('ASSESS_EXISTS_ACT', {});
+    const prep = h.prepare('ACT.MEMBER_PRESENTATION_ACTIVITY_CREATE', {
+      activityRef: ref('activity', 'ATV_PRES_DENSE_5'), typeRef: ref('activityType', h.fx.presTypeId),
+      cycleRef: ref('cycle', h.cycleId), unitRef: ref('unit', 'UNIT_DENSE_21'),
+      sessionRef: ref('session', 'SESS_DENSE_5'), assessmentRef: assessRef,
+      startsAt: h.now + 20 * 86400000, endsAt: h.now + 20 * 86400000 + 3600000,
+      location: 'Sala 3', details: { formato: 'PRESENCIAL' },
+      decision: { reasonCode: 'PORTAL_MODEL_CREATION', reason: 'Atividade existente' }
+    });
+    const out = h.executePlan(prep.request, false);
+    assert.equal(out.response.businessState, 'REJECTED');
+    assert.equal(out.response.error.reasonCode, 'ACTIVE_ASSIGNMENT_EXISTS');
+  }
+
+  // 3. Stale assessment capacityEpoch
+  {
+    const h = makeOnda4a2aHarness();
+    const assessRef = h.sealAssessment('ASSESS_STALE_EP', {});
+    h.docs['presentationCapacityAssessments/ASSESS_STALE_EP'].basisEpoch = 999;
+    const prep = h.prepare('ACT.MEMBER_PRESENTATION_ACTIVITY_CREATE', {
+      activityRef: ref('activity', 'ATV_NEW_2A_4'), typeRef: ref('activityType', h.fx.presTypeId),
+      cycleRef: ref('cycle', h.cycleId), unitRef: ref('unit', 'UNIT_DENSE_21'),
+      sessionRef: ref('session', 'SESS_NEW_2A_4'), assessmentRef: assessRef,
+      startsAt: h.now + 20 * 86400000, endsAt: h.now + 20 * 86400000 + 3600000,
+      location: 'Sala 4', details: { formato: 'PRESENCIAL' },
+      decision: { reasonCode: 'PORTAL_MODEL_CREATION', reason: 'Epoch obsoleto' }
+    });
+    const out = h.executePlan(prep.request, false);
+    assert.equal(out.response.businessState, 'REJECTED');
+    assert.equal(out.response.error.reasonCode, 'ASSESSMENT_CAPACITY_EPOCH');
+  }
+
+  // 4. Concurrent CAS conflict: unit modified between prepare and execute
+  {
+    const h = makeOnda4a2aHarness();
+    const assessRef = h.sealAssessment('ASSESS_CONC_CREATE', {});
+    const prep = h.prepare('ACT.MEMBER_PRESENTATION_ACTIVITY_CREATE', {
+      activityRef: ref('activity', 'ATV_NEW_2A_5'), typeRef: ref('activityType', h.fx.presTypeId),
+      cycleRef: ref('cycle', h.cycleId), unitRef: ref('unit', 'UNIT_DENSE_21'),
+      sessionRef: ref('session', 'SESS_NEW_2A_5'), assessmentRef: assessRef,
+      startsAt: h.now + 20 * 86400000, endsAt: h.now + 20 * 86400000 + 3600000,
+      location: 'Sala 5', details: { formato: 'PRESENCIAL' },
+      decision: { reasonCode: 'PORTAL_MODEL_CREATION', reason: 'CAS concorrente' }
+    });
+    h.docs['presentationUnitHeads/UNIT_DENSE_21'].revision += 1;
+    assert.throws(() => h.executePlan(prep.request, false), /STALE_REVISION/);
+  }
+
+  // 5. Unauthorized actor (UID_OUTSIDER has no board role)
+  {
+    const h = makeOnda4a2aHarness();
+    const assessRef = h.sealAssessment('ASSESS_UNAUTH_CREATE', {});
+    assert.throws(() => h.prepare('ACT.MEMBER_PRESENTATION_ACTIVITY_CREATE', {
+      activityRef: ref('activity', 'ATV_NEW_2A_6'), typeRef: ref('activityType', h.fx.presTypeId),
+      cycleRef: ref('cycle', h.cycleId), unitRef: ref('unit', 'UNIT_DENSE_21'),
+      sessionRef: ref('session', 'SESS_NEW_2A_6'), assessmentRef: assessRef,
+      startsAt: h.now + 20 * 86400000, endsAt: h.now + 20 * 86400000 + 3600000,
+      location: 'Sala 6', details: { formato: 'PRESENCIAL' },
+      decision: { reasonCode: 'PORTAL_MODEL_CREATION', reason: 'Sem autorizacao' }
+    }, { uid: 'UID_OUTSIDER' }), /AUTHORIZATION_DENIED/);
+  }
+});
+
+test('Onda 4A-2a POSITIVE & NEGATIVE: PRESENTATION_CONTINUITY_CONNECT preserves sourceHash, rooted authz, CAS & single viewEpoch bump', () => {
+  // Positive
+  {
+    const h = makeOnda4a2aHarness();
+    const pid = h.docs['presentationUnitHeads/UNIT_DENSE_0'].personRef.id;
+    const viewEpochBefore = h.docs['presentationMemberViews/' + pid].viewEpoch;
+    const sourceHash = h.domainCoreHash(h.docs['migrationEvidence/EVID_IMP_1']);
+
+    const prep = h.prepare('ACT.PRESENTATION_CONTINUITY_CONNECT', {
+      activityRef: ref('activity', 'ATV_DENSE_IMP'),
+      presentationRef: ref('presentation', 'APR_HIST_1'),
+      unitRef: ref('unit', 'UNIT_DENSE_0'),
+      reason: 'Continuidade pre-realizacao homologada',
+      sourceHash
+    });
+
+    assert.ok(prep.request.target.expected.length <= 16, `Expected <= 16 deps, got ${prep.request.target.expected.length}`);
+    assert.equal(prep.metrics.writes, 0, 'No quota queue side writes');
+    assert.equal(prep.request.target.expected.some((e) => ['bucket', 'submission', 'review', 'opportunity', 'frequencyPeriod'].includes(e.kind)), false);
+    assert.equal(prep.request.target.expected.some((e) => e.kind === 'presentation' && e.id === 'APR_HIST_1'), true);
+    assert.equal(prep.request.target.expected.some((e) => e.kind === 'policy' && e.id === 'POL_MAT_TPL_DENSE'), true);
+
+    const out = h.executePlan(prep.request, true);
+    assert.equal(out.response.businessState, 'COMMIT_APPLIED', JSON.stringify(out.response));
+    assert.equal(h.docs['canonicalPresentations/APR_HIST_1'].recordMode, 'NEW_V2');
+    assert.equal(h.docs['canonicalPresentations/APR_HIST_1'].continuity.unitRef.id, 'UNIT_DENSE_0');
+    assert.equal(h.docs['presentationUnitHeads/UNIT_DENSE_0'].presentationRef.id, 'APR_HIST_1');
+    assert.equal(h.docs['presentationMemberViews/' + pid].state, 'INVALIDATED');
+    assert.equal(h.docs['presentationMemberViews/' + pid].viewEpoch, viewEpochBefore + 1);
+  }
+
+  // Negative 1: Stale sourceHash (evidence changed before prepare)
+  {
+    const h = makeOnda4a2aHarness();
+    assert.throws(() => h.prepare('ACT.PRESENTATION_CONTINUITY_CONNECT', {
+      activityRef: ref('activity', 'ATV_DENSE_IMP'),
+      presentationRef: ref('presentation', 'APR_HIST_1'),
+      unitRef: ref('unit', 'UNIT_DENSE_0'),
+      reason: 'Hash obsoleto',
+      sourceHash: '0'.repeat(64)
+    }), /STALE_REVISION/);
+  }
+
+  // Negative 2: Missing approved theme (thematicRequestRef missing or not APPROVED)
+  {
+    const h = makeOnda4a2aHarness(({ docs }) => {
+      docs['presentationThematicRequests/THM_DENSE_0'].workflowState = 'WAITING';
+    });
+    const prep = h.prepare('ACT.PRESENTATION_CONTINUITY_CONNECT', {
+      activityRef: ref('activity', 'ATV_DENSE_IMP'),
+      presentationRef: ref('presentation', 'APR_HIST_1'),
+      unitRef: ref('unit', 'UNIT_DENSE_0'),
+      reason: 'Tema pendente'
+    });
+    const out = h.executePlan(prep.request, false);
+    assert.equal(out.response.businessState, 'REJECTED');
+    assert.equal(out.response.error.reasonCode, 'APPROVED_THEME_REQUIRED');
+  }
+
+  // Negative 3: Concurrent CAS conflict on assignment between prepare and execute
+  {
+    const h = makeOnda4a2aHarness();
+    const prep = h.prepare('ACT.PRESENTATION_CONTINUITY_CONNECT', {
+      activityRef: ref('activity', 'ATV_DENSE_IMP'),
+      presentationRef: ref('presentation', 'APR_HIST_1'),
+      unitRef: ref('unit', 'UNIT_DENSE_0'),
+      reason: 'CAS concorrente'
+    });
+    h.docs['calendarAssignments/ASG_DENSE_0'].revision += 1;
+    assert.throws(() => h.executePlan(prep.request, false), /STALE_REVISION/);
+  }
+
+  // Negative 4: Unauthorized actor (UID_OUTSIDER)
+  {
+    const h = makeOnda4a2aHarness();
+    assert.throws(() => h.prepare('ACT.PRESENTATION_CONTINUITY_CONNECT', {
+      activityRef: ref('activity', 'ATV_DENSE_IMP'),
+      presentationRef: ref('presentation', 'APR_HIST_1'),
+      unitRef: ref('unit', 'UNIT_DENSE_0'),
+      reason: 'Sem autorizacao'
+    }, { uid: 'UID_OUTSIDER' }), /AUTHORIZATION_DENIED/);
+  }
+
+  // Negative 5: Missing rooted policy (remove POL_ACT_ADMIN_ROOTED)
+  {
+    const h = makeOnda4a2aHarness(({ docs }) => {
+      docs['memberAuthzPolicies/POL_ACT_ADMIN_ROOTED'].active = false;
+    });
+    assert.throws(() => h.prepare('ACT.PRESENTATION_CONTINUITY_CONNECT', {
+      activityRef: ref('activity', 'ATV_DENSE_IMP'),
+      presentationRef: ref('presentation', 'APR_HIST_1'),
+      unitRef: ref('unit', 'UNIT_DENSE_0'),
+      reason: 'Sem politica rooted'
+    }), /AUTHORIZATION_DENIED/);
+  }
+});

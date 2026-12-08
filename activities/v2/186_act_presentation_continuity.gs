@@ -76,3 +76,21 @@ function f4PresentationContinuity_(){
  return {source,sourceForActivity,deferMaterialization,inspect,describe,connect};
 }
 function f4PresentationContinuityCommands_(x){return {PRESENTATION_CONTINUITY_CONNECT:()=>f4PresentationContinuity_().connect(x)};}
+// Continuity connection fences the promoted activity, canonical session,
+// imported presentation, target unit/obligation/assignment/approved-theme and
+// cycle material template without expanding historical evidence or quota buckets.
+function f4PresentationContinuityDependencies_(cmd,ref,d,input){
+ if(cmd!=='PRESENTATION_CONTINUITY_CONNECT')return null;
+ const p=input.payload||{},kind=ref.kind,M=f4ActivitiesModel_();
+ if(kind==='activity')return f4ValidDependencyRefs_([d.cycleRef,ref.id===p.activityRef?.id?d.presentationSessionRef:null]);
+ if(kind==='presentation')return f4ValidDependencyRefs_([d.cycleRef?.kind==='cycle'?d.cycleRef:null,d.unitRef]);
+ if(kind==='unit')return f4ValidDependencyRefs_([d.cycleRef,d.obligationRef,d.preAgendaBasisRef,d.assignmentRef,d.thematicRequestRef,d.presentationRef]);
+ if(kind==='assignment')return f4ValidDependencyRefs_([d.cycleRef,d.unitRef,d.sessionRef]);
+ if(kind==='session')return f4ValidDependencyRefs_([d.cycleRef]);
+ if(kind==='cycle')return f4ValidDependencyRefs_([d.currentConfigRef,d.scheduledConfigRef,M.ref('capacity',ref.id),M.ref('capacity','registry')]);
+ if(kind==='config')return f4ValidDependencyRefs_([f4CalendarConfigurationPredecessorRef_(d),d.parameters?.ordinaryMaterialRequirementRef,d.parameters?.planningMode==='RECOGNIZED_PREAGENDA'?d.parameters?.preAgendaPolicyRef:null]);
+ if(kind==='flow')return d.kind==='HISTORICAL_PREAGENDA'?f4ValidDependencyRefs_([d.cycleRef,d.policyRef,d.activityRef]):[];
+ if(kind==='policy')return f4ValidDependencyRefs_([d.uploadPolicyRef,...(d.basisRevisionVector||[]).map(b=>b?.ref)]);
+ if(['thematic','obligation','capacity','requirement','dynamic'].includes(kind))return [];
+ return null;
+}
