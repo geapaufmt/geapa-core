@@ -32,3 +32,18 @@ function f4ActivitiesPlanning_(x){
  MEMBER_EXIT_EFFECT(){const ev=load(p.membersEventRef),m=manifest(p.affectedScopeManifestRef),person=ev.idPessoa,head=x.get('memberAggregateHeads/'+person),state=x.get('memberCurrentStates/'+person);N(head?.revision===p.personRevision&&state?.sourceRevision===head.revision&&state.state==='DESLIGADO','STALE_REVISION','MEMBERS_EXIT');N(m.personRef.id===person,'AUTHORIZATION_DENIED');const effects=f4ActivitiesMemberExitEffects_(x,ev,m.items.map(item=>item.ref));return {exit:'APPLIED',materialPreserved:true,...effects};}
  };
 }
+// Session configuration fences the session (or its absence), linked scheduled
+// activity, occupied slot unit/presentation heads (for date-change realization
+// guards), cycle config/capacity and optional residual capacity assessment.
+function f4SessionConfigureDependencies_(cmd,ref,d){
+ if(cmd!=='SESSION_CONFIGURE')return null;
+ const kind=ref.kind,M=f4ActivitiesModel_();
+ if(kind==='session')return f4ValidDependencyRefs_([d.cycleRef,d.activityRef,...(d.slots||[]).map(sl=>sl?.unitRef),d.exclusiveUnitRef]);
+ if(kind==='unit')return f4ValidDependencyRefs_([d.cycleRef,d.presentationRef]);
+ if(kind==='cycle')return f4ValidDependencyRefs_([d.currentConfigRef,d.scheduledConfigRef,M.ref('capacity',ref.id),M.ref('capacity','registry')]);
+ if(kind==='config')return f4ValidDependencyRefs_([f4CalendarConfigurationPredecessorRef_(d),d.parameters?.planningMode==='RECOGNIZED_PREAGENDA'?d.parameters?.preAgendaPolicyRef:null]);
+ if(kind==='assessment')return f4ValidDependencyRefs_([d.cycleRef,d.configRef,...(d.basisRevisionVector||[]).map(b=>b?.ref)]);
+ if(kind==='policy')return f4ValidDependencyRefs_([...(d.basisRevisionVector||[]).map(b=>b?.ref)]);
+ if(['activity','presentation','capacity','attendanceRegistry','assignment','flow'].includes(kind))return [];
+ return null;
+}

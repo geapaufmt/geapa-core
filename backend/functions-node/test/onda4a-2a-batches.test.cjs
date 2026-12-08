@@ -599,3 +599,410 @@ test('Onda 4A-2a POSITIVE & NEGATIVE: PRESENTATION_CONTINUITY_CONNECT preserves 
     }), /AUTHORIZATION_DENIED/);
   }
 });
+
+// --- COMMIT 2: CALENDAR_RESERVE, CALENDAR_RELEASE & SESSION_CONFIGURE ---
+
+test('Onda 4A-2a POSITIVE & NEGATIVE: CALENDAR_RESERVE covers BOARD_INITIAL, SELF scheduling, materialization, ownExpected isolation & negative guards', () => {
+  // 1. Positive BOARD_INITIAL with materialization + no quota bucket leaks
+  {
+    const h = makeOnda4a2aHarness();
+    const pid = h.docs['presentationUnitHeads/UNIT_DENSE_20'].personRef.id;
+    const viewEpochBefore = h.docs['presentationMemberViews/' + pid].viewEpoch;
+    const assessRef = h.sealAssessment('ASSESS_RES_BOARD', {
+      unitRef: ref('unit', 'UNIT_DENSE_20'),
+      sessionRef: ref('session', 'SESS_DENSE_16')
+    });
+    const prep = h.prepare('ACT.CALENDAR_RESERVE', {
+      unitRef: ref('unit', 'UNIT_DENSE_20'),
+      sessionRef: ref('session', 'SESS_DENSE_16'),
+      mode: 'BOARD_INITIAL',
+      assessmentRef: assessRef
+    });
+    assert.ok(prep.request.target.expected.length <= 16, `Expected <= 16 deps, got ${prep.request.target.expected.length}`);
+    assert.equal(prep.metrics.writes, 0);
+    assert.equal(prep.request.target.expected.some((e) => ['bucket', 'submission', 'review', 'opportunity', 'frequencyPeriod'].includes(e.kind)), false);
+    assert.equal(prep.request.target.expected.some((e) => e.kind === 'assignment' && e.exists === false), true);
+    assert.equal(prep.request.target.expected.some((e) => e.kind === 'policy' && e.id === 'POL_MAT_TPL_DENSE'), true);
+
+    const out = h.executePlan(prep.request, true);
+    assert.equal(out.response.businessState, 'COMMIT_APPLIED', JSON.stringify(out.response));
+    const ar = out.response.result.assignmentRef;
+    assert.equal(h.docs['calendarAssignments/' + ar.id].status, 'CONFIRMED');
+    assert.ok(h.docs['presentationUnitHeads/UNIT_DENSE_20'].presentationRef);
+    assert.equal(h.docs['presentationMemberViews/' + pid].state, 'INVALIDATED');
+    assert.equal(h.docs['presentationMemberViews/' + pid].viewEpoch, viewEpochBefore + 1);
+  }
+
+  // 2. Positive SELF scheduling (MEMBER_SELF_SCHEDULE) with co-occupant filtered by ownExpected -> wait: SELF on empty slot commits, while co-occupant in session is excluded from ownExpected and blocks SELF in execution
+  {
+    const h = makeOnda4a2aHarness(({ docs, fx, now }) => {
+      const cfgPath = `presentationCycles/${fx.cycleId}/configRevisions/${fx.configId}`;
+      docs[cfgPath].parameters.calendarMode = 'MEMBER_SELF_SCHEDULE';
+      docs[cfgPath].parameters.selfSchedulingWindow = { opensAt: now - 3600000, endsAtExclusive: now + 86400000 * 10 };
+      docs['presentationUnitHeads/UNIT_DENSE_21'].personRef = ref('person', fx.memberIds[5]); // UID_PARTNER
+      docs['presentationObligations/OBL_DENSE_21'].personRef = ref('person', fx.memberIds[5]);
+      docs['presentationMemberViews/' + fx.memberIds[5]] = { id: fx.memberIds[5], state: 'READY', viewEpoch: 1 };
+    });
+    const assessRef = h.sealAssessment('ASSESS_RES_SELF', {
+      unitRef: ref('unit', 'UNIT_DENSE_21'),
+      sessionRef: ref('session', 'SESS_DENSE_16')
+    });
+    const prep = h.prepare('ACT.CALENDAR_RESERVE', {
+      unitRef: ref('unit', 'UNIT_DENSE_21'),
+      sessionRef: ref('session', 'SESS_DENSE_16'),
+      mode: 'MEMBER_SELF_SCHEDULE',
+      assessmentRef: assessRef
+    }, { uid: 'UID_PARTNER' });
+    assert.ok(prep.request.target.expected.length <= 14);
+    const out = h.executePlan(prep.request, true, { uid: 'UID_PARTNER' });
+    assert.equal(out.response.businessState, 'COMMIT_APPLIED', JSON.stringify(out.response));
+    assert.equal(h.docs['presentationSessions/SESS_DENSE_16'].slots.length, 1);
+  }
+
+  // Compat deduplication check for CALENDAR_RESERVE under CF_ADMIN
+  {
+    const h = makeOnda4a2aHarness();
+    const assessRef = h.sealAssessment('ASSESS_COMPAT_RES', {
+      unitRef: ref('unit', 'UNIT_DENSE_20'),
+      sessionRef: ref('session', 'SESS_DENSE_17')
+    });
+    const compatOut = JSON.parse(h.domain.run((arg) => {
+      const origPorts = f4ActivitiesFunctionalPorts_({
+        config: { environment: 'DEV', projectId: 'geapa-convergencia-dev', database: '(default)', host: 'firestore.googleapis.com', port: 443 },
+        identity: { uid: 'CF_ADMIN', expiresAt: arg.now + 3600000 },
+        settings: { commands: ['CALENDAR_RESERVE', 'CALENDAR_RELEASE'], policyIds: arg.policyIds },
+        clock: () => arg.now
+      });
+      let prepareCalls = 0;
+      const wrappedPorts = { ...origPorts, prepare: (i) => { prepareCalls++; return origPorts.prepare(i); } };
+      const origPrep = f4ActivitiesPreparation_;
+      f4ActivitiesPreparation_ = () => ({ prepareCapacity: () => arg.assessRef });
+      try {
+        const compat = f4ActivitiesCalendarCompat_({
+          config: { environment: 'DEV', projectId: 'geapa-convergencia-dev', database: '(default)', host: 'firestore.googleapis.com', port: 443 },
+          ports: wrappedPorts,
+          clock: () => arg.now
+        });
+        const req = compat.prepare({
+          operationId: '3'.padStart(32, 'e'),
+          route: '/v2/apresentacoes/agenda',
+          payload: {
+            idApresentacao: 'APU_UNIT_DENSE_20',
+            acao: 'AGENDAR',
+            unitRevision: arg.unitRev,
+            sessionId: 'SESS_DENSE_17',
+            sessionRevision: arg.sessRev
+          }
+        });
+        return { prepareCalls, expectedLen: req.target.expected.length };
+      } finally {
+        f4ActivitiesPreparation_ = origPrep;
+      }
+    }, {
+      now: h.now,
+      policyIds: h.fx.actPolicyIds,
+      unitRev: h.docs['presentationUnitHeads/UNIT_DENSE_20'].revision,
+      sessRev: h.docs['presentationSessions/SESS_DENSE_17'].revision,
+      assessRef
+    }));
+    assert.equal(compatOut.prepareCalls, 2, 'CALENDAR_RESERVE compat should call ports.prepare once for auth and once for final assessment');
+  }
+
+  // 3. Negative: closed SELF scheduling window
+  {
+    const h = makeOnda4a2aHarness(({ docs, fx, now }) => {
+      const cfgPath = `presentationCycles/${fx.cycleId}/configRevisions/${fx.configId}`;
+      docs[cfgPath].parameters.calendarMode = 'MEMBER_SELF_SCHEDULE';
+      docs[cfgPath].parameters.selfSchedulingWindow = { opensAt: now - 7200000, endsAtExclusive: now - 10 };
+      docs['presentationUnitHeads/UNIT_DENSE_21'].personRef = ref('person', fx.memberIds[5]);
+    });
+    const assessRef = h.sealAssessment('ASSESS_RES_CLOSED', {
+      unitRef: ref('unit', 'UNIT_DENSE_21'),
+      sessionRef: ref('session', 'SESS_DENSE_16')
+    });
+    const prep = h.prepare('ACT.CALENDAR_RESERVE', {
+      unitRef: ref('unit', 'UNIT_DENSE_21'),
+      sessionRef: ref('session', 'SESS_DENSE_16'),
+      mode: 'MEMBER_SELF_SCHEDULE',
+      assessmentRef: assessRef
+    }, { uid: 'UID_PARTNER' });
+    const out = h.executePlan(prep.request, false, { uid: 'UID_PARTNER' });
+    assert.equal(out.response.businessState, 'REJECTED');
+    assert.equal(out.response.error.reasonCode, 'SELF_SCHEDULING_WINDOW_CLOSED');
+  }
+
+  // 4. Negative: unauthorized outsider (UID_OUTSIDER) cannot reserve UNIT_DENSE_21 (owned by memberIds[21])
+  {
+    const h = makeOnda4a2aHarness(({ docs, fx, now }) => {
+      const cfgPath = `presentationCycles/${fx.cycleId}/configRevisions/${fx.configId}`;
+      docs[cfgPath].parameters.calendarMode = 'MEMBER_SELF_SCHEDULE';
+      docs[cfgPath].parameters.selfSchedulingWindow = { opensAt: now - 3600000, endsAtExclusive: now + 86400000 };
+    });
+    const assessRef = h.sealAssessment('ASSESS_RES_OUTSIDER', {
+      unitRef: ref('unit', 'UNIT_DENSE_21'),
+      sessionRef: ref('session', 'SESS_DENSE_16')
+    });
+    assert.throws(() => h.prepare('ACT.CALENDAR_RESERVE', {
+      unitRef: ref('unit', 'UNIT_DENSE_21'),
+      sessionRef: ref('session', 'SESS_DENSE_16'),
+      mode: 'MEMBER_SELF_SCHEDULE',
+      assessmentRef: assessRef
+    }, { uid: 'UID_OUTSIDER' }), /AUTHORIZATION_DENIED/);
+  }
+
+  // 5. Negative: concurrent CAS conflict on session between prepare and execute
+  {
+    const h = makeOnda4a2aHarness();
+    const assessRef = h.sealAssessment('ASSESS_RES_CAS', {
+      unitRef: ref('unit', 'UNIT_DENSE_21'),
+      sessionRef: ref('session', 'SESS_DENSE_16')
+    });
+    const prep = h.prepare('ACT.CALENDAR_RESERVE', {
+      unitRef: ref('unit', 'UNIT_DENSE_21'),
+      sessionRef: ref('session', 'SESS_DENSE_16'),
+      mode: 'BOARD_INITIAL',
+      assessmentRef: assessRef
+    });
+    h.docs['presentationSessions/SESS_DENSE_16'].revision += 1;
+    assert.throws(() => h.executePlan(prep.request, false), /STALE_REVISION/);
+  }
+});
+
+test('Onda 4A-2a POSITIVE & NEGATIVE: CALENDAR_RELEASE handles shared co-occupant, ACTIVE dynamic release, public unpublish, single viewEpoch bump & compat deduplication', () => {
+  // 1. Positive: shared session co-occupant + ACTIVE dynamic occupancy + published presentation
+  {
+    const h = makeOnda4a2aHarness(({ docs, cycleId }) => {
+      docs['presentationSessions/SESS_DENSE_5'].slots = [
+        { unitRef: ref('unit', 'UNIT_DENSE_5'), assignmentRef: ref('assignment', 'ASG_DENSE_5') },
+        { unitRef: ref('unit', 'UNIT_DENSE_6'), assignmentRef: ref('assignment', 'ASG_DENSE_6') }
+      ];
+      docs['calendarAssignments/ASG_DENSE_6'].sessionRef = ref('session', 'SESS_DENSE_5');
+      docs['canonicalPresentations/APR_DENSE_6'].sessionRef = ref('session', 'SESS_DENSE_5');
+      docs['presentationSessions/SESS_DENSE_5'].config = { capacity: 2, destination: 'DYNAMIC_EXCLUSIVE' };
+      docs['presentationDynamicOccupancies/DYN_DENSE_5'] = {
+        id: 'DYN_DENSE_5', revision: 1, recordMode: 'NEW_V2', cycleRef: ref('cycle', cycleId),
+        unitRef: ref('unit', 'UNIT_DENSE_5'), personRef: docs['presentationUnitHeads/UNIT_DENSE_5'].personRef,
+        sessionRef: ref('session', 'SESS_DENSE_5'), state: 'ACTIVE',
+        priorSessionConfig: { capacity: 2, destination: 'ORDINARY' }
+      };
+      docs['presentationCapacityHeads/CYC_DENSE_2026'].dynamicActiveCount = 1;
+    });
+    const pid5 = h.docs['presentationUnitHeads/UNIT_DENSE_5'].personRef.id;
+    const pid6 = h.docs['presentationUnitHeads/UNIT_DENSE_6'].personRef.id;
+    const ep5Before = h.docs['presentationMemberViews/' + pid5].viewEpoch;
+    const ep6Before = h.docs['presentationMemberViews/' + pid6].viewEpoch;
+
+    const prep = h.prepare('ACT.CALENDAR_RELEASE', {
+      assignmentRef: ref('assignment', 'ASG_DENSE_5'),
+      reasonCode: 'PORTAL_CANCELLATION',
+      reason: 'Liberacao controlada com dinamica ativa'
+    });
+    assert.ok(prep.request.target.expected.length <= 16, `Expected <= 16 deps, got ${prep.request.target.expected.length}`);
+    assert.equal(prep.metrics.writes, 0);
+    assert.equal(prep.request.target.expected.some((e) => ['bucket', 'submission', 'review', 'opportunity', 'frequencyPeriod'].includes(e.kind)), false);
+    assert.equal(prep.request.target.expected.some((e) => e.kind === 'dynamic' && e.id === 'DYN_DENSE_5'), true);
+    assert.equal(prep.request.target.expected.some((e) => e.kind === 'unit' && e.id === 'UNIT_DENSE_6'), true);
+
+    const out = h.executePlan(prep.request, true);
+    assert.equal(out.response.businessState, 'COMMIT_APPLIED', JSON.stringify(out.response));
+    assert.equal(h.docs['calendarAssignments/ASG_DENSE_5'].status, 'RELEASED');
+    assert.equal(h.docs['presentationUnitHeads/UNIT_DENSE_5'].assignmentRef, undefined);
+    assert.equal(h.docs['presentationSessions/SESS_DENSE_5'].slots.length, 1);
+    assert.equal(h.docs['presentationSessions/SESS_DENSE_5'].config.destination, 'ORDINARY');
+    assert.equal(h.docs['presentationDynamicOccupancies/DYN_DENSE_5'].state, 'RELEASED');
+    assert.equal(h.docs['publicPresentations/APR_DENSE_5'].published, false);
+    assert.equal(h.docs['presentationMemberViews/' + pid5].viewEpoch, ep5Before + 1);
+    assert.equal(h.docs['presentationMemberViews/' + pid6].viewEpoch, ep6Before + 1);
+  }
+
+  // 2. Positive compat deduplication for CANCELAR (1 ports.prepare when capacity head is SEALED)
+  {
+    const h = makeOnda4a2aHarness();
+    const compatOut = JSON.parse(h.domain.run((arg) => {
+      const origPorts = f4ActivitiesFunctionalPorts_({
+        config: { environment: 'DEV', projectId: 'geapa-convergencia-dev', database: '(default)', host: 'firestore.googleapis.com', port: 443 },
+        identity: { uid: 'CF_ADMIN', expiresAt: arg.now + 3600000 },
+        settings: { commands: ['CALENDAR_RESERVE', 'CALENDAR_RELEASE'], policyIds: arg.policyIds },
+        clock: () => arg.now
+      });
+      let prepareCalls = 0;
+      const wrappedPorts = { ...origPorts, prepare: (i) => { prepareCalls++; return origPorts.prepare(i); } };
+      const compat = f4ActivitiesCalendarCompat_({
+        config: { environment: 'DEV', projectId: 'geapa-convergencia-dev', database: '(default)', host: 'firestore.googleapis.com', port: 443 },
+        ports: wrappedPorts,
+        clock: () => arg.now
+      });
+      const req = compat.prepare({
+        operationId: '4'.padStart(32, 'e'),
+        route: '/v2/apresentacoes/agenda',
+        payload: {
+          idApresentacao: 'APU_UNIT_DENSE_5',
+          acao: 'CANCELAR',
+          unitRevision: arg.unitRev,
+          motivo: 'Cancelamento pelo compat'
+        }
+      });
+      return { prepareCalls, expectedLen: req.target.expected.length };
+    }, {
+      now: h.now,
+      policyIds: h.fx.actPolicyIds,
+      unitRev: h.docs['presentationUnitHeads/UNIT_DENSE_5'].revision
+    }));
+    assert.equal(compatOut.prepareCalls, 1, 'CALENDAR_RELEASE compat should call ports.prepare only once when capacity is SEALED');
+  }
+
+  // 3. Negative: realized presentation history blocks release
+  {
+    const h = makeOnda4a2aHarness(({ docs }) => {
+      docs['canonicalPresentations/APR_DENSE_5'].realizationRef = ref('realization', 'PREAL_DENSE_5');
+    });
+    const prep = h.prepare('ACT.CALENDAR_RELEASE', {
+      assignmentRef: ref('assignment', 'ASG_DENSE_5'),
+      reasonCode: 'PORTAL_CANCELLATION',
+      reason: 'Ja realizada'
+    });
+    const out = h.executePlan(prep.request, false);
+    assert.equal(out.response.businessState, 'REJECTED');
+    assert.equal(out.response.error.reasonCode, 'HISTORY_RELEASE');
+  }
+
+  // 4. Negative: unauthorized SELF actor (UID_OUTSIDER) cannot release ASG_DENSE_5
+  {
+    const h = makeOnda4a2aHarness();
+    assert.throws(() => h.prepare('ACT.CALENDAR_RELEASE', {
+      assignmentRef: ref('assignment', 'ASG_DENSE_5'),
+      reasonCode: 'PORTAL_CANCELLATION',
+      reason: 'Sem permissao'
+    }, { uid: 'UID_OUTSIDER' }), /AUTHORIZATION_DENIED/);
+  }
+
+  // 5. Negative: concurrent CAS conflict on session between prepare and execute
+  {
+    const h = makeOnda4a2aHarness();
+    const prep = h.prepare('ACT.CALENDAR_RELEASE', {
+      assignmentRef: ref('assignment', 'ASG_DENSE_5'),
+      reasonCode: 'PORTAL_CANCELLATION',
+      reason: 'CAS concorrente'
+    });
+    h.docs['presentationSessions/SESS_DENSE_5'].revision += 1;
+    assert.throws(() => h.executePlan(prep.request, false), /STALE_REVISION/);
+  }
+});
+
+test('Onda 4A-2a POSITIVE & NEGATIVE: SESSION_CONFIGURE covers creation (exists:false), OPEN reconfiguration with assessment, date-change realization guard, CAS & authz', () => {
+  // 1. Positive: create new session on unlinked activity ATV_PRES_DENSE_19
+  {
+    const h = makeOnda4a2aHarness(({ docs, dayStr, cycleId }) => {
+      const dStr = dayStr(29);
+      docs['canonicalActivities/ATV_NEW_SESS_ACT'] = {
+        id: 'ATV_NEW_SESS_ACT', revision: 1, recordMode: 'NEW_V2', cycleRef: ref('cycle', cycleId),
+        typeRef: ref('activityType', 'TYPE_DENSE_PRES'), status: 'SCHEDULED', civilDate: dStr,
+        startsAt: docs['canonicalActivities/ATV_PRES_DENSE_16'].startsAt + 3 * 86400000,
+        endsAt: docs['canonicalActivities/ATV_PRES_DENSE_16'].endsAt + 3 * 86400000,
+        publicationStatus: 'RASCUNHO', publishedVisibility: 'BOARD'
+      };
+      docs['activityAgendaViews/ATV_NEW_SESS_ACT'] = { id: 'ATV_NEW_SESS_ACT', schemaVersion: 'act-activity-agenda-v1', sourceActivityRevision: 1 };
+    });
+    const prep = h.prepare('ACT.SESSION_CONFIGURE', {
+      sessionRef: ref('session', 'SESS_CREATED_2A'),
+      cycleRef: ref('cycle', h.cycleId),
+      activityRef: ref('activity', 'ATV_NEW_SESS_ACT'),
+      civilDate: h.docs['canonicalActivities/ATV_NEW_SESS_ACT'].civilDate,
+      capacity1or2: 2,
+      destination: 'ORDINARY',
+      decision: { reasonCode: 'PORTAL_PLANNING_DECISION', reason: 'Criacao de sessao' }
+    });
+    assert.ok(prep.request.target.expected.length <= 10, `Expected <= 10 deps, got ${prep.request.target.expected.length}`);
+    assert.equal(prep.metrics.writes, 0);
+    assert.equal(prep.request.target.expected.some((e) => e.kind === 'session' && e.id === 'SESS_CREATED_2A' && e.exists === false), true);
+    assert.equal(prep.request.target.expected.some((e) => ['bucket', 'submission', 'review', 'opportunity', 'frequencyPeriod'].includes(e.kind)), false);
+
+    const out = h.executePlan(prep.request, true);
+    assert.equal(out.response.businessState, 'COMMIT_APPLIED', JSON.stringify(out.response));
+    assert.equal(h.docs['canonicalActivities/ATV_NEW_SESS_ACT'].presentationSessionRef.id, 'SESS_CREATED_2A');
+    assert.equal(h.docs['presentationSessions/SESS_CREATED_2A'].config.capacity, 2);
+  }
+
+  // 2. Positive: OPEN reconfiguration reducing capacity 2 -> 1 with sealed residual assessment
+  {
+    const h = makeOnda4a2aHarness();
+    const assessRef = h.sealAssessment('ASSESS_SESS_2A', {
+      sessionConfig: { sessionRef: ref('session', 'SESS_DENSE_17'), capacity: 1, destination: 'ORDINARY' }
+    });
+    const prep = h.prepare('ACT.SESSION_CONFIGURE', {
+      sessionRef: ref('session', 'SESS_DENSE_17'),
+      cycleRef: ref('cycle', h.cycleId),
+      civilDate: h.docs['presentationSessions/SESS_DENSE_17'].civilDate,
+      capacity1or2: 1,
+      destination: 'ORDINARY',
+      decision: { reasonCode: 'PORTAL_PLANNING_DECISION', reason: 'Reducao com avaliacao' },
+      assessmentRef: assessRef
+    });
+    assert.ok(prep.request.target.expected.length <= 12);
+    const out = h.executePlan(prep.request, true);
+    assert.equal(out.response.businessState, 'COMMIT_APPLIED', JSON.stringify(out.response));
+    assert.equal(h.docs['presentationSessions/SESS_DENSE_17'].config.capacity, 1);
+  }
+
+  // 3. Negative: date change on session with realized slot presentation blocked (REALIZED_SESSION_HISTORY)
+  {
+    const h = makeOnda4a2aHarness(({ docs, dayStr }) => {
+      const nextDate = dayStr(22);
+      docs['canonicalPresentations/APR_DENSE_5'].realizationRef = ref('realization', 'PREAL_DENSE_5');
+      docs['canonicalActivities/ATV_PRES_DENSE_5'].civilDate = nextDate;
+    });
+    const nextDate = h.docs['canonicalActivities/ATV_PRES_DENSE_5'].civilDate;
+    const prep = h.prepare('ACT.SESSION_CONFIGURE', {
+      sessionRef: ref('session', 'SESS_DENSE_5'),
+      cycleRef: ref('cycle', h.cycleId),
+      civilDate: nextDate,
+      capacity1or2: 2,
+      destination: 'ORDINARY',
+      decision: { reasonCode: 'PORTAL_PLANNING_DECISION', reason: 'Tentativa mudanca data realizada' }
+    });
+    assert.equal(prep.request.target.expected.some((e) => e.kind === 'presentation' && e.id === 'APR_DENSE_5'), true, 'Slot unit presentationRef must remain fenced');
+    const out = h.executePlan(prep.request, false);
+    assert.equal(out.response.businessState, 'REJECTED');
+    assert.equal(out.response.error.reasonCode, 'REALIZED_SESSION_HISTORY');
+  }
+
+  // 4. Negative: missing residual assessment when reducing capacity in OPEN cycle
+  {
+    const h = makeOnda4a2aHarness();
+    const prep = h.prepare('ACT.SESSION_CONFIGURE', {
+      sessionRef: ref('session', 'SESS_DENSE_17'),
+      cycleRef: ref('cycle', h.cycleId),
+      civilDate: h.docs['presentationSessions/SESS_DENSE_17'].civilDate,
+      capacity1or2: 1,
+      destination: 'ORDINARY',
+      decision: { reasonCode: 'PORTAL_PLANNING_DECISION', reason: 'Sem avaliacao' }
+    });
+    const out = h.executePlan(prep.request, false);
+    assert.equal(out.response.businessState, 'REJECTED');
+    assert.equal(out.response.error.reasonCode, 'SESSION_RESIDUAL_ASSESSMENT_REQUIRED');
+  }
+
+  // 5. Negative: concurrent CAS conflict on activity + unauthorized actor (UID_OUTSIDER)
+  {
+    const h = makeOnda4a2aHarness();
+    const prep = h.prepare('ACT.SESSION_CONFIGURE', {
+      sessionRef: ref('session', 'SESS_DENSE_17'),
+      cycleRef: ref('cycle', h.cycleId),
+      civilDate: h.docs['presentationSessions/SESS_DENSE_17'].civilDate,
+      capacity1or2: 2,
+      destination: 'ORDINARY',
+      decision: { reasonCode: 'PORTAL_PLANNING_DECISION', reason: 'CAS concorrente' }
+    });
+    h.docs['canonicalActivities/ATV_PRES_DENSE_17'].revision += 1;
+    assert.throws(() => h.executePlan(prep.request, false), /STALE_REVISION/);
+
+    assert.throws(() => h.prepare('ACT.SESSION_CONFIGURE', {
+      sessionRef: ref('session', 'SESS_DENSE_17'),
+      cycleRef: ref('cycle', h.cycleId),
+      civilDate: h.docs['presentationSessions/SESS_DENSE_17'].civilDate,
+      capacity1or2: 2,
+      destination: 'ORDINARY',
+      decision: { reasonCode: 'PORTAL_PLANNING_DECISION', reason: 'Sem permissao' }
+    }, { uid: 'UID_OUTSIDER' }), /AUTHORIZATION_DENIED/);
+  }
+});

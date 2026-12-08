@@ -98,7 +98,7 @@ function f4ActivitiesPlanningCompat_(options) {
     const placeholder=M.ref('assessment',M.hash({operationId:input.operationId,kind:'SESSION_CAPACITY_AUTH'}).slice(0,32));
     const authorized=ports.prepare({operationId:input.operationId,...command,payload:{...command.payload,assessmentRef:placeholder}});
     const authorize=get=>{ports.authorizePrepared(get,authorized);for(const [ref,rev]of shown)N((get(M.path(ref))?.revision||0)===rev,'STALE_REVISION','DISPLAYED_PLANNING_CHANGED');return true;};
-    const preparation=f4ActivitiesPreparation_({db,clock,capacitySource:f4ActivitiesCapacitySource_({db,clock,config:options.config}),authorize,executionGate:()=>authorize(path=>db.get(path))});
+    const preparation=f4ActivitiesPreparation_({db,clock,capacitySource:f4ActivitiesCapacitySource_({db,clock,config:options.config}),authorize,prefetchAuthority:tx=>ports.prefetchAuthority(tx),executionGate:()=>authorize(path=>db.get(path))});
     command.payload.assessmentRef=preparation.prepareCapacity(null,command.payload.cycleRef,cycle.currentConfigRef,{sessionConfig:{sessionRef:command.payload.sessionRef,capacity:p.capacity,destination:p.destination}});
    }
   }
