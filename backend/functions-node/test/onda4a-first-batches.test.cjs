@@ -173,6 +173,27 @@ function makeOnda4aHarness(mutateFx = null) {
   }
   docs['presentationPolicyReferences/POL_MAT_TPL_DENSE'].digest = domainHash(docs['presentationPolicyReferences/POL_MAT_TPL_DENSE'].items);
 
+  // Bind UID_PARTNER to memberIds[5] (PES-900006) and UID_OUTSIDER to memberIds[7] for SELF consent tests
+  for (const [uid, pid] of [['UID_PARTNER', fx.memberIds[5]], ['UID_OUTSIDER', fx.memberIds[7]]]) {
+    docs['memberCurrentStates/' + pid].startsAt = Timestamp.fromMillis(now - 86400000);
+    docs['memberCurrentStates/' + pid].validUntil = Timestamp.fromMillis(now + 86400000 * 30);
+    docs['memberCurrentStates/' + pid].asOf = Timestamp.fromMillis(now - 1000);
+    const b = {
+      ...clone(docs['memberAuthBindings/CF_ADMIN']),
+      id: uid,
+      uid,
+      idPessoa: pid,
+      revision: 1,
+      bindingVersion: 1,
+      sourceRevision: 1
+    };
+    docs['memberAuthBindings/' + uid] = b;
+    docs['portalUsers/' + uid] = decode(JSON.parse(domain.run((arg) => {
+      const M = f4MemberRepository_();
+      return codec.encode(M.bindingView(codec.decode(arg.b), codec.decode(arg.p)));
+    }, { b: encode(b), p: encode(docs['memberIdentities/' + pid]) })));
+  }
+
   function sealMovesAssessment(id, moves) {
     const sortedMoves = [...moves].sort((a, b) => a.unitRef.id.localeCompare(b.unitRef.id));
     const change = { moves: sortedMoves };
@@ -478,4 +499,204 @@ test('Lote 4A-1a STRESS LIMITS: FLOW_CHANGE_6 prepares <= 48 while CALENDAR_CHAN
     reason: 'Estresse 14 moves'
   });
   assert.throws(prep14, (err) => err.code === 'SCOPE_TOO_LARGE' && err.reasonCode === 'PREPARATION_DEPENDENCIES');
+});
+
+// --- LOTE 4A-1b: COMPATIBILIDADE E APRESENTAÇÕES CONJUNTAS ---
+
+test('Lote 4A-1b POSITIVE: full lifecycle JOINT_PROPOSE -> JOINT_CONSENT (both SELF) -> COMPOSITION_CONFIRM -> COMPATIBILITY_DECIDE', () => {
+  const h = makeOnda4aHarness(({ docs, fx }) => {
+    // Assign UNIT_DENSE_5 to CF_ADMIN (PES-000001) and UNIT_DENSE_6 to UID_PARTNER (PES-900006)
+    const adminPid = fx.actorPersonId;
+    const partnerPid = fx.memberIds[5];
+    for (const [i, pid] of [[5, adminPid], [6, partnerPid]]) {
+      docs['presentationUnitHeads/UNIT_DENSE_' + i].personRef = ref('person', pid);
+      docs['calendarAssignments/ASG_DENSE_' + i].personRef = ref('person', pid);
+      docs['canonicalPresentations/APR_DENSE_' + i].personRef = ref('person', pid);
+      docs['presentationThematicRequests/THM_DENSE_' + i].personRef = ref('person', pid);
+      docs['presentationObligations/OBL_DENSE_' + i].personRef = ref('person', pid);
+      docs['presentationMemberViews/' + pid] = { id: pid, state: 'READY', viewEpoch: 1 };
+    }
+    docs['presentationPolicyReferences/POL_JOINT_DEADLINE'] = {
+      id: 'POL_JOINT_DEADLINE', revision: 1, recordMode: 'NEW_V2',
+      dueAt: Timestamp.fromMillis(fx.now + 86400000)
+    };
+  });
+
+  // 1. JOINT_PROPOSE (board proposes UNIT_DENSE_5 + UNIT_DENSE_6 into SESS_DENSE_16)
+  const jpPrep = h.prepare('ACT.JOINT_PROPOSE', {
+    unitRefs: [ref('unit', 'UNIT_DENSE_5'), ref('unit', 'UNIT_DENSE_6')],
+    sessionRef: ref('session', 'SESS_DENSE_16'),
+    terms: 'Proposta conjunta sintética',
+    deadlineRef: ref('policy', 'POL_JOINT_DEADLINE')
+  });
+  assert.ok(jpPrep.request.target.expected.length <= 16, `JOINT_PROPOSE expected <= 16, got ${jpPrep.request.target.expected.length}`);
+  assert.equal(jpPrep.request.target.expected.some((e) => ['bucket', 'requirement', 'submission', 'review'].includes(e.kind)), false);
+  const jpExec = h.executePlan(jpPrep.request, true);
+  assert.equal(jpExec.response.businessState, 'COMMIT_APPLIED', JSON.stringify(jpExec.response));
+  const flowCaseRef = jpExec.response.result.flowCaseRef;
+
+  // 2. JOINT_CONSENT by both SELF participants (CF_ADMIN and UID_PARTNER)
+  for (const uid of ['CF_ADMIN', 'UID_PARTNER']) {
+    const jcPrep = h.prepare('ACT.JOINT_CONSENT', {
+      flowCaseRef,
+      proposalRevisionRef: { number: 1 },
+      choice: 'ACCEPT'
+    }, { uid });
+    assert.ok(jcPrep.request.target.expected.length <= 10, `JOINT_CONSENT expected <= 10, got ${jcPrep.request.target.expected.length}`);
+    const jcExec = h.executePlan(jcPrep.request, true, { uid });
+    assert.equal(jcExec.response.businessState, 'COMMIT_APPLIED', JSON.stringify(jcExec.response));
+  }
+
+  // Simulate Firestore subcollection consent docs written inside flowCase consents/
+  // (Notice: runtime writes flowCaseRef/consents/<personId>; executePlan already applied them to h.docs!)
+  assert.equal(h.docs[`presentationFlowCases/${flowCaseRef.id}/consents/${h.fx.actorPersonId}`].choice, 'ACCEPT');
+  assert.equal(h.docs[`presentationFlowCases/${flowCaseRef.id}/consents/${h.fx.memberIds[5]}`].choice, 'ACCEPT');
+
+  // 3. COMPOSITION_CONFIRM (moves pair to shared SESS_DENSE_16 with sealed manifest & assessment)
+  const items = [
+    { unitRef: ref('unit', 'UNIT_DENSE_5'), destinationSessionRef: ref('session', 'SESS_DENSE_16') },
+    { unitRef: ref('unit', 'UNIT_DENSE_6'), destinationSessionRef: ref('session', 'SESS_DENSE_16') }
+  ];
+  const fDoc = h.docs['presentationFlowCases/' + flowCaseRef.id];
+  const s16Doc = h.docs['presentationSessions/SESS_DENSE_16'];
+  const u5Doc = h.docs['presentationUnitHeads/UNIT_DENSE_5'];
+  const u6Doc = h.docs['presentationUnitHeads/UNIT_DENSE_6'];
+  h.docs['presentationCapacityAssessments/MANIFEST_JOINT_EXEC'] = {
+    id: 'MANIFEST_JOINT_EXEC', revision: 1, recordMode: 'NEW_V2',
+    kind: 'PORTAL_JOINT_MOVES', state: 'SEALED', complete: true,
+    items, digest: h.domainHash(items),
+    cycleRef: ref('cycle', h.cycleId), flowCaseRef,
+    basisRevisionVector: [
+      { ref: flowCaseRef, revision: fDoc.revision },
+      { ref: ref('session', 'SESS_DENSE_16'), revision: s16Doc.revision },
+      { ref: ref('unit', 'UNIT_DENSE_5'), revision: u5Doc.revision },
+      { ref: ref('unit', 'UNIT_DENSE_6'), revision: u6Doc.revision }
+    ]
+  };
+  const compAssess = h.sealMovesAssessment('ASSESS_JOINT_COMP', [
+    { unitRef: ref('unit', 'UNIT_DENSE_5'), sessionRef: ref('session', 'SESS_DENSE_16') },
+    { unitRef: ref('unit', 'UNIT_DENSE_6'), sessionRef: ref('session', 'SESS_DENSE_16') }
+  ]);
+  const ccPrep = h.prepare('ACT.COMPOSITION_CONFIRM', {
+    flowCaseRef,
+    sealedChangeManifestRef: ref('assessment', 'MANIFEST_JOINT_EXEC'),
+    assessmentRef: compAssess
+  });
+  assert.ok(ccPrep.request.target.expected.length <= 24, `COMPOSITION_CONFIRM expected <= 24, got ${ccPrep.request.target.expected.length}`);
+  const ccExec = h.executePlan(ccPrep.request, true);
+  assert.equal(ccExec.response.businessState, 'COMMIT_APPLIED', JSON.stringify(ccExec.response));
+  assert.equal(h.docs['presentationSessions/SESS_DENSE_16'].slots.length, 2);
+  assert.equal(h.docs['canonicalPresentations/APR_DENSE_5'].sessionRef.id, 'SESS_DENSE_16');
+  assert.equal(h.docs['canonicalPresentations/APR_DENSE_6'].sessionRef.id, 'SESS_DENSE_16');
+
+  // 4. COMPATIBILITY_DECIDE on shared SESS_DENSE_16 (including open compatibility request closure)
+  h.docs['presentationFlowCases/CREQ_COMPAT_5'] = {
+    id: 'CREQ_COMPAT_5', revision: 1, recordMode: 'NEW_V2', kind: 'COMPATIBILITY_REQUEST',
+    state: 'OPEN', sessionRef: ref('session', 'SESS_DENSE_16'),
+    compositionRevision: h.docs['presentationSessions/SESS_DENSE_16'].compositionRevision
+  };
+  h.docs['presentationUnitHeads/UNIT_DENSE_5'].currentCompatibilityRequestRef = ref('flow', 'CREQ_COMPAT_5');
+  h.docs['presentationUnitHeads/UNIT_DENSE_5'].revision++;
+
+  const basis = JSON.parse(h.domain.run((arg) => {
+    const docsMap = Object.fromEntries(arg.docs.map(([p, d]) => [p, codec.decode(d)]));
+    const b = f4ActivitiesCompatibilityBasis_(docsMap['presentationSessions/SESS_DENSE_16'], (p) => docsMap[p]);
+    return {
+      digest: f4ActivitiesCompatibilityDigest_(b),
+      units: b.units.map((u) => u.unitRef),
+      thematicRevisions: b.units.map((u) => u.thematicRevision)
+    };
+  }, { docs: Object.entries(h.docs).map(([p, d]) => [p, encode(d)]) }));
+
+  const cdPrep = h.prepare('ACT.COMPATIBILITY_DECIDE', {
+    sessionRef: ref('session', 'SESS_DENSE_16'),
+    twoUnitRefs: basis.units,
+    thematicRevisionRefs: basis.thematicRevisions,
+    outcome: 'COMPATIBLE',
+    reason: 'Temas complementares e sessão íntegra',
+    basisDigest: basis.digest
+  });
+  assert.ok(cdPrep.request.target.expected.length <= 18, `COMPATIBILITY_DECIDE expected <= 18, got ${cdPrep.request.target.expected.length}`);
+  const cdExec = h.executePlan(cdPrep.request, true);
+  assert.equal(cdExec.response.businessState, 'COMMIT_APPLIED', JSON.stringify(cdExec.response));
+  const compatRef = cdExec.response.result.assessmentRef;
+  assert.equal(h.docs['presentationSessions/SESS_DENSE_16'].compatibilityRef.id, compatRef.id);
+  assert.equal(h.docs['presentationFlowCases/CREQ_COMPAT_5'].state, 'ANSWERED');
+});
+
+test('Lote 4A-1b NEGATIVE & CONCURRENT: non-participant, duplicate consent, stale thematic/guide/session & policy revocation fail safely', () => {
+  const h = makeOnda4aHarness(({ docs, fx }) => {
+    const adminPid = fx.actorPersonId;
+    const partnerPid = fx.memberIds[5];
+    for (const [i, pid] of [[5, adminPid], [6, partnerPid]]) {
+      docs['presentationUnitHeads/UNIT_DENSE_' + i].personRef = ref('person', pid);
+      docs['calendarAssignments/ASG_DENSE_' + i].personRef = ref('person', pid);
+      docs['canonicalPresentations/APR_DENSE_' + i].personRef = ref('person', pid);
+      docs['presentationThematicRequests/THM_DENSE_' + i].personRef = ref('person', pid);
+    }
+    docs['presentationPolicyReferences/POL_JOINT_DEADLINE'] = {
+      id: 'POL_JOINT_DEADLINE', revision: 1, recordMode: 'NEW_V2', dueAt: Timestamp.fromMillis(fx.now + 86400000)
+    };
+  });
+
+  const jpExec = h.executePlan(h.prepare('ACT.JOINT_PROPOSE', {
+    unitRefs: [ref('unit', 'UNIT_DENSE_5'), ref('unit', 'UNIT_DENSE_6')],
+    sessionRef: ref('session', 'SESS_DENSE_16'),
+    terms: 'Termos', deadlineRef: ref('policy', 'POL_JOINT_DEADLINE')
+  }).request, true);
+  const flowCaseRef = jpExec.response.result.flowCaseRef;
+
+  // Non-participant UID_OUTSIDER rejected
+  assert.throws(
+    () => h.prepare('ACT.JOINT_CONSENT', { flowCaseRef, proposalRevisionRef: { number: 1 }, choice: 'ACCEPT' }, { uid: 'UID_OUTSIDER' }),
+    /AUTHORIZATION_DENIED/
+  );
+
+  // Duplicate consent rejected with CONFLICT
+  const c1 = h.prepare('ACT.JOINT_CONSENT', { flowCaseRef, proposalRevisionRef: { number: 1 }, choice: 'ACCEPT' }, { uid: 'CF_ADMIN' });
+  assert.equal(h.executePlan(c1.request, true, { uid: 'CF_ADMIN' }).response.businessState, 'COMMIT_APPLIED');
+  const cDup = h.prepare('ACT.JOINT_CONSENT', { flowCaseRef, proposalRevisionRef: { number: 1 }, choice: 'ACCEPT' }, { uid: 'CF_ADMIN' });
+  const cDupOut = h.executePlan(cDup.request, false, { uid: 'CF_ADMIN' });
+  assert.equal(cDupOut.response.businessState, 'REJECTED');
+  assert.equal(cDupOut.response.error.reasonCode, 'CONSENT_ALREADY_RECORDED');
+
+  // Concurrent flow revision bump invalidates stale JOINT_CONSENT prepared earlier
+  const partnerConsentPrep = h.prepare('ACT.JOINT_CONSENT', { flowCaseRef, proposalRevisionRef: { number: 1 }, choice: 'ACCEPT' }, { uid: 'UID_PARTNER' });
+  h.docs['presentationFlowCases/' + flowCaseRef.id].revision++;
+  assert.throws(() => h.executePlan(partnerConsentPrep.request, false, { uid: 'UID_PARTNER' }), /STALE_REVISION/);
+
+  // COMPATIBILITY_DECIDE detects concurrent mutation in partner thematic request & guide policy
+  h.docs['presentationSessions/SESS_DENSE_16'].slots = [
+    { unitRef: ref('unit', 'UNIT_DENSE_5'), assignmentRef: ref('assignment', 'ASG_DENSE_5') },
+    { unitRef: ref('unit', 'UNIT_DENSE_6'), assignmentRef: ref('assignment', 'ASG_DENSE_6') }
+  ];
+  h.docs['calendarAssignments/ASG_DENSE_5'].sessionRef = ref('session', 'SESS_DENSE_16');
+  h.docs['calendarAssignments/ASG_DENSE_6'].sessionRef = ref('session', 'SESS_DENSE_16');
+
+  const basis = JSON.parse(h.domain.run((arg) => {
+    const docsMap = Object.fromEntries(arg.docs.map(([p, d]) => [p, codec.decode(d)]));
+    const b = f4ActivitiesCompatibilityBasis_(docsMap['presentationSessions/SESS_DENSE_16'], (p) => docsMap[p]);
+    return { digest: f4ActivitiesCompatibilityDigest_(b), units: b.units.map((u) => u.unitRef), thematicRevisions: b.units.map((u) => u.thematicRevision) };
+  }, { docs: Object.entries(h.docs).map(([p, d]) => [p, encode(d)]) }));
+
+  const compatPayload = {
+    sessionRef: ref('session', 'SESS_DENSE_16'),
+    twoUnitRefs: basis.units,
+    thematicRevisionRefs: basis.thematicRevisions,
+    outcome: 'COMPATIBLE',
+    reason: 'Teste concorrente',
+    basisDigest: basis.digest
+  };
+  const prepThemeMut = h.prepare('ACT.COMPATIBILITY_DECIDE', compatPayload);
+  h.docs['presentationThematicRequests/THM_DENSE_6'].revision++;
+  assert.throws(() => h.executePlan(prepThemeMut.request, false), /STALE_REVISION/);
+
+  const prepGuideMut = h.prepare('ACT.COMPATIBILITY_DECIDE', compatPayload);
+  h.docs['presentationPolicyReferences/POL_COMPAT_GUIDE'].revision++;
+  assert.throws(() => h.executePlan(prepGuideMut.request, false), /STALE_REVISION/);
+
+  const prepPolRevoke = h.prepare('ACT.COMPATIBILITY_DECIDE', compatPayload);
+  h.docs['memberAuthzPolicies/POL_ACT_ADMIN_PRES'].active = false;
+  h.docs['memberAuthzPolicies/POL_ACT_PRES_PRES'].active = false;
+  assert.throws(() => h.executePlan(prepPolRevoke.request, false), /AUTHORIZATION_DENIED|M13_AUTHZ_DENIED|ACCESS_REVOKED/);
 });
