@@ -209,6 +209,7 @@ function sampleFilterValue(collection, field) {
   if (field === 'activityRef.id') return encode('ATV-2026-1-0001');
   if (field === 'idDiretoria') return encode('DIR_2026');
   if (field === 'cycleId') return encode('CYC_2026');
+  if (field === 'academicSemesterId') return encode('SEM_2026_1');
   if (field === 'state') return encode('PENDING');
   if (field === 'status') return encode(collection === 'canonicalActivities' ? 'OCCURRED' : 'PENDENTE');
   if (field === 'workflowState') return encode('WAITING');

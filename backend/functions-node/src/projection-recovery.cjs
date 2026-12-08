@@ -31,7 +31,7 @@ function validateControl(c){
  return c;
 }
 class RecoveryStore extends Store{
- constructor(db,identity,viewId,control,commandKey){super(db,identity);this.queryConcurrency=4;this.viewId=viewId;this.pinned=control;this.commandKey=commandKey;this.discoveredPaths=new Set();this.viewPath='portalReaderViews/'+identity.uid+'/items/'+viewId;this.leasePath='projectionRecoveryLeases/'+hash(identity.uid+'|'+viewId);this.budgetPath='projectionRecoveryBudgets/'+hash(identity.uid+(commandKey?'|command|'+commandKey.operationId+'|'+viewId:''));}
+ constructor(db,identity,viewId,control,commandKey){super(db,identity);this.queryConcurrency=4;this.viewId=viewId;this.pinned=control;this.commandKey=commandKey;this.discoveredPaths=new Set();this.viewPath='portalReaderViews/'+identity.uid+'/items/'+viewId;this.leasePath='projectionRecoveryLeases/'+hash(identity.uid+'|'+viewId);this.budgetPath='projectionRecoveryBudgets/'+hash(identity.uid+(commandKey?'|command|'+commandKey.operationId+'|'+viewId:viewId==='activities'?'':'|'+viewId));}
  hostRead(path){this.discoveredPaths.add(path);return super.hostRead(path);}
  guard(){
   // Paths only, never values/proofs: each publish attempt batch-reads current
@@ -139,4 +139,4 @@ async function recoverProjection({db,auth,appCheck,token,appCheckToken,origin,bo
   if(telemetry&&typeof telemetry==='object')Object.assign(telemetry,timing,probe?{controlReads:probe.metrics.reads,controlSdkCalls:probe.metrics.sdkCalls}:{},store?store.metrics:{});
  }
 }
-module.exports={recoverProjection,RecoveryStore,validateControl,contract,CONTROL,LEASE_MS,MAX_BUILDS,MAX_READ_POLICIES,validateReadModelCommands};
+module.exports={recoverProjection,RecoveryStore,validateControl,contract,CONTROL,LEASE_MS,MAX_BUILDS,MAX_READ_POLICIES,validateReadModelCommands,isActivityViewId};

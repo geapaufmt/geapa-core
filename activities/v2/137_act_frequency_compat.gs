@@ -4,8 +4,8 @@ function f4ActivitiesFrequencyCompat_(options){
  function boundary(t){if(t){const ms=M.ms(t);if(ms>clock())temporalValidUntil=Math.min(temporalValidUntil,ms);}}
  const get=p=>{if(!cache.has(p))cache.set(p,db.get(p));return cache.get(p)},iso=t=>t?new Date(M.ms(t)).toISOString():'';
  function prefetch(paths){const missing=[...new Set(paths)].filter(p=>!cache.has(p));for(let i=0;i<missing.length;i+=180){const batch=missing.slice(i,i+180),values=db.getMany(batch);batch.forEach((p,j)=>cache.set(p,values[j]));}}
- function hydrate(facts,admin){semesters=facts.length?all('academicSemesters'):[];semesters.forEach(s=>cache.set('academicSemesters/'+s.id,s));prefetch(facts.flatMap(f=>[M.path(f.activityRef),'activityAttendanceCollections/'+f.activityRef.id,...(f.periodId?['activityFrequencyPeriods/'+f.periodId]:[]),...(f.cycleId?['presentationCycles/'+f.cycleId]:[]),...((f.pendingJustificationRef||f.lastJustificationRef||f.justificationDecisionRef)?[M.path(f.pendingJustificationRef||f.lastJustificationRef||f.justificationDecisionRef)]:[]),...(admin?['memberAggregateHeads/'+f.personRef.id,'memberIdentities/'+f.personRef.id,'memberPortalProfiles/'+f.personRef.id]:[])]));prefetch(facts.flatMap(f=>get('activityAttendanceCollections/'+f.activityRef.id)?.exceptionalWindowRefs||[]).map(M.path));prefetch(facts.flatMap(f=>{const a=get(M.path(f.activityRef)),c=get('activityAttendanceCollections/'+f.activityRef.id);return [...(a?.provenanceHead?.id?['migrationEvidence/'+a.provenanceHead.id]:[]),...(c?.periodRef?[M.path(c.periodRef)]:[])];}));}
- function all(collection,filters=[]){let cursor,rows=[];for(let page=0;page<50;page++){const next=db.query({collection,filters,limit:20,order:[{field:'__name__',direction:'ASCENDING'}],...(cursor?{cursor:[cursor]}:{})});rows.push(...next.map(r=>r.data));if(next.length<20)return rows;cursor=new F.DocumentReference('projects/'+options.config.projectId+'/databases/(default)/documents/'+(f4DevBoundary_().root?f4DevBoundary_().root+'/':'')+collection+'/'+next[next.length-1].data.id);}N(false,'SCOPE_TOO_LARGE','FREQUENCY_REQUIRES_PAGING');}
+ function hydrate(facts,admin){if(facts.length&&!semesters.length){semesters=all('academicSemesters');semesters.forEach(s=>cache.set('academicSemesters/'+s.id,s));}prefetch(facts.flatMap(f=>[M.path(f.activityRef),'activityAttendanceCollections/'+f.activityRef.id,...(f.periodId?['activityFrequencyPeriods/'+f.periodId]:[]),...(f.cycleId?['presentationCycles/'+f.cycleId]:[]),...((f.pendingJustificationRef||f.lastJustificationRef||f.justificationDecisionRef)?[M.path(f.pendingJustificationRef||f.lastJustificationRef||f.justificationDecisionRef)]:[]),...(admin?['memberAggregateHeads/'+f.personRef.id,'memberIdentities/'+f.personRef.id,'memberPortalProfiles/'+f.personRef.id]:[])]));prefetch(facts.flatMap(f=>get('activityAttendanceCollections/'+f.activityRef.id)?.exceptionalWindowRefs||[]).map(M.path));prefetch(facts.flatMap(f=>{const a=get(M.path(f.activityRef)),c=get('activityAttendanceCollections/'+f.activityRef.id);return [...(a?.provenanceHead?.id?['migrationEvidence/'+a.provenanceHead.id]:[]),...(c?.periodRef?[M.path(c.periodRef)]:[])];}));}
+ function all(collection,filters=[]){const lim=['canonicalActivities','activityAttendance'].includes(collection)?100:20;let cursor,rows=[];for(let page=0;page<50;page++){const next=db.query({collection,filters,limit:lim,order:[{field:'__name__',direction:'ASCENDING'}],...(cursor?{cursor:[cursor]}:{})});rows.push(...next.map(r=>r.data));if(next.length<lim)return rows;cursor=new F.DocumentReference('projects/'+options.config.projectId+'/databases/(default)/documents/'+(f4DevBoundary_().root?f4DevBoundary_().root+'/':'')+collection+'/'+next[next.length-1].data.id);}N(false,'SCOPE_TOO_LARGE','FREQUENCY_REQUIRES_PAGING');}
  const justStatus=s=>({PREVIOUS:'PREVIA',PENDING:'ENVIADA',CORRECTION_REQUESTED:'AJUSTE_SOLICITADO',APPROVED:'DEFERIDA',EXCUSED:'ABONADA',REJECTED:'INDEFERIDA',CLOSED_WITHOUT_ABSENCE:'ENCERRADA_SEM_FALTA',HISTORICAL_PARTIAL:'HISTORICO_INCOMPLETO'}[s]||'');
  function row(fact,admin=false,selectedJustification){
   const activity=get(M.path(fact.activityRef)),collection=get('activityAttendanceCollections/'+fact.activityRef.id);N(activity&&collection,'UNRESOLVED_DEPENDENCY');
@@ -66,19 +66,28 @@ function f4ActivitiesFrequencyCompat_(options){
   const people=population(cycle,heads);
   const cycles=all('presentationCycles');cycles.forEach(c=>cache.set('presentationCycles/'+c.id,c));semesters=all('academicSemesters');
   semesters.forEach(s=>cache.set('academicSemesters/'+s.id,s));
-  const activities=all('canonicalActivities').filter(a=>{const id=a.cycleId||a.cycleRef?.id||a.cycleRef?.ref?.id;return !id||id===cycle.id;}),authorized=[],missing=[];
+  const cycleSemIds=new Set(semesters.filter(s=>(s.cycleId||s.cycleRef?.id||s.cycleRef?.ref?.id)===cycle.id).map(s=>s.id));
+  const byId=new Map(),addCand=list=>{for(const a of list){const id=a.cycleId||a.cycleRef?.id||a.cycleRef?.ref?.id;if((!id||id===cycle.id)&&!byId.has(a.id))byId.set(a.id,a);}};
+  addCand(all('canonicalActivities',[{field:'cycleRef',op:'EQUAL',value:M.ref('cycle',cycle.id)}]));
+  if(!byId.size)addCand(all('canonicalActivities',[{field:'cycleId',op:'EQUAL',value:cycle.id}]));
+  for(const sid of cycleSemIds)addCand(all('canonicalActivities',[{field:'academicSemesterId',op:'EQUAL',value:sid}]));
+  for(const rm of ['HISTORICAL_PARTIAL','HISTORICAL_RECOGNIZED'])addCand(all('canonicalActivities',[{field:'recordMode',op:'EQUAL',value:rm}]));
+  const activities=[...byId.values()].sort((x,y)=>x.id<y.id?-1:x.id>y.id?1:0),authorized=[],missing=[];
   prefetch(activities.map(a=>'activityAttendanceCollections/'+a.id));
   for(const a of activities){
    cache.set('canonicalActivities/'+a.id,a);
    const collection=get('activityAttendanceCollections/'+a.id);
    const resolved=f4ActivityFrequencyCycle_(a,collection||{},{},get,semesters);
    if(resolved.cycleId!==cycle.id)continue;
-   const access=ports.readAuthority(['canonicalActivities/'+a.id],false);check([access]);
+   /* authz checked in batch below */
    if(!['CANCELLED','NOT_OCCURRED','ARCHIVED'].includes(a.status)&&a.typeSnapshot?.countsAttendance&&a.civilDate<=Utilities.formatDate(new Date(clock()),'America/Cuiaba','yyyy-MM-dd')&&!collection?.lastFinalizedAt)missing.push(a.id);
    authorized.push(a);
   }
   const activityIds=new Set(authorized.map(a=>a.id));
-  const facts=heads.flatMap(h=>all('activityAttendance',[{field:'ownerPersonRef',op:'EQUAL',value:h.id}])).filter(f=>activityIds.has(f.activityRef?.id));
+  for(let i=0;i<authorized.length;i+=32)check([ports.readAuthority(authorized.slice(i,i+32).map(a=>'canonicalActivities/'+a.id),false)]);
+  const headIds=new Set(heads.map(h=>h.id));
+  const rawFacts=(!authorized.length||!heads.length)?[]:authorized.length<=heads.length?authorized.flatMap(a=>all('activityAttendance',[{field:'activityRef.id',op:'EQUAL',value:a.id}])).filter(f=>headIds.has(f.ownerPersonRef)):heads.flatMap(h=>all('activityAttendance',[{field:'ownerPersonRef',op:'EQUAL',value:h.id}])).filter(f=>activityIds.has(f.activityRef?.id));
+  const facts=[...new Map(rawFacts.filter(f=>activityIds.has(f.activityRef?.id)).map(f=>[f.id,f])).values()].sort((x,y)=>x.id<y.id?-1:x.id>y.id?1:0);
   N(facts.every(f=>f.personRef?.id&&f.ownerPersonRef===f.personRef.id),'UNRESOLVED_DEPENDENCY','ATTENDANCE_OWNER_CONFLICT');
   hydrate(facts,true);
   // Resolve and filter BEFORE pairing: another cycle cannot consume a pair.
@@ -112,11 +121,21 @@ function f4ActivitiesFrequencyCompat_(options){
   const cursor=params.cursor;if(cursor){C.exact(cursor,['afterId','epoch','cycleId','queue']);N(M.id(cursor.afterId)&&cursor.epoch===epoch&&cursor.cycleId===cycleId&&cursor.queue===queue,'STALE_REVISION','JUSTIFICATION_PAGE_CHANGED');}
   semesters=all('academicSemesters');semesters.forEach(s=>cache.set('academicSemesters/'+s.id,s));
   const states=queue==='HISTORY'?['APPROVED','EXCUSED','REJECTED','CLOSED_WITHOUT_ABSENCE']:queue==='ALL'?['PREVIOUS','PENDING','CORRECTION_REQUESTED','HISTORICAL_PARTIAL','APPROVED','EXCUSED','REJECTED','CLOSED_WITHOUT_ABSENCE']:['PREVIOUS','PENDING','CORRECTION_REQUESTED','HISTORICAL_PARTIAL'];
+  const docRef=id=>new F.DocumentReference('projects/'+options.config.projectId+'/databases/(default)/documents/'+(f4DevBoundary_().root?f4DevBoundary_().root+'/':'')+'activityJustifications/'+id);
+  const buffers=new Map(states.map(st=>[st,{rows:[],cursorId:cursor?.afterId||null,exhausted:false}]));
+  const fillState=st=>{const b=buffers.get(st);if(b.rows.length||b.exhausted)return;const res=db.query({collection:'activityJustifications',filters:[{field:'state',op:'EQUAL',value:st}],limit:20,order:[{field:'__name__',direction:'ASCENDING'}],...(b.cursorId?{cursor:[docRef(b.cursorId)]}:{})}).map(r=>r.data);b.rows.push(...res);if(res.length)b.cursorId=res[res.length-1].id;if(res.length<20)b.exhausted=true;};
   let afterId=cursor?.afterId,items=[],done=false;const authorizations=new Map();
   for(let scan=0;scan<50&&!done&&items.length<11;scan++){
-   const after=afterId?new F.DocumentReference('projects/'+options.config.projectId+'/databases/(default)/documents/'+(f4DevBoundary_().root?f4DevBoundary_().root+'/':'')+'activityJustifications/'+afterId):null;
-   const merged=states.flatMap(state=>db.query({collection:'activityJustifications',filters:[{field:'state',op:'EQUAL',value:state}],limit:20,order:[{field:'__name__',direction:'ASCENDING'}],...(after?{cursor:[after]}:{})}).map(r=>r.data)).sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0),batch=merged.slice(0,20);
-   done=merged.length<20;
+   let batch=[];
+   for(const st of states)fillState(st);
+   while(batch.length<20){
+    let pickSt=null,pickDoc=null;
+    for(const st of states){const head=buffers.get(st).rows[0];if(head&&(!pickDoc||head.id<pickDoc.id)){pickDoc=head;pickSt=st;}}
+    if(!pickSt)break;
+    batch.push(buffers.get(pickSt).rows.shift());
+    if(!buffers.get(pickSt).rows.length&&!buffers.get(pickSt).exhausted)fillState(pickSt);
+   }
+   done=[...buffers.values()].every(b=>b.exhausted&&!b.rows.length);
    prefetch(batch.flatMap(j=>[M.path(j.activityRef),...(j.attendanceRef?[M.path(j.attendanceRef)]:[]),'activityAttendanceCollections/'+j.activityRef.id]));
    for(const j of batch){
     afterId=j.id;const a=get(M.path(j.activityRef)),f=(j.attendanceRef?get(M.path(j.attendanceRef)):null),c=get('activityAttendanceCollections/'+j.activityRef.id);
@@ -134,7 +153,7 @@ function f4ActivitiesFrequencyCompat_(options){
  function read(route,params={}){return ports.readWithAuthoritySnapshot(check=>readSnapshot(route,params,check));}
  function readSnapshot(route,params={},check){
   if(!['/v2/justificativas/pendencias','/admin/frequencia-rh'].includes(route))C.exact(params,[]);
-  cache.clear();temporalValidUntil=Infinity;
+  cache.clear();semesters=[];temporalValidUntil=Infinity;
   const admin=['/v2/justificativas/pendencias','/admin/frequencia-rh'].includes(route),auth=ports.readAuthority(admin?['activityAttendanceRegistry/current']:[],!admin),epoch=get('activityAttendanceRegistry/current')?.epoch||0;let data;check([auth]);
   if(route==='/admin/frequencia-rh'){data=central(params,check);}
   else if(route==='/v2/minha-frequencia'){
