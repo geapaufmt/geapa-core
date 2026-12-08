@@ -134,9 +134,18 @@ function buildEmulatorDocs() {
     docs['presentationThematicRequests/THM_DENSE_' + i].principalAxisRef = ref('policy', 'EIXO_DENSE');
     docs['presentationThematicRequests/THM_DENSE_' + i].submittedRevisionRef = { id: 'TR_DENSE_' + i, number: 1 };
     docs['presentationThematicRequests/THM_DENSE_' + i].acceptedRevisionRef = { id: 'TR_DENSE_' + i, number: 1 };
+    docs['presentationThematicRequests/THM_DENSE_' + i].candidate = {
+      titleOrObject: 'Apresentacao Emulador ' + i,
+      summary: 'Resumo sintetico emulador ' + i,
+      principalAxisRef: ref('policy', 'EIXO_DENSE'),
+      materiality: 'SUBSTANTIAL'
+    };
   }
   for (const i of [5, 6, 7, 8]) {
     delete docs['publicPresentations/APR_DENSE_' + i];
+  }
+  if (docs['activityAttendanceRegistry/current'] && !docs['activityAttendanceRegistry/current'].createdAt) {
+    docs['activityAttendanceRegistry/current'].createdAt = Timestamp.fromMillis(now - 86400000);
   }
 
   for (let i = 16; i <= 19; i++) {
@@ -300,6 +309,7 @@ function buildEmulatorDocs() {
       cycleIds: [cycleId],
       readOnlyPaths: [
         'presentationPolicyReferences/POL_COMPAT_GUIDE',
+        'presentationPolicyReferences/POL_CYCLE_DENSE',
         'presentationPolicyReferences/POL_PUB_DENSE',
         'presentationPolicyReferences/POL_MAT_TPL_DENSE',
         'presentationPolicyReferences/POL_JOINT_DEADLINE',
@@ -525,6 +535,9 @@ test('Onda 4A Firestore Emulator: all 3 batches end-to-end, replay recovery, CAS
       const asg6 = (await db.doc('calendarAssignments/ASG_DENSE_6').get()).data();
       const u5 = (await db.doc('presentationUnitHeads/UNIT_DENSE_5').get()).data();
       const u6 = (await db.doc('presentationUnitHeads/UNIT_DENSE_6').get()).data();
+      const cycPre = (await db.doc('presentationCycles/' + cycleId).get()).data();
+      const cfgPre = (await db.doc(`presentationCycles/${cycleId}/configRevisions/${fx.configId}`).get()).data();
+      const guidePre = (await db.doc('presentationPolicyReferences/POL_COMPAT_GUIDE').get()).data();
       const basisDomain = createDomain(() => { throw Error('UNEXPECTED_IO'); });
       const digest = JSON.parse(basisDomain.run((arg) => {
         const docsMap = Object.fromEntries(arg.entries.map(([p, d]) => [p, codec.decode(d)]));
@@ -538,7 +551,10 @@ test('Onda 4A Firestore Emulator: all 3 batches end-to-end, replay recovery, CAS
           ['calendarAssignments/ASG_DENSE_5', encode(asg5)],
           ['calendarAssignments/ASG_DENSE_6', encode(asg6)],
           ['presentationThematicRequests/THM_DENSE_5', encode(thm5)],
-          ['presentationThematicRequests/THM_DENSE_6', encode(thm6)]
+          ['presentationThematicRequests/THM_DENSE_6', encode(thm6)],
+          ['presentationCycles/' + cycleId, encode(cycPre)],
+          [`presentationCycles/${cycleId}/configRevisions/${fx.configId}`, encode(cfgPre)],
+          ['presentationPolicyReferences/POL_COMPAT_GUIDE', encode(guidePre)]
         ]
       }));
 
@@ -556,7 +572,12 @@ test('Onda 4A Firestore Emulator: all 3 batches end-to-end, replay recovery, CAS
       });
       const compatExec = await runFlow('execute', compatPrep.request);
       assert.equal(compatExec.result.state, 'COMPLETED', JSON.stringify(compatExec.result));
-      assert.equal((await db.doc('presentationSessions/SESS_DENSE_16').get()).data().compatibilityState, 'COMPATIBLE');
+      const s16After = (await db.doc('presentationSessions/SESS_DENSE_16').get()).data();
+      assert.ok(s16After.compatibilityRef?.id);
+      assert.equal((await db.doc('presentationCompatibilityAssessments/' + s16After.compatibilityRef.id).get()).data().result, 'COMPATIBLE');
+      const adminViewAfterCompat = (await db.doc('presentationMemberViews/' + fx.actorPersonId).get()).data();
+      assert.equal(adminViewAfterCompat.state, 'INVALIDATED');
+      assert.equal(adminViewAfterCompat.viewEpoch, 3);
 
       // Lote 4A-1c: PUBLICATION_APPROVE for APR_DENSE_5 & APR_DENSE_6
       const cycDoc = (await db.doc('presentationCycles/' + cycleId).get()).data();
@@ -569,7 +590,7 @@ test('Onda 4A Firestore Emulator: all 3 batches end-to-end, replay recovery, CAS
         presentationRefs: [ref('presentation', 'APR_DENSE_5'), ref('presentation', 'APR_DENSE_6')],
         basisRevisionVector: [
           { ref: ref('presentation', 'APR_DENSE_5'), revision: pr5.revision },
-          { ref: ref('session', 'SESS_DENSE_16'), revision: sess16.revision },
+          { ref: ref('session', 'SESS_DENSE_16'), revision: s16After.revision },
           { ref: ref('thematic', 'THM_DENSE_5'), revision: thm5.revision },
           { ref: ref('assignment', 'ASG_DENSE_5'), revision: asg5.revision },
           { ref: ref('cycle', cycleId), revision: cycDoc.revision },

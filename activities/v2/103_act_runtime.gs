@@ -103,13 +103,14 @@ function f4ActivitiesCreate_(options){
    catch(e){const domainCodes=['VALIDATION_ERROR','INCOMPLETE_REQUEST','AUTHORIZATION_DENIED','NOT_FOUND','STALE_REVISION','CONFLICT','INVALID_STATE_TRANSITION','UNRESOLVED_DEPENDENCY','HUMAN_DECISION_REQUIRED','CAPACITY_EXHAUSTED','THEMATIC_QUOTA_EXHAUSTED','CONFIG_CAPABILITY_DISABLED','DEADLINE_VIOLATION','SCOPE_TOO_LARGE'];if(!domainCodes.includes(e.code))throw e;failure={code:e.code,reasonCode:e.reasonCode||e.code,retryDirective:'STOP_OR_NEW_OPERATION'};writes.clear();effects.length=0;result={code:e.code};}
    const businessState=failure?'REJECTED':'COMMIT_APPLIED';
    // Any source change invalidates every affected public projection and private generation.
-   const affected=new Map();
-   function affectUnit(ur){const u=load(ur);if(u.presentationRef)affected.set(u.presentationRef.id,u.presentationRef);if(u.personRef){const k='presentationMemberViews/'+u.personRef.id,h=get(k);if(h)set(k,{...h,state:'INVALIDATED',viewEpoch:h.viewEpoch+1,rebuildDueAt:M.stamp(now)});}}
+   const affected=new Map(),invalidatedMembers=new Set();
+   function invalidateMember(pid){if(!pid||invalidatedMembers.has(pid))return;const k='presentationMemberViews/'+pid,h=get(k);if(h){invalidatedMembers.add(pid);set(k,{...h,state:'INVALIDATED',viewEpoch:h.viewEpoch+1,rebuildDueAt:M.stamp(now)});}}
+   function affectUnit(ur){const u=load(ur);if(u.presentationRef)affected.set(u.presentationRef.id,u.presentationRef);if(u.personRef)invalidateMember(u.personRef.id);}
    for(const [path,d]of [...writes]){if(!d||path.split('/').length!==2)continue;const col=path.split('/')[0];if(col==='canonicalActivities'&&d.presentationSessionRef){const session=load(d.presentationSessionRef);for(const slot of session.slots||[])if(slot?.unitRef)affectUnit(slot.unitRef);}if(['presentationSessions','calendarAssignments','presentationThematicRequests','presentationDynamicOccupancies','presentationUnitHeads'].includes(col)){if(d.unitRef)affectUnit(d.unitRef);if(col==='presentationUnitHeads')affectUnit(M.ref('unit',d.id));if(col==='presentationSessions')for(const sl of [...(d.slots||[]),...(cache.get(path)?.slots||[])])affectUnit(sl.unitRef);}}
    for(const pr of affected.values()){const k='publicPresentations/'+pr.id,pub=get(k);if(pub?.published&&cmd!=='PUBLICATION_APPROVE')set(k,{...pub,published:false,revision:(pub.revision||0)+1,updatedAt:M.stamp(now)});}
    // Invalidate private generations/public bases atomically with every changed source.
    const sourceChanges=[...writes.entries()];for(const [path,d]of sourceChanges){if(!d)continue;if(['presentationUnitHeads','canonicalPresentations','presentationObligations','presentationMaterialRequirements','presentationCorrectionOpportunities'].includes(path.split('/')[0])){
-     const person=d.personRef?.id||(d.presentationRef?load(d.presentationRef).personRef?.id:undefined);if(person){const k='presentationMemberViews/'+person,h=get(k);if(h)set(k,{...h,state:'INVALIDATED',viewEpoch:h.viewEpoch+1,rebuildDueAt:M.stamp(now)});}
+     const person=d.personRef?.id||(d.presentationRef?load(d.presentationRef).personRef?.id:undefined);invalidateMember(person);
     }
     if(path.startsWith('canonicalPresentations/')){const k='publicPresentations/'+d.id,pub=get(k);if(pub?.published&&cmd!=='PUBLICATION_APPROVE')set(k,{...pub,published:false,revision:(pub.revision||0)+1,updatedAt:M.stamp(now)});}
    }

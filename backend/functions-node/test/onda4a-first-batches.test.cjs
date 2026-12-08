@@ -583,8 +583,12 @@ test('Lote 4A-1b POSITIVE: full lifecycle JOINT_PROPOSE -> JOINT_CONSENT (both S
     assessmentRef: compAssess
   });
   assert.ok(ccPrep.request.target.expected.length <= 24, `COMPOSITION_CONFIRM expected <= 24, got ${ccPrep.request.target.expected.length}`);
+  const adminViewEpochBefore = h.docs['presentationMemberViews/' + h.fx.actorPersonId].viewEpoch;
+  const partnerViewEpochBefore = h.docs['presentationMemberViews/' + h.fx.memberIds[5]].viewEpoch;
   const ccExec = h.executePlan(ccPrep.request, true);
   assert.equal(ccExec.response.businessState, 'COMMIT_APPLIED', JSON.stringify(ccExec.response));
+  assert.equal(h.docs['presentationMemberViews/' + h.fx.actorPersonId].viewEpoch, adminViewEpochBefore + 1);
+  assert.equal(h.docs['presentationMemberViews/' + h.fx.memberIds[5]].viewEpoch, partnerViewEpochBefore + 1);
   assert.equal(h.docs['presentationSessions/SESS_DENSE_16'].slots.length, 2);
   assert.equal(h.docs['canonicalPresentations/APR_DENSE_5'].sessionRef.id, 'SESS_DENSE_16');
   assert.equal(h.docs['canonicalPresentations/APR_DENSE_6'].sessionRef.id, 'SESS_DENSE_16');
