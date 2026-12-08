@@ -107,7 +107,8 @@ class FlowStore extends ActivityStore{
     const prior=this.hostRead(w.path);if(s.missing.size)return;
     const sameBase=!!prior&&[...new Set([...Object.keys(prior),...Object.keys(d)])].every(k=>['state','viewEpoch','rebuildDueAt'].includes(k)||JSON.stringify(encode(prior[k]??null))===JSON.stringify(encode(d[k]??null)));
     const unitOwner=uid=>uid&&this.hostRead('presentationUnitHeads/'+uid)?.personRef?.id;
-    const touched=s.writes.some(ow=>{if(ow.mode!=='set'||ow.path.split('/').length!==2)return false;const [oc]=ow.path.split('/'),od=decode(ow.data);if(['presentationUnitHeads','canonicalPresentations','presentationObligations','presentationMaterialRequirements','presentationCorrectionOpportunities','calendarAssignments','presentationThematicRequests','presentationDynamicOccupancies'].includes(oc))return od?.personRef?.id===id||unitOwner(od?.unitRef?.id)===id;if(oc==='presentationSessions'){const oldSess=this.hostRead(ow.path);return [...(od?.slots||[]),...(oldSess?.slots||[])].some(sl=>unitOwner(sl?.unitRef?.id)===id);}if(oc==='canonicalActivities')return roots.has('canonicalActivities/'+od?.id)||Boolean(boundary&&od?.presentationSessionRef?.id&&allowed('canonicalActivities/'+od?.id,true)&&(this.hostRead('presentationSessions/'+od.presentationSessionRef.id)?.slots||[]).some(sl=>unitOwner(sl?.unitRef?.id)===id));return false;});
+    const presOwner=pid=>pid&&this.hostRead('canonicalPresentations/'+pid)?.personRef?.id;
+    const touched=s.writes.some(ow=>{if(ow.mode!=='set'||ow.path.split('/').length!==2)return false;const [oc]=ow.path.split('/'),od=decode(ow.data);if(['presentationUnitHeads','canonicalPresentations','presentationObligations','presentationMaterialRequirements','presentationCorrectionOpportunities','calendarAssignments','presentationThematicRequests','presentationDynamicOccupancies'].includes(oc))return od?.personRef?.id===id||unitOwner(od?.unitRef?.id)===id||presOwner(od?.presentationRef?.id)===id;if(oc==='presentationSessions'){const oldSess=this.hostRead(ow.path);return [...(od?.slots||[]),...(oldSess?.slots||[])].some(sl=>unitOwner(sl?.unitRef?.id)===id);}if(oc==='canonicalActivities')return roots.has('canonicalActivities/'+od?.id)||Boolean(boundary&&od?.presentationSessionRef?.id&&allowed('canonicalActivities/'+od?.id,true)&&(this.hostRead('presentationSessions/'+od.presentationSessionRef.id)?.slots||[]).some(sl=>unitOwner(sl?.unitRef?.id)===id));return false;});
     if(s.missing.size)return;
     if(!sameBase||d.state!=='INVALIDATED'||d.viewEpoch!==prior.viewEpoch+1||!touched)fail('PILOT_WRITE_DENIED');
     continue;
@@ -145,9 +146,20 @@ class FlowStore extends ActivityStore{
     roots.add(root);added.push(root);continue;
    }
    if(col==='publicPresentations'){
-    const allowed=['publicId','schemaVersion','published','sanitized','cycleId','sourceRevision','updatedAt','title','civilDate','approvedFormat','authorizedAxis','authorizedAxisLabel','permittedDisplay','sourceSnapshotRef','revision'];
-    if(!['PUBLICATION_APPROVE','PUBLICATION_WITHDRAW'].includes(this.routeId.slice(9))||!roots.has('canonicalPresentations/'+id)||d.publicId!==id||d.sanitized!==true||Object.keys(d).some(k=>!allowed.includes(k)))fail('PILOT_WRITE_DENIED');
-    roots.add(root);if(!scope.resourcePaths.includes(root))added.push(root);continue;
+    const allowedFields=['publicId','schemaVersion','published','sanitized','cycleId','sourceRevision','updatedAt','title','civilDate','approvedFormat','authorizedAxis','authorizedAxisLabel','permittedDisplay','sourceSnapshotRef','revision'];
+    const presAllowed=roots.has('canonicalPresentations/'+id)||Boolean(boundary&&allowed('canonicalPresentations/'+id,true));
+    if(s.missing.size)return;
+    if(['PUBLICATION_APPROVE','PUBLICATION_WITHDRAW'].includes(this.routeId.slice(9))){
+     if(this.preparation||w.mode!=='set'||!presAllowed||d.publicId!==id||d.sanitized!==true||Object.keys(d).some(k=>!allowedFields.includes(k)))fail('PILOT_WRITE_DENIED');
+     roots.add(root);if(!scope.resourcePaths.includes(root))added.push(root);continue;
+    }
+    const prior=this.hostRead(w.path);if(s.missing.size)return;
+    const sameBase=!!prior&&prior.published===true&&[...new Set([...Object.keys(prior),...Object.keys(d)])].every(k=>['published','revision','updatedAt'].includes(k)||JSON.stringify(encode(prior[k]??null))===JSON.stringify(encode(d[k]??null)));
+    const unitPres=uid=>{if(!uid)return undefined;const uw=s.writes.find(x=>x.mode==='set'&&x.path==='presentationUnitHeads/'+uid);return (uw&&decode(uw.data)?.presentationRef?.id)||this.hostRead('presentationUnitHeads/'+uid)?.presentationRef?.id;};
+    const touched=s.writes.some(ow=>{if(ow.mode!=='set'||ow.path.split('/').length!==2)return false;const [oc]=ow.path.split('/'),od=decode(ow.data);if(oc==='canonicalPresentations')return od?.id===id;if(['presentationUnitHeads','calendarAssignments','presentationThematicRequests','presentationDynamicOccupancies'].includes(oc))return unitPres(oc==='presentationUnitHeads'?od?.id:od?.unitRef?.id)===id;if(oc==='presentationSessions'){const oldSess=this.hostRead(ow.path);return [...(od?.slots||[]),...(oldSess?.slots||[])].some(sl=>unitPres(sl?.unitRef?.id)===id);}if(oc==='canonicalActivities'&&od?.presentationSessionRef?.id)return (this.hostRead('presentationSessions/'+od.presentationSessionRef.id)?.slots||[]).some(sl=>unitPres(sl?.unitRef?.id)===id);return false;});
+    if(s.missing.size)return;
+    if(this.preparation||w.mode!=='set'||!presAllowed||!sameBase||d.published!==false||d.revision!==(prior.revision||0)+1||d.publicId!==id||d.sanitized!==true||Object.keys(d).some(k=>!allowedFields.includes(k))||!touched)fail('PILOT_WRITE_DENIED');
+    continue;
    }
    if(boundary&&(roots.has(root)||roots.has(w.path)))continue; // Preserve approved exact roots and recovery compatibility.
    if(boundary){

@@ -8,6 +8,8 @@ const { Timestamp } = require('firebase-admin/firestore');
 
 const { createDomain } = require('../src/domain.cjs');
 const { encode, decode } = require('../src/firestore.cjs');
+const { FlowStore } = require('../src/act-flows.cjs');
+const { PROJECT, PRODUCTION } = require('../src/environment.cjs');
 
 const clone = (v) => (v === undefined ? undefined : decode(encode(v)));
 const ref = (kind, id, parent) => (parent ? { kind, id, parent } : { kind, id });
@@ -1004,5 +1006,87 @@ test('Onda 4A-2a POSITIVE & NEGATIVE: SESSION_CONFIGURE covers creation (exists:
       destination: 'ORDINARY',
       decision: { reasonCode: 'PORTAL_PLANNING_DECISION', reason: 'Sem permissao' }
     }, { uid: 'UID_OUTSIDER' }), /AUTHORIZATION_DENIED/);
+  }
+});
+
+test('Onda 4A-2a ADAPTER: FlowStore validates automatic publicPresentations unpublication & presentationMemberViews presOwner invalidation', () => {
+  const op = 'a'.repeat(32);
+  const basePub = {
+    publicId: 'APR_5',
+    schemaVersion: 1,
+    published: true,
+    sanitized: true,
+    cycleId: 'CYC_1',
+    title: 'Apresentacao 5',
+    revision: 2
+  };
+  const makeFixture = (routeId = 'ACT_FLOW_CALENDAR_RELEASE') => {
+    const scope = {
+      projectId: PROJECT,
+      synthetic: !PRODUCTION,
+      revision: 1,
+      resourcePaths: [
+        'presentationCycles/CYC_1',
+        'presentationUnitHeads/UNIT_5',
+        'calendarAssignments/ASG_5',
+        'canonicalPresentations/APR_5',
+        'presentationCorrectionOpportunities/OPP_5',
+        'presentationMemberViews/PES-1',
+        'presentationMemberViews/PES-99'
+      ]
+    };
+    const values = {
+      ['commandExecutorRoutes/' + routeId]: { scopeId: 'SYN_SCOPE' },
+      'actFlowExecutorScopes/SYN_SCOPE': scope,
+      'presentationCycles/CYC_1': { id: 'CYC_1', revision: 1 },
+      'presentationUnitHeads/UNIT_5': { id: 'UNIT_5', personRef: ref('person', 'PES-1'), presentationRef: ref('presentation', 'APR_5') },
+      'calendarAssignments/ASG_5': { id: 'ASG_5', unitRef: ref('unit', 'UNIT_5'), status: 'CONFIRMED' },
+      'canonicalPresentations/APR_5': { id: 'APR_5', personRef: ref('person', 'PES-1'), unitRef: ref('unit', 'UNIT_5') },
+      'presentationCorrectionOpportunities/OPP_5': { id: 'OPP_5', presentationRef: ref('presentation', 'APR_5') },
+      'publicPresentations/APR_5': clone(basePub),
+      'presentationMemberViews/PES-1': { id: 'PES-1', personRef: ref('person', 'PES-1'), state: 'READY', viewEpoch: 1, rebuildDueAt: Timestamp.fromMillis(1000) },
+      'presentationMemberViews/PES-99': { id: 'PES-99', personRef: ref('person', 'PES-99'), state: 'READY', viewEpoch: 1, rebuildDueAt: Timestamp.fromMillis(1000) }
+    };
+    const store = { routeId, operationId: op, preparation: false, validPath: () => true, hostRead: (p) => values[p] };
+    return { scope, values, store };
+  };
+
+  // Positive: source release touches UNIT_5 -> auto-unpublish APR_5 + invalidate PES-1 via presOwner on opportunity
+  {
+    const f = makeFixture('ACT_FLOW_CALENDAR_RELEASE');
+    const s = {
+      missing: new Set(),
+      writes: [
+        { path: 'calendarAssignments/ASG_5', mode: 'set', data: encode({ id: 'ASG_5', unitRef: ref('unit', 'UNIT_5'), status: 'RELEASED' }) },
+        { path: 'presentationCorrectionOpportunities/OPP_5', mode: 'set', data: encode({ id: 'OPP_5', presentationRef: ref('presentation', 'APR_5') }) },
+        { path: 'publicPresentations/APR_5', mode: 'set', data: encode({ ...basePub, published: false, revision: 3, updatedAt: Timestamp.fromMillis(2000) }) },
+        { path: 'presentationMemberViews/PES-1', mode: 'set', data: encode({ id: 'PES-1', personRef: ref('person', 'PES-1'), state: 'INVALIDATED', viewEpoch: 2, rebuildDueAt: Timestamp.fromMillis(2000) }) }
+      ]
+    };
+    FlowStore.prototype.validateWrites.call(f.store, s);
+  }
+
+  // Negative checks: forging published:true, mutating title, missing prior, untouched presentation, untouched memberView
+  for (const mutate of [
+    (f, s) => { s.writes[2].data = encode({ ...basePub, published: true, revision: 3, updatedAt: Timestamp.fromMillis(2000) }); },
+    (f, s) => { s.writes[2].data = encode({ ...basePub, published: false, revision: 3, title: 'Adulterado', updatedAt: Timestamp.fromMillis(2000) }); },
+    (f, s) => { delete f.values['publicPresentations/APR_5']; },
+    (f, s) => { s.writes.shift(); s.writes.shift(); }, // no source write touching APR_5
+    (f, s) => {
+      s.writes[3] = { path: 'presentationMemberViews/PES-99', mode: 'set', data: encode({ id: 'PES-99', personRef: ref('person', 'PES-99'), state: 'INVALIDATED', viewEpoch: 2, rebuildDueAt: Timestamp.fromMillis(2000) }) };
+    }
+  ]) {
+    const f = makeFixture('ACT_FLOW_CALENDAR_RELEASE');
+    const s = {
+      missing: new Set(),
+      writes: [
+        { path: 'calendarAssignments/ASG_5', mode: 'set', data: encode({ id: 'ASG_5', unitRef: ref('unit', 'UNIT_5'), status: 'RELEASED' }) },
+        { path: 'presentationCorrectionOpportunities/OPP_5', mode: 'set', data: encode({ id: 'OPP_5', presentationRef: ref('presentation', 'APR_5') }) },
+        { path: 'publicPresentations/APR_5', mode: 'set', data: encode({ ...basePub, published: false, revision: 3, updatedAt: Timestamp.fromMillis(2000) }) },
+        { path: 'presentationMemberViews/PES-1', mode: 'set', data: encode({ id: 'PES-1', personRef: ref('person', 'PES-1'), state: 'INVALIDATED', viewEpoch: 2, rebuildDueAt: Timestamp.fromMillis(2000) }) }
+      ]
+    };
+    mutate(f, s);
+    assert.throws(() => FlowStore.prototype.validateWrites.call(f.store, s), /PILOT_WRITE_DENIED/);
   }
 });

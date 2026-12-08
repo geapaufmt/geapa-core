@@ -473,7 +473,7 @@ test('Onda 4A-2a Firestore Emulator: all 5 commands end-to-end, viewEpoch dedup,
   let revokedUids = new Set();
   const makeAuth = (uid) => ({
     verifyIdToken: async () => {
-      if (revokedUids.has(uid)) throw Error('revoked');
+      if (revokedUids.has(uid)) throw Object.assign(Error('Firebase ID token has been revoked.'), { code: 'auth/id-token-revoked' });
       const n = Math.floor(Date.now() / 1000);
       return {
         uid, sub: uid, aud: DEMO, iss: 'https://securetoken.google.com/' + DEMO,
@@ -626,6 +626,8 @@ test('Onda 4A-2a Firestore Emulator: all 5 commands end-to-end, viewEpoch dedup,
       assert.equal((await db.doc('presentationSessions/SESS_DENSE_16').get()).data().config.destination, 'ORDINARY');
       assert.equal((await db.doc('presentationMemberViews/' + adminPid).get()).data().viewEpoch, 2);
       assert.equal((await db.doc('presentationMemberViews/' + partnerPid).get()).data().viewEpoch, 3);
+      assert.equal((await db.doc('publicPresentations/APR_DENSE_5').get()).data().published, false);
+      assert.equal((await db.doc('publicPresentations/APR_DENSE_6').get()).data().published, false);
 
       // 5. MEMBER_PRESENTATION_ACTIVITY_CREATE (UNIT_DENSE_22 -> atomic activity, collection, agendaView, session, assignment, presentation, requirement + viewEpoch + 1)
       const assessCreate = await sealAssessment(db, cycleId, configRef, 'ASSESS_EMU_CREATE', {}, now);
@@ -716,7 +718,7 @@ test('Onda 4A-2a Firestore Emulator: all 5 commands end-to-end, viewEpoch dedup,
       assert.equal(v20.viewEpoch, 2, 'Replay/recover must never re-increment viewEpoch');
     });
 
-    await t.test('Concurrent CAS mutation during beforeCommit aborts cleanly without partial writes', async () => {
+    await t.test('Concurrent CAS mutation during afterClaim aborts cleanly without partial writes', async () => {
       const { cycleId, now } = await seed();
       const assessRef = await sealAssessment(db, cycleId, ref('config', 'CFG_DENSE_1', cycleId), 'ASSESS_EMU_CAS', {
         unitRef: ref('unit', 'UNIT_DENSE_20'),
@@ -737,7 +739,7 @@ test('Onda 4A-2a Firestore Emulator: all 5 commands end-to-end, viewEpoch dedup,
       let casErr = null;
       try {
         casResult = await runFlow('execute', prep.request, 'CF_ADMIN', {
-          beforeCommit: async () => {
+          afterClaim: async () => {
             await db.doc('presentationSessions/SESS_DENSE_17').update({ revision: 99 });
           }
         });
@@ -754,7 +756,7 @@ test('Onda 4A-2a Firestore Emulator: all 5 commands end-to-end, viewEpoch dedup,
       assert.equal((await db.doc('presentationSessions/SESS_DENSE_17').get()).data().revision, 99);
     });
 
-    await t.test('M13 revocation (afterClaim token revocation & subject epoch) and outsider isolation fail closed', async () => {
+    await t.test('M13 revocation (afterClaim token & policy revocation & subject epoch) and outsider isolation fail closed', async () => {
       const { cycleId, now, partnerPid } = await seed();
       const assessRef = await sealAssessment(db, cycleId, ref('config', 'CFG_DENSE_1', cycleId), 'ASSESS_EMU_REV', {
         unitRef: ref('unit', 'UNIT_DENSE_20'),
@@ -777,12 +779,55 @@ test('Onda 4A-2a Firestore Emulator: all 5 commands end-to-end, viewEpoch dedup,
             revokedUids.add('CF_ADMIN');
           }
         }),
-        /revoked|ACCESS_REVOKED|AUTH_BINDING_INVALID/
+        /AUTH_BINDING_INVALID|ACCESS_REVOKED|revoked/
       );
       assert.equal((await db.doc('commandReceipts/' + prep.request.operationId).get()).exists, false);
 
-      // Subject revocation + outsider rejection
+      // M13 policy revocation during afterClaim fails closed at finalize recheck without domain writes,
+      // and pre-execute M13 policy revocation rejects at admission before creating any receipt
       revokedUids.clear();
+      const assessPolRef = await sealAssessment(db, cycleId, ref('config', 'CFG_DENSE_1', cycleId), 'ASSESS_EMU_REV_POL', {
+        unitRef: ref('unit', 'UNIT_DENSE_20'),
+        sessionRef: ref('session', 'SESS_DENSE_17')
+      }, now);
+      const prepPol = await runFlow('flowPrepare', {
+        operationId: opId(),
+        commandType: 'ACT.CALENDAR_RESERVE',
+        payload: {
+          unitRef: ref('unit', 'UNIT_DENSE_20'),
+          sessionRef: ref('session', 'SESS_DENSE_17'),
+          mode: 'BOARD_INITIAL',
+          assessmentRef: assessPolRef
+        }
+      });
+      const prepPreRev = await runFlow('flowPrepare', {
+        operationId: opId(),
+        commandType: 'ACT.CALENDAR_RESERVE',
+        payload: {
+          unitRef: ref('unit', 'UNIT_DENSE_20'),
+          sessionRef: ref('session', 'SESS_DENSE_17'),
+          mode: 'BOARD_INITIAL',
+          assessmentRef: assessPolRef
+        }
+      });
+      const polExec = await runFlow('execute', prepPol.request, 'CF_ADMIN', {
+        afterClaim: async () => {
+          await db.doc('memberAuthzPolicies/POL_ACT_ADMIN_PRES').update({ active: false });
+          await db.doc('memberAuthzPolicies/POL_ACT_PRES_PRES').update({ active: false });
+        }
+      });
+      assert.equal(polExec.result.state, 'FAILED', JSON.stringify(polExec.result));
+      assert.equal(polExec.result.code, 'DENIED', JSON.stringify(polExec.result));
+      assert.equal((await db.doc('presentationUnitHeads/UNIT_DENSE_20').get()).data().assignmentRef, undefined);
+      assert.equal((await db.doc('presentationSessions/SESS_DENSE_17').get()).data().slots.length, 0);
+
+      await assert.rejects(
+        runFlow('execute', prepPreRev.request, 'CF_ADMIN'),
+        /AUTHORIZATION_DENIED|M13_AUTHZ_DENIED|ACCESS_REVOKED/
+      );
+      assert.equal((await db.doc('commandReceipts/' + prepPreRev.request.operationId).get()).exists, false);
+
+      // Subject revocation + outsider rejection
       await db.doc('memberAuthzSubjects/' + partnerPid).update({ active: false, authzEpoch: 9 });
       await assert.rejects(
         runFlow('flowPrepare', {
