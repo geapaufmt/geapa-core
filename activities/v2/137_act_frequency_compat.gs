@@ -69,7 +69,7 @@ function f4ActivitiesFrequencyCompat_(options){
   const cycleSemIds=new Set(semesters.filter(s=>(s.cycleId||s.cycleRef?.id||s.cycleRef?.ref?.id)===cycle.id).map(s=>s.id));
   const byId=new Map(),addCand=list=>{for(const a of list){const id=a.cycleId||a.cycleRef?.id||a.cycleRef?.ref?.id;if((!id||id===cycle.id)&&!byId.has(a.id))byId.set(a.id,a);}};
   addCand(all('canonicalActivities',[{field:'cycleRef',op:'EQUAL',value:M.ref('cycle',cycle.id)}]));
-  if(!byId.size)addCand(all('canonicalActivities',[{field:'cycleId',op:'EQUAL',value:cycle.id}]));
+  addCand(all('canonicalActivities',[{field:'cycleId',op:'EQUAL',value:cycle.id}]));
   for(const sid of cycleSemIds)addCand(all('canonicalActivities',[{field:'academicSemesterId',op:'EQUAL',value:sid}]));
   for(const rm of ['HISTORICAL_PARTIAL','HISTORICAL_RECOGNIZED'])addCand(all('canonicalActivities',[{field:'recordMode',op:'EQUAL',value:rm}]));
   const activities=[...byId.values()].sort((x,y)=>x.id<y.id?-1:x.id>y.id?1:0),authorized=[],missing=[];

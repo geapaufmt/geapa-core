@@ -423,6 +423,7 @@ test('PRB-24 (137): central avoids cross-cycle scans & duplicate semester querie
     'presentationCycles/C1': { id: 'C1', status: 'OPEN', cycleLabel: 'Ciclo 1', revision: 1, frequencyPlanning: { periods: [] } },
     'academicSemesters/S1': { id: 'S1', cycleId: 'C1', cycleRef: { kind: 'cycle', id: 'C1' }, label: '2026/1' },
     'canonicalActivities/A1': { id: 'A1', cycleRef: { kind: 'cycle', id: 'C1' }, cycleId: 'C1', academicSemesterId: 'S1', status: 'OCCURRED', civilDate: '2026-10-01', typeSnapshot: { countsAttendance: true, portalModel: {} } },
+    'canonicalActivities/A2_CYCLEID': { id: 'A2_CYCLEID', cycleId: 'C1', status: 'OCCURRED', civilDate: '2026-10-02', typeSnapshot: { countsAttendance: true, portalModel: {} } },
     'canonicalActivities/OTHER_CYC': { id: 'OTHER_CYC', cycleRef: { kind: 'cycle', id: 'C2' }, cycleId: 'C2', status: 'OCCURRED', civilDate: '2025-10-01', typeSnapshot: { countsAttendance: true, portalModel: {} } },
     'activityAttendanceCollections/A1': { id: 'A1', lastFinalizedAt: 1000, frequencyBasis: { unit: 'ACTIVITY', justifiedMode: 'EXCLUDE', excusedMode: 'EXCLUDE' } },
     'memberAggregateHeads/P1': { id: 'P1', kind: 'PERSON', revision: 1, paths: ['memberIdentities/P1', 'memberLinks/L1'] },
@@ -486,7 +487,7 @@ test('PRB-24 (137): central avoids cross-cycle scans & duplicate semester querie
 
   queryLog.length = 0;
   const rh = reader.read('/admin/frequencia-rh', { cycleId: 'C1' }).data;
-  a.equal(rh.activities.length, 1);
+  a.equal(rh.activities.map((x) => x.id).join(','), 'A1,A2_CYCLEID');
   a.equal(queryLog.some((q) => q.collection === 'canonicalActivities' && q.filters.length === 0), false, 'central must never issue unfiltered canonicalActivities scan');
   a.equal(queryLog.filter((q) => q.collection === 'academicSemesters').length, 1, 'academicSemesters must be queried only once per central read');
 
