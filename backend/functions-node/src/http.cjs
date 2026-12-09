@@ -3,8 +3,10 @@ const {fence,fail}=require('./environment.cjs');
 const {viewTypeOf,resolveValidatedRouteForAction,resolveCanonicalCommandTypeForAction}=require('./canonical-catalogs.cjs');
 const {CANONICAL_ERROR_CODES,safeProjectionBreakdown,safeProjectionErrorCode}=require('./projection-telemetry.cjs');
 const PROFILE=require('./runtime-profile.cjs').profile,ORIGIN=PROFILE.origin,ENVIRONMENT=PROFILE.environment,COMPONENT=ENVIRONMENT==='PROD'?'geapa-command-prod':'geapa-command-dev-pilot';
-const METRIC_KEYS=['reads','writes','sdkCalls','transactionAttempts','totalMs','authMs','authCalls','prepareMs','previewMs','admissionMs','reserveMs','claimMs','statusMs','publishMs','providerMs','firestoreMs','discoveryRounds','queryAttempts','queryCalls','queryFailures','emptyQueries','finalizeMs','projectionMs','dependencyCount','appCheckMs','controlReads','controlSdkCalls','domainEvaluationMs','domainCpuMs','projectionViewsCount','projectionStaleCount','projectionReads','projectionWrites','projectionFirestoreMs','projectionDomainEvalMs','projectionDomainCpuMs','projectionAuthMs','projectionAuthCalls','projectionDiscoveryRounds','projectionRetries'];
+const METRIC_KEYS=['reads','writes','sdkCalls','transactionAttempts','transactions','totalMs','authMs','authCalls','prepareMs','previewMs','admissionMs','reserveMs','claimMs','statusMs','publishMs','providerMs','gcsInitiateMs','gcsProgressMs','gcsChunkMs','gcsInspectMs','base64DecodeMs','releaseMs','firestoreMs','discoveryRounds','queryAttempts','queryCalls','queryFailures','emptyQueries','finalizeMs','projectionMs','dependencyCount','appCheckMs','controlReads','controlSdkCalls','domainEvaluationMs','domainCpuMs','projectionViewsCount','projectionStaleCount','projectionReads','projectionWrites','projectionFirestoreMs','projectionDomainEvalMs','projectionDomainCpuMs','projectionAuthMs','projectionAuthCalls','projectionDiscoveryRounds','projectionRetries'];
+const STORAGE_ACTIONS=new Set(['storageStart','storageStatus','storageChunk','storageFinalize']);
 function safeOpId(v){return typeof v==='string'&&/^[a-f0-9]{32}$/.test(v)?v:null;}
+function safeEffectIdHash(v){return typeof v==='string'&&/^[a-f0-9]{16}$/.test(v)?v:null;}
 function safeDiscovery(v){
  if(!v||!Number.isSafeInteger(v.rounds)||v.rounds<0||v.rounds>600||!Array.isArray(v.trace))return null;
  const keys=['round','newDocuments','newQueries','cachedDocuments','cachedQueries'];
@@ -60,12 +62,13 @@ function handler({runtime,execute,log=console.info,actions=['prepare','execute',
     const finalCmd=resolveCanonicalCommandTypeForAction(action,telemetry.commandType)||commandType;
     const finalViewType=action&&['projectionRecover','projectionStatus'].includes(action)?(telemetry.viewType||viewType):null;
     const finalOpId=operationId||safeOpId(telemetry.operationId);
+    const finalEffectIdHash=STORAGE_ACTIONS.has(action)?safeEffectIdHash(telemetry.effectIdHash):null;
     const governanceValidated=governanceRead&&(finalRoute==='/admin/gestao-institucional'||readDiscovery!==null);
     metrics=Object.fromEntries(Object.entries(telemetry).filter(([k,v])=>METRIC_KEYS.includes(k)&&Number.isFinite(v)));
     const projectionBreakdown=safeProjectionBreakdown(telemetry.projectionBreakdown);
     const projectionErrorCode=safeProjectionErrorCode(telemetry.projectionErrorCode);
     // No request payloads, raw errors, headers, credentials, names or email in logs.
-    const sinkOut=log(JSON.stringify({component:COMPONENT,environment:ENVIRONMENT,httpStatus,code,internalCode,preparationStage,action,...(finalRoute?{route:finalRoute}:{}),...(finalCmd?{commandType:finalCmd}:{}),...(finalViewType?{viewType:finalViewType}:{}),correlationId,...(governanceValidated?{route:'/admin/gestao-institucional',section:'governance',readDiscovery}:{}),...(projectionBreakdown?{projectionBreakdown}:{}),...(projectionErrorCode?{projectionErrorCode}:{}),metrics,durationMs:Math.round(performance.now()-started),operationId:finalOpId,revision:process.env.K_REVISION||'emulator'}));
+    const sinkOut=log(JSON.stringify({component:COMPONENT,environment:ENVIRONMENT,httpStatus,code,internalCode,preparationStage,action,...(finalRoute?{route:finalRoute}:{}),...(finalCmd?{commandType:finalCmd}:{}),...(finalViewType?{viewType:finalViewType}:{}),...(finalEffectIdHash?{effectIdHash:finalEffectIdHash}:{}),correlationId,...(governanceValidated?{route:'/admin/gestao-institucional',section:'governance',readDiscovery}:{}),...(projectionBreakdown?{projectionBreakdown}:{}),...(projectionErrorCode?{projectionErrorCode}:{}),metrics,durationMs:Math.round(performance.now()-started),operationId:finalOpId,revision:process.env.K_REVISION||'emulator'}));
     if(sinkOut&&typeof sinkOut.then==='function')Promise.resolve(sinkOut).catch(()=>{});
    }catch{}
   }

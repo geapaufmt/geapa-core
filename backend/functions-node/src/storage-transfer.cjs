@@ -35,6 +35,20 @@ class StorageStore extends ActivityStore{
   if(fresh.length&&!this.scope.operational){if(this.scope.resourcePaths.length+fresh.length>480)fail('SCOPE_TOO_LARGE');s.writes.push({path:this.scopePath,mode:'set',data:encode({...this.scope,revision:this.scope.revision+1,resourcePaths:[...this.scope.resourcePaths,...fresh]})});}
  }
 }
+const CANONICAL_BASE64_RE=/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+/**
+ * Validates canonical padded Base64 in O(n) without re-encoding the decoded buffer.
+ */
+function decodeCanonicalBase64(str,maxBytes=GCS.CHUNK){
+ if(typeof str!=='string'||!str.length||str.length%4!==0||str.length>Math.ceil(maxBytes/3)*4||!CANONICAL_BASE64_RE.test(str))fail('COMMAND_PAYLOAD_INVALID');
+ if(str.endsWith('==')){if(!/[AQgw]/.test(str[str.length-3]))fail('COMMAND_PAYLOAD_INVALID');}
+ else if(str.endsWith('=')){if(!/[AEIMQUYcgkosw048]/.test(str[str.length-2]))fail('COMMAND_PAYLOAD_INVALID');}
+ const pad=str.endsWith('==')?2:str.endsWith('=')?1:0,expected=(str.length/4)*3-pad;
+ const bytes=Buffer.from(str,'base64');
+ if(bytes.length!==expected||bytes.length<1||bytes.length>maxBytes)fail('COMMAND_PAYLOAD_INVALID');
+ return bytes;
+}
+function effectIdHash(id){return crypto.createHash('sha256').update('geapa-storage-effect-v1:'+id).digest('hex').slice(0,16);}
 function contract(body){
  if(!body||Object.keys(body).sort().join()!=='action,request'||!['storageStart','storageStatus','storageChunk','storageFinalize'].includes(body.action))fail('COMMAND_PAYLOAD_INVALID');
  const r=body.request,keys=body.action==='storageChunk'?'contentBase64,effectRef,offset':'effectRef';
@@ -42,46 +56,85 @@ function contract(body){
  return r;
 }
 async function transfer(options){
- const {body,db,auth,token,appCheck,appCheckToken,origin,hooks={}}=options,env=fence(),r=contract(body),start=performance.now();
+ const {body,db,auth,token,appCheck,appCheckToken,origin,hooks={},telemetry={}}=options,env=fence(),r=contract(body),start=performance.now();
  if(process.env.GEAPA_ACT_STORAGE_ENABLED!=='true'||!env.emulator&&Object.keys(hooks).length)fail('CONFIG_CAPABILITY_DISABLED');
- const identity=await authenticate(auth,token),store=new StorageStore(db,identity);store.effectId=r.effectRef.id;
- await store.read(()=>store.guard());await appCheckGate(appCheck,appCheckToken,store.control,origin);
- const domain=createDomain(x=>store.io(x)),run=(fn,x)=>{const v=domain.run(fn,x);return v===undefined?undefined:JSON.parse(v);};run('(x)=>nodeIdentity(x)',identity);
- const phase=(name,...args)=>store.transaction(()=>decode(run('(x)=>nodeStoragePhase(x)',{name,args:encode(args)})));
- store.beforeCommit=()=>authenticate(auth,token);
- const system=plan=>require('./trusted-system.cjs').executeSystem(store,run,plan,hooks);
- const held=await phase('acquire',r.effectRef,crypto.randomBytes(16).toString('hex'));
- if(held.status==='CONFIRMED')return {state:'CONFIRMED',effectRef:r.effectRef,artifactRef:held.artifactRef,metrics:store.metrics};
- const plan=held.plan;
+ if(telemetry&&typeof telemetry==='object')telemetry.effectIdHash=effectIdHash(r.effectRef.id);
+ const mMetrics={authCalls:0,authMs:0,appCheckMs:0,providerMs:0,gcsInitiateMs:0,gcsProgressMs:0,gcsChunkMs:0,gcsInspectMs:0,base64DecodeMs:0,releaseMs:0};
+ const verifyAuth=async()=>{const t0=performance.now();mMetrics.authCalls++;try{return await authenticate(auth,token);}finally{mMetrics.authMs+=performance.now()-t0;}};
+ let store=null,held=null,leaseActive=false;
+ const releaseLease=async phase=>{
+  if(!leaseActive||!held?.lease)return;
+  leaseActive=false;
+  const relStart=performance.now();
+  try{await phase('release',r.effectRef,held.lease);}catch{ /* The finite lease remains recoverable after a revoked session or lost reply. */ }
+  finally{mMetrics.releaseMs+=performance.now()-relStart;}
+ };
+ const buildMetrics=()=>({...(store?.metrics||{}),...mMetrics,totalMs:performance.now()-start});
  try{
-  if(held.status==='PENDING')await system(await phase('commandPlan',r.effectRef,'OUTBOX_CLAIM',{effectRef:r.effectRef,expectedAttemptState:'PENDING'}));
-  if(!held.reservation.sessionUri)await phase('attempt',r.effectRef);
-  const provider=await (env.emulator&&hooks.provider?hooks.provider:GCS.runtimeProvider());
-  let uri=held.reservation.sessionUri;
-  if(body.action==='storageStart'&&!uri){
-   if(held.reservation.initiationStartedAt)return {state:'UNKNOWN',reason:'SESSION_RECONCILIATION_REQUIRED',effectRef:r.effectRef};
-   await phase('initiating',r.effectRef,held.lease);
-   const created=await provider.initiate(plan);await phase('saveSession',r.effectRef,held.lease,created.sessionUri);uri=created.sessionUri;
+  const identity=await verifyAuth();
+  store=new StorageStore(db,identity);store.effectId=r.effectRef.id;
+  await store.read(()=>store.guard());
+  const acStart=performance.now();await appCheckGate(appCheck,appCheckToken,store.control,origin);mMetrics.appCheckMs=performance.now()-acStart;
+  const domain=createDomain(x=>store.io(x)),run=(fn,x)=>{const v=domain.run(fn,x);return v===undefined?undefined:JSON.parse(v);};run('(x)=>nodeIdentity(x)',identity);
+  const phase=(name,...args)=>store.transaction(()=>decode(run('(x)=>nodeStoragePhase(x)',{name,args:encode(args)})));
+  store.beforeCommit=()=>verifyAuth();
+  const system=plan=>require('./trusted-system.cjs').executeSystem(store,run,plan,hooks);
+  const timedProvider=async(key,fn)=>{const t0=performance.now();try{return await fn();}finally{const dt=performance.now()-t0;mMetrics[key]+=dt;mMetrics.providerMs+=dt;}};
+  held=await phase('acquire',r.effectRef,crypto.randomBytes(16).toString('hex'));
+  if(held.status==='CONFIRMED'){
+   return {state:'CONFIRMED',effectRef:r.effectRef,artifactRef:held.artifactRef,metrics:buildMetrics()};
   }
-  if(body.action==='storageFinalize'){
-   const observation=await provider.inspect(plan);
-   if(observation.outcome!=='CONFIRMED')return {state:'UNKNOWN',effectRef:r.effectRef};
-   await phase('digest',r.effectRef,observation);
-   const z=(await phase('source',r.effectRef)).out,evidenceRef=await phase('evidence',r.effectRef,z,observation);
-   const p=z.status==='UNKNOWN'?await phase('commandPlan',r.effectRef,'OUTBOX_RECONCILE',{effectRef:r.effectRef,attemptId:z.attemptId,reconciliationEvidenceRef:evidenceRef,provenOutcome:'CONFIRMED'}):await phase('commandPlan',r.effectRef,'OUTBOX_OBSERVE',{effectRef:r.effectRef,attemptId:z.attemptId,leaseFence:z.leaseFence,outcome:'CONFIRMED',evidenceRef,externalId:observation.externalId});
-   await system(p);
-   const done=(await phase('source',r.effectRef)).out;
-   return {state:done.status,effectRef:r.effectRef,artifactRef:done.artifactRef,metrics:{...store.metrics,totalMs:performance.now()-start}};
+  leaseActive=!!held.lease;
+  const plan=held.plan;
+  try{
+   if(held.status==='PENDING')await system(await phase('commandPlan',r.effectRef,'OUTBOX_CLAIM',{effectRef:r.effectRef,expectedAttemptState:'PENDING'}));
+   if(!held.reservation.sessionUri)await phase('attempt',r.effectRef);
+   const provStart=performance.now();const provider=await (env.emulator&&hooks.provider?hooks.provider:GCS.runtimeProvider());mMetrics.providerMs+=performance.now()-provStart;
+   let uri=held.reservation.sessionUri,justInitiated=false;
+   if(body.action==='storageStart'&&!uri){
+    if(held.reservation.initiationStartedAt){await releaseLease(phase);return {state:'UNKNOWN',reason:'SESSION_RECONCILIATION_REQUIRED',effectRef:r.effectRef,metrics:buildMetrics()};}
+    await phase('initiating',r.effectRef,held.lease);
+    const created=await timedProvider('gcsInitiateMs',()=>provider.initiate(plan));
+    await phase('saveSession',r.effectRef,held.lease,created.sessionUri);
+    uri=created.sessionUri;justInitiated=true;
+   }
+   if(body.action==='storageFinalize'){
+    const observation=await timedProvider('gcsInspectMs',()=>provider.inspect(plan));
+    if(observation.outcome!=='CONFIRMED'){await releaseLease(phase);return {state:'UNKNOWN',effectRef:r.effectRef,metrics:buildMetrics()};}
+    await phase('digest',r.effectRef,observation);
+    const z=(await phase('source',r.effectRef)).out,evidenceRef=await phase('evidence',r.effectRef,z,observation);
+    const p=z.status==='UNKNOWN'?await phase('commandPlan',r.effectRef,'OUTBOX_RECONCILE',{effectRef:r.effectRef,attemptId:z.attemptId,reconciliationEvidenceRef:evidenceRef,provenOutcome:'CONFIRMED'}):await phase('commandPlan',r.effectRef,'OUTBOX_OBSERVE',{effectRef:r.effectRef,attemptId:z.attemptId,leaseFence:z.leaseFence,outcome:'CONFIRMED',evidenceRef,externalId:observation.externalId});
+    await system(p);
+    const done=(await phase('source',r.effectRef)).out;
+    await releaseLease(phase);
+    return {state:done.status,effectRef:r.effectRef,artifactRef:done.artifactRef,metrics:buildMetrics()};
+   }
+   if(!uri){await releaseLease(phase);return {state:'UNKNOWN',effectRef:r.effectRef,metrics:buildMetrics()};}
+   let progress=justInitiated?{state:'UPLOADING',offset:0}:null;
+   if(body.action==='storageChunk'){
+    if(!Number.isSafeInteger(r.offset)||r.offset<0)fail('COMMAND_PAYLOAD_INVALID');
+    const b64Start=performance.now();const bytes=decodeCanonicalBase64(r.contentBase64,GCS.CHUNK);mMetrics.base64DecodeMs=performance.now()-b64Start;
+    if(r.offset%262144||r.offset+bytes.length>plan.descriptor.size||(r.offset+bytes.length<plan.descriptor.size&&bytes.length%262144))fail('VALIDATION_ERROR');
+    if(r.offset===0&&plan.descriptor?.mime&&!GCS.hasValidMagicBytes(bytes.subarray(0,16),plan.descriptor.mime))fail('VALIDATION_ERROR');
+    const chunkRes=await timedProvider('gcsChunkMs',()=>provider.chunk(plan,uri,r.offset,bytes));
+    if(chunkRes?.state==='UPLOADED'){progress={state:'UPLOADED',offset:plan.descriptor.size};}
+    else if(chunkRes?.state==='UPLOADING'&&Number.isSafeInteger(chunkRes.offset)&&chunkRes.offset>=r.offset+bytes.length){progress={state:'UPLOADING',offset:chunkRes.offset};}
+    else{
+     progress=await timedProvider('gcsProgressMs',()=>provider.progress(plan,uri));
+     if(progress.state!=='UPLOADED'&&(progress.offset===null||progress.offset<r.offset+bytes.length))fail('REVISION_CONFLICT');
+    }
+   }else if(!progress){
+    progress=await timedProvider('gcsProgressMs',()=>provider.progress(plan,uri));
+   }
+   await releaseLease(phase);
+   return {...progress,effectRef:r.effectRef,chunkBytes:GCS.CHUNK,metrics:buildMetrics()};
+  }finally{
+   await releaseLease(phase);
   }
-  if(!uri)return {state:'UNKNOWN',effectRef:r.effectRef};
-  let progress=await provider.progress(plan,uri);
-  if(body.action==='storageChunk'){
-   if(!Number.isSafeInteger(r.offset)||typeof r.contentBase64!=='string'||r.contentBase64.length>Math.ceil(GCS.CHUNK/3)*4)fail('COMMAND_PAYLOAD_INVALID');
-   const bytes=Buffer.from(r.contentBase64,'base64');if(bytes.toString('base64')!==r.contentBase64)fail('COMMAND_PAYLOAD_INVALID');
-   if(progress.state==='UPLOADING'&&progress.offset===r.offset){await provider.chunk(plan,uri,r.offset,bytes);progress=await provider.progress(plan,uri);}
-   else if(progress.offset===null||progress.offset<r.offset+bytes.length)fail('REVISION_CONFLICT');
+ }finally{
+  if(telemetry&&typeof telemetry==='object'){
+   Object.assign(telemetry,buildMetrics());
   }
-  return {...progress,effectRef:r.effectRef,chunkBytes:GCS.CHUNK,metrics:{...store.metrics,totalMs:performance.now()-start}};
- }finally{try{await phase('release',r.effectRef,held.lease);}catch{ /* The finite lease remains recoverable after a revoked session or lost reply. */ }}
+ }
 }
-module.exports={StorageStore,CONTROL,contract,transfer};
+module.exports={StorageStore,CONTROL,contract,decodeCanonicalBase64,effectIdHash,transfer};
