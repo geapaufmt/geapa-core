@@ -125,9 +125,10 @@ function f4MemberEnrollmentContract_(){
   N(old.revision===expectedRevision,'REVISION_CONFLICT');const uid=identity(old,verified,now,projectId);N(old.uid===uid&&old.status==='ACCEPTED'&&old.respondedAt!==null,'ACCESS_REVOKED');
   const state=completeness(get,old.profile,today);N(state.complete,'COMMAND_PAYLOAD_INVALID');
   const claim=get('memberIdentifierClaims/'+C.hash({kind:'CPF',value:state.profile.cpf}));N(!claim||claim.active===true&&claim.idPessoa===old.personId,'RECONCILIATION_REQUIRED');
-  const receipt=old.normAcknowledgement;N(receipt&&receipt.personId===old.personId&&receipt.enrollmentId===old.id&&receipt.uid===uid,'AUTH_BINDING_INVALID');
-  const expected=normReceipt({personId:old.personId,enrollmentId:old.id,uid,catalog:norms,accepted:true,now:receipt.at,termVersion:receipt.termVersion});
-  N(K.equal(expected,receipt)&&receipt.at>=old.respondedAt&&receipt.at<=now,'AUTH_BINDING_INVALID');
+  const receipt=old.normAcknowledgement;N(receipt,'NORM_ACKNOWLEDGEMENT_REQUIRED');
+  N(receipt.personId===old.personId&&receipt.enrollmentId===old.id&&receipt.uid===uid&&receipt.at>=old.respondedAt&&receipt.at<=now,'AUTH_BINDING_INVALID');
+  const current=normReceipt({personId:old.personId,enrollmentId:old.id,uid,catalog:norms,accepted:true,now,termVersion:receipt.termVersion});
+  N(K.equal({...current,at:receipt.at},receipt),'NORMATIVE_VERSION_CONFLICT');
   // Returns protected ingress facts, never active membership. The caller must
   // commit them together with the existing ingress/binding kernel and receipt.
   return {personId:old.personId,uid,enrollmentId:old.id,membershipType:old.approval.membershipType,effectiveDate:today,completedAt:now,courseId:state.course.id,courseRevision:state.course.revision,profile:state.profile,normAcknowledgement:receipt};

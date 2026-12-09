@@ -35,8 +35,12 @@ function f4MemberEnrollmentPortal_({config,identity,clock=Date.now}){
    const courses=ids.map(id=>get('memberCourseCatalog/'+id)).filter(v=>v?.active===true).map(v=>({id:v.id,name:v.name,institution:v.institution||null,campus:v.campus||null,level:v.level||null}));
    const axisIds=s.policy.interestAxisIds||[];N(Array.isArray(axisIds)&&axisIds.length<=100&&axisIds.every(C.id),'SCHEMA_INVALID');
    const interestAxes=axisIds.map(id=>get('presentationPolicyReferences/'+id)).filter(v=>v?.active===true&&v.approved===true).map(v=>({id:v.id,name:v.label||v.name||v.id}));
+   let normAcknowledgementCurrent=false;
+   if(v.normAcknowledgement&&c.norms.length&&v.normAcknowledgement.termVersion===c.configuration.normTermVersion){
+    try{const currentNorm=E.normReceipt({personId:v.personId,enrollmentId:v.id,uid:identity.uid,catalog:c.norms,accepted:true,now,termVersion:v.normAcknowledgement.termVersion});normAcknowledgementCurrent=K.equal({...currentNorm,at:v.normAcknowledgement.at},v.normAcknowledgement);}catch{normAcknowledgementCurrent=false;}
+   }
    // Identity, CPF and draft data are returned only to the verified invitee.
-   return {ok:true,data:{enrollmentId:v.id,revision:v.revision,status:v.status,admissionApprovalPending,registration:v.registration,membershipType:v.approval?.membershipType||null,entrySemester:core_parseEntrySemesterFromRga_(v.registration.rga),profile:v.profile,expiresAt:v.expiresAt,missing:complete.missing,courseConfirmed:s.approval?.courseId===v.profile.courseId&&!!v.profile.courseId,courses,interestAxes,norms:c.norms.map(n=>({id:n.id,version:n.version,label:n.label||n.title||n.id,pdfUrl:n.pdfUrl})),termsUnavailable:!c.norms.length,normTermVersion:c.configuration.normTermVersion,acknowledgement:E.acknowledgement,normAcknowledgement:v.normAcknowledgement,imageTerm:c.configuration.imageTerm||null,imageManifestation:v.imageManifestation}};
+   return {ok:true,data:{enrollmentId:v.id,revision:v.revision,status:v.status,admissionApprovalPending,registration:v.registration,membershipType:v.approval?.membershipType||null,entrySemester:core_parseEntrySemesterFromRga_(v.registration.rga),profile:v.profile,expiresAt:v.expiresAt,missing:complete.missing,courseConfirmed:s.approval?.courseId===v.profile.courseId&&!!v.profile.courseId,courses,interestAxes,norms:c.norms.map(n=>({id:n.id,version:n.version,label:n.label||n.title||n.id,pdfUrl:n.pdfUrl})),termsUnavailable:!c.norms.length,normTermVersion:c.configuration.normTermVersion,acknowledgement:E.acknowledgement,normAcknowledgement:v.normAcknowledgement,normAcknowledgementCurrent,imageTerm:c.configuration.imageTerm||null,imageManifestation:v.imageManifestation}};
   });
  }
  function prepare(input){

@@ -433,3 +433,72 @@ test('members_context exposes Core-derived admission and invitation capabilities
  const list=JSON.parse(reader.run('(now)=>f4MemberOperationalReader_({config:nodeConfig,identity:{uid:"CF_ADMIN",expiresAt:now+60000},clock:()=>now}).read({route:"/admin/ingressos-membros",params:{}})',now)).data;
  assert.equal(list.items[0].approvedOn,'2026-10-01');
 });
+
+test('enrollment completion exposes distinct norm acknowledgement/conflict codes, recovers terminal read and prevents duplicate links',async t=>{
+ const {docs,call,rh,submit,registration,set}=await fixture('MEMBRO_INGRESSANTE',t);
+ const registered=await rh('/admin/ingressos-membros/cadastrar',registration),id=registered.request.operationId,person=registered.request.target.personId;
+ const enrollment=()=>docs['memberEnrollments/'+id];
+ await rh('/admin/ingressos-membros/convite',{enrollmentId:id,revision:enrollment().revision,action:'SEND',reason:'Convite sintético'});
+ await call('SYN_INVITEE','memberEnrollmentOpen',{});
+ const candidate=(action,payload={})=>submit('SYN_INVITEE','memberEnrollmentPrepare',{revision:enrollment().revision,action,payload});
+ await candidate('ACCEPT');
+ await candidate('SAVE',{profile:{cpf:'52998224725',birthDate:'2001-05-01',countryCode:'BR',stateCode:'MT',city:'Sinop',courseId:'AGRONOMIA_UFMT_SINOP'}});
+
+ // 1) Missing norm acknowledgement fails with NORM_ACKNOWLEDGEMENT_REQUIRED (never AUTH_BINDING_INVALID)
+ await assert.rejects(
+  call('SYN_INVITEE','memberEnrollmentPrepare',{operationId:op(),revision:enrollment().revision,action:'COMPLETE',payload:{}}),
+  err=>err.code==='NORM_ACKNOWLEDGEMENT_REQUIRED'
+ );
+ assert.equal(enrollment().status,'ACCEPTED');
+ assert.equal(Object.values(docs).filter(v=>v?.schemaVersion==='m1-memberLinks-v1'&&v.idPessoa===person).length,0);
+
+ // 2) Acknowledge current terms, then bump normTermVersion -> context flags normAcknowledgementCurrent=false & COMPLETE fails with NORMATIVE_VERSION_CONFLICT
+ const terms=(await call('SYN_INVITEE','memberEnrollmentRead',{})).result.data;
+ assert.equal(terms.normAcknowledgementCurrent,false);
+ await candidate('ACKNOWLEDGE',{accepted:true,termVersion:terms.normTermVersion,documents:terms.norms.map(({id,version})=>({id,version}))});
+ assert.equal((await call('SYN_INVITEE','memberEnrollmentRead',{})).result.data.normAcknowledgementCurrent,true);
+
+ const termsPath='memberOperationalConfig/enrollmentTerms',oldTerms=docs[termsPath];
+ await set(termsPath,{...oldTerms,revision:oldTerms.revision+1,normTermVersion:'GEAPA_NORM_ACK_V2'});
+ const outdated=(await call('SYN_INVITEE','memberEnrollmentRead',{})).result.data;
+ assert.equal(outdated.normAcknowledgementCurrent,false);
+ await assert.rejects(
+  call('SYN_INVITEE','memberEnrollmentPrepare',{operationId:op(),revision:enrollment().revision,action:'COMPLETE',payload:{}}),
+  err=>err.code==='NORMATIVE_VERSION_CONFLICT'
+ );
+ // Re-acknowledge new term version
+ await candidate('ACKNOWLEDGE',{accepted:true,termVersion:outdated.normTermVersion,documents:outdated.norms.map(({id,version})=>({id,version}))});
+ assert.equal((await call('SYN_INVITEE','memberEnrollmentRead',{})).result.data.normAcknowledgementCurrent,true);
+
+ // 2b) Replace an enrolled norm document with a newer version effective AFTER the prior acknowledgement -> NORMATIVE_VERSION_CONFLICT (never DOMAIN_STATE_INVALID)
+ const oldVersionId=docs[termsPath].normVersionIds[0],oldVersion=docs['institutionalNormVersions/'+oldVersionId];
+ const newVersionId=oldVersionId+'_V2',newApprovalId='APR_'+newVersionId;
+ const todayCuiaba=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Cuiaba',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+ await set('institutionalNormVersions/'+oldVersionId,{...oldVersion,status:'SUPERSEDED'});
+ await set('institutionalNormVersions/'+newVersionId,{...oldVersion,versionId:newVersionId,version:'V2_EFFECTIVE_TODAY',approvalRef:newApprovalId,immutableVersionRef:'IMM_'+newVersionId,approvedOn:todayCuiaba,effectiveFrom:todayCuiaba,status:'CURRENT'});
+ await set('institutionalNormApprovals/'+newApprovalId,{...docs['institutionalNormApprovals/'+oldVersion.approvalRef],id:newApprovalId,version:'V2_EFFECTIVE_TODAY',immutableVersionRef:'IMM_'+newVersionId,approvedOn:todayCuiaba,effectiveFrom:todayCuiaba,active:true});
+ await set(termsPath,{...docs[termsPath],revision:docs[termsPath].revision+1,normVersionIds:[newVersionId,...docs[termsPath].normVersionIds.slice(1)]});
+ // Force prior acknowledgement timestamp strictly before today's effectiveFrom window if same civil day
+ const curE=enrollment();
+ await set('memberEnrollments/'+id,{...curE,createdAt:curE.createdAt-86400000,invitedAt:curE.invitedAt-86400000,respondedAt:curE.respondedAt-86400000,normAcknowledgement:{...curE.normAcknowledgement,at:curE.normAcknowledgement.at-86400000}});
+ const replacedRead=(await call('SYN_INVITEE','memberEnrollmentRead',{})).result.data;
+ assert.equal(replacedRead.normAcknowledgementCurrent,false);
+ await assert.rejects(
+  call('SYN_INVITEE','memberEnrollmentPrepare',{operationId:op(),revision:enrollment().revision,action:'COMPLETE',payload:{}}),
+  err=>err.code==='NORMATIVE_VERSION_CONFLICT'
+ );
+ await candidate('ACKNOWLEDGE',{accepted:true,termVersion:replacedRead.normTermVersion,documents:replacedRead.norms.map(({id,version})=>({id,version}))});
+ assert.equal((await call('SYN_INVITEE','memberEnrollmentRead',{})).result.data.normAcknowledgementCurrent,true);
+
+ // 3) Simulate lost response on COMPLETE -> memberRecover, memberExecute replay, and memberEnrollmentRead all confirm COMPLETED without duplication
+ const prepared=await call('SYN_INVITEE','memberEnrollmentPrepare',{operationId:op(),revision:enrollment().revision,action:'COMPLETE',payload:{}});
+ await assert.rejects(call('SYN_INVITEE','memberExecute',prepared.request,{hooks:{afterCommit(){throw Error('LOST_RESPONSE');}}}),/LOST_RESPONSE/);
+ const recovered=await call('SYN_INVITEE','memberRecover',prepared.key);
+ assert.equal(recovered.dto.receipt.state,'COMPLETED');
+ const replay=await call('SYN_INVITEE','memberExecute',prepared.request);
+ assert.equal(replay.dto.receipt.state,'COMPLETED');
+ const readAfter=(await call('SYN_INVITEE','memberEnrollmentRead',{})).result.data;
+ assert.equal(readAfter.terminal,true);
+ assert.equal(readAfter.status,'COMPLETED');
+ assert.equal(Object.values(docs).filter(v=>v?.schemaVersion==='m1-memberLinks-v1'&&v.idPessoa===person).length,1);
+});
