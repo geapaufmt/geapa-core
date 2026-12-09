@@ -2,19 +2,45 @@
 // Configuration and policy identifiers are protected Core inputs, never browser claims.
 function f4ActivitiesFunctionalPorts_(options){
  const M=f4ActivitiesModel_(),N=M.need,F=f4Firestore_(),C=f4Core_(),db=F.connect(options.config),clock=options.clock||Date.now;
- let snapshot=null,readProofs=null;
+ let snapshot=null,snapshotMemo=null,readProofs=null;
  const get=p=>{if(!snapshot)return db.get(p);if(!snapshot.has(p))snapshot.set(p,db.get(p));return snapshot.get(p);};
  const identity=options.identity,settings=options.settings;
+ const nextTimeBound=(now,candidates)=>{let until=identity.expiresAt;for(const t of candidates){if(Number.isFinite(t)&&t>now&&t<until)until=t;}return until;};
+ const devAdminProfile=now=>{
+  if(snapshotMemo&&snapshotMemo.devAdmin&&now>=snapshotMemo.devAdmin.at&&now<snapshotMemo.devAdmin.until)return snapshotMemo.devAdmin.value;
+  const profile=f4DevAdmin_().profile(get,identity.uid,now);
+  if(snapshotMemo){
+   const raw=get('coreDevAdmins/'+identity.uid);
+   const bounds=[raw?.startsAt?M.ms(raw.startsAt):NaN,raw?.expiresAt?M.ms(raw.expiresAt):NaN,profile?.expiresAt?M.ms(profile.expiresAt):NaN];
+   snapshotMemo.devAdmin={at:now,until:nextTimeBound(now,bounds),value:profile};
+  }
+  return profile;
+ };
+ const identifyMember=(now,allowKey,allowFn)=>{
+  if(snapshotMemo){const hit=snapshotMemo.identified.get(allowKey);if(hit&&now>=hit.at&&now<hit.until)return hit.value;}
+  const identified=f4MemberAuthz_().identify(get,identity.uid,now,allowFn);
+  if(snapshotMemo){
+   const bounds=[M.ms(identified.state.validUntil),M.ms(identified.derived.state.validUntil)];
+   for(const v of Object.values(identified.actor.d)){
+    if(v?.startDate&&/^m1-member(Functions|Governance)/.test(v.schemaVersion||'')){
+     const iv=identified.actor.M.interval(v.startDate,v.endDateReal||v.endDatePlanned||v.endDate);
+     bounds.push(iv.a,iv.z);
+    }
+   }
+   snapshotMemo.identified.set(allowKey,{at:now,until:nextTimeBound(now,bounds),value:identified});
+  }
+  return identified;
+ };
  // Reuse source reads only while assembling one authorization/preparation.
  // The enclosing reader and the command pipeline still recheck fresh sources.
- function sourceSnapshot(fn,force=false,knownPaths=[]){if(snapshot&&!force)return fn();const prior=snapshot;snapshot=new Map();try{
+ function sourceSnapshot(fn,force=false,knownPaths=[]){if(snapshot&&!force)return fn();const prior=snapshot,priorMemo=snapshotMemo;snapshot=new Map();snapshotMemo={devAdmin:null,identified:new Map(),selectors:new Map(),capabilityHints:new Map()};try{
   const paths=[...new Set(['coreDevAdmins/'+identity.uid,'memberAuthorityControl/MEMBERS','memberAuthBindings/'+identity.uid,'portalUsers/'+identity.uid,...settings.policyIds.map(id=>'memberAuthzPolicies/'+id),...knownPaths])];
   function batch(missing){for(let i=0;i<missing.length;i+=180){const part=missing.slice(i,i+180),values=db.getMany(part);part.forEach((p,j)=>snapshot.set(p,values[j]));}}
   batch(paths);
   const binding=get('memberAuthBindings/'+identity.uid);
   if(binding?.idPessoa){batch(['memberAggregateHeads/'+binding.idPessoa,'memberCurrentStates/'+binding.idPessoa,'memberAuthzSubjects/'+binding.idPessoa].filter(p=>!snapshot.has(p)));const head=get('memberAggregateHeads/'+binding.idPessoa);if(Array.isArray(head?.paths)){batch(head.paths.filter(p=>!snapshot.has(p)));const functions=head.paths.filter(p=>p.startsWith('memberFunctions/')).map(get).filter(Boolean);batch([...new Set(functions.flatMap(f=>['memberBoardHeads/'+f.idDiretoria,'memberRoleCatalog/'+f.idCargo,'memberGovernanceTerms/'+f.idTermo]))].filter(p=>!snapshot.has(p)));batch([...new Set(functions.flatMap(f=>get('memberBoardHeads/'+f.idDiretoria)?.paths||[]))].filter(p=>!snapshot.has(p)));}}
   return fn();
- }finally{snapshot=prior;}}
+ }finally{snapshot=prior;snapshotMemo=priorMemo;}}
  // One source snapshot for a list, followed by an independent fresh snapshot
  // for all final proofs. Nothing survives the request or authorizes a writer.
  function readWithAuthoritySnapshot(fn){
@@ -46,12 +72,22 @@ function f4ActivitiesFunctionalPorts_(options){
   }return out;
  }
  function selectors(roleRequired=false){
-  if(!roleRequired&&f4DevAdmin_().profile(get,identity.uid,clock()))return [null,'SELF'].map(actorScope=>({kind:'DEV_ADMIN',sourceId:identity.uid,functionId:null,actorScope}));
-  const a=f4MemberAuthz_().identify(get,identity.uid,clock(),s=>s.state==='SUSPENSO'),result=[];
+  const now=clock(),roleKey=Boolean(roleRequired);
+  if(snapshotMemo){const hit=snapshotMemo.selectors.get(roleKey);if(hit&&now>=hit.at&&now<hit.until)return hit.value.slice();}
+  if(!roleKey&&devAdminProfile(now)){
+   const devRes=[null,'SELF'].map(actorScope=>({kind:'DEV_ADMIN',sourceId:identity.uid,functionId:null,actorScope}));
+   if(snapshotMemo)snapshotMemo.selectors.set(roleKey,{at:now,until:snapshotMemo.devAdmin?.until||identity.expiresAt,value:devRes});
+   return devRes.slice();
+  }
+  const a=identifyMember(now,'SUSP_ANY',s=>s.state==='SUSPENSO'),result=[];
+  const bounds=[snapshotMemo?.identified.get('SUSP_ANY')?.until||identity.expiresAt];
   for(const sourceId of settings.policyIds){const source=get('memberAuthzPolicies/'+sourceId);if(!source?.active)continue;
+   if(source.issuedAt)bounds.push(M.ms(source.issuedAt));if(source.expiresAt)bounds.push(M.ms(source.expiresAt));
    if(source.proofKind==='SELF')result.push({kind:'SELF',sourceId,functionId:null,actorScope:null});
    if(source.proofKind==='ROLE')for(const current of a.derived.currentFunctions){const f=a.actor.d['memberFunctions/'+current.idVigencia],role=f&&a.actor.d['memberRoleCatalog/'+f.idCargo];if(role?.roleKey===source.actorSelector.roleKey&&f.scopeKey===source.actorSelector.actorScope)result.push({kind:'ROLE',sourceId,functionId:f.id,actorScope:f.scopeKey});}
-  }return result;
+  }
+  if(snapshotMemo)snapshotMemo.selectors.set(roleKey,{at:now,until:nextTimeBound(now,bounds),value:result});
+  return result.slice();
  }
  function prepare(input,quotaPrepared=false){f4DevReadTiming_().command(input.commandType);return f4DevReadTiming_().stage('prepare',()=>sourceSnapshot(()=>prepareFromSources(input,quotaPrepared),quotaPrepared));}
  function prepareFromSources(input,quotaPrepared=false){
@@ -117,15 +153,16 @@ function f4ActivitiesFunctionalPorts_(options){
  }
  function readAuthority(resources,self,readCapability,scopeKey){return sourceSnapshot(()=>readAuthorityFromSources(resources,self,readCapability,scopeKey));}
  function readAuthorityFromSources(resources,self,readCapability,scopeKey){
-  if(f4DevAdmin_().profile(get,identity.uid,clock())){
-   const d=f4DevAdmin_(),a=d.identify(get,identity.uid,clock()),capability=readCapability||(self?'ACTIVITY_ATTENDANCE_READ_SELF':'ACTIVITY_BOARD_READ');
+  const now=clock();
+  if(devAdminProfile(now)){
+   const d=f4DevAdmin_(),a=d.identify(get,identity.uid,now),capability=readCapability||(self?'ACTIVITY_ATTENDANCE_READ_SELF':'ACTIVITY_BOARD_READ');
    const q={schemaVersion:'act-authz-request-v13',uid:identity.uid,kind:'DEV_ADMIN',sourceId:identity.uid,functionId:null,actorScope:self?'SELF':null,capability,expected:d.expected(a),tokenExpiresAt:M.stamp(identity.expiresAt),admissionExpiresAt:M.stamp(identity.expiresAt),target:{personId:a.binding.idPessoa,scopeKey:self?'SELF':scopeKey||'ACTIVITIES',boardId:null,roleKey:null,resources,fieldMask:[],command:null},evidenceRefs:[]};
-   return {personId:a.binding.idPessoa,q,proof:d.authorize(get,q,clock()).proof};
+   return {personId:a.binding.idPessoa,q,proof:d.authorize(get,q,now).proof};
   }
-  const capability=readCapability||(self?'ACTIVITY_ATTENDANCE_READ_SELF':'ACTIVITY_BOARD_READ'),identified=f4MemberAuthz_().identify(get,identity.uid,clock(),state=>['PRESENTATION_MATERIAL_READ_SELF','PRESENTATION_MATERIAL_NOTICE_SELF'].includes(capability)&&state.state==='SUSPENSO'&&state.blocked),b=identified.binding,control=identified.control,subject=identified.subject;N(['ACTIVITY_ATTENDANCE_READ_SELF','ACTIVITY_AGENDA_READ_SELF','ACTIVITY_BOARD_READ','PRESENTATION_SELF_READ','PRESENTATION_MATERIAL_READ_SELF','PRESENTATION_MATERIAL_NOTICE_SELF','PRESENTATION_BOARD_READ'].includes(capability),'VALIDATION_ERROR');
+  const capability=readCapability||(self?'ACTIVITY_ATTENDANCE_READ_SELF':'ACTIVITY_BOARD_READ'),identified=identifyMember(now,['PRESENTATION_MATERIAL_READ_SELF','PRESENTATION_MATERIAL_NOTICE_SELF'].includes(capability)?'SUSP_MAT':'SUSP_NONE',state=>['PRESENTATION_MATERIAL_READ_SELF','PRESENTATION_MATERIAL_NOTICE_SELF'].includes(capability)&&state.state==='SUSPENSO'&&state.blocked),b=identified.binding,control=identified.control,subject=identified.subject;N(['ACTIVITY_ATTENDANCE_READ_SELF','ACTIVITY_AGENDA_READ_SELF','ACTIVITY_BOARD_READ','PRESENTATION_SELF_READ','PRESENTATION_MATERIAL_READ_SELF','PRESENTATION_MATERIAL_NOTICE_SELF','PRESENTATION_BOARD_READ'].includes(capability),'VALIDATION_ERROR');
   for(const selector of selectors()){if((selector.kind==='SELF')!==self)continue;const source=get('memberAuthzPolicies/'+selector.sourceId);if(!source.capabilities.includes(capability))continue;
    const q={schemaVersion:'act-authz-request-v13',uid:identity.uid,...selector,capability,expected:{authorityEpoch:control.epoch,policyEpoch:control.policyEpoch,readAuthzEpoch:control.readAuthzEpoch,subjectEpoch:subject.authzEpoch,bindingVersion:b.bindingVersion,personRevision:identified.actor.h.revision,authorizationRevision:source.revision},tokenExpiresAt:M.stamp(identity.expiresAt),admissionExpiresAt:M.stamp(identity.expiresAt),target:{personId:b.idPessoa,scopeKey:self?'SELF':scopeKey||'ACTIVITIES',boardId:null,roleKey:null,resources,fieldMask:[],command:null},evidenceRefs:[]};
-   try{const proof=f4SharedAuthz_().authorize(get,q,clock()).proof;return {personId:b.idPessoa,q,proof};}catch(e){if(!['AUTH_BINDING_INVALID','ACCESS_REVOKED','AUTHORIZATION_DENIED','M13_AUTHZ_DENIED'].includes(e.code))throw e;}
+   try{const proof=f4SharedAuthz_().authorize(get,q,now).proof;return {personId:b.idPessoa,q,proof};}catch(e){if(!['AUTH_BINDING_INVALID','ACCESS_REVOKED','AUTHORIZATION_DENIED','M13_AUTHZ_DENIED'].includes(e.code))throw e;}
   }N(false,'AUTHORIZATION_DENIED');
  }
  function resume(key){
@@ -201,19 +238,32 @@ function f4ActivitiesFunctionalPorts_(options){
   f4SharedAuthz_().recheck(get,auth.q,auth.proof,clock());N((get('activityAttendanceRegistry/current')?.epoch||0)===epoch,'STALE_REVISION','LIST_CHANGED');
   const complete=rows.length<input.limit;return {items,epoch,complete,nextCursor:complete?null:{id:items[items.length-1].id,epoch},...(input.view==='frequency'?{frequency:f4AttendanceFrequency_(items,complete&&!input.cursor)}:{})};
  }
- function capabilityHints(scopeKey='ACTIVITIES'){
-  if(f4DevAdmin_().profile(get,identity.uid,clock()))return new Set(f4ActivitiesAuthzDomain_().contracts().caps);
+ function capabilityHintsSet(scopeKey='ACTIVITIES'){
+  const now=clock(),key=String(scopeKey);
+  if(snapshotMemo){const hit=snapshotMemo.capabilityHints.get(key);if(hit&&now>=hit.at&&now<hit.until)return hit.value;}
+  if(devAdminProfile(now)){
+   const allCaps=new Set(f4ActivitiesAuthzDomain_().contracts().caps);
+   if(snapshotMemo)snapshotMemo.capabilityHints.set(key,{at:now,until:snapshotMemo.devAdmin?.until||identity.expiresAt,value:allCaps});
+   return allCaps;
+  }
   const hints=new Set(),K=f4ActivitiesAuthzDomain_().contracts(),binding=get('memberAuthBindings/'+identity.uid);
-  for(const selector of selectors())if(selector.kind==='ROLE'){
+  const selList=selectors();
+  const bounds=[snapshotMemo?.selectors.get(false)?.until||identity.expiresAt];
+  for(const selector of selList)if(selector.kind==='ROLE'){
    const source=get('memberAuthzPolicies/'+selector.sourceId);
-   try{K.policy(source);K.live(source,clock());}catch(e){if(['AUTH_BINDING_INVALID','ACCESS_REVOKED','M13_AUTHZ_DENIED','AUTHORIZATION_DENIED'].includes(e.code))continue;throw e;}
-   if(source.targets.ownPerson||!source.targets.allowedPersons.includes(binding.idPessoa)||!(source.targets.allowedTargetScopes.includes(scopeKey)||source.targets.resourceScope?.kind==='PRESENTATIONS'&&source.targets.resourceScope.cycleAccess==='ALL'&&/^PRESC_/.test(scopeKey)))continue;
+   if(source?.issuedAt)bounds.push(M.ms(source.issuedAt));if(source?.expiresAt)bounds.push(M.ms(source.expiresAt));
+   try{K.policy(source);K.live(source,now);}catch(e){if(['AUTH_BINDING_INVALID','ACCESS_REVOKED','M13_AUTHZ_DENIED','AUTHORIZATION_DENIED'].includes(e.code))continue;throw e;}
+   if(source.targets.ownPerson||!source.targets.allowedPersons.includes(binding.idPessoa)||!(source.targets.allowedTargetScopes.includes(key)||source.targets.resourceScope?.kind==='PRESENTATIONS'&&source.targets.resourceScope.cycleAccess==='ALL'&&/^PRESC_/.test(key)))continue;
    for(const cap of source.capabilities)if(K.roleCapability(cap,source.actorSelector))hints.add(cap);
   }
+  if(snapshotMemo)snapshotMemo.capabilityHints.set(key,{at:now,until:nextTimeBound(now,bounds),value:hints});
   return hints;
  }
+ function capabilityHints(scopeKey='ACTIVITIES'){
+  return new Set(capabilityHintsSet(scopeKey));
+ }
  function commandAvailable(command,scopeKey='ACTIVITIES'){
-  const contract=f4ActivitiesContracts_()[command];return settings.commands.includes(command)&&!!contract&&contract.capabilities.some(cap=>capabilityHints(scopeKey).has(cap));
+  const contract=f4ActivitiesContracts_()[command];return settings.commands.includes(command)&&!!contract&&contract.capabilities.some(cap=>capabilityHintsSet(scopeKey).has(cap));
  }
  // Availability only, for SELF UI already restricted by readAuthority and ownership.
  // This does not authorize a command; preparation/admission/commit reauthorize it.
@@ -250,10 +300,10 @@ function f4ActivitiesFunctionalPorts_(options){
   const K=f4ActivitiesAuthzDomain_().contracts(),nowMs=clock();
   let hasRoleCompetence=false,hasLiveMatchingPolicy=false,hasExpiredMatchingPolicy=false;
   try{
-   if(f4DevAdmin_().profile(get,identity.uid,nowMs)){
+   if(devAdminProfile(nowMs)){
     hasRoleCompetence=true;hasLiveMatchingPolicy=true;
    }else{
-    const identified=f4MemberAuthz_().identify(get,identity.uid,nowMs,s=>s.state==='SUSPENSO');
+    const identified=identifyMember(nowMs,'SUSP_ANY',s=>s.state==='SUSPENSO');
     const pid=identified.binding.idPessoa;
     const matchingFns=[];
     for(const cur of identified.derived.currentFunctions){
