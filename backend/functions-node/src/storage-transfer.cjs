@@ -195,6 +195,7 @@ async function transfer(options){
   leaseActive=!!held.lease;
   const plan=held.plan;
   try{
+   const provStart=performance.now();const provider=await (env.emulator&&hooks.provider?hooks.provider:GCS.runtimeProvider());mMetrics.providerMs+=performance.now()-provStart;
    const needsClaim=held.status==='PENDING',needsAttempt=!held.reservation.sessionUri;
    if(needsClaim&&held.claimPlan&&body.action==='storageStart'&&typeof hooks.afterSystemReserve!=='function'){
     await system(held.claimPlan,{postPhase:{kind:'attemptAndInitiating',effectRef:r.effectRef,lease:held.lease,markInitiating:needsAttempt}});
@@ -207,7 +208,6 @@ async function transfer(options){
      if(body.action==='storageStart')held.reservation.initiationStartedAt=Date.now();
     }
    }
-   const provStart=performance.now();const provider=await (env.emulator&&hooks.provider?hooks.provider:GCS.runtimeProvider());mMetrics.providerMs+=performance.now()-provStart;
    let uri=held.reservation.sessionUri,justInitiated=false;
    if(body.action==='storageStart'&&!uri){
     const created=await timedProvider('gcsInitiateMs',()=>provider.initiate(plan));

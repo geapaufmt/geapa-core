@@ -23,9 +23,8 @@ function createContains(){
     return out.ok;
    }
    for(const p of out.missing){
-    const missingBefore=evalCtx?.missing?.size||0;
     docs[p]=get(p)||null;
-    if(evalCtx?.missing&&evalCtx.missing.size>missingBefore)incomplete=true;
+    if(evalCtx?.missing?.has(p))incomplete=true;
    }
   }return false;
  };

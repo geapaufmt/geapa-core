@@ -228,3 +228,26 @@ test('B1.3 preserves hooks.afterSystemReserve fallback and NoticeStore systemOpe
   a.equal(store.operationId, 'a'.repeat(32));
   a.throws(() => store.io(JSON.stringify({ kind: 'systemOperationId', operationId: 'bad-id' })), err => err.code === 'COMMAND_TYPE_INVALID');
 });
+
+test('B1.3 resolves GCS provider before persisting initiationStartedAt so transient init failures stay retryable', async () => {
+  const pdf = Buffer.from('%PDF-1.4\n%SYNTHETIC-B13-PROV-FAIL\n');
+  const h = makeB13Harness(pdf);
+  const origRuntimeProvider = WS.runtimeProvider;
+  WS.runtimeProvider = async () => { throw Object.assign(new Error('TRANSIENT_METADATA_ERR'), { code: 'SERVICE_UNAVAILABLE' }); };
+  try {
+    await a.rejects(
+      transfer({ body: { action: 'storageStart', request: { effectRef: h.effectRef } }, db: h.fakeDb, auth: h.auth, token: 'tok', appCheck: h.appCheck, appCheckToken: 'app', origin: ORIGIN }),
+      err => err.code === 'SERVICE_UNAVAILABLE'
+    );
+  } finally {
+    WS.runtimeProvider = origRuntimeProvider;
+  }
+  const mid = h.docs['jobOutbox/' + h.effId];
+  a.equal(mid.workspaceReservation.initiationStartedAt, undefined);
+  a.equal(mid.workspaceReservation.transferLease.until, 0);
+
+  // Subsequent retry with healthy provider must succeed instead of SESSION_RECONCILIATION_REQUIRED
+  const retry = await transfer({ body: { action: 'storageStart', request: { effectRef: h.effectRef } }, db: h.fakeDb, auth: h.auth, token: 'tok', appCheck: h.appCheck, appCheckToken: 'app', origin: ORIGIN, hooks: { provider: h.fakeProvider } });
+  a.equal(retry.state, 'UPLOADING');
+  a.equal(retry.offset, 0);
+});

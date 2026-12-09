@@ -67,7 +67,7 @@ test('act-cycle-scope createContains memoizes strictly intra-eval and rejects st
   a.equal(contains(get(evalCtxA), scope, 'jobOutbox/EFF_1', evalCtxA), true);
   a.equal(getCalls, afterFirst);
 
-  // Incomplete discovery must NEVER be memoized
+  // Incomplete discovery must NEVER be memoized (neither newly discovered nor pre-queued missing paths)
   const incompleteCtx = { missing: new Set(), writes: [] };
   const savedCyc = docs['presentationCycles/SYN_C1'];
   delete docs['presentationCycles/SYN_C1'];
@@ -75,6 +75,13 @@ test('act-cycle-scope createContains memoizes strictly intra-eval and rejects st
   docs['presentationCycles/SYN_C1'] = savedCyc;
   // Next pass on same ctx after missing doc was fetched into Store cache MUST recompute to true
   a.equal(contains(get(incompleteCtx), scope, 'jobOutbox/EFF_1', incompleteCtx), true);
+
+  // Pre-queued missing path (evalCtx.missing already contains path before contains() runs) must also NOT memoize false
+  const preQueuedCtx = { missing: new Set(['presentationCycles/SYN_C1']), writes: [] };
+  delete docs['presentationCycles/SYN_C1'];
+  a.equal(contains(get(preQueuedCtx), scope, 'jobOutbox/EFF_1', preQueuedCtx), false);
+  docs['presentationCycles/SYN_C1'] = savedCyc;
+  a.equal(contains(get(preQueuedCtx), scope, 'jobOutbox/EFF_1', preQueuedCtx), true);
 
   // Post-write in evalCtxA invalidates memo reuse
   evalCtxA.writes.push({ path: 'jobOutbox/EFF_1' });
