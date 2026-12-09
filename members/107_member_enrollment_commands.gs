@@ -73,7 +73,7 @@ function f4MemberEnrollmentCommands_(){
   if(old.approval!==null)N(K.equal(old.approval,approval),'REVISION_CONFLICT');
   const facts=E.ready(get,{...old,approval},U.revision(r,'memberEnrollments/'+old.id),verified,now,s.session.projectId,today,catalog.norms);
   E.eligibleCourse(get,s.policy,facts.courseId);N(!s.approval.courseId||s.approval.courseId===facts.courseId,'REVISION_CONFLICT');
-  N(facts.normAcknowledgement.termVersion===catalog.configuration.normTermVersion,'REVISION_CONFLICT');
+  N(facts.normAcknowledgement.termVersion===catalog.configuration.normTermVersion,'NORMATIVE_VERSION_CONFLICT');
   // The canonical prior approval determines the type. Candidate input cannot
   // promote an incoming member or substitute the institutional decision.
   N(['MEMBRO_INGRESSANTE','MEMBRO_EFETIVO'].includes(facts.membershipType),'DOMAIN_STATE_INVALID');
