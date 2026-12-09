@@ -232,16 +232,21 @@ async function refresh(options,unused,key){
  const snapshots=await options.db.getAll(options.db.doc(prefix+'commandProjectionInvalidations/'+key.operationId),options.db.doc(prefix+'memberAuthBindings/'+options.identityUid));
  spanCollector.firestore.push([lookupStart,performance.now()]);
  const invalidation=snapshots[0].data(),binding=snapshots[1].data();
- const ids=(invalidation?.fences||[]).filter(id=>!id.startsWith('frequency_')||id==='frequency_'+binding?.idPessoa).map(id=>id.startsWith('frequency_')?'frequency':id);
+ const uniqueFences=[...new Set(invalidation?.fences||[])];
+ const ids=[...new Set(uniqueFences.filter(id=>!id.startsWith('frequency_')||id==='frequency_'+binding?.idPessoa).map(id=>id.startsWith('frequency_')?'frequency':id))];
  const supported=ids.filter(id=>id==='frequency'||isActivityViewId(id));
+ const hasSelectiveActivityCoverage=supported.some(id=>id==='activities_unclassified'||id==='cycles_catalog'||id.startsWith('activities_cycle_'));
+ const skipActivities=hasSelectiveActivityCoverage&&supported.includes('activities');
+ const toRebuild=skipActivities?supported.filter(id=>id!=='activities'):supported;
+ const skippedLegacyViews=skipActivities?['activities']:[];
  // Independent UID+view leases and publication CAS allow two derived views to
  // rebuild concurrently. Bound fan-out; settle failures without losing the
  // successful view or changing the terminal business receipt.
- const views=new Array(supported.length),breakdown=new Array(supported.length);let cursor=0;
- await Promise.all(Array.from({length:Math.min(2,supported.length)},async()=>{while(cursor<supported.length){const i=cursor++,viewId=supported[i],viewTel={},vt=performance.now();try{views[i]=await recoverProjection({...options,commandKey:key,spanCollector,telemetry:viewTel,body:{action:'projectionRecover',request:{viewId}}});breakdown[i]=buildBreakdownEntry(viewId,views[i].state,performance.now()-vt,viewTel);}catch(err){views[i]={viewId,state:'STALE',rebuildRequired:true,retryAction:'recover'};breakdown[i]=buildBreakdownEntry(viewId,'FAILED',performance.now()-vt,viewTel,err);}}}));
+ const views=new Array(toRebuild.length),breakdown=new Array(toRebuild.length);let cursor=0;
+ await Promise.all(Array.from({length:Math.min(2,toRebuild.length)},async()=>{while(cursor<toRebuild.length){const i=cursor++,viewId=toRebuild[i],viewTel={},vt=performance.now();try{views[i]=await recoverProjection({...options,commandKey:key,spanCollector,telemetry:viewTel,body:{action:'projectionRecover',request:{viewId}}});breakdown[i]=buildBreakdownEntry(viewId,views[i].state,performance.now()-vt,viewTel);}catch(err){views[i]={viewId,state:'STALE',rebuildRequired:true,retryAction:'recover'};breakdown[i]=buildBreakdownEntry(viewId,'FAILED',performance.now()-vt,viewTel,err);}}}));
  if(options.projectionTelemetry&&typeof options.projectionTelemetry==='object'){
   Object.assign(options.projectionTelemetry,summarizeProjection({breakdown,lookupReads:2,spanCollector,deferredCount:ids.length-supported.length}));
  }
- return {state:views.length&&supported.length===ids.length&&views.every(v=>v.state==='CURRENT')?'CURRENT':'STALE',views,viewIds:ids,deferredViewCount:(invalidation?.fences||[]).length-ids.length,lookupMetrics:{reads:2,sdkCalls:1},rebuildRequired:!views.length||supported.length!==ids.length||views.some(v=>v.state!=='CURRENT'),retryAction:'recover'};
+ return {state:toRebuild.length&&supported.length===ids.length&&views.every(v=>v.state==='CURRENT')?'CURRENT':'STALE',views,viewIds:ids,skippedLegacyViews,deferredViewCount:uniqueFences.length-ids.length,lookupMetrics:{reads:2,sdkCalls:1},rebuildRequired:!toRebuild.length||supported.length!==ids.length||views.some(v=>v.state!=='CURRENT'),retryAction:'recover'};
 }
 module.exports={FlowStore,types,catalog,extensions,commandInput,select,preparation,refresh,control,CONTROL};

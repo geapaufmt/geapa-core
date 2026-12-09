@@ -233,7 +233,8 @@ test('PRB-13: act-flows.refresh and activity-commands.refresh rebuild selective 
     const fRes = await actFlows.refresh({ db, ...svc, identityUid: 'CF_ADMIN' }, null, { commandType: 'ACT.SESSION_CONFIGURE', operationId: opFlow, digest });
     a.equal(fRes.state, 'CURRENT');
     a.equal(fRes.rebuildRequired, false);
-    a.deepEqual(fRes.views.map((v) => v.viewId), ['activities', 'activities_cycle_CYC_2026', 'cycles_catalog', 'activity_ACT_X1']);
+    a.deepEqual(fRes.views.map((v) => v.viewId), ['activities_cycle_CYC_2026', 'cycles_catalog', 'activity_ACT_X1']);
+    a.deepEqual(fRes.skippedLegacyViews, ['activities']);
 
     const cRes = await activityCommands.refresh({ db, ...svc, identityUid: 'CF_ADMIN' }, 'ACT_X1', { commandType: 'ACT.ACTIVITY_SAVE', operationId: opCmd, digest });
     a.equal(cRes.state, 'CURRENT');
