@@ -41,13 +41,18 @@ function f4ActivitiesGovernanceCompat_(options){
    ?[{field:'civilStart',direction:'ASCENDING'},{field:'__name__',direction:'ASCENDING'}]
    :[{field:'__name__',direction:'ASCENDING'}];
   const hasPostFilter=Boolean(searchNorm||(order!=='canonical'&&status));
-  const chunkLimit=hasPostFilter?Math.min(40,Math.max(pageSize*2,20)):Math.min(40,pageSize+1);
+  const maxFilteredScan=160;
+  const baseChunkLimit=hasPostFilter?Math.min(40,Math.max(pageSize*2,20)):Math.min(40,pageSize+1);
   let scanCursor=cursor?.afterId?(order==='canonical'?[refDoc('presentationCycles',cursor.afterId)]:[cursor.afterValue,refDoc('presentationCycles',cursor.afterId)]):null;
   const collected=[];
-  let scanExhausted=false,lastRawScanned=null;
+  let scanExhausted=false,lastRawScanned=null,scannedCount=0;
   for(let scan=0;scan<20;scan++){
+   const remaining=hasPostFilter?maxFilteredScan-scannedCount:baseChunkLimit;
+   if(remaining<=0)break;
+   const chunkLimit=hasPostFilter?Math.min(baseChunkLimit,remaining):baseChunkLimit;
    const rawBatch=db.query({collection:'presentationCycles',filters:fsFilters,order:fsOrder,limit:chunkLimit,...(scanCursor?{cursor:scanCursor}:{})}).map(r=>r.data);
    if(!rawBatch.length){scanExhausted=true;break;}
+   scannedCount+=rawBatch.length;
    const lastRaw=rawBatch[rawBatch.length-1];
    lastRawScanned=lastRaw;
    scanCursor=order==='canonical'?[refDoc('presentationCycles',lastRaw.id)]:[lastRaw.civilStart,refDoc('presentationCycles',lastRaw.id)];
