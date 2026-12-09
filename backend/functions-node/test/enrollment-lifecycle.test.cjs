@@ -480,7 +480,7 @@ test('enrollment completion exposes distinct norm acknowledgement/conflict codes
  await set(termsPath,{...docs[termsPath],revision:docs[termsPath].revision+1,normVersionIds:[newVersionId,...docs[termsPath].normVersionIds.slice(1)]});
  // Force prior acknowledgement timestamp strictly before today's effectiveFrom window if same civil day
  const curE=enrollment();
- await set('memberEnrollments/'+id,{...curE,respondedAt:curE.respondedAt-86400000,normAcknowledgement:{...curE.normAcknowledgement,at:curE.normAcknowledgement.at-86400000}});
+ await set('memberEnrollments/'+id,{...curE,createdAt:curE.createdAt-86400000,invitedAt:curE.invitedAt-86400000,respondedAt:curE.respondedAt-86400000,normAcknowledgement:{...curE.normAcknowledgement,at:curE.normAcknowledgement.at-86400000}});
  const replacedRead=(await call('SYN_INVITEE','memberEnrollmentRead',{})).result.data;
  assert.equal(replacedRead.normAcknowledgementCurrent,false);
  await assert.rejects(
