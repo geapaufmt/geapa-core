@@ -470,6 +470,26 @@ test('enrollment completion exposes distinct norm acknowledgement/conflict codes
  await candidate('ACKNOWLEDGE',{accepted:true,termVersion:outdated.normTermVersion,documents:outdated.norms.map(({id,version})=>({id,version}))});
  assert.equal((await call('SYN_INVITEE','memberEnrollmentRead',{})).result.data.normAcknowledgementCurrent,true);
 
+ // 2b) Replace an enrolled norm document with a newer version effective AFTER the prior acknowledgement -> NORMATIVE_VERSION_CONFLICT (never DOMAIN_STATE_INVALID)
+ const oldVersionId=docs[termsPath].normVersionIds[0],oldVersion=docs['institutionalNormVersions/'+oldVersionId];
+ const newVersionId=oldVersionId+'_V2',newApprovalId='APR_'+newVersionId;
+ const todayCuiaba=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Cuiaba',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+ await set('institutionalNormVersions/'+oldVersionId,{...oldVersion,status:'SUPERSEDED'});
+ await set('institutionalNormVersions/'+newVersionId,{...oldVersion,versionId:newVersionId,version:'V2_EFFECTIVE_TODAY',approvalRef:newApprovalId,immutableVersionRef:'IMM_'+newVersionId,approvedOn:todayCuiaba,effectiveFrom:todayCuiaba,status:'CURRENT'});
+ await set('institutionalNormApprovals/'+newApprovalId,{...docs['institutionalNormApprovals/'+oldVersion.approvalRef],id:newApprovalId,version:'V2_EFFECTIVE_TODAY',immutableVersionRef:'IMM_'+newVersionId,approvedOn:todayCuiaba,effectiveFrom:todayCuiaba,active:true});
+ await set(termsPath,{...docs[termsPath],revision:docs[termsPath].revision+1,normVersionIds:[newVersionId,...docs[termsPath].normVersionIds.slice(1)]});
+ // Force prior acknowledgement timestamp strictly before today's effectiveFrom window if same civil day
+ const curE=enrollment();
+ await set('memberEnrollments/'+id,{...curE,respondedAt:curE.respondedAt-86400000,normAcknowledgement:{...curE.normAcknowledgement,at:curE.normAcknowledgement.at-86400000}});
+ const replacedRead=(await call('SYN_INVITEE','memberEnrollmentRead',{})).result.data;
+ assert.equal(replacedRead.normAcknowledgementCurrent,false);
+ await assert.rejects(
+  call('SYN_INVITEE','memberEnrollmentPrepare',{operationId:op(),revision:enrollment().revision,action:'COMPLETE',payload:{}}),
+  err=>err.code==='NORMATIVE_VERSION_CONFLICT'
+ );
+ await candidate('ACKNOWLEDGE',{accepted:true,termVersion:replacedRead.normTermVersion,documents:replacedRead.norms.map(({id,version})=>({id,version}))});
+ assert.equal((await call('SYN_INVITEE','memberEnrollmentRead',{})).result.data.normAcknowledgementCurrent,true);
+
  // 3) Simulate lost response on COMPLETE -> memberRecover, memberExecute replay, and memberEnrollmentRead all confirm COMPLETED without duplication
  const prepared=await call('SYN_INVITEE','memberEnrollmentPrepare',{operationId:op(),revision:enrollment().revision,action:'COMPLETE',payload:{}});
  await assert.rejects(call('SYN_INVITEE','memberExecute',prepared.request,{hooks:{afterCommit(){throw Error('LOST_RESPONSE');}}}),/LOST_RESPONSE/);
