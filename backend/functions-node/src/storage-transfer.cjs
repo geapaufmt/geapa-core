@@ -7,11 +7,76 @@ const {authenticate,appCheckGate}=require('./auth.cjs');
 const {fence,fail,EXECUTOR,PROJECT}=require('./environment.cjs');
 const GCS=require('./workspace-storage.cjs');
 const CONTROL='actStorageControl/current';
+const MAX_GUARD_HINTS=140;
+function refToPath(r){
+ if(!r||typeof r.kind!=='string'||typeof r.id!=='string')return null;
+ const map={activity:'canonicalActivities',attendanceCollection:'activityAttendanceCollections',attendancePolicy:'activityPolicies',attachmentPolicy:'activityAttachmentPolicies',attendance:'activityAttendance',justification:'activityJustifications',activityRealization:'activityRealizations',unit:'presentationUnitHeads',presentation:'canonicalPresentations',cycle:'presentationCycles',thematic:'presentationThematicRequests',policy:'presentationPolicyReferences',requirement:'presentationMaterialRequirements',submission:'presentationMaterialSubmissions',assignment:'calendarAssignments',session:'presentationSessions',realization:'presentationRealizations',opportunity:'presentationCorrectionOpportunities',outbox:'jobOutbox',flow:'presentationFlowCases'};
+ if(r.kind==='config'&&r.parent)return `presentationCycles/${r.parent}/configRevisions/${r.id}`;
+ const col=map[r.kind];return col?`${col}/${r.id}`:null;
+}
+function peekCache(active,p){return active?.cache?.get(p)?.encoded?decode(active.cache.get(p).encoded):undefined;}
 class StorageStore extends ActivityStore{
+ constructor(db,identity){super(db,identity);this.guardAuthHintPaths=new Set();}
+ touchHint(p){
+  if(!p||typeof p!=='string')return;
+  if(this.guardAuthHintPaths.size<MAX_GUARD_HINTS)this.guardAuthHintPaths.add(p);
+  this.hostRead(p);
+ }
+ prefetchGuard(){
+  const s=this.active;if(!s)return;
+  if(s.cache.size===0&&this.guardAuthHintPaths.size){
+   for(const p of this.guardAuthHintPaths)this.hostRead(p);
+   return;
+  }
+  const uid=this.identity?.uid,eid=this.effectId;
+  for(const p of ['activityExecutorControl/current',CONTROL,'memberAuthorityControl/MEMBERS',eid?'jobOutbox/'+eid:null,uid?'memberAuthBindings/'+uid:null,uid?'coreDevAdmins/'+uid:null,uid?'portalUsers/'+uid:null]){
+   this.touchHint(p);
+  }
+  const c=peekCache(s,'activityExecutorControl/current'),out=eid&&peekCache(s,'jobOutbox/'+eid),b=uid&&peekCache(s,'memberAuthBindings/'+uid);
+  if(Array.isArray(c?.policyIds))for(const pid of c.policyIds.slice(0,16))this.touchHint('memberAuthzPolicies/'+pid);
+  const op=out?.createdByOperation;
+  if(op){for(const p of ['commandExecutorOwners/'+op,'commandReceipts/'+op,'commandProvenance/'+op,'commandRequests/'+op])this.touchHint(p);}
+  if(out){
+   for(const r of [out.policyRef,out.targetRef,out.cycleRef,out.activityRef,out.details?.administrativeRegistration?.unitRef,out.details?.administrativeRegistration?.presentationRef])this.touchHint(refToPath(r));
+  }
+  if(b?.idPessoa){
+   for(const p of ['memberAggregateHeads/'+b.idPessoa,'memberCurrentStates/'+b.idPessoa,'memberAuthzSubjects/'+b.idPessoa,'memberIdentities/'+b.idPessoa])this.touchHint(p);
+  }
+  const owner=op&&peekCache(s,'commandExecutorOwners/'+op),prov=op&&peekCache(s,'commandProvenance/'+op),head=b?.idPessoa&&peekCache(s,'memberAggregateHeads/'+b.idPessoa);
+  if(owner?.routeId)this.touchHint('commandExecutorRoutes/'+owner.routeId);
+  if(prov?.ticketId){this.touchHint('memberAdmissionTickets/'+prov.ticketId);this.touchHint('memberAdmissionUses/'+prov.ticketId);}
+  if(Array.isArray(head?.paths))for(const hp of head.paths.slice(0,40))this.touchHint(hp);
+  if(Array.isArray(prov?.authRequests))for(const q of prov.authRequests){if(q?.sourceId)this.touchHint((q.kind==='EXPLICIT'?'memberExplicitGrants/':'memberAuthzPolicies/')+q.sourceId);}
+  const route=owner?.routeId&&peekCache(s,'commandExecutorRoutes/'+owner.routeId);
+  if(route?.scopeId)this.touchHint('actFlowExecutorScopes/'+route.scopeId);
+  const prPath=refToPath(out?.targetRef),pr=prPath&&peekCache(s,prPath);
+  if(pr){for(const r of [pr.materialRequirementRef,pr.photoPolicyRef,pr.photo?.policyRef,pr.realizationRef,pr.unitRef,pr.cycleRef,pr.activityRef?.ref])this.touchHint(refToPath(r));}
+  const polPath=refToPath(out?.policyRef),pol=polPath&&peekCache(s,polPath);
+  if(pol?.executorRuleRef)this.touchHint(refToPath(pol.executorRuleRef));
+  const unitPath=refToPath(out?.details?.administrativeRegistration?.unitRef),unit=unitPath&&peekCache(s,unitPath);
+  if(unit){for(const r of [unit.presentationRef,unit.assignmentRef,unit.cycleRef])this.touchHint(refToPath(r));}
+  const cyclePath=refToPath(out?.cycleRef||pr?.cycleRef||unit?.cycleRef),cyc=cyclePath&&peekCache(s,cyclePath);
+  if(cyc?.currentConfigRef)this.touchHint(refToPath(cyc.currentConfigRef));
+  if(Array.isArray(head?.paths)){
+   for(const hp of head.paths){
+    if(!hp.startsWith('memberFunctions/'))continue;
+    const f=peekCache(s,hp);if(!f)continue;
+    for(const p of ['memberBoardHeads/'+f.idDiretoria,'memberRoleCatalog/'+f.idCargo,'memberGovernanceTerms/'+f.idTermo])this.touchHint(p);
+    const bh=peekCache(s,'memberBoardHeads/'+f.idDiretoria);
+    if(Array.isArray(bh?.paths))for(const bp of bh.paths.slice(0,16)){
+     this.touchHint(bp);
+     const bt=bp.startsWith('memberGovernanceBoardTerms/')&&peekCache(s,bp);
+     if(bt?.idTermo)this.touchHint('memberGovernanceTerms/'+bt.idTermo);
+    }
+   }
+  }
+ }
  guard(){
+  this.prefetchGuard();
   const c=super.guard(),S=require('./storage-control.cjs'),s=S.check(p=>this.hostRead(p),this.identity.uid,c);
   if(this.storagePinned&&this.storagePinned!==JSON.stringify(s))fail('ACCESS_REVOKED');this.storagePinned=JSON.stringify(s);
-  const selected=S.effect(p=>this.hostRead(p),s,this.effectId,this.identity.uid,true,this.cycleBoundary||(this.cycleBoundary=require('./act-cycle-scope.cjs').createContains()));
+  const containsFn=this.cycleBoundary||(this.cycleBoundary=require('./act-cycle-scope.cjs').createContains());
+  const selected=S.effect(p=>this.hostRead(p),s,this.effectId,this.identity.uid,true,(get,sc,path)=>containsFn(get,sc,path,this.active));
   Object.assign(this,selected);return c;
  }
  io(raw){if(JSON.parse(raw).kind==='pilotConfig')return JSON.stringify({root:'',shared:true,executor:EXECUTOR,settings:{commands:['THEME_REGULARIZE_ADMIN','ARTIFACT_UPLOAD_REQUEST','PHOTO_UPLOAD_REQUEST','ATTENDANCE_PROOF_UPLOAD_REQUEST','OUTBOX_CLAIM','OUTBOX_OBSERVE','OUTBOX_RECONCILE'],policyIds:this.control.policyIds,admissionsPerHour:20,jobs:[],activityAgendaDirect:false}});return super.io(raw);}
