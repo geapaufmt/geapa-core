@@ -58,10 +58,14 @@ function select(store,run,r,admit=false){
 }
 async function refresh(options,activityId,commandKey){
  const {recoverProjection}=require('./projection-recovery.cjs');
- let targets=['activity_'+activityId];
+ const {buildBreakdownEntry,summarizeProjection}=require('./projection-telemetry.cjs');
+ const spanCollector={firestore:[],auth:[]};
+ let targets=['activity_'+activityId],lookupReads=0;
  try{
   if(commandKey?.operationId&&options.db){
+   const lookupStart=performance.now();
    const inv=(await options.db.doc((require('./environment.cjs').ROOT?require('./environment.cjs').ROOT+'/':'')+'commandProjectionInvalidations/'+commandKey.operationId).get()).data();
+   spanCollector.firestore.push([lookupStart,performance.now()]);lookupReads=1;
    const selective=(inv?.fences||[]).filter(f=>f==='activities_unclassified'||f==='cycles_catalog'||/^activities_cycle_[A-Za-z0-9_-]{1,128}$/.test(f));
    if(selective.length)targets.push(...selective.slice(0,3));
   }
@@ -69,8 +73,11 @@ async function refresh(options,activityId,commandKey){
  if(targets.length===1)targets.push('activities');
  targets=[...new Set(targets)];
  // Bounded fan-out matching independent UID+view leases and publication CAS.
- const views=new Array(targets.length);let cursor=0;
- await Promise.all(Array.from({length:Math.min(2,targets.length)},async()=>{while(cursor<targets.length){const i=cursor++,viewId=targets[i];try{views[i]=await recoverProjection({...options,commandKey,body:{action:'projectionRecover',request:{viewId}}});}catch{views[i]={viewId,state:'STALE',rebuildRequired:true,retryAction:'recover'};}}}));
+ const views=new Array(targets.length),breakdown=new Array(targets.length);let cursor=0;
+ await Promise.all(Array.from({length:Math.min(2,targets.length)},async()=>{while(cursor<targets.length){const i=cursor++,viewId=targets[i],viewTel={},vt=performance.now();try{views[i]=await recoverProjection({...options,commandKey,spanCollector,telemetry:viewTel,body:{action:'projectionRecover',request:{viewId}}});breakdown[i]=buildBreakdownEntry(viewId,views[i].state,performance.now()-vt,viewTel);}catch(err){views[i]={viewId,state:'STALE',rebuildRequired:true,retryAction:'recover'};breakdown[i]=buildBreakdownEntry(viewId,'FAILED',performance.now()-vt,viewTel,err);}}}));
+ if(options.projectionTelemetry&&typeof options.projectionTelemetry==='object'){
+  Object.assign(options.projectionTelemetry,summarizeProjection({breakdown,lookupReads,spanCollector,deferredCount:0}));
+ }
  return {state:views.every(v=>v.state==='CURRENT')?'CURRENT':'STALE',viewIds:views.map(v=>v.viewId),views,rebuildRequired:views.some(v=>v.state!=='CURRENT')};
 }
 module.exports={ActivityStore,CONTROL,control,routes,types,prepareInput,commandInput,select,refresh};

@@ -1,6 +1,7 @@
 'use strict';
 const {Store}=require('./firestore.cjs'),{createDomain}=require('./domain.cjs'),{fence,fail,ACTIVITY,EXECUTOR}=require('./environment.cjs');
 const pilot=require('./pilot.cjs'),{authenticate:verifyActor,appCheckGate}=require('./auth.cjs');
+const {canonicalProjectionErrorCode,buildBreakdownEntry,summarizeProjection}=require('./projection-telemetry.cjs');
 async function execute({db,auth,token,body,appCheck,appCheckToken,origin,hooks={},telemetry=null}){
  const env=fence();if(!env.emulator&&Object.keys(hooks).length)fail('DESTINATION_INVALID');
  const started=performance.now(),phases={},preliminary={reads:0,sdkCalls:0,firestoreMs:0};
@@ -8,6 +9,7 @@ async function execute({db,auth,token,body,appCheck,appCheckToken,origin,hooks={
  const verifyToken=()=>{phases.authCalls=(phases.authCalls||0)+1;return phase('authMs',()=>verifyActor(auth,token));};
  const readPreliminaryDoc=async path=>{const t=performance.now();preliminary.sdkCalls++;try{const snap=await db.doc(path).get();preliminary.reads++;return snap.data();}finally{preliminary.firestoreMs+=performance.now()-t;}};
  let actor,store=null,request=null,key=null,validatedRequest=null,validatedRoute=null,validatedOperationId=null,validatedCommandType=null;
+ const projectionTelemetry={};
  const buildMetrics=(includeTotal=true)=>{
   const m={...phases};
   if(store){
@@ -111,13 +113,13 @@ async function execute({db,auth,token,body,appCheck,appCheckToken,origin,hooks={
   // The committing actor receives both existing direct-reader projections.
   // The command receipt stays terminal if rebuilding fails; recovery retries
   // only derived work, and Rules keep the earlier list/detail fenced.
-  try{await hooks.beforeProjection?.();projection=await phase('projectionMs',()=>expanded?adapter.refresh({db,auth,token,appCheck,appCheckToken,origin,identityUid:actor.uid},store.activityId,key):require('./projection.cjs').rebuildActivityViews({db,auth,token,viewIds:['activity_'+ACTIVITY,'activities']}));}
-  catch{projection={state:'STALE',rebuildRequired:true,retryAction:'recover',operationId:key.operationId};}
+  try{await hooks.beforeProjection?.();projection=await phase('projectionMs',()=>expanded?adapter.refresh({db,auth,token,appCheck,appCheckToken,origin,identityUid:actor.uid,projectionTelemetry},store.activityId,key):require('./projection.cjs').rebuildActivityViews({db,auth,token,viewIds:['activity_'+ACTIVITY,'activities']}).then(r=>{const m=r?.metrics||{};Object.assign(projectionTelemetry,summarizeProjection({breakdown:(r?.viewIds||[]).map(v=>buildBreakdownEntry(v,r.state,(m.totalMs||0)/Math.max(1,(r.viewIds||[]).length),{...m,reads:Math.round((m.reads||0)/Math.max(1,(r.viewIds||[]).length)),writes:Math.round((m.writes||0)/Math.max(1,(r.viewIds||[]).length)),discoveryRounds:Math.round((m.discoveryRounds||0)/Math.max(1,(r.viewIds||[]).length)),firestoreMs:(m.firestoreMs||0)/Math.max(1,(r.viewIds||[]).length),domainEvaluationMs:(m.domainEvaluationMs||0)/Math.max(1,(r.viewIds||[]).length),domainCpuMs:(m.domainCpuMs||0)/Math.max(1,(r.viewIds||[]).length)})),lookupReads:0,spanCollector:null,deferredCount:0}));return r;}));}
+  catch(projErr){projectionTelemetry.projectionStaleCount=Math.max(1,projectionTelemetry.projectionStaleCount||0);projectionTelemetry.projectionErrorCode=canonicalProjectionErrorCode(projErr);projection={state:'STALE',rebuildRequired:true,retryAction:'recover',operationId:key.operationId};}
  }
  return {key,result,projection,metrics:buildMetrics(true)};
  }finally{
   if(telemetry&&typeof telemetry==='object'){
-   Object.assign(telemetry,buildMetrics(false));
+   Object.assign(telemetry,buildMetrics(false),projectionTelemetry);
    if(typeof validatedOperationId==='string'&&/^[a-f0-9]{32}$/.test(validatedOperationId))telemetry.operationId=validatedOperationId;
    if(typeof validatedCommandType==='string')telemetry.commandType=validatedCommandType;
    if(typeof validatedRoute==='string')telemetry.route=validatedRoute;
