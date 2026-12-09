@@ -7,6 +7,7 @@ function f4ActivitiesGovernanceCompat_(options){
  function cyclePagination(params={}){
   const PG=typeof f4Pagination_==='function'?f4Pagination_():{
    enforceCanonicalPageSize:(req,canonical,allowed=[10,15,20,25],fallback=15)=>{N(req===undefined||req===null||req==='','VALIDATION_ERROR','PAGE_SIZE_MANIPULATION_DENIED');return Number.isSafeInteger(canonical)&&allowed.includes(canonical)?canonical:fallback;},
+   normalizeSearchText:raw=>raw===undefined||raw===null?'':String(raw).trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,''),
    normalizeTextQuery:raw=>raw===undefined||raw===null?'':String(raw).trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,''),
    validateCursor:(c)=>{N(c&&typeof c==='object','VALIDATION_ERROR','INVALID_CURSOR');return c;},
    makeCursor:v=>v,
@@ -43,16 +44,17 @@ function f4ActivitiesGovernanceCompat_(options){
   const chunkLimit=hasPostFilter?Math.min(40,Math.max(pageSize*2,20)):Math.min(40,pageSize+1);
   let scanCursor=cursor?.afterId?(order==='canonical'?[refDoc('presentationCycles',cursor.afterId)]:[cursor.afterValue,refDoc('presentationCycles',cursor.afterId)]):null;
   const collected=[];
-  let scanExhausted=false;
+  let scanExhausted=false,lastRawScanned=null;
   for(let scan=0;scan<20;scan++){
    const rawBatch=db.query({collection:'presentationCycles',filters:fsFilters,order:fsOrder,limit:chunkLimit,...(scanCursor?{cursor:scanCursor}:{})}).map(r=>r.data);
    if(!rawBatch.length){scanExhausted=true;break;}
    const lastRaw=rawBatch[rawBatch.length-1];
+   lastRawScanned=lastRaw;
    scanCursor=order==='canonical'?[refDoc('presentationCycles',lastRaw.id)]:[lastRaw.civilStart,refDoc('presentationCycles',lastRaw.id)];
    for(const c of rawBatch){
     if(order!=='canonical'&&status&&c.status!==status)continue;
     if(searchNorm){
-     const hay=PG.normalizeTextQuery([c.id,c.cycleLabel,c.civilStart,c.civilEnd,c.status].filter(Boolean).join(' '));
+     const hay=PG.normalizeSearchText([c.id,c.cycleLabel,c.civilStart,c.civilEnd,c.status].filter(Boolean).join(' '));
      if(!hay.includes(searchNorm))continue;
     }
     collected.push(c);
@@ -61,10 +63,11 @@ function f4ActivitiesGovernanceCompat_(options){
    if(collected.length>=pageSize+1)break;
    if(rawBatch.length<chunkLimit){scanExhausted=true;break;}
   }
-  const hasMore=collected.length>pageSize||(!scanExhausted&&collected.length===pageSize);
   const pageCycles=collected.slice(0,pageSize);
-  const lastCycle=pageCycles.length?pageCycles[pageCycles.length-1]:null;
-  const nextCursor=hasMore&&lastCycle&&(order==='canonical'||(typeof lastCycle.civilStart==='string'&&lastCycle.civilStart.length>0))?PG.makeCursor({afterId:lastCycle.id,...(order!=='canonical'?{afterValue:lastCycle.civilStart}:{}),page:currentPage+1,pageSize,scopeKey,fenceRevision,filtersHash,direction:'NEXT'}):null;
+  const cursorAnchor=collected.length>pageSize?(pageCycles.length?pageCycles[pageCycles.length-1]:null):(!scanExhausted?lastRawScanned:null);
+  const canBuildCursor=Boolean(cursorAnchor&&(order==='canonical'||(typeof cursorAnchor.civilStart==='string'&&cursorAnchor.civilStart.length>0)));
+  const nextCursor=canBuildCursor?PG.makeCursor({afterId:cursorAnchor.id,...(order!=='canonical'?{afterValue:cursorAnchor.civilStart}:{}),page:currentPage+1,pageSize,scopeKey,fenceRevision,filtersHash,direction:'NEXT'}):null;
+  const hasMore=Boolean(nextCursor);
   const pagination=PG.envelope({items:pageCycles,page:currentPage,pageSize,hasMore,hasPrev:currentPage>1,nextCursor,totalItems:null,scopeKey,fenceRevision,mode:'CURSOR'});
   return {pageCycles,pagination,paginationConfig:{parameterId:'CICLOS_ITENS_POR_PAGINA',pageSize,allowedPageSizes:pagePref.allowedValues,source:pagePref.integration},appliedFilters:{status,search:String(searchRaw||''),order}};
  }

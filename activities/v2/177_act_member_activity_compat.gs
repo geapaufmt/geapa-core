@@ -10,7 +10,7 @@ function f4ActivitiesMemberActivityCompat_(options,all,temporal){
    const auth=ports.readAuthority([M.path(M.ref('cycle',c.id))],false,'PRESENTATION_BOARD_READ','PRESC_'+c.id);
    return {cycle:c,auth};
   }
-  const matches=[];let cursor=null;
+  const matches=[];let cursor=null,exhausted=false;
   for(let page=0;page<10;page++){
    const batch=db.query({collection:'presentationCycles',filters:[{field:'status',op:'EQUAL',value:'OPEN'}],limit:20,order:[{field:'__name__',direction:'ASCENDING'}],...(cursor?{cursor:[cursor]}:{})});
    for(const r of batch){
@@ -20,9 +20,10 @@ function f4ActivitiesMemberActivityCompat_(options,all,temporal){
      if(matches.length>1)N(false,'CONFIG_CAPABILITY_DISABLED','UNAMBIGUOUS_OPEN_CYCLE_REQUIRED');
     }
    }
-   if(batch.length<20)break;
+   if(batch.length<20){exhausted=true;break;}
    cursor=new F.DocumentReference(docPrefix()+batch[batch.length-1].path);
   }
+  N(exhausted,'SCOPE_TOO_LARGE','OPEN_CYCLE_SCAN_INCOMPLETE');
   N(matches.length===1,'CONFIG_CAPABILITY_DISABLED','UNAMBIGUOUS_OPEN_CYCLE_REQUIRED');
   const cycle=matches[0],auth=ports.readAuthority([M.path(M.ref('cycle',cycle.id))],false,'PRESENTATION_BOARD_READ','PRESC_'+cycle.id);
   return {cycle,auth};

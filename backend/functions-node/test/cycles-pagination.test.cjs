@@ -337,3 +337,49 @@ test('C4: /atividades/modelo/membros-apresentadores resolves O(1) with cycleId, 
   queryPlan(fakeDb, { collection: 'presentationUnitHeads', filters: [{ field: 'cycleRef', op: 'EQUAL', value: encode({ kind: 'cycle', id: 'CYC_001' }) }], limit: 20, order: [{ field: '__name__', direction: 'ASCENDING' }] }, decode, false);
   queryPlan(fakeDb, { collection: 'presentationCycles', filters: [{ field: 'status', op: 'EQUAL', value: encode('OPEN') }], limit: 20, order: [{ field: '__name__', direction: 'ASCENDING' }] }, decode, false);
 });
+
+test('Codex regression: search tolerates >80-char labels, filtered scan preserves continuation past 20 batches, and cycleFor fails closed on non-exhausted >200 OPEN cycles', () => {
+  const h = createHarness((docs, { put }) => {
+    docs['institutionalOperationalParameters/CICLOS_ITENS_POR_PAGINA'] = {
+      schemaVersion: 'institutional-operational-parameter-v1',
+      id: 'CICLOS_ITENS_POR_PAGINA',
+      revision: 2,
+      value: 10,
+      mode: 'DIRECT'
+    };
+    put('activityTypes', 'TYP_MEMBRO', {
+      name: 'Apresentação de Membro', countsAttendance: true, countsAbsence: true, allowsJustification: true,
+      durationMinutes: 60, visibility: 'MEMBERS', status: 'ACTIVE', attendancePolicyRef: { kind: 'attendancePolicy', id: 'POL_ATT' },
+      portalModel: { type: 'APRESENTACAO', subtype: 'APRESENTACAO_MEMBRO', memberPresentation: true, principalRole: 'APRESENTADOR' }
+    });
+    for (let i = 1; i <= 405; i++) {
+      const cid = 'CYC_' + String(i).padStart(3, '0');
+      put('presentationCycles', cid, {
+        status: i <= 210 ? 'OPEN' : 'DRAFT',
+        cycleLabel: i === 405
+          ? 'Ciclo institucional muito longo ' + 'X'.repeat(55) + ' UNICO_ALVO_405'
+          : 'Ciclo de apresentacao regular numero ' + String(i).padStart(3, '0') + ' com titulo extenso',
+        civilStart: i === 1 ? '2026-01-01' : i === 205 ? '2026-01-01' : '2027-01-01',
+        civilEnd: i === 1 ? '2026-12-31' : i === 205 ? '2026-12-31' : '2027-12-31'
+      });
+    }
+  });
+
+  // Search >80-char labels & preserve continuation when 20 scan batches exhaust without finding matches
+  const page1 = h.read('/admin/ciclos-semestres', { search: 'UNICO_ALVO_405' }).result.data;
+  a.equal(page1.cycles.length, 0);
+  a.equal(page1.pagination.hasMore, true);
+  a.ok(page1.pagination.nextCursor);
+  a.equal(page1.pagination.nextCursor.afterId, 'CYC_400');
+
+  const page2 = h.read('/admin/ciclos-semestres', { search: 'UNICO_ALVO_405', cursor: page1.pagination.nextCursor }).result.data;
+  a.equal(page2.cycles.length, 1);
+  a.equal(page2.cycles[0].id, 'CYC_405');
+  a.equal(page2.pagination.hasMore, false);
+
+  // Without cycleId, >200 OPEN cycles where match 1 is in page 1 and match 2 is at position 205 must fail closed (SCOPE_TOO_LARGE)
+  a.throws(
+    () => h.read('/atividades/modelo/membros-apresentadores', { idConfig: 'TYP_MEMBRO', referencia: '2026-06-15' }),
+    err => err.code === 'SCOPE_TOO_LARGE' && err.reasonCode === 'OPEN_CYCLE_SCAN_INCOMPLETE'
+  );
+});
