@@ -9,13 +9,14 @@ function setup(role='DIRETOR_ADMINISTRATIVO',mode='AWARENESS'){
  h.view=()=>h.read({section:'parameters'}).data;
  return h;
 }
-test('five fixed Portal effects, seven configurable consumers and no institutional catalog invented',()=>{
- const h=setup(),before=JSON.stringify(h.docs),v=h.view();a.equal(v.items.length,9);a(v.items.every(r=>r.parameter.effect==='PORTAL'));
+test('five fixed Portal effects, eight configurable consumers and no institutional catalog invented',()=>{
+ const h=setup(),before=JSON.stringify(h.docs),v=h.view();a.equal(v.items.length,10);a(v.items.every(r=>r.parameter.effect==='PORTAL'));
  a.equal(v.items[0].parameter.mode,'DIRECT');a.equal(v.items[0].parameter.storedMode,'AWARENESS');a.equal(v.items[0].parameter.actions.PROPOSE,true);
  a.equal(v.items[1].id,'ATIVIDADES_ITENS_POR_PAGINA');a.equal(v.items[1].classification,'CONFIGURABLE');a.equal(v.items[1].parameter.type,'INTEGER');a.deepEqual(v.items[1].parameter.allowedValues,[10,15,20,25,30]);a.equal(v.items[1].parameter.group,'Paginação por módulo');
  a.equal(v.items[2].id,'APRESENTACOES_ITENS_POR_PAGINA');a.equal(v.items[2].classification,'CONFIGURABLE');a.equal(v.items[2].parameter.type,'INTEGER');a.deepEqual(v.items[2].parameter.allowedValues,[10,15,20,25]);a.equal(v.items[2].parameter.group,'Paginação por módulo');
- for(const r of v.items.slice(3,5)){a.equal(r.classification,'TECHNICAL_RESTRICTED');a.equal(r.parameter.editable,false);a.deepEqual(r.parameter.actions,{});a(r.parameter.blockedReason);}
- for(const r of v.items.slice(5)){a.equal(r.classification,'CONFIGURABLE');a.equal(r.parameter.editable,true);a.equal(r.kind,'Área Pública');}
+ a.equal(v.items[3].id,'CICLOS_ITENS_POR_PAGINA');a.equal(v.items[3].classification,'CONFIGURABLE');a.equal(v.items[3].parameter.type,'INTEGER');a.deepEqual(v.items[3].parameter.allowedValues,[10,15,20,25]);a.equal(v.items[3].parameter.group,'Paginação por módulo');a.equal(v.items[3].kind,'Ciclos');a.equal(v.items[3].parameter.documentaryValue,'15');
+ for(const r of v.items.slice(4,6)){a.equal(r.classification,'TECHNICAL_RESTRICTED');a.equal(r.parameter.editable,false);a.deepEqual(r.parameter.actions,{});a(r.parameter.blockedReason);}
+ for(const r of v.items.slice(6)){a.equal(r.classification,'CONFIGURABLE');a.equal(r.parameter.editable,true);a.equal(r.kind,'Área Pública');}
  const mediaCfg=()=>JSON.parse(h.domain.run('()=>f4Firestore_().connect(nodeConfig).transaction(tx=>f4InstitutionalParameters_().editorialMediaConfig(p=>tx.get(p).data()))'));
  a.deepEqual(mediaCfg(),{schemaVersion:'editorial-media-config-v1',maxFileKb:1536,maxFileBytes:1536*1024,maxResolutionPx:1600,webpQuality:82,libraryPageSize:8,hardMaxFileBytes:3145728,hardMaxResolutionPx:2560,hardMaxPixels:6000000,hardMaxThumbBytes:262144,hardMaxRawBytes:15*1024*1024});
  a.equal(JSON.stringify(h.docs),before);
@@ -41,6 +42,10 @@ test('preference has only highlightNext; modulePageSize validates allowed intege
  a.deepEqual(readPresSize(),{schemaVersion:'module-pagination-preference-v1',revision:0,parameterId:'APRESENTACOES_ITENS_POR_PAGINA',value:15,allowedValues:[10,15,20,25],integration:'DEFAULT_FALLBACK'});
  h.docs['institutionalOperationalParameters/APRESENTACOES_ITENS_POR_PAGINA']={schemaVersion:'institutional-operational-parameter-v1',id:'APRESENTACOES_ITENS_POR_PAGINA',revision:3,value:10,mode:'DIRECT'};
  a.deepEqual(readPresSize(),{schemaVersion:'module-pagination-preference-v1',revision:3,parameterId:'APRESENTACOES_ITENS_POR_PAGINA',value:10,allowedValues:[10,15,20,25],integration:'CANONICAL'});
+ const readCycleSize=()=>JSON.parse(h.domain.run('()=>f4Firestore_().connect(nodeConfig).transaction(tx=>f4InstitutionalParameters_().cyclePageSize(p=>tx.get(p).data()))'));
+ a.deepEqual(readCycleSize(),{schemaVersion:'module-pagination-preference-v1',revision:0,parameterId:'CICLOS_ITENS_POR_PAGINA',value:15,allowedValues:[10,15,20,25],integration:'DEFAULT_FALLBACK'});
+ h.docs['institutionalOperationalParameters/CICLOS_ITENS_POR_PAGINA']={schemaVersion:'institutional-operational-parameter-v1',id:'CICLOS_ITENS_POR_PAGINA',revision:4,value:20,mode:'DIRECT'};
+ a.deepEqual(readCycleSize(),{schemaVersion:'module-pagination-preference-v1',revision:4,parameterId:'CICLOS_ITENS_POR_PAGINA',value:20,allowedValues:[10,15,20,25],integration:'CANONICAL'});
  const pg=()=>JSON.parse(h.domain.run('()=>({d:f4Pagination_().enforceCanonicalPageSize(undefined,25,[10,15,20,25,30],15),q:f4Pagination_().normalizeTextQuery(" Apresentação Única ")})'));
  a.deepEqual(pg(),{d:25,q:'apresentacao unica'});
  a.throws(()=>h.domain.run('()=>f4Pagination_().enforceCanonicalPageSize(10,25,[10,15,20,25,30],15)'),/VALIDATION_ERROR/);
