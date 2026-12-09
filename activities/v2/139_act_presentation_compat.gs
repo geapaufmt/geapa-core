@@ -444,7 +444,102 @@ function f4ActivitiesPresentationCompat_(options){
   for(const p of apresentacoes){if(p.fotoReuniaoObrigatoria&&!['APROVADO','DISPENSADO'].includes(p.statusFotoReuniao))pendencias.push({idApresentacao:p.idApresentacao,tipo:'FOTO',status:p.statusFotoReuniao});if(p.statusTituloEixo!=='APROVADO')pendencias.push({idApresentacao:p.idApresentacao,tipo:'TITULO_EIXO',status:p.statusTituloEixo});if(!['APROVADO','DISPENSADO'].includes(p.statusMaterial))pendencias.push({idApresentacao:p.idApresentacao,tipo:'MATERIAL',status:p.statusMaterial});}
   consistent();f4SharedAuthz_().recheck(p=>db.get(p),auth.q,auth.proof,clock());return {apresentacoes,envolvidos,pendencias};
  }
- return {read,prepare,activityRelations};
+ function activityRelationsBatch(activities,opts={}){
+  const results=new Map();
+  if(!activities||!activities.length)return results;
+  const sessionActs=[];
+  for(const a of activities){
+   if(f4ActivityHasHistoricalRelations_(a)){
+    try{results.set(a.id,activityRelations(a,opts));}
+    catch(e){if(!['AUTHORIZATION_DENIED','AUTH_BINDING_INVALID','M13_AUTHZ_DENIED'].includes(e.code))throw e;results.set(a.id,{restricted:true,apresentacoes:[],envolvidos:[],pendencias:[{tipo:'APRESENTACAO',status:'CONSULTA_RESTRITA'}]});}
+   }else if(!a.presentationSessionRef){
+    results.set(a.id,{apresentacoes:[],envolvidos:[],pendencias:[]});
+   }else sessionActs.push(a);
+  }
+  if(!sessionActs.length)return results;
+  cache.clear();calendarManagers.clear();materialOnly=false;
+  prefetch(sessionActs.map(a=>M.path(a.presentationSessionRef)));
+  const sessionsByCycle=new Map();
+  for(const a of sessionActs){
+   const session=doc(a.presentationSessionRef);
+   N(session?.activityRef?.id===a.id&&session.slots.length<=2,'UNRESOLVED_DEPENDENCY','ACTIVITY_SESSION_DRIFT');
+   const cid=session.cycleRef.id;
+   if(!sessionsByCycle.has(cid))sessionsByCycle.set(cid,[]);
+   sessionsByCycle.get(cid).push({activity:a,session});
+  }
+  const proofs=[],authorized=[],deniedCodes=['AUTHORIZATION_DENIED','AUTH_BINDING_INVALID','M13_AUTHZ_DENIED'];
+  for(const [cycleId,group] of sessionsByCycle)for(let i=0;i<group.length;i+=32){
+   const chunk=group.slice(i,i+32);
+   try{
+    proofs.push(ports.readAuthority(chunk.map(x=>M.path(x.activity.presentationSessionRef)),false,'PRESENTATION_BOARD_READ','PRESC_'+cycleId));
+    authorized.push(...chunk);
+   }catch(e){
+    if(!deniedCodes.includes(e.code))throw e;
+    for(const x of chunk)try{
+     proofs.push(ports.readAuthority([M.path(x.activity.presentationSessionRef)],false,'PRESENTATION_BOARD_READ','PRESC_'+cycleId));
+     authorized.push(x);
+    }catch(inner){
+     if(!deniedCodes.includes(inner.code))throw inner;
+     results.set(x.activity.id,{restricted:true,apresentacoes:[],envolvidos:[],pendencias:[{tipo:'APRESENTACAO',status:'CONSULTA_RESTRITA'}]});
+    }
+   }
+  }
+  if(!authorized.length){consistent();return results;}
+  prefetch(authorized.flatMap(x=>x.session.slots.map(slot=>M.path(slot.unitRef))));
+  const allUnits=[];
+  for(const x of authorized){
+   x.units=x.session.slots.map(slot=>doc(slot.unitRef));
+   N(x.units.every(u=>u&&u.cycleRef.id===x.session.cycleRef.id),'UNRESOLVED_DEPENDENCY');
+   allUnits.push(...x.units);
+  }
+  if(opts.listProjection){
+   prefetch(allUnits.flatMap(u=>[u.thematicRequestRef,u.presentationRef,u.cycleRef].filter(Boolean).map(M.path)));
+   prefetch(allUnits.flatMap(u=>{
+    const pr=doc(u.presentationRef),c=doc(u.cycleRef),fallbackCyc=pr?.activityRef?.resolution==='RESOLVED'&&doc(pr.activityRef.ref)?.cycleRef;
+    return [pr?.materialRequirementRef,pr?.photoPolicyRef,pr?.photo?.policyRef,c?.currentConfigRef,fallbackCyc].filter(Boolean).map(M.path);
+   }));
+   prefetch(allUnits.flatMap(u=>{
+    const pr=doc(u.presentationRef),rq=doc(pr?.materialRequirementRef),cyc=doc(pr?.cycleRef)||(u.cycleRef&&doc(u.cycleRef)),cfg=doc(cyc?.currentConfigRef);
+    return [rq?.uploadPolicyRef,cfg?.parameters?.ordinaryMaterialRequirementRef].filter(Boolean).map(M.path);
+   }));
+   prefetch(allUnits.flatMap(u=>{
+    const pr=doc(u.presentationRef),rq=doc(pr?.materialRequirementRef),up=doc(rq?.uploadPolicyRef),cyc=doc(pr?.cycleRef)||(u.cycleRef&&doc(u.cycleRef)),cfg=doc(cyc?.currentConfigRef),cfgReq=doc(cfg?.parameters?.ordinaryMaterialRequirementRef);
+    return [up?.photoPolicyRef,cfgReq?.uploadPolicyRef].filter(Boolean).map(M.path);
+   }));
+   prefetch(allUnits.flatMap(u=>{
+    const pr=doc(u.presentationRef),cyc=doc(pr?.cycleRef)||(u.cycleRef&&doc(u.cycleRef)),cfg=doc(cyc?.currentConfigRef),cfgReq=doc(cfg?.parameters?.ordinaryMaterialRequirementRef),cfgUp=doc(cfgReq?.uploadPolicyRef);
+    return [cfgUp?.photoPolicyRef].filter(Boolean).map(M.path);
+   }));
+   for(const x of authorized){
+    const pendencias=[];
+    for(const u of x.units){
+     const t=doc(u.thematicRequestRef),pr=doc(u.presentationRef),rq=doc(pr?.materialRequirementRef);
+     const stTema=titleStatus(t?.workflowState);if(stTema!=='APROVADO')pendencias.push({idApresentacao:'APU_'+u.id,tipo:'TITULO_EIXO',status:stTema});
+     const stMat=rq?.currentRegularizationRef?'APROVADO':rq?.currentSubmissionRef?'RECEBIDO':'PENDENTE';if(stMat!=='APROVADO')pendencias.push({idApresentacao:'APU_'+u.id,tipo:'MATERIAL',status:stMat});
+     if(pr){
+      const {policy}=f4ActivitiesPhotoPolicy_(get,pr),photo=pr.photo,enabled=policy?.approved&&policy.active&&policy.usage==='PRESENTATION_PHOTO';
+      const stFoto=!enabled?'NAO_SE_APLICA':photo?({SUBMITTED:'RECEBIDO',CORRECTION_REQUESTED:'AJUSTE_SOLICITADO',APPROVED:'APROVADO',DISPENSED:'DISPENSADO'}[photo.state]||'PENDENTE'):(policy.required===true?'PENDENTE':'OPCIONAL');
+      if(enabled&&policy.required===true&&!['APROVADO','DISPENSADO'].includes(stFoto))pendencias.push({idApresentacao:'APU_'+u.id,tipo:'FOTO',status:stFoto});
+     }
+    }
+    results.set(x.activity.id,{apresentacoes:[],envolvidos:[],pendencias,qtdApresentacoes:x.units.length});
+   }
+  }else{
+   hydrate(allUnits,true);
+   prefetch(authorized.flatMap(x=>[x.session.activityRef?'activityAttendanceCollections/'+x.session.activityRef.id:null,x.session.activityRef?M.path(x.session.activityRef):null].filter(Boolean)));
+   prefetch(allUnits.flatMap(u=>{const pr=doc(u.presentationRef),c=doc(u.cycleRef),cfg=doc(c?.currentConfigRef),cfgReq=doc(cfg?.parameters?.ordinaryMaterialRequirementRef),up=doc(pr?.materialRequirementRef?doc(pr.materialRequirementRef)?.uploadPolicyRef:cfgReq?.uploadPolicyRef);return [pr?.photoPolicyRef,pr?.photo?.policyRef,cfgReq?.uploadPolicyRef,up?.photoPolicyRef].filter(Boolean).map(M.path);}));
+   for(const x of authorized){
+    const apresentacoes=x.units.map(u=>row(u,true,opts)),envolvidos=apresentacoes.map(p=>({idPessoa:p.idPessoaPrincipal,nome:p.nomeApresentador,papel:'APRESENTADOR'})),pendencias=[];
+    for(const p of apresentacoes){if(p.fotoReuniaoObrigatoria&&!['APROVADO','DISPENSADO'].includes(p.statusFotoReuniao))pendencias.push({idApresentacao:p.idApresentacao,tipo:'FOTO',status:p.statusFotoReuniao});if(p.statusTituloEixo!=='APROVADO')pendencias.push({idApresentacao:p.idApresentacao,tipo:'TITULO_EIXO',status:p.statusTituloEixo});if(!['APROVADO','DISPENSADO'].includes(p.statusMaterial))pendencias.push({idApresentacao:p.idApresentacao,tipo:'MATERIAL',status:p.statusMaterial});}
+    results.set(x.activity.id,{apresentacoes,envolvidos,pendencias});
+   }
+  }
+  consistent();
+  const recheckFn=f4SharedAuthz_().recheck,recheckRead=p=>db.get(p),now=clock();
+  for(const auth of proofs)recheckFn(recheckRead,auth.q,auth.proof,now);
+  return results;
+ }
+ return {read,prepare,activityRelations,activityRelationsBatch};
 }
 
 function activityAttendanceCollectionsPath(id){return 'activityAttendanceCollections/'+id;}
