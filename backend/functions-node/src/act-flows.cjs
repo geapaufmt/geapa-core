@@ -219,17 +219,29 @@ function preparation(store,run,input,portal){
 // the canonical producer has published them. The receipt remains recoverable.
 async function refresh(options,unused,key){
  // The axis catalog, draft and public pages commit in the same native transaction.
- if(['ACT.AXIS_CONTENT_SAVE','ACT.AXIS_CONTENT_PUBLISH','ACT.AXIS_CONTENT_VOTE'].includes(key.commandType))return {state:'CURRENT',views:[],rebuildRequired:false};
+ if(['ACT.AXIS_CONTENT_SAVE','ACT.AXIS_CONTENT_PUBLISH','ACT.AXIS_CONTENT_VOTE'].includes(key.commandType)){
+  if(options.projectionTelemetry&&typeof options.projectionTelemetry==='object'){
+   Object.assign(options.projectionTelemetry,{projectionViewsCount:0,projectionStaleCount:0,projectionReads:0,projectionWrites:0,projectionDiscoveryRounds:0,projectionRetries:0,projectionFirestoreMs:0,projectionAuthMs:0,projectionAuthCalls:0,projectionDomainEvalMs:0,projectionDomainCpuMs:0,projectionBreakdown:[]});
+  }
+  return {state:'CURRENT',views:[],rebuildRequired:false};
+ }
  const {recoverProjection,isActivityViewId}=require('./projection-recovery.cjs'),{ROOT}=require('./environment.cjs'),prefix=ROOT?ROOT+'/':'';
+ const {buildBreakdownEntry,summarizeProjection}=require('./projection-telemetry.cjs');
+ const spanCollector={firestore:[],auth:[]};
+ const lookupStart=performance.now();
  const snapshots=await options.db.getAll(options.db.doc(prefix+'commandProjectionInvalidations/'+key.operationId),options.db.doc(prefix+'memberAuthBindings/'+options.identityUid));
+ spanCollector.firestore.push([lookupStart,performance.now()]);
  const invalidation=snapshots[0].data(),binding=snapshots[1].data();
  const ids=(invalidation?.fences||[]).filter(id=>!id.startsWith('frequency_')||id==='frequency_'+binding?.idPessoa).map(id=>id.startsWith('frequency_')?'frequency':id);
  const supported=ids.filter(id=>id==='frequency'||isActivityViewId(id));
  // Independent UID+view leases and publication CAS allow two derived views to
  // rebuild concurrently. Bound fan-out; settle failures without losing the
  // successful view or changing the terminal business receipt.
- const views=new Array(supported.length);let cursor=0;
- await Promise.all(Array.from({length:Math.min(2,supported.length)},async()=>{while(cursor<supported.length){const i=cursor++,viewId=supported[i];try{views[i]=await recoverProjection({...options,commandKey:key,body:{action:'projectionRecover',request:{viewId}}});}catch{views[i]={viewId,state:'STALE',rebuildRequired:true,retryAction:'recover'};}}}));
+ const views=new Array(supported.length),breakdown=new Array(supported.length);let cursor=0;
+ await Promise.all(Array.from({length:Math.min(2,supported.length)},async()=>{while(cursor<supported.length){const i=cursor++,viewId=supported[i],viewTel={},vt=performance.now();try{views[i]=await recoverProjection({...options,commandKey:key,spanCollector,telemetry:viewTel,body:{action:'projectionRecover',request:{viewId}}});breakdown[i]=buildBreakdownEntry(viewId,views[i].state,performance.now()-vt,viewTel);}catch(err){views[i]={viewId,state:'STALE',rebuildRequired:true,retryAction:'recover'};breakdown[i]=buildBreakdownEntry(viewId,'FAILED',performance.now()-vt,viewTel,err);}}}));
+ if(options.projectionTelemetry&&typeof options.projectionTelemetry==='object'){
+  Object.assign(options.projectionTelemetry,summarizeProjection({breakdown,lookupReads:2,spanCollector,deferredCount:ids.length-supported.length}));
+ }
  return {state:views.length&&supported.length===ids.length&&views.every(v=>v.state==='CURRENT')?'CURRENT':'STALE',views,viewIds:ids,deferredViewCount:(invalidation?.fences||[]).length-ids.length,lookupMetrics:{reads:2,sdkCalls:1},rebuildRequired:!views.length||supported.length!==ids.length||views.some(v=>v.state!=='CURRENT'),retryAction:'recover'};
 }
 module.exports={FlowStore,types,catalog,extensions,commandInput,select,preparation,refresh,control,CONTROL};

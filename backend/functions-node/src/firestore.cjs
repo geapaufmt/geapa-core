@@ -15,7 +15,7 @@ function encode(v){
 function decode(v){if('nullValue'in v)return null;if('timestampValue'in v){const s=v.timestampValue;return new Timestamp(Math.floor(Date.parse(s)/1000),Number((s.match(/\.(\d+)Z$/)?.[1]||'').padEnd(9,'0')));}
  if('mapValue'in v)return Object.fromEntries(Object.entries(v.mapValue.fields||{}).map(([k,x])=>[k,decode(x)]));if('arrayValue'in v)return (v.arrayValue.values||[]).map(decode);if('integerValue'in v)return Number(v.integerValue);if('doubleValue'in v)return v.doubleValue;if('booleanValue'in v)return v.booleanValue;if('stringValue'in v)return v.stringValue;fail('SCHEMA_INVALID');}
 class Store {
- constructor(db,identity){this.environment=fence();if(db.projectId!==this.environment.projectId)fail('DESTINATION_INVALID');this.db=db;this.identity=identity;this.action='recover';this.active=null;this.metrics={reads:0,writes:0,sdkCalls:0,transactions:0,transactionAttempts:0,discoveryRounds:0,firestoreMs:0};}
+ constructor(db,identity){this.environment=fence();if(db.projectId!==this.environment.projectId)fail('DESTINATION_INVALID');this.db=db;this.identity=identity;this.action='recover';this.active=null;this.spanCollector=null;this.metrics={reads:0,writes:0,sdkCalls:0,transactions:0,transactionAttempts:0,discoveryRounds:0,firestoreMs:0,domainEvaluationMs:0,domainCpuMs:0};}
  hostRead(path){const s=this.active;this.ref(path);s.touched.add(path);if(!s.cache.has(path)){s.missing.add(path);return undefined;}return s.cache.get(path).encoded?decode(s.cache.get(path).encoded):undefined;}
  guard(){
   fence();if(!this.identity)fail('AUTH_BINDING_INVALID');
@@ -44,21 +44,20 @@ class Store {
   else if(x.kind==='write'){if(!s.native)fail('TRANSACTION_REQUIRED');this.ref(x.path);s.writes.push(x);result=null;}
   else fail('SDK_OPERATION_DENIED');return JSON.stringify(result);
  }
- async measure(fn){const start=performance.now();this.metrics.sdkCalls++;try{return await fn();}finally{this.metrics.firestoreMs+=performance.now()-start;}}
+ async measure(fn){const start=performance.now();this.metrics.sdkCalls++;try{return await fn();}finally{const end=performance.now();this.metrics.firestoreMs+=end-start;if(this.spanCollector?.firestore)this.spanCollector.firestore.push([start,end]);}}
  validateWrites(s){pilot.validateWrites(s.writes,p=>this.hostRead(p),decode,this.identity.uid,this.projectionViews);}
  async evaluate(fn,native){
   const s={native,preparationAt:Date.now(),cache:new Map(),queries:new Map(),pendingQueries:new Map(),missing:new Set(),touched:new Set(),writes:[]};this.active=s;
   try{for(let round=0;round<120;round++){
    this.metrics.discoveryRounds++;s.missing.clear();s.pendingQueries.clear();s.touched.clear();s.writes=[];let value,error;
-   const evalStart=performance.now();
-   try{this.guard();value=fn();if(value&&typeof value.then==='function')fail('ASYNC_DOMAIN_CALLBACK');}catch(e){error=e;}
+   const evalStart=performance.now(),cpuBefore=process.cpuUsage();
+   try{this.guard();value=fn();if(value&&typeof value.then==='function')fail('ASYNC_DOMAIN_CALLBACK');}catch(e){error=e;}finally{const cpuDiff=process.cpuUsage(cpuBefore);this.metrics.domainEvaluationMs+=performance.now()-evalStart;this.metrics.domainCpuMs+=(cpuDiff.user+cpuDiff.system)/1000;}
    if(this.discoveryDiagnostics){
     const row={round:round+1,newDocuments:[...s.missing].filter(p=>!s.cache.has(p)).length,newQueries:s.pendingQueries.size,cachedDocuments:s.cache.size,cachedQueries:s.queries.size};
     this.discoveryTrace ||= [];this.discoveryTrace.push(row);
     // Keep the beginning and the tail; never paths, IDs, values or raw errors.
     if(this.discoveryTrace.length>16)this.discoveryTrace.splice(8,1);
    }
-   if(this.specializedReaders)this.metrics.domainEvaluationMs=(this.metrics.domainEvaluationMs||0)+performance.now()-evalStart;
    // No outcome (including a caught denial) can commit using an unknown read.
    // For list maintenance, resolve the cached view/fence/auth reads before
    // launching a speculative full-list query from an incomplete discovery pass.

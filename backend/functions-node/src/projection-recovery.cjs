@@ -6,6 +6,7 @@ const {createDomain}=require('./domain.cjs');
 const {authenticate,appCheckGate}=require('./auth.cjs');
 const {PROJECT,ROOT,fence,fail,PRODUCTION}=require('./environment.cjs');
 const {viewTypeOf}=require('./canonical-catalogs.cjs');
+const {canonicalProjectionErrorCode}=require('./projection-telemetry.cjs');
 const CONTROL='projectionRecoveryControl/current',LEASE_MS=90000,WINDOW_MS=600000,MAX_BUILDS=6;
 const hash=s=>createHash('sha256').update(s).digest('hex');
 // Availability hints for the existing Portal controls, not executable commands.
@@ -69,21 +70,21 @@ function contract(body){
  if(!body||!['projectionRecover','projectionStatus'].includes(body.action)||Object.keys(body).sort().join()!=='action,request'||!body.request||Object.keys(body.request).join()!=='viewId')fail('COMMAND_PAYLOAD_INVALID');
  const id=body.request.viewId;if(!(id==='frequency'&&process.env.GEAPA_ACT_FLOWS_ENABLED==='true')&&!isActivityViewId(id))fail('COMMAND_PAYLOAD_INVALID');return id;
 }
-async function recoverProjection({db,auth,appCheck,token,appCheckToken,origin,body,hooks={},commandKey,telemetry=null}){
+async function recoverProjection({db,auth,appCheck,token,appCheckToken,origin,body,hooks={},commandKey,telemetry=null,spanCollector=null}){
  const started=performance.now(),viewId=contract(body),timing={authCalls:0,authMs:0};
- const verify=async()=>{const t=performance.now();timing.authCalls++;try{return await authenticate(auth,token);}finally{timing.authMs+=performance.now()-t;}};
- let probe=null,store=null;
+ const verify=async()=>{const t=performance.now();timing.authCalls++;try{return await authenticate(auth,token);}finally{const end=performance.now();timing.authMs+=end-t;if(spanCollector?.auth)spanCollector.auth.push([t,end]);}};
+ let probe=null,store=null,failedErr=null;
  try{
   const identity=await verify();
   if(!fence().emulator&&Object.keys(hooks).length)fail('DESTINATION_INVALID');
   // Control is also read and pinned in every SDK transaction attempt.
-  probe=new RecoveryStore(db,identity,viewId);const control=await probe.read(()=>probe.guard());
+  probe=new RecoveryStore(db,identity,viewId);if(spanCollector)probe.spanCollector=spanCollector;const control=await probe.read(()=>probe.guard());
   const appStart=performance.now();try{await appCheckGate(appCheck,appCheckToken,control,origin);}finally{timing.appCheckMs=performance.now()-appStart;}
   if(telemetry&&typeof telemetry==='object')telemetry.viewType=viewTypeOf(viewId);
   // Internal post-commit credit is backed by a terminal canonical command.
   // HTTP cannot supply it. Each operation/view has two attempts per window,
   // separate from the unchanged manual recovery budget and sharing its lease.
-  store=new RecoveryStore(db,identity,viewId,control,commandKey);const domain=createDomain(x=>store.io(x));
+  store=new RecoveryStore(db,identity,viewId,control,commandKey);if(spanCollector)store.spanCollector=spanCollector;const domain=createDomain(x=>store.io(x));
  const run=(fn,x)=>{const v=domain.run(fn,x);return v===undefined?undefined:JSON.parse(v);};run('(x)=>nodeIdentity(x)',identity);
  // Validate hint names against the unique Core catalog, not a second command list.
  validateReadModelCommands(domain,control.readModelCommands);
@@ -134,9 +135,20 @@ async function recoverProjection({db,auth,appCheck,token,appCheckToken,origin,bo
  }
  // A lost response is resolved by the same UID+view status selector, not a new
  // command ID. No projection data (especially private data) leaves this route.
-  return {...decision,viewId,metrics:{...store.metrics,...timing,controlReads:probe.metrics.reads,controlSdkCalls:probe.metrics.sdkCalls,totalMs:performance.now()-started}};
+  const retries=Math.max(0,(store.metrics.transactionAttempts||0)-(store.metrics.transactions||0));
+  const combinedDomainEvalMs=(store.metrics.domainEvaluationMs||0)+(probe.metrics.domainEvaluationMs||0);
+  const combinedDomainCpuMs=(store.metrics.domainCpuMs||0)+(probe.metrics.domainCpuMs||0);
+  return {...decision,viewId,metrics:{...store.metrics,...timing,domainEvaluationMs:combinedDomainEvalMs,domainCpuMs:combinedDomainCpuMs,retries,controlReads:probe.metrics.reads,controlSdkCalls:probe.metrics.sdkCalls,totalMs:performance.now()-started}};
+ }catch(e){
+  failedErr=e;throw e;
  }finally{
-  if(telemetry&&typeof telemetry==='object')Object.assign(telemetry,timing,probe?{controlReads:probe.metrics.reads,controlSdkCalls:probe.metrics.sdkCalls}:{},store?store.metrics:{});
+  if(telemetry&&typeof telemetry==='object'){
+   const retries=store?Math.max(0,(store.metrics.transactionAttempts||0)-(store.metrics.transactions||0)):0;
+   const combinedFirestoreMs=(store?.metrics.firestoreMs||0)+(probe?.metrics.firestoreMs||0);
+   const combinedDomainEvalMs=(store?.metrics.domainEvaluationMs||0)+(probe?.metrics.domainEvaluationMs||0);
+   const combinedDomainCpuMs=(store?.metrics.domainCpuMs||0)+(probe?.metrics.domainCpuMs||0);
+   Object.assign(telemetry,timing,probe?{controlReads:probe.metrics.reads,controlSdkCalls:probe.metrics.sdkCalls}:{},store?store.metrics:{},{firestoreMs:combinedFirestoreMs,domainEvaluationMs:combinedDomainEvalMs,domainCpuMs:combinedDomainCpuMs,retries},failedErr?{errorCode:canonicalProjectionErrorCode(failedErr)}:{});
+  }
  }
 }
 module.exports={recoverProjection,RecoveryStore,validateControl,contract,CONTROL,LEASE_MS,MAX_BUILDS,MAX_READ_POLICIES,validateReadModelCommands,isActivityViewId};
