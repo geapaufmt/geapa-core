@@ -172,7 +172,44 @@ function f4ActivitiesFunctionalPorts_(options){
    const r=ticket.requestEnvelope;return Object.fromEntries(['schemaVersion','operationId','commandType','target','payload','evidenceRefs','decisionRef'].map(k=>[k,r[k]]));
   });
  }
+ function prefetchPaths(reader,paths){
+  const list=[...new Set(paths.filter(p=>typeof p==='string'&&p))];
+  for(let i=0;i<list.length;i+=180){const part=list.slice(i,i+180);if(typeof db?.getMany==='function')db.getMany(part);for(const p of part)reader(p);}
+ }
+ function safeAuthPath(r){
+  if(!r||typeof r.kind!=='string'||typeof r.id!=='string')return null;
+  try{const p=M.path(r);return M.validPath(p)?p:null;}catch{return null;}
+ }
+ function prefetchUploadAuthSources(reader,out){
+  const reg=out?.details?.administrativeRegistration,op=out?.createdByOperation,uid=identity.uid;
+  prefetchPaths(reader,[op?'commandProvenance/'+op:null,op?'commandRequests/'+op:null,'memberAuthorityControl/MEMBERS','memberAuthBindings/'+uid,'coreDevAdmins/'+uid,'portalUsers/'+uid,safeAuthPath(reg?.unitRef),safeAuthPath(reg?.presentationRef),safeAuthPath(out?.targetRef),safeAuthPath(out?.policyRef),safeAuthPath(out?.activityRef),safeAuthPath(out?.cycleRef)]);
+  const prov=op&&reader('commandProvenance/'+op),b=reader('memberAuthBindings/'+uid),rqPay=prov?.ticketId?reader('memberAdmissionTickets/'+prov.ticketId)?.requestEnvelope?.payload:null;
+  const wave2=[prov?.ticketId?'memberAdmissionTickets/'+prov.ticketId:null,safeAuthPath(rqPay?.opportunityRef)];
+  for(const q of prov?.authRequests||[]){if(q?.sourceId)wave2.push((q.kind==='EXPLICIT'?'memberExplicitGrants/':'memberAuthzPolicies/')+q.sourceId);}
+  if(b?.idPessoa)wave2.push('memberAggregateHeads/'+b.idPessoa,'memberCurrentStates/'+b.idPessoa,'memberAuthzSubjects/'+b.idPessoa,'memberIdentities/'+b.idPessoa);
+  const u=safeAuthPath(reg?.unitRef)?reader(safeAuthPath(reg.unitRef)):null;
+  if(u){wave2.push(safeAuthPath(u.presentationRef),safeAuthPath(u.assignmentRef));}
+  const prPath=safeAuthPath(u?.presentationRef)||(out?.targetRef?.kind==='presentation'?safeAuthPath(out.targetRef):null);
+  const pr=prPath?reader(prPath):null;
+  if(pr){
+   for(const r of [pr.materialRequirementRef,pr.photoPolicyRef,pr.photo?.policyRef,pr.realizationRef,pr.cycleRef,pr.activityRef?.resolution==='RESOLVED'?pr.activityRef.ref:null])wave2.push(safeAuthPath(r));
+  }
+  prefetchPaths(reader,wave2);
+  const head=b?.idPessoa&&reader('memberAggregateHeads/'+b.idPessoa),assign=safeAuthPath(u?.assignmentRef)&&reader(safeAuthPath(u.assignmentRef));
+  const req=safeAuthPath(pr?.materialRequirementRef)&&reader(safeAuthPath(pr.materialRequirementRef)),actPath=pr?.activityRef?.resolution==='RESOLVED'?safeAuthPath(pr.activityRef.ref):null,act=actPath&&reader(actPath);
+  const wave3=[...(Array.isArray(head?.paths)?head.paths:[]),safeAuthPath(assign?.sessionRef),safeAuthPath(req?.uploadPolicyRef),safeAuthPath(act?.cycleRef),safeAuthPath(act?.realizationRef)];
+  prefetchPaths(reader,wave3);
+  if(Array.isArray(head?.paths)){
+   const fns=head.paths.filter(p=>p.startsWith('memberFunctions/')).map(reader).filter(Boolean);
+   prefetchPaths(reader,fns.flatMap(f=>['memberBoardHeads/'+f.idDiretoria,'memberRoleCatalog/'+f.idCargo,'memberGovernanceTerms/'+f.idTermo]));
+   const bhPaths=fns.flatMap(f=>reader('memberBoardHeads/'+f.idDiretoria)?.paths||[]);
+   prefetchPaths(reader,bhPaths);
+   const terms=bhPaths.filter(p=>p.startsWith('memberGovernanceBoardTerms/')).map(reader).filter(Boolean).map(t=>'memberGovernanceTerms/'+t.idTermo);
+   prefetchPaths(reader,terms);
+  }
+ }
  function authorizeUpload(reader,out){
+  prefetchUploadAuthSources(reader,out);
   const registration=out?.details?.administrativeRegistration;
   if(registration){
    N(settings.commands.includes('THEME_REGULARIZE_ADMIN')&&out.actor?.uid===identity.uid&&f4ActivitiesFileStorage_().isCreate(out),'AUTHORIZATION_DENIED');
@@ -411,11 +448,12 @@ function f4AdministrativeNavigationHints_({get,identity,now,board,probe}){
 // Group source fetches inside this exact transaction; authorization still derives
 // and validates every source, and the next transaction starts with fresh reads.
 function f4ActivitiesPrefetchCommand_(tx,uid,key){
- const C=f4Core_(),N=C.need;N(C.id(uid),'AUTH_BINDING_INVALID');
- const batch=paths=>{const list=[...new Set(paths)];N(list.length<=720,'SCOPE_TOO_LARGE');for(let i=0;i<list.length;i+=180)tx.getAll(list.slice(i,i+180));};
+ const C=f4Core_(),N=C.need,M=f4ActivitiesModel_();N(C.id(uid),'AUTH_BINDING_INVALID');
+ const batch=paths=>{const list=[...new Set(paths.filter(p=>typeof p==='string'&&p))];N(list.length<=720,'SCOPE_TOO_LARGE');for(let i=0;i<list.length;i+=180)tx.getAll(list.slice(i,i+180));};
  const get=p=>tx.get(p).data();
- batch(['coreDevAdmins/'+uid,'memberAuthorityControl/MEMBERS','memberAuthBindings/'+uid,'portalUsers/'+uid,'portalReaderControl/current',...(key?.operationId?['memberAdmissionCounters/'+(f4ActivitiesAdmissionLimits_(uid)?.counterId||uid)]:[]),...(key?.operationId?['commandRequests','commandProvenance','commandLedger','commandReceipts','commandTombstones','commandLeases','memberAudit'].map(c=>c+'/'+key.operationId):[])]);
- const b=get('memberAuthBindings/'+uid);if(b?.idPessoa){
+ const basePaths=['memberAuthorityControl/MEMBERS','portalReaderControl/current','portalReaderResourceFences/activities',...(uid==='CORE_SYSTEM'?[]:['coreDevAdmins/'+uid,'memberAuthBindings/'+uid,'portalUsers/'+uid]),...(key?.operationId?['memberAdmissionCounters/'+(f4ActivitiesAdmissionLimits_(uid)?.counterId||uid)]:[]),...(key?.operationId?['commandRequests','commandProvenance','commandLedger','commandReceipts','commandTombstones','commandLeases','memberAudit','commandProjectionInvalidations'].map(c=>c+'/'+key.operationId):[])];
+ batch(basePaths);
+ const b=uid==='CORE_SYSTEM'?null:get('memberAuthBindings/'+uid);if(b?.idPessoa){
   batch(['memberAggregateHeads/'+b.idPessoa,'memberCurrentStates/'+b.idPessoa,'memberAuthzSubjects/'+b.idPessoa]);
   const h=get('memberAggregateHeads/'+b.idPessoa);if(Array.isArray(h?.paths)){
    batch(h.paths);const functions=h.paths.filter(p=>p.startsWith('memberFunctions/')).map(get).filter(Boolean);
@@ -425,8 +463,16 @@ function f4ActivitiesPrefetchCommand_(tx,uid,key){
   }
  }
  const r=key?.operationId&&get('commandRequests/'+key.operationId),p=key?.operationId&&get('commandProvenance/'+key.operationId);
- if(r?.ticketId)batch(['memberAdmissionTickets/'+r.ticketId,'memberAdmissionUses/'+r.ticketId]);
- if(p?.authRequests)batch(p.authRequests.filter(q=>['ROLE','SELF','EXPLICIT'].includes(q.kind)).map(q=>(q.kind==='EXPLICIT'?'memberExplicitGrants/':'memberAuthzPolicies/')+q.sourceId));
+ const extra=[...(r?.ticketId?['memberAdmissionTickets/'+r.ticketId,'memberAdmissionUses/'+r.ticketId]:[]),...(p?.authRequests||[]).filter(q=>['ROLE','SELF','EXPLICIT'].includes(q.kind)).map(q=>(q.kind==='EXPLICIT'?'memberExplicitGrants/':'memberAuthzPolicies/')+q.sourceId)];
+ if(r?.payload?.effectRef?.kind==='outbox'){
+  const effPath=M.path(r.payload.effectRef);extra.push(effPath);
+  if(r.payload.evidenceRef?.kind)extra.push(M.path(r.payload.evidenceRef));
+  if(r.payload.reconciliationEvidenceRef?.kind)extra.push(M.path(r.payload.reconciliationEvidenceRef));
+  if(r.payload.attemptId)extra.push(effPath+'/attempts/'+r.payload.attemptId);
+ }
+ if(r?.target?.authorization?.ruleRef)extra.push(M.path(r.target.authorization.ruleRef));
+ batch(extra);
+ if(r?.payload?.effectRef?.kind==='outbox'){const out=get(M.path(r.payload.effectRef));if(out?.policyRef)batch([M.path(out.policyRef)]);}
 }
 
 // These four workflows consume frozen activity/call criteria and the current

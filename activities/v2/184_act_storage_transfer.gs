@@ -16,16 +16,29 @@ function f4ActivitiesStorageTransfer_(options){
   tx.set(M.path(ref),next);return next;
  });}
  function transportPlan(ref){const {out}=source(ref);N(out.workspaceReservation,'UNRESOLVED_DEPENDENCY');return {effectId:ref.id,objectName:out.workspaceReservation.fileId,descriptor:out.details.fileDescriptor};}
- function acquire(ref,requestId){N(/^[a-f0-9]{32}$/.test(requestId),'VALIDATION_ERROR');return db.transaction(tx=>{const get=p=>tx.get(p).data(),{out}=source(ref,get);if(out.status==='CONFIRMED')return {status:out.status,artifactRef:out.artifactRef};
+ function acquire(ref,requestId,options){N(/^[a-f0-9]{32}$/.test(requestId),'VALIDATION_ERROR');return db.transaction(tx=>{const get=p=>tx.get(p).data(),{out}=source(ref,get);if(out.status==='CONFIRMED')return {status:out.status,artifactRef:out.artifactRef};
   let r=out.workspaceReservation;if(!r){N(out.status==='PENDING'&&out.attemptCount===0&&out.leaseFence===0,'INVALID_STATE_TRANSITION');r={provider:'GOOGLE_CLOUD_STORAGE',bucket:f4ActivitiesFileStorage_().bucket,fileId:f4ExecutionEnvironment_().prefix+ref.id,executor:f4CommandExecutorId_(),descriptor:out.details.fileDescriptor,reservedAt:M.stamp(clock())};}
   const old=r.transferLease;N(!old||old.until<=clock(),'CONFLICT','TRANSFER_IN_PROGRESS');N((r.transferCalls||0)<100,'SCOPE_TOO_LARGE','TRANSFER_BUDGET');const lease={requestId,fence:(old?.fence||0)+1,until:clock()+55000};
   // Transport metadata uses the Firestore CAS, not the business revision. A
   // retry must reproduce the same original system command key after a lost reply.
-  const next={...out,revision:out.revision+(out.workspaceReservation?0:1),workspaceReservation:{...r,transferCalls:(r.transferCalls||0)+1,transferLease:lease}};tx.set(M.path(ref),next);return {lease,reservation:next.workspaceReservation,status:next.status,plan:{effectId:ref.id,objectName:r.fileId,descriptor:out.details.fileDescriptor}};
+  const next={...out,revision:out.revision+(out.workspaceReservation?0:1),workspaceReservation:{...r,transferCalls:(r.transferCalls||0)+1,transferLease:lease}};
+  const res={lease,reservation:next.workspaceReservation,status:next.status,plan:{effectId:ref.id,objectName:r.fileId,descriptor:out.details.fileDescriptor}};
+  if(options?.includeClaimPlan&&next.status==='PENDING')res.claimPlan=base.commandPlan(ref,'OUTBOX_CLAIM',{effectRef:ref,expectedAttemptState:'PENDING'},p=>p===M.path(ref)?next:get(p));
+  tx.set(M.path(ref),next);
+  return res;
  });}
  function saveSession(ref,lease,sessionUri){
   N(typeof sessionUri==='string'&&sessionUri.startsWith('https://storage.googleapis.com/upload/storage/v1/b/'+f4ActivitiesFileStorage_().bucket+'/o?')&&sessionUri.length<=4096,'DESTINATION_INVALID');
   return mutate(ref,lease,(out,r)=>{N(!r.sessionUri,'CONFLICT');return {...r,sessionUri,sessionCreatedAt:clock()};});
+ }
+ function saveSessionRelease(ref,lease,sessionUri){
+  N(typeof sessionUri==='string'&&sessionUri.startsWith('https://storage.googleapis.com/upload/storage/v1/b/'+f4ActivitiesFileStorage_().bucket+'/o?')&&sessionUri.length<=4096,'DESTINATION_INVALID');
+  return mutate(ref,lease,(out,r)=>{N(!r.sessionUri,'CONFLICT');return {...r,sessionUri,sessionCreatedAt:clock(),transferLease:{...r.transferLease,until:0}};});
+ }
+ function attemptAndInitiating(ref,lease,markInitiating){
+  const att=base.attempt(ref);
+  if(markInitiating)initiating(ref,lease);
+  return att;
  }
  function initiating(ref,lease){return mutate(ref,lease,(out,r)=>{N(!r.sessionUri&&!r.initiationStartedAt,'CONFLICT','SESSION_RECONCILIATION_REQUIRED');return {...r,initiationStartedAt:clock()};});}
  function mutate(ref,lease,change){return db.transaction(tx=>{const get=p=>tx.get(p).data(),{out}=source(ref,get),r=out.workspaceReservation;N(r?.transferLease?.requestId===lease.requestId&&r.transferLease.fence===lease.fence&&clock()<r.transferLease.until,'CONFLICT');const next={...out,workspaceReservation:change(out,r)};tx.set(M.path(ref),next);return next;});}
@@ -42,5 +55,5 @@ function f4ActivitiesStorageTransfer_(options){
   tx.set(path,{id:evidenceId,revision:1,kind:'SYNTHETIC_PROVIDER_SWITCH',effectRef:ref,createdByOperation:out.createdByOperation,outcome:'KNOWN_NO_EFFECT',basis:{attemptCount:0,leaseFence:0,reservationAbsent:true},recordedAt:M.stamp(clock())});
   tx.set(M.path(ref),{...out,revision:out.revision+1,status:'CANCELLED',state:'CANCELLED',dispatchDisabled:true,reconciliationRef:{kind:'reconciliation',id:evidenceId},cancelledAt:M.stamp(clock()),cancelReason:'SYNTHETIC_PROVIDER_SWITCH'});return {state:'CANCELLED',effectRef:ref};
  });}
- return {source,reservation,transportPlan,acquire,initiating,saveSession,release,digest,cancelUnattempted};
+ return {source,reservation,transportPlan,acquire,initiating,saveSession,saveSessionRelease,attemptAndInitiating,release,digest,cancelUnattempted};
 }

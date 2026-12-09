@@ -15,8 +15,8 @@ function f4ActivitiesWorkspaceUpload_(options){
   N(['ACT.OUTBOX_CLAIM','ACT.OUTBOX_OBSERVE','ACT.OUTBOX_RECONCILE'].every(cmd=>rule.commands?.includes(cmd)),'CONFIG_CAPABILITY_DISABLED');
   return {out,policy,rule};
  }
- function commandPlan(ref,command,payload){
-  const {out,policy}=source(ref),observe=command==='OUTBOX_OBSERVE',operationId=M.hash({effect:ref.id,revision:out.revision,command,payload}).slice(0,32);
+ function commandPlan(ref,command,payload,reader=get){
+  const {out,policy}=source(ref,reader),observe=command==='OUTBOX_OBSERVE',operationId=M.hash({effect:ref.id,revision:out.revision,command,payload}).slice(0,32);
   const principal={kind:observe?'WORKSPACE_EXECUTOR':'SYSTEM_JOB',servicePrincipal:'CORE_ACT_DEV_WORKSPACE',scope:out.authorityScope==='ACTIVITIES'?'ACTIVITIES':'PRESC_'+out.cycleRef.id,ruleRef:policy.executorRuleRef,jobKind:observe?'WORKSPACE':command==='OUTBOX_CLAIM'?'OUTBOX_DISPATCH':'OUTBOX_RECONCILE',runId:operationId};
   return {principal,request:{schemaVersion:'geapa-command-v2-candidate',operationId,commandType:'ACT.'+command,payload,scope:{targetRefs:[ref]},expected:[{...ref,revision:out.revision}]}};
  }

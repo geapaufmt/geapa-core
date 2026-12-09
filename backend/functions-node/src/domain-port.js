@@ -3,8 +3,28 @@ const nodeProfile=Object.freeze(JSON.parse(__profileJson));
 const codec=f4Firestore_(),nodeConfig=Object.freeze({environment:nodeProfile.environment,projectId:nodeProfile.projectId,database:'(default)',host:'firestore.googleapis.com',port:443});
 f4ExecutionConfig_=()=>nodeConfig;
 const nodeWire=x=>JSON.parse(__io(JSON.stringify(x)));
-const nodeRead=p=>{const v=nodeWire({kind:'get',path:p});return v===null?undefined:codec.decode(v);};
-const nodeTx={get:p=>({data:()=>nodeRead(p)}),getAll:paths=>{nodeWire({kind:'getAll',paths});return paths.map(p=>({data:()=>nodeRead(p)}));},set:(p,d)=>nodeWire({kind:'write',path:p,data:codec.encode(d),mode:'set'}),update:(p,d)=>nodeWire({kind:'write',path:p,data:codec.encode(d),mode:'update'}),delete:p=>nodeWire({kind:'write',path:p,mode:'delete'})};
+let stagedWrites=null;
+function stageWrite(path,data,mode){
+ if(stagedWrites){
+  if(mode==='update')f4Core_().fail('SCHEMA_INVALID');
+  stagedWrites.set(path,{kind:'write',path,data:mode==='delete'?undefined:codec.encode(data),mode});return null;
+ }
+ return nodeWire({kind:'write',path,data:mode==='delete'?undefined:codec.encode(data),mode});
+}
+const nodeRead=p=>{
+ const v=nodeWire({kind:'get',path:p});
+ if(stagedWrites&&stagedWrites.has(p)){const w=stagedWrites.get(p);return w.mode==='delete'?undefined:codec.decode(w.data);}
+ return v===null?undefined:codec.decode(v);
+};
+const nodeTx={get:p=>({data:()=>nodeRead(p)}),getAll:paths=>{nodeWire({kind:'getAll',paths});return paths.map(p=>({data:()=>nodeRead(p)}));},set:(p,d)=>stageWrite(p,d,'set'),update:(p,d)=>stageWrite(p,d,'update'),delete:p=>stageWrite(p,undefined,'delete')};
+function withStagedTransaction(fn){
+ f4Core_().need(!stagedWrites,'TRANSACTION_REQUIRED');
+ const buf=new Map();stagedWrites=buf;
+ let out;
+ try{out=fn();}finally{stagedWrites=null;}
+ for(const w of buf.values())nodeWire(w);
+ return out;
+}
 const nodeDb={get:nodeRead,getMany:paths=>{nodeWire({kind:'getAll',paths});return paths.map(nodeRead);},transaction:fn=>{nodeInspect(nodeTx);return fn(nodeTx);},query:plan=>nodeWire({kind:'query',plan:{...plan,filters:plan.filters.map(f=>({...f,value:codec.encode(f.value)})),...(plan.cursor?{cursor:plan.cursor.map(codec.encode)}:{})}}).map(r=>({...r,data:codec.decode(r.data)}))};
 const nodeInspect=tx=>{f4Core_().need(tx===nodeTx,'M13_TRANSACTION_REQUIRED');return nodeWire({kind:'inspect'});};
 f4Firestore_.value_=Object.freeze({...codec,connect:c=>{f4Core_().destination(c);nodeWire({kind:'guard'});return nodeDb;},trusted:(db,c)=>{f4Core_().destination(c);f4Core_().need(db===nodeDb,'DESTINATION_INVALID');nodeWire({kind:'guard'});return db;},isSynthetic:db=>{nodeWire({kind:'guard'});return db===nodeDb;},inspectTransaction:nodeInspect,previewTransaction:(tx,effects)=>{nodeInspect(tx);return nodeWire({kind:'preview',effects:effects.map(w=>({...w,data:codec.encode(w.data)}))});}});
@@ -137,14 +157,68 @@ function nodeWorkspaceRead(input){
 function nodeStoragePhase(input){
  const ports=f4ActivitiesFunctionalPorts_({config:nodeConfig,identity:nodeActor,settings:nodeSettings()}),options={config:nodeConfig,pipeline:nodePipeline(),authorize:ports.authorizeUpload,providerFor:()=>f4Core_().fail('EXTERNAL_SERVICE_DISABLED'),clock:Date.now};
  const phases=f4ActivitiesStorageTransfer_(options),upload=f4ActivitiesWorkspaceUpload_(options).phases;
- f4Core_().need(['source','reservation','transportPlan','acquire','initiating','saveSession','release','digest','commandPlan','attempt','evidence'].includes(input.name),'COMMAND_TYPE_INVALID');
- const fn=phases[input.name]||upload[input.name];return codec.encode(fn(...codec.decode(input.args)));
+ f4Core_().need(['source','reservation','transportPlan','acquire','initiating','saveSession','saveSessionRelease','attemptAndInitiating','release','digest','commandPlan','attempt','evidence'].includes(input.name),'COMMAND_TYPE_INVALID');
+ const fn=phases[input.name]||upload[input.name],decoded=codec.decode(input.args);
+ const out=input.name==='attemptAndInitiating'?withStagedTransaction(()=>fn(...decoded)):fn(...decoded);
+ return codec.encode(out);
 }
 function nodeStorageSystem(plan){
  const p=plan.principal,q=plan.request;
  f4Core_().need(['ACT.OUTBOX_CLAIM','ACT.OUTBOX_OBSERVE','ACT.OUTBOX_RECONCILE','ACT.CORRECTION_NOTICE_RECORD'].includes(q.commandType),'COMMAND_TYPE_INVALID');
  const input={schemaVersion:'geapa-act-command-v13',operationId:q.operationId,commandType:q.commandType,target:{scope:q.scope,expected:q.expected,authorization:{kind:p.kind,servicePrincipal:p.servicePrincipal,scope:p.scope,ruleRef:p.ruleRef,jobKind:p.jobKind,runId:p.runId}},payload:q.payload,evidenceRefs:[],decisionRef:null};
  globalThis.storageSystem=nodePipeline().systemPhases(input);return storageSystem.key;
+}
+function runAtomicSystemPlan(plan,worker){
+ const key=nodeStorageSystem(plan);
+ nodeWire({kind:'systemOperationId',operationId:key.operationId});
+ const exists=storageSystem.existing(nodeTx);
+ if(!exists){
+  const issued=storageSystem.issue(nodeTx);
+  storageSystem.reserve(nodeTx,issued);
+ }
+ const c=storageSystem.claim(nodeTx,worker);
+ if(c.state==='CLAIMED'){
+  const value=storageSystem.finalize(nodeTx,c.handle);
+  if(value.state!=='COMPLETED'){
+   if(nodeConfig.environment==='EMULATOR')console.error('LOCAL_SYSTEM_RESULT '+JSON.stringify(value));
+   f4Core_().fail('RECONCILIATION_REQUIRED');
+  }
+  return {state:'COMPLETED',operationId:key.operationId,claimed:true};
+ }
+ if(!['COMPLETED','RECOVERED'].includes(c.state))f4Core_().fail('RECONCILIATION_REQUIRED');
+ return {state:c.state,operationId:key.operationId,claimed:false};
+}
+function nodeStorageSystemAtomic(input){
+ const decoded=codec.decode(input),plan=decoded.plan,worker=decoded.worker||'CF_GEN2_DEV_STORAGE',postPhase=decoded.postPhase||null;
+ return codec.encode(withStagedTransaction(()=>{
+  const sysRes=runAtomicSystemPlan(plan,worker);
+  if(postPhase&&postPhase.kind==='attemptAndInitiating'){
+   const ports=f4ActivitiesFunctionalPorts_({config:nodeConfig,identity:nodeActor,settings:nodeSettings()}),options={config:nodeConfig,pipeline:nodePipeline(),authorize:ports.authorizeUpload,providerFor:()=>f4Core_().fail('EXTERNAL_SERVICE_DISABLED'),clock:Date.now};
+   f4ActivitiesStorageTransfer_(options).attemptAndInitiating(postPhase.effectRef,postPhase.lease,postPhase.markInitiating===true);
+  }
+  return sysRes;
+ }));
+}
+function nodeStorageFinalizeAtomic(input){
+ const decoded=codec.decode(input),effectRef=decoded.effectRef,observation=decoded.observation,worker=decoded.worker||'CF_GEN2_DEV_STORAGE';
+ return codec.encode(withStagedTransaction(()=>{
+  const ports=f4ActivitiesFunctionalPorts_({config:nodeConfig,identity:nodeActor,settings:nodeSettings()}),nowFn=Date.now,options={config:nodeConfig,pipeline:nodePipeline(),authorize:ports.authorizeUpload,providerFor:()=>f4Core_().fail('EXTERNAL_SERVICE_DISABLED'),clock:nowFn};
+  const phases=f4ActivitiesStorageTransfer_(options),upload=f4ActivitiesWorkspaceUpload_(options).phases;
+  const initial=phases.source(effectRef,nodeRead).out;
+  if(initial.status==='CONFIRMED')return {state:'CONFIRMED',artifactRef:initial.artifactRef,alreadyConfirmed:true};
+  const r0=initial.workspaceReservation;
+  f4Core_().need(r0&&(!r0.transferLease||r0.transferLease.until<=nowFn()),'CONFLICT','TRANSFER_IN_PROGRESS');
+  f4Core_().need((r0.transferCalls||0)<100,'SCOPE_TOO_LARGE','TRANSFER_BUDGET');
+  phases.digest(effectRef,observation);
+  const z=phases.source(effectRef,nodeRead).out;
+  const evidenceRef=upload.evidence(effectRef,z,observation);
+  const commandName=z.status==='UNKNOWN'?'OUTBOX_RECONCILE':'OUTBOX_OBSERVE';
+  const payload=z.status==='UNKNOWN'?{effectRef,attemptId:z.attemptId,reconciliationEvidenceRef:evidenceRef,provenOutcome:'CONFIRMED'}:{effectRef,attemptId:z.attemptId,leaseFence:z.leaseFence,outcome:'CONFIRMED',evidenceRef,externalId:observation.externalId};
+  const plan=upload.commandPlan(effectRef,commandName,payload,nodeRead);
+  const sysRes=runAtomicSystemPlan(plan,worker);
+  const done=phases.source(effectRef,nodeRead).out;
+  return {state:done.status,artifactRef:done.artifactRef,operationId:plan.request.operationId,plan,claimed:!!sysRes.claimed};
+ }));
 }
 
 function nodeStorageNotice(input){
