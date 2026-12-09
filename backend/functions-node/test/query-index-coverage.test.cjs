@@ -211,7 +211,7 @@ function sampleFilterValue(collection, field) {
   if (field === 'cycleId') return encode('CYC_2026');
   if (field === 'academicSemesterId') return encode('SEM_2026_1');
   if (field === 'state') return encode('PENDING');
-  if (field === 'status') return encode(collection === 'canonicalActivities' ? 'OCCURRED' : 'PENDENTE');
+  if (field === 'status') return encode(collection === 'canonicalActivities' ? 'OCCURRED' : collection === 'presentationCycles' ? 'OPEN' : 'PENDENTE');
   if (field === 'workflowState') return encode('WAITING');
   if (field === 'usage') return encode('MATERIAL_PROVIDER');
   if (field === 'recordMode') return encode('HISTORICAL_PARTIAL');
@@ -266,7 +266,9 @@ test('src/query.cjs: every allowed collection and filter shape is covered', () =
     { collection: 'activityTypes', filters: [], limit: 20 },
     { collection: 'academicSemesters', filters: [], limit: 20 },
     { collection: 'presentationCycles', filters: [], limit: 20 },
+    { collection: 'presentationCycles', filters: [{ field: 'status', op: 'EQUAL', value: sampleFilterValue('presentationCycles', 'status') }], limit: 20 },
     { collection: 'presentationUnitHeads', filters: [], limit: 20 },
+    { collection: 'presentationUnitHeads', filters: [{ field: 'cycleRef', op: 'EQUAL', value: sampleFilterValue('presentationUnitHeads', 'cycleRef') }], limit: 20 },
     { collection: 'presentationCorrectionOpportunities', filters: [{ field: 'presentationRef', op: 'EQUAL', value: sampleFilterValue('presentationCorrectionOpportunities', 'presentationRef') }], limit: 20 },
     { collection: 'activityPolicies', filters: [], limit: 20 },
     { collection: 'activityRectificationProposals', filters: [{ field: 'activityRef.id', op: 'EQUAL', value: sampleFilterValue('activityRectificationProposals', 'activityRef.id') }], limit: 20 },
@@ -343,6 +345,20 @@ test('src/reader-query.cjs: every static shape, composite filter, dynamic subcol
     cursor: [{ referenceValue: docPrefix('presentationCycles/CYC_2026/configRevisions') + 'REV_1' }]
   }, decode);
   assertQueryCovered(captured[cfgBefore], 'reader-query.cjs:configRevisions:ALL');
+
+  // presentationCycles start-desc and start-asc single-field orders
+  for (const dir of ['DESCENDING', 'ASCENDING']) {
+    const cycBefore = captured.length;
+    readerQuery(db, {
+      collection: 'presentationCycles',
+      filters: [],
+      order: [{ field: 'civilStart', direction: dir }, { field: '__name__', direction: dir }],
+      limit: 25,
+      cursor: [encode('2026-01-01'), { referenceValue: docPrefix('presentationCycles') + 'CYC_01' }]
+    }, decode);
+    const cycCov = assertQueryCovered(captured[cycBefore], `reader-query.cjs:presentationCycles:civilStart_${dir}`);
+    assert.equal(cycCov.needsComposite, false);
+  }
 
   // Verify the 3 composite shapes in reader-query.cjs specifically hit composite indexes.
   assert.equal(compositeCount, 3);

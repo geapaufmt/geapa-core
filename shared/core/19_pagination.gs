@@ -4,9 +4,11 @@ function f4Pagination_() {
  const DEFAULT_ACTIVITY_PAGE_SIZE = 15;
  const ACTIVITY_PAGE_SIZES = Object.freeze([10, 15, 20, 25, 30]);
  const PRESENTATION_PAGE_SIZES = Object.freeze([10, 15, 20, 25]);
+ const CYCLE_PAGE_SIZES = Object.freeze([10, 15, 20, 25]);
  const MODULE_CONFIGS = Object.freeze({
   ATIVIDADES_ITENS_POR_PAGINA: Object.freeze({ defaultSize: 15, allowed: ACTIVITY_PAGE_SIZES }),
-  APRESENTACOES_ITENS_POR_PAGINA: Object.freeze({ defaultSize: 15, allowed: PRESENTATION_PAGE_SIZES })
+  APRESENTACOES_ITENS_POR_PAGINA: Object.freeze({ defaultSize: 15, allowed: PRESENTATION_PAGE_SIZES }),
+  CICLOS_ITENS_POR_PAGINA: Object.freeze({ defaultSize: 15, allowed: CYCLE_PAGE_SIZES })
  });
  function need(ok, code, reason) {
   if (!ok) {
@@ -46,7 +48,7 @@ function f4Pagination_() {
   const C = f4Core_(), M = f4ActivitiesModel_();
   need(!!cursor && typeof cursor === 'object' && !Array.isArray(cursor), 'VALIDATION_ERROR', 'INVALID_CURSOR');
   const keys = Object.keys(cursor).sort();
-  const allowedKeys = ['afterId', 'direction', 'fenceRevision', 'filtersHash', 'offset', 'page', 'pageSize', 'scopeKey'];
+  const allowedKeys = ['afterId', 'afterValue', 'direction', 'fenceRevision', 'filtersHash', 'offset', 'page', 'pageSize', 'scopeKey'];
   need(keys.every(k => allowedKeys.includes(k)), 'COMMAND_PAYLOAD_INVALID', 'INVALID_CURSOR_KEYS');
   need(typeof cursor.scopeKey === 'string' && /^[A-Za-z0-9_:/-]{1,160}$/.test(cursor.scopeKey), 'VALIDATION_ERROR', 'INVALID_CURSOR_SCOPE');
   if (expected.scopeKey !== undefined) need(cursor.scopeKey === expected.scopeKey, 'STALE_REVISION', 'PAGINATION_SCOPE_CHANGED');
@@ -63,18 +65,20 @@ function f4Pagination_() {
    if (expected.pageSize !== undefined) need(cursor.pageSize === expected.pageSize, 'STALE_REVISION', 'PAGINATION_SIZE_CHANGED');
   }
   if (Object.hasOwn(cursor, 'afterId') && cursor.afterId !== null) need(M.id(cursor.afterId), 'VALIDATION_ERROR', 'INVALID_CURSOR_ID');
+  if (Object.hasOwn(cursor, 'afterValue') && cursor.afterValue !== null) need(typeof cursor.afterValue === 'string' && cursor.afterValue.length > 0 && cursor.afterValue.length <= 64, 'VALIDATION_ERROR', 'INVALID_CURSOR_VALUE');
   if (Object.hasOwn(cursor, 'offset')) need(Number.isSafeInteger(cursor.offset) && cursor.offset >= 0 && cursor.offset <= 10000, 'VALIDATION_ERROR');
   if (Object.hasOwn(cursor, 'page')) need(Number.isSafeInteger(cursor.page) && cursor.page >= 1 && cursor.page <= 1000, 'VALIDATION_ERROR');
   if (Object.hasOwn(cursor, 'direction')) need(['NEXT', 'PREV', 'EXACT'].includes(cursor.direction), 'VALIDATION_ERROR');
   return C.exact(cursor, keys) || cursor;
  }
- function makeCursor({ afterId = null, offset = null, page = null, pageSize = DEFAULT_ACTIVITY_PAGE_SIZE, scopeKey, fenceRevision = 0, filtersHash = '', direction = 'NEXT' }) {
+ function makeCursor({ afterId = null, afterValue = null, offset = null, page = null, pageSize = DEFAULT_ACTIVITY_PAGE_SIZE, scopeKey, fenceRevision = 0, filtersHash = '', direction = 'NEXT' }) {
   return {
    scopeKey,
    pageSize,
    fenceRevision,
    ...(filtersHash ? { filtersHash } : {}),
    ...(afterId ? { afterId } : {}),
+   ...(afterValue !== null && afterValue !== undefined ? { afterValue } : {}),
    ...(offset !== null && offset !== undefined ? { offset } : {}),
    ...(page !== null && page !== undefined ? { page } : {}),
    direction
@@ -102,6 +106,7 @@ function f4Pagination_() {
   DEFAULT_ACTIVITY_PAGE_SIZE,
   ACTIVITY_PAGE_SIZES,
   PRESENTATION_PAGE_SIZES,
+  CYCLE_PAGE_SIZES,
   MODULE_CONFIGS,
   resolvePageSize,
   enforceCanonicalPageSize,
