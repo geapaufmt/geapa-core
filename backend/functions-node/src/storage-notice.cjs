@@ -10,7 +10,7 @@ class NoticeStore extends ActivityStore{
   if(!scope||!pr?.materialRequirementRef||!scope.operational&&!(s.noticeUnitIds||[]).includes(this.unitId))fail('PILOT_RESOURCE_DENIED');
   this.noticeScope=scope;this.allowed=['presentationUnitHeads/'+this.unitId,'canonicalPresentations/'+pr.id,'presentationMaterialRequirements/'+pr.materialRequirementRef.id,'presentationCorrectionOpportunities/'+this.opportunityId];return c;
  }
- io(raw){if(JSON.parse(raw).kind==='pilotConfig')return JSON.stringify({root:'',shared:true,executor:require('./environment.cjs').EXECUTOR,settings:{commands:['CORRECTION_NOTICE_RECORD'],policyIds:this.control.policyIds,admissionsPerHour:20,jobs:[],activityAgendaDirect:false}});return super.io(raw);}
+ io(raw){const parsed=JSON.parse(raw);if(parsed.kind==='pilotConfig')return JSON.stringify({root:'',shared:true,executor:require('./environment.cjs').EXECUTOR,settings:{commands:['CORRECTION_NOTICE_RECORD'],policyIds:this.control.policyIds,admissionsPerHour:20,jobs:[],activityAgendaDirect:false}});if(parsed.kind==='systemOperationId'){if(!/^[a-f0-9]{32}$/.test(parsed.operationId||''))fail('COMMAND_TYPE_INVALID');this.operationId=parsed.operationId;return JSON.stringify(null);}return super.io(raw);}
  validateWrites(s){
   const added=[];
   for(const w of s.writes){

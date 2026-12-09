@@ -451,7 +451,7 @@ function f4ActivitiesPrefetchCommand_(tx,uid,key){
  const C=f4Core_(),N=C.need,M=f4ActivitiesModel_();N(C.id(uid),'AUTH_BINDING_INVALID');
  const batch=paths=>{const list=[...new Set(paths.filter(p=>typeof p==='string'&&p))];N(list.length<=720,'SCOPE_TOO_LARGE');for(let i=0;i<list.length;i+=180)tx.getAll(list.slice(i,i+180));};
  const get=p=>tx.get(p).data();
- const basePaths=['memberAuthorityControl/MEMBERS','portalReaderControl/current',...(uid==='CORE_SYSTEM'?[]:['coreDevAdmins/'+uid,'memberAuthBindings/'+uid,'portalUsers/'+uid]),...(key?.operationId?['memberAdmissionCounters/'+(f4ActivitiesAdmissionLimits_(uid)?.counterId||uid)]:[]),...(key?.operationId?['commandRequests','commandProvenance','commandLedger','commandReceipts','commandTombstones','commandLeases','memberAudit'].map(c=>c+'/'+key.operationId):[])];
+ const basePaths=['memberAuthorityControl/MEMBERS','portalReaderControl/current','portalReaderResourceFences/activities',...(uid==='CORE_SYSTEM'?[]:['coreDevAdmins/'+uid,'memberAuthBindings/'+uid,'portalUsers/'+uid]),...(key?.operationId?['memberAdmissionCounters/'+(f4ActivitiesAdmissionLimits_(uid)?.counterId||uid)]:[]),...(key?.operationId?['commandRequests','commandProvenance','commandLedger','commandReceipts','commandTombstones','commandLeases','memberAudit','commandProjectionInvalidations'].map(c=>c+'/'+key.operationId):[])];
  batch(basePaths);
  const b=uid==='CORE_SYSTEM'?null:get('memberAuthBindings/'+uid);if(b?.idPessoa){
   batch(['memberAggregateHeads/'+b.idPessoa,'memberCurrentStates/'+b.idPessoa,'memberAuthzSubjects/'+b.idPessoa]);

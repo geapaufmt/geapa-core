@@ -7,6 +7,7 @@ const {authenticate,appCheckGate}=require('./auth.cjs');
 const {fence,fail,EXECUTOR,PROJECT}=require('./environment.cjs');
 const GCS=require('./workspace-storage.cjs');
 const CONTROL='actStorageControl/current';
+const CORE_SYSTEM_COUNTER='memberAdmissionCounters/ACT_'+crypto.createHash('sha256').update(JSON.stringify('CORE_SYSTEM')).digest('hex').slice(0,32);
 const MAX_GUARD_HINTS=140;
 function refToPath(r){
  if(!r||typeof r.kind!=='string'||typeof r.id!=='string')return null;
@@ -29,11 +30,12 @@ class StorageStore extends ActivityStore{
    return;
   }
   const uid=this.identity?.uid,eid=this.effectId;
-  for(const p of ['activityExecutorControl/current',CONTROL,'memberAuthorityControl/MEMBERS',eid?'jobOutbox/'+eid:null,uid?'memberAuthBindings/'+uid:null,uid?'coreDevAdmins/'+uid:null,uid?'portalUsers/'+uid:null]){
+  for(const p of ['activityExecutorControl/current',CONTROL,'memberAuthorityControl/MEMBERS','portalReaderControl/current','portalReaderResourceFences/activities',CORE_SYSTEM_COUNTER,eid?'jobOutbox/'+eid:null,uid?'memberAuthBindings/'+uid:null,uid?'coreDevAdmins/'+uid:null,uid?'portalUsers/'+uid:null]){
    this.touchHint(p);
   }
-  const c=peekCache(s,'activityExecutorControl/current'),out=eid&&peekCache(s,'jobOutbox/'+eid),b=uid&&peekCache(s,'memberAuthBindings/'+uid);
+  const c=peekCache(s,'activityExecutorControl/current'),sc=peekCache(s,CONTROL),out=eid&&peekCache(s,'jobOutbox/'+eid),b=uid&&peekCache(s,'memberAuthBindings/'+uid);
   if(Array.isArray(c?.policyIds))for(const pid of c.policyIds.slice(0,16))this.touchHint('memberAuthzPolicies/'+pid);
+  if(Array.isArray(sc?.scopeIds))for(const sid of sc.scopeIds.slice(0,8))this.touchHint('actFlowExecutorScopes/'+sid);
   const op=out?.createdByOperation;
   if(op){for(const p of ['commandExecutorOwners/'+op,'commandReceipts/'+op,'commandProvenance/'+op,'commandRequests/'+op])this.touchHint(p);}
   if(out){
@@ -61,7 +63,7 @@ class StorageStore extends ActivityStore{
    for(const hp of head.paths){
     if(!hp.startsWith('memberFunctions/'))continue;
     const f=peekCache(s,hp);if(!f)continue;
-    for(const p of ['memberBoardHeads/'+f.idDiretoria,'memberRoleCatalog/'+f.idCargo,'memberGovernanceTerms/'+f.idTermo])this.touchHint(p);
+    for(const p of ['memberBoardHeads/'+f.idDiretoria,'memberGovernanceBoards/'+f.idDiretoria,'memberRoleCatalog/'+f.idCargo,'memberGovernanceTerms/'+f.idTermo])this.touchHint(p);
     const bh=peekCache(s,'memberBoardHeads/'+f.idDiretoria);
     if(Array.isArray(bh?.paths))for(const bp of bh.paths.slice(0,16)){
      this.touchHint(bp);
@@ -79,7 +81,7 @@ class StorageStore extends ActivityStore{
   const selected=S.effect(p=>this.hostRead(p),s,this.effectId,this.identity.uid,true,(get,sc,path)=>containsFn(get,sc,path,this.active));
   Object.assign(this,selected);return c;
  }
- io(raw){if(JSON.parse(raw).kind==='pilotConfig')return JSON.stringify({root:'',shared:true,executor:EXECUTOR,settings:{commands:['THEME_REGULARIZE_ADMIN','ARTIFACT_UPLOAD_REQUEST','PHOTO_UPLOAD_REQUEST','ATTENDANCE_PROOF_UPLOAD_REQUEST','OUTBOX_CLAIM','OUTBOX_OBSERVE','OUTBOX_RECONCILE'],policyIds:this.control.policyIds,admissionsPerHour:20,jobs:[],activityAgendaDirect:false}});return super.io(raw);}
+ io(raw){const parsed=JSON.parse(raw);if(parsed.kind==='pilotConfig')return JSON.stringify({root:'',shared:true,executor:EXECUTOR,settings:{commands:['THEME_REGULARIZE_ADMIN','ARTIFACT_UPLOAD_REQUEST','PHOTO_UPLOAD_REQUEST','ATTENDANCE_PROOF_UPLOAD_REQUEST','OUTBOX_CLAIM','OUTBOX_OBSERVE','OUTBOX_RECONCILE'],policyIds:this.control.policyIds,admissionsPerHour:20,jobs:[],activityAgendaDirect:false}});if(parsed.kind==='systemOperationId'){if(!/^[a-f0-9]{32}$/.test(parsed.operationId||''))fail('COMMAND_TYPE_INVALID');this.operationId=parsed.operationId;return JSON.stringify(null);}return super.io(raw);}
  validateWrites(s){
   const technical=['commandRequests','commandProvenance','commandReceipts','commandLedger','commandTombstones','commandLeases','memberAudit','commandProjectionInvalidations'],added=[];
   for(const w of s.writes){
@@ -100,15 +102,18 @@ class StorageStore extends ActivityStore{
   if(fresh.length&&!this.scope.operational){if(this.scope.resourcePaths.length+fresh.length>480)fail('SCOPE_TOO_LARGE');s.writes.push({path:this.scopePath,mode:'set',data:encode({...this.scope,revision:this.scope.revision+1,resourcePaths:[...this.scope.resourcePaths,...fresh]})});}
  }
 }
-const CANONICAL_BASE64_RE=/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+const INVALID_BASE64_CHAR_RE=/[^A-Za-z0-9+/]/;
 /**
- * Validates canonical padded Base64 in O(n) without re-encoding the decoded buffer.
+ * Validates canonical padded Base64 in O(n) without regex backtracking or buffer re-encoding.
  */
 function decodeCanonicalBase64(str,maxBytes=GCS.CHUNK){
- if(typeof str!=='string'||!str.length||str.length%4!==0||str.length>Math.ceil(maxBytes/3)*4||!CANONICAL_BASE64_RE.test(str))fail('COMMAND_PAYLOAD_INVALID');
- if(str.endsWith('==')){if(!/[AQgw]/.test(str[str.length-3]))fail('COMMAND_PAYLOAD_INVALID');}
- else if(str.endsWith('=')){if(!/[AEIMQUYcgkosw048]/.test(str[str.length-2]))fail('COMMAND_PAYLOAD_INVALID');}
- const pad=str.endsWith('==')?2:str.endsWith('=')?1:0,expected=(str.length/4)*3-pad;
+ if(typeof str!=='string'||!str.length||str.length%4!==0||str.length>Math.ceil(maxBytes/3)*4)fail('COMMAND_PAYLOAD_INVALID');
+ const pad=str.endsWith('==')?2:str.endsWith('=')?1:0;
+ const body=pad?str.slice(0,-pad):str;
+ if(INVALID_BASE64_CHAR_RE.test(body))fail('COMMAND_PAYLOAD_INVALID');
+ if(pad===2&&!/[AQgw]/.test(str[str.length-3]))fail('COMMAND_PAYLOAD_INVALID');
+ if(pad===1&&!/[AEIMQUYcgkosw048]/.test(str[str.length-2]))fail('COMMAND_PAYLOAD_INVALID');
+ const expected=(str.length/4)*3-pad;
  const bytes=Buffer.from(str,'base64');
  if(bytes.length!==expected||bytes.length<1||bytes.length>maxBytes)fail('COMMAND_PAYLOAD_INVALID');
  return bytes;
@@ -142,28 +147,77 @@ async function transfer(options){
   const acStart=performance.now();await appCheckGate(appCheck,appCheckToken,store.control,origin);mMetrics.appCheckMs=performance.now()-acStart;
   const domain=createDomain(x=>store.io(x)),run=(fn,x)=>{const v=domain.run(fn,x);return v===undefined?undefined:JSON.parse(v);};run('(x)=>nodeIdentity(x)',identity);
   const phase=(name,...args)=>store.transaction(()=>decode(run('(x)=>nodeStoragePhase(x)',{name,args:encode(args)})));
-  store.beforeCommit=()=>verifyAuth();
-  const system=plan=>require('./trusted-system.cjs').executeSystem(store,run,plan,hooks);
+  const system=(plan,extra={})=>require('./trusted-system.cjs').executeSystem(store,run,plan,hooks,extra);
   const timedProvider=async(key,fn)=>{const t0=performance.now();try{return await fn();}finally{const dt=performance.now()-t0;mMetrics[key]+=dt;mMetrics.providerMs+=dt;}};
-  held=await phase('acquire',r.effectRef,crypto.randomBytes(16).toString('hex'));
+  if(body.action==='storageStatus'){
+   const snap=await store.read(()=>decode(run('(x)=>nodeStoragePhase(x)',{name:'source',args:encode([r.effectRef])})));
+   const out=snap.out;
+   if(out.status==='CONFIRMED')return {state:'CONFIRMED',effectRef:r.effectRef,artifactRef:out.artifactRef,metrics:buildMetrics()};
+   const uri=out.workspaceReservation?.sessionUri;
+   if(!uri)return {state:'UNKNOWN',effectRef:r.effectRef,metrics:buildMetrics()};
+   const provStart=performance.now();const provider=await (env.emulator&&hooks.provider?hooks.provider:GCS.runtimeProvider());mMetrics.providerMs+=performance.now()-provStart;
+   const plan={effectId:r.effectRef.id,objectName:out.workspaceReservation.fileId,descriptor:out.details.fileDescriptor};
+   const progress=await timedProvider('gcsProgressMs',()=>provider.progress(plan,uri));
+   return {...progress,effectRef:r.effectRef,chunkBytes:GCS.CHUNK,metrics:buildMetrics()};
+  }
+  if(body.action==='storageFinalize'){
+   const snap=await store.read(()=>decode(run('(x)=>nodeStoragePhase(x)',{name:'source',args:encode([r.effectRef])})));
+   const out=snap.out;
+   if(out.status==='CONFIRMED')return {state:'CONFIRMED',effectRef:r.effectRef,artifactRef:out.artifactRef,metrics:buildMetrics()};
+   if(out.status!=='PENDING'&&out.workspaceReservation){
+    const wr=out.workspaceReservation;
+    if(wr.transferLease&&wr.transferLease.until>Date.now())fail('CONFLICT','TRANSFER_IN_PROGRESS');
+    if((wr.transferCalls||0)>=100)fail('SCOPE_TOO_LARGE','TRANSFER_BUDGET');
+    const plan={effectId:r.effectRef.id,objectName:wr.fileId,descriptor:out.details.fileDescriptor};
+    const provStart=performance.now();const provider=await (env.emulator&&hooks.provider?hooks.provider:GCS.runtimeProvider());mMetrics.providerMs+=performance.now()-provStart;
+    const observation=await timedProvider('gcsInspectMs',()=>provider.inspect(plan));
+    if(observation.outcome!=='CONFIRMED')return {state:'UNKNOWN',effectRef:r.effectRef,metrics:buildMetrics()};
+    store.beforeCommit=()=>verifyAuth();
+    try{
+     if(typeof hooks.afterSystemReserve==='function'){
+      await phase('digest',r.effectRef,observation);
+      const z=(await phase('source',r.effectRef)).out,evidenceRef=await phase('evidence',r.effectRef,z,observation);
+      const p=z.status==='UNKNOWN'?await phase('commandPlan',r.effectRef,'OUTBOX_RECONCILE',{effectRef:r.effectRef,attemptId:z.attemptId,reconciliationEvidenceRef:evidenceRef,provenOutcome:'CONFIRMED'}):await phase('commandPlan',r.effectRef,'OUTBOX_OBSERVE',{effectRef:r.effectRef,attemptId:z.attemptId,leaseFence:z.leaseFence,outcome:'CONFIRMED',evidenceRef,externalId:observation.externalId});
+      await system(p);
+      const done=(await phase('source',r.effectRef)).out;
+      return {state:done.status,effectRef:r.effectRef,artifactRef:done.artifactRef,metrics:buildMetrics()};
+     }
+     const fin=await store.transaction(()=>decode(run('(x)=>nodeStorageFinalizeAtomic(x)',encode({effectRef:r.effectRef,observation,worker:'CF_GEN2_DEV_STORAGE'}))));
+     if(fin.claimed&&fin.plan)await hooks.afterSystemCommit?.(fin.plan);
+     return {state:fin.state,effectRef:r.effectRef,artifactRef:fin.artifactRef,metrics:buildMetrics()};
+    }finally{store.beforeCommit=null;}
+   }
+  }
+  held=await phase('acquire',r.effectRef,crypto.randomBytes(16).toString('hex'),{includeClaimPlan:body.action==='storageStart'});
   if(held.status==='CONFIRMED'){
    return {state:'CONFIRMED',effectRef:r.effectRef,artifactRef:held.artifactRef,metrics:buildMetrics()};
   }
   leaseActive=!!held.lease;
   const plan=held.plan;
   try{
-   if(held.status==='PENDING')await system(await phase('commandPlan',r.effectRef,'OUTBOX_CLAIM',{effectRef:r.effectRef,expectedAttemptState:'PENDING'}));
-   if(!held.reservation.sessionUri)await phase('attempt',r.effectRef);
+   const needsClaim=held.status==='PENDING',needsAttempt=!held.reservation.sessionUri;
+   if(needsClaim&&held.claimPlan&&body.action==='storageStart'&&typeof hooks.afterSystemReserve!=='function'){
+    await system(held.claimPlan,{postPhase:{kind:'attemptAndInitiating',effectRef:r.effectRef,lease:held.lease,markInitiating:needsAttempt}});
+    if(needsAttempt)held.reservation.initiationStartedAt=Date.now();
+   }else{
+    if(needsClaim)await system(await phase('commandPlan',r.effectRef,'OUTBOX_CLAIM',{effectRef:r.effectRef,expectedAttemptState:'PENDING'}));
+    if(needsAttempt){
+     if(body.action==='storageStart'&&held.reservation.initiationStartedAt){await releaseLease(phase);return {state:'UNKNOWN',reason:'SESSION_RECONCILIATION_REQUIRED',effectRef:r.effectRef,metrics:buildMetrics()};}
+     await phase('attemptAndInitiating',r.effectRef,held.lease,body.action==='storageStart');
+     if(body.action==='storageStart')held.reservation.initiationStartedAt=Date.now();
+    }
+   }
    const provStart=performance.now();const provider=await (env.emulator&&hooks.provider?hooks.provider:GCS.runtimeProvider());mMetrics.providerMs+=performance.now()-provStart;
    let uri=held.reservation.sessionUri,justInitiated=false;
    if(body.action==='storageStart'&&!uri){
-    if(held.reservation.initiationStartedAt){await releaseLease(phase);return {state:'UNKNOWN',reason:'SESSION_RECONCILIATION_REQUIRED',effectRef:r.effectRef,metrics:buildMetrics()};}
-    await phase('initiating',r.effectRef,held.lease);
     const created=await timedProvider('gcsInitiateMs',()=>provider.initiate(plan));
-    await phase('saveSession',r.effectRef,held.lease,created.sessionUri);
+    store.beforeCommit=()=>verifyAuth();
+    await phase('saveSessionRelease',r.effectRef,held.lease,created.sessionUri);
+    store.beforeCommit=null;leaseActive=false;
     uri=created.sessionUri;justInitiated=true;
    }
    if(body.action==='storageFinalize'){
+    store.beforeCommit=()=>verifyAuth();
     const observation=await timedProvider('gcsInspectMs',()=>provider.inspect(plan));
     if(observation.outcome!=='CONFIRMED'){await releaseLease(phase);return {state:'UNKNOWN',effectRef:r.effectRef,metrics:buildMetrics()};}
     await phase('digest',r.effectRef,observation);
@@ -194,6 +248,7 @@ async function transfer(options){
    await releaseLease(phase);
    return {...progress,effectRef:r.effectRef,chunkBytes:GCS.CHUNK,metrics:buildMetrics()};
   }finally{
+   store.beforeCommit=null;
    await releaseLease(phase);
   }
  }finally{
