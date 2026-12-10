@@ -22,9 +22,10 @@ const { encode, decode } = require('../src/firestore.cjs');
 const { createDomain } = require('../src/domain.cjs');
 const { memberQuery } = require('../src/member-query.cjs');
 const { readAct } = require('../src/act-readers.cjs');
+const { grant: devGrant } = require('./dev-administrative-fixture.cjs');
 const E = require('../src/environment.cjs');
 
-function setupDynamicDirectory({ role = 'DIRETOR_RECURSOS_HUMANOS', count = 6, staticAllowedPersons = [], fieldMasks = null } = {}) {
+function setupDynamicDirectory({ role = 'DIRETOR_RECURSOS_HUMANOS', count = 6, staticAllowedPersons = [], fieldMasks = null, queryOverride = null } = {}) {
   const f = seed();
   const docs = Object.fromEntries(Object.entries(f.docs).map(([p, v]) => [p, decode({ mapValue: v })]));
   const scope = ({
@@ -150,6 +151,7 @@ function setupDynamicDirectory({ role = 'DIRETOR_RECURSOS_HUMANOS', count = 6, s
     }
     if (x.kind === 'query') {
       queries.push(x.plan);
+      if (queryOverride) return JSON.stringify(queryOverride(x.plan));
       assert.equal(x.plan.collection, 'memberCurrentStates');
       const stateFilter = decode(x.plan.filters[0].value);
       let matched = Object.entries(docs)
@@ -300,12 +302,16 @@ test('dynamic discovery paginates across >20 memberCurrentStates and enforces 25
     assert.throws(() => restricted.read(deniedFilter), /ACCESS_REVOKED/);
   }
 
-  // Fallback check when resolved.length === 0 (stale projection points only to non-member technical account and mask omits state/category/role)
-  const zeroResolved = setupDynamicDirectory({ staticAllowedPersons: [], fieldMasks: ['idPessoa', 'displayLabel'] });
-  for (const k of Object.keys(zeroResolved.docs)) {
-    if (k.startsWith('memberCurrentStates/')) delete zeroResolved.docs[k];
-  }
-  zeroResolved.docs['memberCurrentStates/ORPHAN_CAN'] = { schemaVersion: 'member-state-v1', idPessoa: 'ORPHAN_CAN', state: 'MEMBRO_INGRESSANTE', blocked: false };
+  // Fallback check when resolved.length === 0 (query yields only unresolvable/non-member candidate and mask omits state/category/role)
+  const zeroResolved = setupDynamicDirectory({
+    staticAllowedPersons: [],
+    fieldMasks: ['idPessoa', 'displayLabel'],
+    queryOverride: () => [{
+      path: 'memberCurrentStates/ORPHAN_CAN',
+      data: encode({ schemaVersion: 'member-state-v1', idPessoa: 'ORPHAN_CAN', state: 'MEMBRO_INGRESSANTE', blocked: false }),
+      updateTime: '2026-12-10T12:00:00Z'
+    }]
+  });
   const zeroRes = zeroResolved.read();
   assert.equal(zeroRes.data.total, 0);
   for (const deniedFilter of [{ state: 'MEMBRO_INGRESSANTE' }, { category: 'MEMBER' }, { role: 'PRESIDENTE' }]) {
@@ -390,20 +396,10 @@ test('memberQuery enforces strict bounded contract for memberCurrentStates disco
 test('DEV_TECHNICAL grant keeps canReadDynamic: false even if institutional policy exists', () => {
   const h = setupDynamicDirectory({ staticAllowedPersons: [] });
   const now = h.now;
-  h.docs['coreDevAdministrativeGrants/DEV_GRANT_TECH'] = {
-    schemaVersion: 'core-dev-admin-grant-v1',
-    id: 'DEV_GRANT_TECH',
-    revision: 1,
-    active: true,
-    uid: 'CF_ADMIN',
-    personId: 'PES-000001',
-    capabilities: ['PEOPLE_DIRECTORY_READ'],
-    syntheticPersonIds: ['SYN_ONLY_ONE'],
-    fieldMasks: { PEOPLE_DIRECTORY_READ: ['idPessoa', 'displayLabel'] },
-    issuedAt: Timestamp.fromMillis(now - 60000),
-    expiresAt: Timestamp.fromMillis(now + 600000)
-  };
-  h.docs['memberOperationalConfig/portal'].devAdministrativeGrantIds = ['DEV_GRANT_TECH'];
+  const g = devGrant(h);
+  g.projectId = E.PROJECT;
+  g.environment = E.profile.environment;
+  g.syntheticPersonIds = ['SYN_ONLY_ONE'];
   const accessRes = JSON.parse(h.domain.run(
     '(now)=>f4PeopleDirectory_({config:nodeConfig,identity:{uid:"CF_ADMIN",expiresAt:now+60000},clock:()=>now}).access((p)=>f4Firestore_().connect(nodeConfig).get(p),now)',
     now

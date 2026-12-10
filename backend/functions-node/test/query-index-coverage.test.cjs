@@ -389,7 +389,7 @@ test('src/member-query.cjs: all 16 voluntary request combinations, profile corre
       filters: [{ field: 'state', op: 'EQUAL', value: encode('MEMBRO_INGRESSANTE') }],
       order: [{ field: '__name__', direction: 'ASCENDING' }],
       limit: 20,
-      cursor: [{ referenceValue: 'projects/demo-geapa-functions-local/databases/(default)/documents/memberCurrentStates/PES-000100' }]
+      cursor: [{ referenceValue: `projects/${PROJECT}/databases/(default)/documents/${ROOT ? ROOT + '/' : ''}memberCurrentStates/PES-000100` }]
     }, decode);
     const cov = assertQueryCovered(captured[idx], 'member-query.cjs:memberCurrentStates');
     assert.equal(cov.needsComposite, false);
