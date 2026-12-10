@@ -38,9 +38,10 @@ function renew(get,x){const {id,expected,now,work}=x;if(work){C.exact(work,['ope
    if(!reader&&x.authorization?.command?.commandType==='members.onboarding.complete')continue;
    N(reader,'ACCESS_REVOKED');
    const uid=c.data.uid,limit=f4ExecutionEnvironment_().production?128:16;
-   N(reader.projectId===f4ExecutionEnvironment_().project&&reader.appCheck?.mode==='REQUIRED'&&reader.specializedReaders?.enabled===true,'ACCESS_REVOKED');
-   const actors=[...new Set([...reader.actorUids,uid])],specialized=[...new Set([...reader.specializedReaders.actorUids,uid])];N(actors.length<=limit&&specialized.length<=limit,'SCOPE_TOO_LARGE');
-   if(actors.length!==reader.actorUids.length||specialized.length!==reader.specializedReaders.actorUids.length)v.output[readerPath]={...reader,revision:reader.revision+1,actorUids:actors,specializedReaders:{...reader.specializedReaders,actorUids:specialized}};
+   N(reader.projectId===f4ExecutionEnvironment_().project&&reader.appCheck?.mode==='REQUIRED'&&reader.specializedReaders?.enabled===true&&Number.isSafeInteger(reader.revision)&&Array.isArray(reader.specializedReaders.actorUids)&&(reader.actorUids===undefined?!reader.mode:Array.isArray(reader.actorUids)),'ACCESS_REVOKED');
+   const baseActors=Array.isArray(reader.actorUids)?reader.actorUids:[];
+   const actors=[...new Set([...baseActors,uid])],specialized=[...new Set([...reader.specializedReaders.actorUids,uid])];N(actors.length<=limit&&specialized.length<=limit,'SCOPE_TOO_LARGE');
+   if(actors.length!==baseActors.length||specialized.length!==reader.specializedReaders.actorUids.length)v.output[readerPath]={...reader,revision:reader.revision+1,actorUids:actors,specializedReaders:{...reader.specializedReaders,actorUids:specialized}};
   }
 
   if(control&&Object.keys(v.pending).some(p=>/^member(AttendanceCases|Enrollment|Voluntary|ProfileCorrection|Operational|Course|Identities|Links|Events|Functions)/.test(p))){const path='portalReaderResourceFences/members_operations',old=tx.get(path).data();v.output[path]={schemaVersion:'portal-reader-resource-fence-v1',id:'members_operations',revision:(old?.revision||0)+1,updatedAt:F.Timestamp.fromMillis(x.now)};}

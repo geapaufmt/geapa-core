@@ -108,7 +108,7 @@ function f4ActivitiesPresentationCompat_(options){
    eixoTematicoSecundario:secondary?.id||text('EIXO_TEMATICO_SECUNDARIO'),eixoTematicoSecundarioRotulo:secondaryLabel,
    eixoPrincipalObrigatorio:principalReq,eixoSecundarioPermitido:secAllowed,
    statusApresentacao:pr.legacyStatus||(rz?.recognized?'REALIZADA':'NAO_INFORMADO'),
-   statusTituloEixo:linked.theme?.workflowState?titleStatus(linked.theme.workflowState):(ext.titleOrObject||ext.summary||ext.principalAxisRef?'REGISTRO_DOCUMENTAL':(text('STATUS_TITULO_EIXO')||'NAO_RECONSTRUIDO')),
+   statusTituloEixo:linked.theme?.workflowState?titleStatus(linked.theme.workflowState):(ext.titleOrObject||ext.summary||(ext.principalAxisRef&&ext.principalAxisRef.kind!=='NONE')||(ext.secondaryAxisRef&&ext.secondaryAxisRef.kind!=='NONE')?'REGISTRO_DOCUMENTAL':(text('STATUS_TITULO_EIXO')||'NAO_RECONSTRUIDO')),
    statusMaterial:matConf?'CONFERIDO':(pr.documentaryMaterial?'RECEBIDO':(rawStatusMaterial||(hasMaterial?'REFERENCIA_HISTORICA':'PENDENTE'))),
    classificacaoMaterial,
    statusFotoReuniao:photoConf?'CONFERIDO':(pr.photo?({SUBMITTED:'RECEBIDO',CORRECTION_REQUESTED:'AJUSTE_SOLICITADO',APPROVED:'APROVADO',DISPENSED:'DISPENSADO'}[pr.photo.state]||'PENDENTE'):(photoEnabled?(photoPol.required===true?'PENDENTE':'OPCIONAL'):(links.FOTO_REUNIAO?'REFERENCIA_HISTORICA':'NAO_SE_APLICA'))),
@@ -418,8 +418,15 @@ function f4ActivitiesPresentationCompat_(options){
        ...(axis?{eixoTematicoPrincipal:axis.id,eixoTematicoPrincipalRotulo:doc(axis)?.label||doc(axis)?.name||axis.id}:{}),
        ...(secondary?{eixoTematicoSecundario:secondary.id,eixoTematicoSecundarioRotulo:doc(secondary)?.label||doc(secondary)?.name||secondary.id}:{}),
        ...(linked.theme?.workflowState?{statusTituloEixo:titleStatus(linked.theme.workflowState)}:{}),
-       ...(pr.documentaryMaterial?.artifactRef?{canonicalMaterialFile:true,acoesMembro:{...item.acoesMembro,podeAbrirMaterial:true}}:{}),
-       ...(pr.photo?.artifactRef?{canonicalPhotoFile:true,acoesMembro:{...item.acoesMembro,podeAbrirFotoReuniao:true}}:{}),
+       ...((pr.documentaryMaterial?.artifactRef||pr.photo?.artifactRef)?{
+        ...(pr.documentaryMaterial?.artifactRef?{canonicalMaterialFile:true}:{}),
+        ...(pr.photo?.artifactRef?{canonicalPhotoFile:true}:{}),
+        acoesMembro:{
+         ...item.acoesMembro,
+         ...(pr.documentaryMaterial?.artifactRef?{podeAbrirMaterial:true}:{}),
+         ...(pr.photo?.artifactRef?{podeAbrirFotoReuniao:true}:{})
+        }
+       }:{}),
        ...(pr.photo?.link&&!item.linkFotoReuniao?{linkFotoReuniao:pr.photo.link}:{}),
        ...(matConf?{conferenciaDocumentalMaterial:{estado:'CONFERIDO',origem:matConf.sourceKind||'HISTORICAL_IMPORT',conferidoEm:new Date(M.ms(matConf.conferredAt)).toISOString(),conferidoPorId:matConf.conferredBy?.id||'',conferidoPorNome:matConfBy?.displayName||'',observacoes:matConf.notes||''}}:{}),
        ...(photoConf?{conferenciaDocumentalFoto:{estado:'CONFERIDO',origem:photoConf.sourceKind||'ADMIN_REGULARIZED',conferidoEm:new Date(M.ms(photoConf.conferredAt)).toISOString(),conferidoPorId:photoConf.conferredBy?.id||'',conferidoPorNome:photoConfBy?.displayName||'',observacoes:photoConf.notes||''}}:{})

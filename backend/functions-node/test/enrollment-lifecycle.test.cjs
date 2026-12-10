@@ -511,3 +511,14 @@ test('enrollment completion exposes distinct norm acknowledgement/conflict codes
  assert.ok(prcAfter.specializedReaders.actorUids.includes('SYN_INVITEE'));
  assert.equal(JSON.stringify(Object.entries(docs).filter(([k])=>k.startsWith('memberAuthzPolicies/')).sort()),policiesSnapshot);
 });
+
+test('accessBootstrap fails closed on malformed projectionRecoveryControl without TypeError',()=>{
+ const fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
+ const src=fs.readFileSync(path.join(__dirname,'..','..','..','members','70_member_mutation_plan.gs'),'utf8');
+ const docs={
+  'projectionRecoveryControl/current':{schemaVersion:'activity-projection-recovery-v1',projectId:PROJECT,namespace:'',enabled:true,revision:'bad',appCheck:{mode:'REQUIRED',appIds:['SYN_APP']},specializedReaders:{enabled:true,actorUids:'bad',routes:['/members/own']},actorUids:'bad'}
+ };
+ const ctx={Math,Date,JSON,Set,Object,Array,Number,String,Error,F:{Timestamp:{fromMillis:ms=>({toMillis:()=>ms})}},M:{},f4ExecutionEnvironment_:()=>({production:false,project:PROJECT}),N:(cond,code)=>{if(!cond)throw Object.assign(new Error(code),{code});}};
+ vm.runInNewContext(src,ctx);
+ assert.throws(()=>ctx.planMutation({get:p=>({data:()=>docs[p]})},{id:'P1',now:Date.now(),accessBootstrap:true,changes:[{path:'memberAuthBindings/U1',expectedRevision:0,data:{uid:'U1',active:true}}]}),err=>err.code==='ACCESS_REVOKED');
+});

@@ -335,8 +335,26 @@ test('§10 consistency: canonical presentations stay 100% consistent across Ativ
     a.equal(r.statusMaterial, 'RECEBIDO');
     a.equal(r.statusFotoReuniao, 'CONFERIDO');
   }
+  a.equal(rowAct.acoesMembro.podeAbrirMaterial, true);
+  a.equal(rowAct.acoesMembro.podeAbrirFotoReuniao, true);
   a.equal(rowSelf.canonicalMaterialFile, false);
   a.equal(JSON.stringify(docsWithHistRealized), h2Snapshot);
+
+  // Also test non-NEW_V2 HISTORICAL_PARTIAL activity + secondary-axis-only documentaryTheme
+  const docsHistPartialBothFiles = clone(docsWithHistRealized);
+  docsHistPartialBothFiles['canonicalActivities/ACT_HIST_REG'].recordMode = 'HISTORICAL_PARTIAL';
+  docsHistPartialBothFiles['canonicalPresentations/APR_HIST_REG'].documentaryTheme = {
+    secondaryAxisRef: ref('policy', 'POL_AX_01')
+  };
+  const h3 = makeDomainHarness(docsHistPartialBothFiles, now);
+  const b3 = h3.readFor('CF_ADMIN', 'presentation', '/v2/apresentacoes/pendencias', { cycleId: 'CYC_OPT', incluirSemPendencias: true }).data.pendencias.find((r) => r.idApresentacao === 'APR_HIST_REG');
+  const a3 = h3.readFor('CF_ADMIN', 'activityDetail', { idAtividade: 'ACT_HIST_REG' }).data.apresentacoes.find((r) => r.idApresentacao === 'APR_HIST_REG');
+  const s3 = h3.readFor('CF_ADMIN', 'presentation', '/v2/minhas-apresentacoes', {}).data.apresentacoes.find((r) => r.idApresentacao === 'APR_HIST_REG');
+  a.equal(b3.statusTituloEixo, 'REGISTRO_DOCUMENTAL');
+  a.equal(a3.statusTituloEixo, 'REGISTRO_DOCUMENTAL');
+  a.equal(s3.statusTituloEixo, 'REGISTRO_DOCUMENTAL');
+  a.equal(a3.acoesMembro.podeAbrirMaterial, true);
+  a.equal(a3.acoesMembro.podeAbrirFotoReuniao, true);
 
   // Read operations never mutate historical evidence or canonical state
   a.equal(JSON.stringify(docs), snapshotBefore);
