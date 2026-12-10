@@ -111,7 +111,7 @@ function f4MemberEnrollmentCommands_(){
   const p=proposal(get,r,now),saved=get('commandRequests/'+r.operationId),prov=get('commandProvenance/'+r.operationId),ticket=get('memberAdmissionTickets/'+r.ticketId);
   N(K.equal(saved,r)&&prov?.ownerUid===r.ownerUid&&prov.operationId===r.operationId&&prov.ticketId===r.ticketId&&prov.digest===r.digest&&ticket?.ownerUid===r.ownerUid&&ticket.digest===r.digest&&K.equal(ticket.requestEnvelope,K.template(r))&&prov.authRequests.length===1&&ticket.authProofs.length===1,'AUTH_BINDING_INVALID');
   const q=prov.authRequests[0],proof=ticket.authProofs[0];N(q.uid===r.ownerUid&&q.target.personId===r.target.personId&&q.target.enrollmentId===r.target.enrollmentId&&q.target.action===r.payload.action,'AUTH_BINDING_INVALID');A.recheck(get,q,proof,now);
-  return {...p,now,boardExpected:{},mode:'M13',authorization:{request:q,proof,command:r},deadline:C.ms(proof.expiresAt),...(r.payload.action==='COMPLETE'?{accessBootstrap:true}:{})};
+  return {...p,now,boardExpected:{},mode:'M13',authorization:{request:q,proof,command:r},deadline:C.ms(proof.expiresAt),...(r.payload.action==='COMPLETE'&&!get('memberAuthBindings/'+r.ownerUid)?{accessBootstrap:true}:{})};
  }
  function change(c,id){
   const d=c.data;N(c.path==='memberEnrollmentFacts/'+d.id&&C.op(d.id)&&d.schemaVersion==='member-enrollment-fact-v1'&&d.personId===id&&C.op(d.enrollmentId)&&c.expectedRevision===0&&d.revision===1&&['ACKNOWLEDGE','IMAGE'].includes(d.kind),'COMMAND_PAYLOAD_INVALID');
