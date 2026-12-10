@@ -1,16 +1,27 @@
 'use strict';
 
+Object.assign(process.env, {
+  GEAPA_RUNTIME: 'EMULATOR',
+  GEAPA_PILOT_MODE: 'SHARED_DEV',
+  GCLOUD_PROJECT: 'demo-geapa-functions-local',
+  FUNCTIONS_EMULATOR: 'true',
+  FIRESTORE_EMULATOR_HOST: '127.0.0.1:8187',
+  FIREBASE_AUTH_EMULATOR_HOST: '127.0.0.1:9197'
+});
+
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { Timestamp } = require('firebase-admin/firestore');
 
 const { setup } = require('./people-fixture.cjs');
 const { seed } = require('./fixtures.cjs');
 const { encode, decode } = require('../src/firestore.cjs');
 const { createDomain } = require('../src/domain.cjs');
 const { memberQuery } = require('../src/member-query.cjs');
+const { readAct } = require('../src/act-readers.cjs');
 const E = require('../src/environment.cjs');
 
 function setupDynamicDirectory({ role = 'DIRETOR_RECURSOS_HUMANOS', count = 6, staticAllowedPersons = [], fieldMasks = null } = {}) {
@@ -215,6 +226,13 @@ test('PEOPLE_DIRECTORY_CURRENT_MEMBERS policy contract validates closed DIRETORI
     runId: null
   };
   assert.throws(() => h.domain.run('(id)=>f4MemberAuthzContracts_().grant(f4Firestore_().connect(nodeConfig).get(id))', 'memberExplicitGrants/BAD_GRANT'), /M13_AUTHZ_DENIED/);
+
+  // Must reject non-DIRETORIA ROLE policy (e.g. ASSESSORIA)
+  h.docs['memberAuthzPolicies/ASSESSORIA_BAD'] = {
+    ...h.policy,
+    actorSelector: { kind: 'ROLE', roleKey: 'ASSESSOR_ADMINISTRATIVO_1', group: 'ASSESSORIA', actorScope: 'ADMINISTRACAO' }
+  };
+  assert.throws(() => h.domain.run('(id)=>f4MemberAuthzContracts_().policy(f4Firestore_().connect(nodeConfig).get(id))', 'memberAuthzPolicies/ASSESSORIA_BAD'), /M13_AUTHZ_DENIED/);
 });
 
 test('dynamic PEOPLE_DIRECTORY_CURRENT_MEMBERS includes active EFETIVO/INGRESSANTE even with empty static allowedPersons and blocks spoofed/inactive targets', () => {
@@ -280,6 +298,18 @@ test('dynamic discovery paginates across >20 memberCurrentStates and enforces 25
   assert.deepEqual(Object.keys(restrictedRes.data.items[0]).sort(), ['displayLabel', 'idPessoa']);
   for (const deniedFilter of [{ state: 'MEMBRO_EFETIVO' }, { category: 'MEMBER' }, { role: 'PRESIDENTE' }]) {
     assert.throws(() => restricted.read(deniedFilter), /ACCESS_REVOKED/);
+  }
+
+  // Fallback check when resolved.length === 0 (stale projection points only to non-member technical account and mask omits state/category/role)
+  const zeroResolved = setupDynamicDirectory({ staticAllowedPersons: [], fieldMasks: ['idPessoa', 'displayLabel'] });
+  for (const k of Object.keys(zeroResolved.docs)) {
+    if (k.startsWith('memberCurrentStates/')) delete zeroResolved.docs[k];
+  }
+  zeroResolved.docs['memberCurrentStates/ORPHAN_CAN'] = { schemaVersion: 'member-state-v1', idPessoa: 'ORPHAN_CAN', state: 'MEMBRO_INGRESSANTE', blocked: false };
+  const zeroRes = zeroResolved.read();
+  assert.equal(zeroRes.data.total, 0);
+  for (const deniedFilter of [{ state: 'MEMBRO_INGRESSANTE' }, { category: 'MEMBER' }, { role: 'PRESIDENTE' }]) {
+    assert.throws(() => zeroResolved.read(deniedFilter), /ACCESS_REVOKED/);
   }
 
   // >250 cap must fail closed
@@ -350,8 +380,143 @@ test('memberQuery enforces strict bounded contract for memberCurrentStates disco
     { collection: 'memberCurrentStates', filters: [{ field: 'state', op: 'EQUAL', value: encode('MEMBRO_EFETIVO') }], order: [{ field: '__name__', direction: 'ASCENDING' }], limit: 21 },
     { collection: 'memberCurrentStates', filters: [], order: [{ field: '__name__', direction: 'ASCENDING' }], limit: 20 },
     { collection: 'memberCurrentStates', filters: [{ field: 'state', op: 'EQUAL', value: encode('MEMBRO_EFETIVO') }], order: [{ field: 'state', direction: 'ASCENDING' }], limit: 20 },
-    { collection: 'memberCurrentStates', filters: [{ field: 'state', op: 'EQUAL', value: encode('MEMBRO_EFETIVO') }], order: [{ field: '__name__', direction: 'ASCENDING' }], limit: 20, cursor: [{ referenceValue: docPrefix + 'memberPrivateProfiles/PES-000001' }] }
+    { collection: 'memberCurrentStates', filters: [{ field: 'state', op: 'EQUAL', value: encode('MEMBRO_EFETIVO') }], order: [{ field: '__name__', direction: 'ASCENDING' }], limit: 20, cursor: [{ referenceValue: docPrefix + 'memberPrivateProfiles/PES-000001' }] },
+    { collection: 'memberCurrentStates', filters: [{ field: 'state', op: 'EQUAL' }], order: [{ field: '__name__', direction: 'ASCENDING' }], limit: 20 }
   ]) {
     assert.throws(() => memberQuery(fakeDb, bad, decode), /QUERY_NOT_IN_PILOT/);
   }
+});
+
+test('DEV_TECHNICAL grant keeps canReadDynamic: false even if institutional policy exists', () => {
+  const h = setupDynamicDirectory({ staticAllowedPersons: [] });
+  const now = h.now;
+  h.docs['coreDevAdministrativeGrants/DEV_GRANT_TECH'] = {
+    schemaVersion: 'core-dev-admin-grant-v1',
+    id: 'DEV_GRANT_TECH',
+    revision: 1,
+    active: true,
+    uid: 'CF_ADMIN',
+    personId: 'PES-000001',
+    capabilities: ['PEOPLE_DIRECTORY_READ'],
+    syntheticPersonIds: ['SYN_ONLY_ONE'],
+    fieldMasks: { PEOPLE_DIRECTORY_READ: ['idPessoa', 'displayLabel'] },
+    issuedAt: Timestamp.fromMillis(now - 60000),
+    expiresAt: Timestamp.fromMillis(now + 600000)
+  };
+  h.docs['memberOperationalConfig/portal'].devAdministrativeGrantIds = ['DEV_GRANT_TECH'];
+  const accessRes = JSON.parse(h.domain.run(
+    '(now)=>f4PeopleDirectory_({config:nodeConfig,identity:{uid:"CF_ADMIN",expiresAt:now+60000},clock:()=>now}).access((p)=>f4Firestore_().connect(nodeConfig).get(p),now)',
+    now
+  ));
+  assert.equal(accessRes.canReadDynamic, false);
+  assert.deepEqual(accessRes.ids, ['SYN_ONLY_ONE']);
+});
+
+test('ReaderStore / readAct scales past 720-document Store budget up to 155 dynamic active members (250-person cap preserved)', async () => {
+  const h = setupDynamicDirectory({ staticAllowedPersons: [] });
+  const now = h.now;
+  const docs = { ...h.docs };
+  for (let i = 0; i < 153; i++) {
+    const id = 'SCALE_' + String(i).padStart(3, '0');
+    const link = 'SLINK_' + i;
+    docs['memberIdentities/' + id] = { ...docs['memberIdentities/PES-000001'], id, idPessoa: id, displayName: `Membro Escala ${i}`, active: true, technicalAccount: false };
+    docs['memberAggregateHeads/' + id] = { schemaVersion: 'm11-head-v1', id, kind: 'PERSON', revision: 1, paths: ['memberIdentities/' + id, 'memberLinks/' + link] };
+    docs['memberLinks/' + link] = { ...docs['memberLinks/VINC-001'], id: link, idPessoa: id, type: i % 3 === 0 ? 'MEMBRO_INGRESSANTE' : 'MEMBRO_EFETIVO', startDate: '2026-12-01', endDate: null };
+    docs['memberCurrentStates/' + id] = { schemaVersion: 'member-state-v1', idPessoa: id, state: i % 3 === 0 ? 'MEMBRO_INGRESSANTE' : 'MEMBRO_EFETIVO', blocked: false };
+  }
+  const control = {
+    schemaVersion: 'activity-projection-recovery-v1',
+    projectId: E.PROJECT,
+    namespace: E.ROOT,
+    enabled: true,
+    revision: 1,
+    startsAt: now - 1000,
+    expiresAt: now + 3600000,
+    policyIds: ['PEOPLE_POLICY'],
+    readModelCommands: [],
+    browserEnabled: true,
+    appCheck: { mode: 'REQUIRED', appIds: ['SYN_APP'] },
+    specializedReaders: { enabled: true, actorUids: ['CF_ADMIN'], routes: ['/admin/pessoas', '/admin/pessoas/detalhe'] }
+  };
+  docs['projectionRecoveryControl/current'] = control;
+  docs['portalReaderResourceFences/members_operations'] = { revision: 7 };
+
+  const prefix = E.ROOT ? E.ROOT + '/' : '';
+  const stamp = Timestamp.fromMillis(1700000000000);
+  const makeSnap = p => {
+    const rel = p.startsWith(prefix) ? p.slice(prefix.length) : p;
+    const data = docs[rel];
+    return { ref: { path: p }, id: p.split('/').at(-1), exists: !!data, data: () => data, updateTime: stamp };
+  };
+  const makeQuery = (colPath, state = { wheres: [], order: null, lim: null, after: null }) => ({
+    where(f, op, v) { return makeQuery(colPath, { ...state, wheres: [...state.wheres, [f, op, v]] }); },
+    orderBy(f, d) { return makeQuery(colPath, { ...state, order: [f, d] }); },
+    limit(n) { return makeQuery(colPath, { ...state, lim: n }); },
+    startAfter(ref) { return makeQuery(colPath, { ...state, after: ref.path.split('/').at(-1) }); },
+    async get() {
+      const relCol = colPath.startsWith(prefix) ? colPath.slice(prefix.length) : colPath;
+      let rows = Object.entries(docs)
+        .filter(([k, v]) => k.startsWith(relCol + '/') && state.wheres.every(([f, op, val]) => op === '==' && v[f] === val))
+        .map(([k, v]) => ({ ref: { path: prefix + k }, id: k.split('/').at(-1), data: () => v, updateTime: stamp }))
+        .sort((a, b) => a.id.localeCompare(b.id));
+      if (state.after) rows = rows.filter(r => r.id > state.after);
+      if (state.lim) rows = rows.slice(0, state.lim);
+      return { size: rows.length, empty: rows.length === 0, docs: rows };
+    }
+  });
+  const fakeDb = {
+    projectId: E.DEMO,
+    doc: p => ({ path: p, id: p.split('/').at(-1) }),
+    collection: colPath => makeQuery(colPath),
+    getAll: async (...refs) => refs.map(r => makeSnap(r.path)),
+    async runTransaction(fn) {
+      const native = {
+        getAll: async (...refs) => refs.map(r => makeSnap(r.path)),
+        get: async q => (q.path ? makeSnap(q.path) : q.get())
+      };
+      return fn(native);
+    }
+  };
+  const auth = {
+    async verifyIdToken() {
+      return { uid: 'CF_ADMIN', sub: 'CF_ADMIN', aud: E.DEMO, iss: 'https://securetoken.google.com/' + E.DEMO, iat: Math.floor(now / 1000), auth_time: Math.floor(now / 1000), exp: Math.floor(now / 1000) + 3600 };
+    }
+  };
+  const appCheck = { async verifyToken() { return { appId: 'SYN_APP' }; } };
+
+  const res = await readAct({
+    db: fakeDb,
+    auth,
+    appCheck,
+    token: 'synthetic',
+    appCheckToken: 'emulator',
+    origin: 'https://geapa-convergencia-dev.web.app',
+    body: {
+      action: 'actRead',
+      request: {
+        route: '/admin/pessoas',
+        params: { query: '', category: '', state: '', role: '', order: 'name-asc', page: 1, pageSize: 50 }
+      }
+    }
+  });
+
+  // 153 SCALE_* + PES-000001 + SYN_PER_000 + SYN_PER_001 = 156 active canonical members (>720 total cached docs)
+  assert.equal(res.result.data.total, 156);
+  assert.equal(res.result.data.items.length, 50);
+  assert.equal(res.metrics.writes, 0);
+
+  const detail = await readAct({
+    db: fakeDb,
+    auth,
+    appCheck,
+    token: 'synthetic',
+    appCheckToken: 'emulator',
+    origin: 'https://geapa-convergencia-dev.web.app',
+    body: {
+      action: 'actRead',
+      request: { route: '/admin/pessoas/detalhe', params: { personId: 'SCALE_000' } }
+    }
+  });
+  assert.equal(detail.result.data.idPessoa, 'SCALE_000');
+  assert.equal(detail.result.data.state, 'MEMBRO_INGRESSANTE');
 });

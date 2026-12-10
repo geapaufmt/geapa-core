@@ -10,8 +10,10 @@ function memberQuery(db,p,decode){
  }
  if(p?.collection==='memberCurrentStates'){
   if(Object.keys(p).some(k=>!['collection','filters','limit','order','cursor'].includes(k))||!Number.isInteger(p.limit)||p.limit<1||p.limit>20||JSON.stringify(p.order)!==JSON.stringify([{field:'__name__',direction:'ASCENDING'}])||!Array.isArray(p.filters)||p.filters.length!==1)fail('QUERY_NOT_IN_PILOT');
-  const f=p.filters[0],state=decode(f.value);
-  if(Object.keys(f).sort().join()!=='field,op,value'||f.field!=='state'||f.op!=='EQUAL'||!['MEMBRO_EFETIVO','MEMBRO_INGRESSANTE'].includes(state))fail('QUERY_NOT_IN_PILOT');
+  const f=p.filters[0];
+  if(!f||Object.keys(f).sort().join()!=='field,op,value'||f.field!=='state'||f.op!=='EQUAL')fail('QUERY_NOT_IN_PILOT');
+  const state=decode(f.value);
+  if(!['MEMBRO_EFETIVO','MEMBRO_INGRESSANTE'].includes(state))fail('QUERY_NOT_IN_PILOT');
   let q=db.collection((ROOT?ROOT+'/':'')+'memberCurrentStates').where('state','==',state).orderBy(FieldPath.documentId(),'asc').limit(p.limit);
   if(p.cursor!==undefined){
    const prefix='projects/'+PROJECT+'/databases/(default)/documents/'+(ROOT?ROOT+'/':'')+'memberCurrentStates/';

@@ -381,6 +381,20 @@ test('src/member-query.cjs: all 16 voluntary request combinations, profile corre
     assertQueryCovered(captured[idx], 'member-query.cjs:memberAuthBindings');
   }
 
+  // 1b) memberCurrentStates (dynamic /admin/pessoas discovery: state ==, orderBy __name__ ASC)
+  {
+    const idx = captured.length;
+    memberQuery(db, {
+      collection: 'memberCurrentStates',
+      filters: [{ field: 'state', op: 'EQUAL', value: encode('MEMBRO_INGRESSANTE') }],
+      order: [{ field: '__name__', direction: 'ASCENDING' }],
+      limit: 20,
+      cursor: [{ referenceValue: 'projects/demo-geapa-functions-local/databases/(default)/documents/memberCurrentStates/PES-000100' }]
+    }, decode);
+    const cov = assertQueryCovered(captured[idx], 'member-query.cjs:memberCurrentStates');
+    assert.equal(cov.needsComposite, false);
+  }
+
   // 2) presentationUnitHeads (personRef ==, orderBy id ASC)
   {
     const idx = captured.length;

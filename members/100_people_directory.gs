@@ -49,20 +49,21 @@ function f4PeopleDirectory_({config,identity,clock=Date.now}) {
   const types=['ACADEMIC_COLLABORATOR','PROFESSOR','ADVISOR','COORDINATOR','EXTERNAL_PARTICIPANT','SPEAKER'];
   return v.records.map(r=>{C.exact(r,['id','type','label','sourceRef','startDate','endDate']);N(C.id(r.id)&&types.includes(r.type)&&typeof r.label==='string'&&r.label.length<=120&&C.id(r.sourceRef),'RECONCILIATION_REQUIRED');for(const d of [r.startDate,r.endDate])if(d!==null)C.civilStart(d);N(!r.startDate||!r.endDate||r.startDate<=r.endDate,'RECONCILIATION_REQUIRED');return {id:r.id,type:r.type,label:r.label,startDate:r.startDate,endDate:r.endDate};});
  }
+ const validHead=(h,id)=>!!(h&&h.id===id&&h.kind==='PERSON'&&C.rev(h.revision)&&h.revision>0&&Array.isArray(h.paths));
  function general(get,id,a,now,requireActiveMember=false){
   // Reuse the canonical aggregate/head/dependency/model contracts, without
   // loading CPF, contact, birth data or identifiers for a directory query.
   const M=f4MemberModel_(true,a.actor.control),R=f4MemberRepository_(a.actor.control).planningHelpers();
   const rawHead=get('memberAggregateHeads/'+id);
-  if(requireActiveMember&&(!rawHead||!rawHead.revision||rawHead.id!==id||rawHead.kind!=='PERSON'||!Array.isArray(rawHead.paths)))return null;
+  if(requireActiveMember&&!validHead(rawHead,id))return null;
   const h=R.head(rawHead,id,'PERSON'),docs={};
-  for(const path of h.paths.filter(generalPath)){const v=get(path);N(v&&v.idPessoa===id,'RECONCILIATION_REQUIRED');docs[path]=v;}
+  for(const path of h.paths.filter(generalPath)){const v=get(path);if(!v&&requireActiveMember)return null;N(v&&v.idPessoa===id,'RECONCILIATION_REQUIRED');docs[path]=v;}
   R.dependencies(docs,get);const target={h,d:docs,M},person=docs['memberIdentities/'+id];
   if(requireActiveMember&&!person)return null;
   N(person,'RECONCILIATION_REQUIRED');
   if(person.technicalAccount)return null;
   const d=target.M.derive(target.d,id,target.h.revision,now);
-  const activeMember=person.active===true&&!person.technicalAccount&&!d.state.blocked&&['MEMBRO_EFETIVO','MEMBRO_INGRESSANTE'].includes(d.state.state);
+  const activeMember=person.active===true&&!d.state.blocked&&['MEMBRO_EFETIVO','MEMBRO_INGRESSANTE'].includes(d.state.state);
   if(requireActiveMember&&!activeMember)return null;
   const mask=a.masks(id,activeMember);
   if(!['idPessoa','displayLabel'].every(f=>mask.includes(f)))return null;
@@ -86,7 +87,7 @@ function f4PeopleDirectory_({config,identity,clock=Date.now}) {
   // dump or an unbounded collection scan. 250-person cap is explicit.
   const get=p=>tx.get(p).data(),batch=paths=>{for(let i=0;i<paths.length;i+=150)tx.getAll(paths.slice(i,i+150));};
   batch(ids.map(id=>'memberAggregateHeads/'+id));
-  const paths=[...new Set(ids.flatMap(id=>{const h=get('memberAggregateHeads/'+id);if(!staticSet.has(id)&&(!h||h.id!==id||h.kind!=='PERSON'||!Array.isArray(h.paths)))return [];N(h&&h.id===id&&h.kind==='PERSON'&&Array.isArray(h.paths),'RECONCILIATION_REQUIRED');return h.paths.filter(generalPath);} ))];
+  const paths=[...new Set(ids.flatMap(id=>{const h=get('memberAggregateHeads/'+id);if(!staticSet.has(id)&&!validHead(h,id))return [];N(h&&h.id===id&&h.kind==='PERSON'&&Array.isArray(h.paths),'RECONCILIATION_REQUIRED');return h.paths.filter(generalPath);} ))];
   N(paths.length<=2500,'SCOPE_TOO_LARGE');batch(paths);batch(ids.map(id=>'memberInstitutionalRelations/'+id));
  }
  function read(input){
