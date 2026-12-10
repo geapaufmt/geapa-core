@@ -294,6 +294,7 @@ test('§10 consistency: canonical presentations stay 100% consistent across Ativ
     presentationSessionRef: null,
     historicalPresentationRefs: [ref('presentation', 'APR_HIST_REG')],
     provenanceHead: ref('evidence', 'EV_HIST_ACT_REG'),
+    promotion: { schemaVersion: 'activity-operational-promotion-v1', fromMode: 'HISTORICAL_PARTIAL', sourceRef: ref('evidence', 'EV_HIST_ACT_REG') },
     civilDate: '2026-08-11'
   };
   docsWithHistRealized['activityRealizations/RZ_HIST_REG'] = { id: 'RZ_HIST_REG', activityRef: ref('activity', 'ACT_HIST_REG'), recognized: true, occurred: true, recognizedAt: Timestamp.fromMillis(now - 50000), occurrenceTemporalObject: { precision: 'DAY', civilDate: '2026-08-11' } };

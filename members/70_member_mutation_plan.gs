@@ -31,10 +31,11 @@ function renew(get,x){const {id,expected,now,work}=x;if(work){C.exact(work,['ope
   return {validate,mutation,renew};
  }
  function assemble(tx,x,v,control,deadline){
-  // Only a verified administrative first association enrolls its UID in the
-  // technical reader cohort. Canonical policies remain unchanged.
+  // Verified first association or completed self-onboarding enrolls its UID in
+  // the technical reader cohort. Canonical policies remain unchanged.
   for(const c of x.changes||[]){if(!x.accessBootstrap||!c.path.startsWith('memberAuthBindings/')||!c.data.active||c.expectedRevision!==0)continue;
    const readerPath='projectionRecoveryControl/current',reader=tx.get(readerPath).data();
+   if(!reader&&x.authorization?.command?.commandType==='members.onboarding.complete')continue;
    N(reader,'ACCESS_REVOKED');
    const uid=c.data.uid,limit=f4ExecutionEnvironment_().production?128:16;
    N(reader.projectId===f4ExecutionEnvironment_().project&&reader.appCheck?.mode==='REQUIRED'&&reader.specializedReaders?.enabled===true,'ACCESS_REVOKED');

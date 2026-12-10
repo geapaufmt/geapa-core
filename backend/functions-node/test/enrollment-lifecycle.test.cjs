@@ -491,6 +491,9 @@ test('enrollment completion exposes distinct norm acknowledgement/conflict codes
  assert.equal((await call('SYN_INVITEE','memberEnrollmentRead',{})).result.data.normAcknowledgementCurrent,true);
 
  // 3) Simulate lost response on COMPLETE -> memberRecover, memberExecute replay, and memberEnrollmentRead all confirm COMPLETED without duplication
+ const policiesSnapshot=JSON.stringify(Object.entries(docs).filter(([k])=>k.startsWith('memberAuthzPolicies/')).sort());
+ const nowMs=Date.now();
+ await set('projectionRecoveryControl/current',{schemaVersion:'activity-projection-recovery-v1',projectId:PROJECT,namespace:'',enabled:true,revision:1,startsAt:nowMs-1000,expiresAt:nowMs+3600000,policyIds:[docs['memberAuthorityControl/MEMBERS'].selfReadPolicy.policyId],readModelCommands:[],browserEnabled:true,appCheck:{mode:'REQUIRED',appIds:['SYN_APP']},specializedReaders:{enabled:true,actorUids:['CF_ADMIN'],routes:['/members/own','/act/context']},actorUids:['CF_ADMIN']});
  const prepared=await call('SYN_INVITEE','memberEnrollmentPrepare',{operationId:op(),revision:enrollment().revision,action:'COMPLETE',payload:{}});
  await assert.rejects(call('SYN_INVITEE','memberExecute',prepared.request,{hooks:{afterCommit(){throw Error('LOST_RESPONSE');}}}),/LOST_RESPONSE/);
  const recovered=await call('SYN_INVITEE','memberRecover',prepared.key);
@@ -501,4 +504,10 @@ test('enrollment completion exposes distinct norm acknowledgement/conflict codes
  assert.equal(readAfter.terminal,true);
  assert.equal(readAfter.status,'COMPLETED');
  assert.equal(Object.values(docs).filter(v=>v?.schemaVersion==='m1-memberLinks-v1'&&v.idPessoa===person).length,1);
+ // Confirm atomic accessBootstrap on projectionRecoveryControl/current without widening policies
+ const prcAfter=docs['projectionRecoveryControl/current'];
+ assert.equal(prcAfter.revision,2);
+ assert.ok(prcAfter.actorUids.includes('SYN_INVITEE'));
+ assert.ok(prcAfter.specializedReaders.actorUids.includes('SYN_INVITEE'));
+ assert.equal(JSON.stringify(Object.entries(docs).filter(([k])=>k.startsWith('memberAuthzPolicies/')).sort()),policiesSnapshot);
 });
