@@ -268,7 +268,7 @@ test('§10 consistency: canonical presentations stay 100% consistent across Ativ
     a.equal(selfRow.observacaoInternaMaterial, undefined);
   }
 
-  // Scenarios 3 & 6: Historical documentary conference (distinct from thematic approval) & pre-existing SELF literal gap
+  // Scenarios 3 & 6: Historical Partial with Documentary Material Conference (WITHOUT thematic approval) + documentaryTheme + photo conference
   const histAdmin = readFor('CF_ADMIN', 'activityDetail', { idAtividade: 'ACT_HIST_CONS' });
   const histAdminRow = histAdmin.data.apresentacoes[0];
   const histSelfRow = byUnit['APR_HIST_CONS'];
@@ -276,9 +276,93 @@ test('§10 consistency: canonical presentations stay 100% consistent across Ativ
   // Documentary conference must NOT fabricate thematic approval!
   a.equal(histAdminRow.statusTituloEixo, 'PENDENTE');
   a.equal(histSelfRow.statusTituloEixo, 'PENDENTE');
-  // Pre-existing divergence origin documented in §10: admin sees file link from presentationArtifacts, SELF passes files=[] per historical contract
+  // Documentary conference on material is consistently reflected in BOTH Atividades (admin) and Minhas Apresentacoes (self)
+  a.equal(histAdminRow.statusMaterial, 'CONFERIDO');
+  a.equal(histSelfRow.statusMaterial, 'CONFERIDO');
+  // Pre-existing boundary preserved: admin sees file link from presentationArtifacts, SELF passes files=[] per historical contract
   a.equal(histAdminRow.linkMaterial, 'https://drive.google.com/file/d/SYN_HIST_SLIDE/view');
   a.equal(histSelfRow.linkMaterial, '');
+
+  // Additional consistency check: historical realized activity with documentaryTheme + documentaryMaterial + documentaryPhotoConference
+  // matches across Gestao de Apresentacoes (/v2/apresentacoes/pendencias), Gestao de Atividades, and Minhas Apresentacoes.
+  const docsWithHistRealized = clone(docs);
+  docsWithHistRealized['canonicalActivities/ACT_HIST_REG'] = {
+    ...clone(docs['canonicalActivities/ACT_CONS_1_MAT_REC']),
+    id: 'ACT_HIST_REG', revision: 1, recordMode: 'NEW_V2',
+    cycleId: 'CYC_OPT', cycleRef: ref('cycle', 'CYC_OPT'),
+    status: 'OCCURRED', realizationRef: ref('activityRealization', 'RZ_HIST_REG'),
+    presentationSessionRef: null,
+    historicalPresentationRefs: [ref('presentation', 'APR_HIST_REG')],
+    provenanceHead: ref('evidence', 'EV_HIST_ACT_REG'),
+    promotion: { schemaVersion: 'activity-operational-promotion-v1', fromMode: 'HISTORICAL_PARTIAL', sourceRef: ref('evidence', 'EV_HIST_ACT_REG') },
+    civilDate: '2026-08-11'
+  };
+  docsWithHistRealized['activityRealizations/RZ_HIST_REG'] = { id: 'RZ_HIST_REG', activityRef: ref('activity', 'ACT_HIST_REG'), recognized: true, occurred: true, recognizedAt: Timestamp.fromMillis(now - 50000), occurrenceTemporalObject: { precision: 'DAY', civilDate: '2026-08-11' } };
+  docsWithHistRealized['migrationEvidence/EV_HIST_ACT_REG'] = { schemaVersion: 'act-migration-assertion-v1', literal: { ID_ATIVIDADE: 'ACT_HIST_REG', TITULO: 'Atividade Historica Regularizada' } };
+  docsWithHistRealized['migrationEvidence/EV_HIST_PR_REG'] = { schemaVersion: 'act-migration-assertion-v1', literal: { ID_APRESENTACAO: 'APR_HIST_REG', TITULO_APRESENTACAO: '', STATUS_TITULO_EIXO: 'NAO_RECONSTRUIDO', STATUS_ENVIO_MATERIAL: 'NAO_RECONSTRUIDO' } };
+  docsWithHistRealized['canonicalPresentations/APR_HIST_REG'] = {
+    id: 'APR_HIST_REG', revision: 2, recordMode: 'HISTORICAL_PARTIAL',
+    personRef: { resolution: 'RESOLVED', ref: ref('person', 'PES-000001') },
+    activityRef: { resolution: 'RESOLVED', ref: ref('activity', 'ACT_HIST_REG') },
+    provenanceHead: ref('evidence', 'EV_HIST_PR_REG'),
+    documentaryTheme: { titleOrObject: 'Titulo Documental Posterior', summary: 'Resumo documental', principalAxisRef: ref('policy', 'POL_AX_01') },
+    documentaryMaterial: { revision: 1, artifactRef: ref('artifact', 'ART_HIST_DOC_MAT') },
+    photo: { state: 'SUBMITTED', revision: 1, artifactRef: ref('artifact', 'ART_HIST_DOC_PHOTO') },
+    documentaryPhotoConference: { state: 'CONFERRED', conferredBy: ref('person', 'PES-000001'), conferredAt: Timestamp.fromMillis(now - 1000), notes: 'Foto conferida' }
+  };
+  docsWithHistRealized['presentationArtifacts/ART_HIST_DOC_MAT'] = {
+    id: 'ART_HIST_DOC_MAT', targetKind: 'FILE', accessClass: 'PRIVATE', presentationRef: ref('presentation', 'APR_HIST_REG'),
+    sha256: 'a'.repeat(64), md5: 'b'.repeat(32), size: 123, mime: 'application/pdf', objectId: 'obj/mat'
+  };
+  docsWithHistRealized['presentationArtifacts/ART_HIST_DOC_PHOTO'] = {
+    id: 'ART_HIST_DOC_PHOTO', targetKind: 'FILE', accessClass: 'PRIVATE', presentationRef: ref('presentation', 'APR_HIST_REG'),
+    sha256: 'c'.repeat(64), md5: 'd'.repeat(32), size: 456, mime: 'image/jpeg', objectId: 'obj/photo'
+  };
+  const h2Snapshot = JSON.stringify(docsWithHistRealized);
+  const h2 = makeDomainHarness(docsWithHistRealized, now);
+  const boardHist = h2.readFor('CF_ADMIN', 'presentation', '/v2/apresentacoes/pendencias', { cycleId: 'CYC_OPT', incluirSemPendencias: true });
+  const actHist = h2.readFor('CF_ADMIN', 'activityDetail', { idAtividade: 'ACT_HIST_REG' });
+  const selfHist = h2.readFor('CF_ADMIN', 'presentation', '/v2/minhas-apresentacoes', {});
+  const rowBoard = boardHist.data.pendencias.find((r) => r.idApresentacao === 'APR_HIST_REG');
+  const rowAct = actHist.data.apresentacoes.find((r) => r.idApresentacao === 'APR_HIST_REG');
+  const rowSelf = selfHist.data.apresentacoes.find((r) => r.idApresentacao === 'APR_HIST_REG');
+  a.ok(rowBoard && rowAct && rowSelf);
+  for (const r of [rowBoard, rowAct, rowSelf]) {
+    a.equal(r.tituloApresentacao, 'Titulo Documental Posterior');
+    a.equal(r.eixoTematicoPrincipal, 'POL_AX_01');
+    a.equal(r.eixoTematicoPrincipalRotulo, 'Eixo Sanidade');
+    a.equal(r.statusTituloEixo, 'REGISTRO_DOCUMENTAL');
+    a.equal(r.statusMaterial, 'RECEBIDO');
+    a.equal(r.statusFotoReuniao, 'CONFERIDO');
+  }
+  a.equal(rowAct.acoesMembro.podeAbrirMaterial, true);
+  a.equal(rowAct.acoesMembro.podeAbrirFotoReuniao, true);
+  a.equal(rowSelf.canonicalMaterialFile, false);
+  a.equal(JSON.stringify(docsWithHistRealized), h2Snapshot);
+
+  // Also test NEW_V2 + HISTORICAL_PARTIAL activity with secondary-axis-only documentaryTheme
+  const docsSecondaryAxis = clone(docsWithHistRealized);
+  docsSecondaryAxis['canonicalPresentations/APR_HIST_REG'].documentaryTheme = {
+    principalAxisRef: { kind: 'NONE', id: null },
+    secondaryAxisRef: ref('policy', 'POL_AX_01')
+  };
+  const hSec = makeDomainHarness(docsSecondaryAxis, now);
+  const bSec = hSec.readFor('CF_ADMIN', 'presentation', '/v2/apresentacoes/pendencias', { cycleId: 'CYC_OPT', incluirSemPendencias: true }).data.pendencias.find((r) => r.idApresentacao === 'APR_HIST_REG');
+  const aSec = hSec.readFor('CF_ADMIN', 'activityDetail', { idAtividade: 'ACT_HIST_REG' }).data.apresentacoes.find((r) => r.idApresentacao === 'APR_HIST_REG');
+  const sSec = hSec.readFor('CF_ADMIN', 'presentation', '/v2/minhas-apresentacoes', {}).data.apresentacoes.find((r) => r.idApresentacao === 'APR_HIST_REG');
+  a.equal(bSec.statusTituloEixo, 'REGISTRO_DOCUMENTAL');
+  a.equal(aSec.statusTituloEixo, 'REGISTRO_DOCUMENTAL');
+  a.equal(sSec.statusTituloEixo, 'REGISTRO_DOCUMENTAL');
+
+  const docsHistPartialBothFiles = clone(docsSecondaryAxis);
+  docsHistPartialBothFiles['canonicalActivities/ACT_HIST_REG'].recordMode = 'HISTORICAL_PARTIAL';
+  const h3 = makeDomainHarness(docsHistPartialBothFiles, now);
+  const a3 = h3.readFor('CF_ADMIN', 'activityDetail', { idAtividade: 'ACT_HIST_REG' }).data.apresentacoes.find((r) => r.idApresentacao === 'APR_HIST_REG');
+  const s3 = h3.readFor('CF_ADMIN', 'presentation', '/v2/minhas-apresentacoes', {}).data.apresentacoes.find((r) => r.idApresentacao === 'APR_HIST_REG');
+  a.equal(a3.statusTituloEixo, 'REGISTRO_DOCUMENTAL');
+  a.equal(s3.statusTituloEixo, 'REGISTRO_DOCUMENTAL');
+  a.equal(a3.acoesMembro.podeAbrirMaterial, true);
+  a.equal(a3.acoesMembro.podeAbrirFotoReuniao, true);
 
   // Read operations never mutate historical evidence or canonical state
   a.equal(JSON.stringify(docs), snapshotBefore);

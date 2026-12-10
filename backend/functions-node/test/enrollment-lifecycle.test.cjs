@@ -52,7 +52,7 @@ async function fixture(category,t){
   const auth={verifyIdToken:async()=>({uid,sub:uid,aud:DEMO,iss:'https://securetoken.google.com/'+DEMO,exp:Math.floor(now/1000)+3600,iat:Math.floor(now/1000),auth_time:Math.floor(now/1000),email,email_verified:true,...opts.claims})};
   try{return await executeMember({db,auth,appCheck,token:'synthetic',appCheckToken:'synthetic',origin:profile.origin,body:{action,request},hooks:opts.hooks});}
   finally{
-   if(real)for(const collection of ['memberEnrollments','memberEnrollmentIndexes','memberLinks','memberAuthBindings','memberCurrentStates','portalUsers','jobOutbox','memberAdmissionApprovals','memberAdmissionApprovalIndexes','memberIdentifiers','memberIdentifierClaims','memberNotificationIndexes','memberNotifications','memberAudit']){
+   if(real)for(const collection of ['memberEnrollments','memberEnrollmentIndexes','memberLinks','memberAuthBindings','memberCurrentStates','portalUsers','jobOutbox','memberAdmissionApprovals','memberAdmissionApprovalIndexes','memberIdentifiers','memberIdentifierClaims','memberNotificationIndexes','memberNotifications','memberAudit','projectionRecoveryControl']){
     const snap=await db.collection(collection).get();for(const row of snap.docs)docs[row.ref.path]=row.data();
    }
   }
@@ -491,6 +491,9 @@ test('enrollment completion exposes distinct norm acknowledgement/conflict codes
  assert.equal((await call('SYN_INVITEE','memberEnrollmentRead',{})).result.data.normAcknowledgementCurrent,true);
 
  // 3) Simulate lost response on COMPLETE -> memberRecover, memberExecute replay, and memberEnrollmentRead all confirm COMPLETED without duplication
+ const policiesSnapshot=JSON.stringify(Object.entries(docs).filter(([k])=>k.startsWith('memberAuthzPolicies/')).sort());
+ const nowMs=Date.now();
+ await set('projectionRecoveryControl/current',{schemaVersion:'activity-projection-recovery-v1',projectId:PROJECT,namespace:'',enabled:true,revision:1,startsAt:nowMs-1000,expiresAt:nowMs+3600000,policyIds:[docs['memberAuthorityControl/MEMBERS'].selfReadPolicy.policyId],readModelCommands:[],browserEnabled:true,appCheck:{mode:'REQUIRED',appIds:['SYN_APP']},specializedReaders:{enabled:true,actorUids:['CF_ADMIN'],routes:['/members/own','/act/context']},actorUids:['CF_ADMIN']});
  const prepared=await call('SYN_INVITEE','memberEnrollmentPrepare',{operationId:op(),revision:enrollment().revision,action:'COMPLETE',payload:{}});
  await assert.rejects(call('SYN_INVITEE','memberExecute',prepared.request,{hooks:{afterCommit(){throw Error('LOST_RESPONSE');}}}),/LOST_RESPONSE/);
  const recovered=await call('SYN_INVITEE','memberRecover',prepared.key);
@@ -501,4 +504,29 @@ test('enrollment completion exposes distinct norm acknowledgement/conflict codes
  assert.equal(readAfter.terminal,true);
  assert.equal(readAfter.status,'COMPLETED');
  assert.equal(Object.values(docs).filter(v=>v?.schemaVersion==='m1-memberLinks-v1'&&v.idPessoa===person).length,1);
+ // Confirm atomic accessBootstrap on projectionRecoveryControl/current without widening policies
+ const prcAfter=docs['projectionRecoveryControl/current'];
+ assert.equal(prcAfter.revision,2);
+ assert.ok(prcAfter.actorUids.includes('SYN_INVITEE'));
+ assert.ok(prcAfter.specializedReaders.actorUids.includes('SYN_INVITEE'));
+ assert.equal(JSON.stringify(Object.entries(docs).filter(([k])=>k.startsWith('memberAuthzPolicies/')).sort()),policiesSnapshot);
+});
+
+test('accessBootstrap fails closed on malformed projectionRecoveryControl without TypeError',async t=>{
+ const {docs,call,rh,submit,registration,set}=await fixture('MEMBRO_INGRESSANTE',t);
+ const registered=await rh('/admin/ingressos-membros/cadastrar',registration),id=registered.request.operationId;
+ const enrollment=()=>docs['memberEnrollments/'+id];
+ await rh('/admin/ingressos-membros/convite',{enrollmentId:id,revision:enrollment().revision,action:'SEND',reason:'Convite sintético'});
+ await call('SYN_INVITEE','memberEnrollmentOpen',{});
+ const candidate=(action,payload={})=>submit('SYN_INVITEE','memberEnrollmentPrepare',{revision:enrollment().revision,action,payload});
+ await candidate('ACCEPT');
+ await candidate('SAVE',{profile:{cpf:'52998224725',birthDate:'2001-05-01',countryCode:'BR',stateCode:'MT',city:'Sinop',courseId:'AGRONOMIA_UFMT_SINOP'}});
+ const terms=(await call('SYN_INVITEE','memberEnrollmentRead',{})).result.data;
+ await candidate('ACKNOWLEDGE',{accepted:true,termVersion:terms.normTermVersion,documents:terms.norms.map(({id:docId,version})=>({id:docId,version}))});
+ await set('projectionRecoveryControl/current',{schemaVersion:'activity-projection-recovery-v1',projectId:PROJECT,namespace:'',enabled:true,revision:'bad',appCheck:{mode:'REQUIRED',appIds:['SYN_APP']},specializedReaders:{enabled:true,actorUids:'bad',routes:['/members/own']},actorUids:'bad'});
+ const prepared=await call('SYN_INVITEE','memberEnrollmentPrepare',{operationId:op(),revision:enrollment().revision,action:'COMPLETE',payload:{}});
+ const execRes=await call('SYN_INVITEE','memberExecute',prepared.request);
+ assert.equal(execRes.dto.receipt.state,'FAILED');
+ assert.equal(execRes.dto.receipt.error?.code||execRes.dto.receipt.code,'DENIED');
+ assert.equal(docs['memberAuthBindings/SYN_INVITEE'],undefined);
 });
