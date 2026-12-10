@@ -4,11 +4,15 @@ const {ActivityStore,control,CONTROL}=require('./activity-commands.cjs');
 const {encode,decode}=require('./firestore.cjs');
 const {createDomain}=require('./domain.cjs');
 const {ROOT,EXECUTOR,fail,PROJECT,PRODUCTION}=require('./environment.cjs');
-const catalog=JSON.parse(createDomain(()=>{throw Error('UNEXPECTED_IO');}).run('()=>f4ActFlowExecutor_().commands'));
-const extensions=JSON.parse(createDomain(()=>{throw Error('UNEXPECTED_IO');}).run('()=>f4ActRemainingConsumers_().commands'));
+const {isActiveSelfMember}=require('./self-member-actor.cjs');
+const bootDomain=createDomain(()=>{throw Error('UNEXPECTED_IO');});
+const catalog=JSON.parse(bootDomain.run('()=>f4ActFlowExecutor_().commands'));
+const selfFlowCommands=new Set(JSON.parse(bootDomain.run('()=>f4ActFlowExecutor_().selfCommands')));
+const extensions=JSON.parse(bootDomain.run('()=>f4ActRemainingConsumers_().commands'));
 const types=catalog.map(c=>'ACT.'+c);
 class FlowStore extends ActivityStore{
- guard(){const c=super.guard();if(this.routeId){const r=this.hostRead('commandExecutorRoutes/'+this.routeId);if(r){this.hostRead('actFlowExecutorScopes/'+r.scopeId);if(this.preparation&&(r.state!=='ACTIVE'||r.executor!==EXECUTOR||!r.actorUids?.includes(this.identity.uid)||!require('./execution-window.cjs').windowLive(r,Date.now())))fail('ACCESS_REVOKED');}}return c;}
+ constructor(...args){super(...args);this.allowSelfMember=true;}
+ guard(){const c=super.guard();if(this.routeId){const r=this.hostRead('commandExecutorRoutes/'+this.routeId);if(r){this.hostRead('actFlowExecutorScopes/'+r.scopeId);const actorOk=r.actorUids?.includes(this.identity.uid)||(r.selfMembersEnabled===true&&selfFlowCommands.has(r.commandType)&&isActiveSelfMember(p=>this.hostRead(p),this.identity.uid,Date.now()));if(this.preparation&&(r.state!=='ACTIVE'||r.executor!==EXECUTOR||!actorOk||!require('./execution-window.cjs').windowLive(r,Date.now())))fail('ACCESS_REVOKED');}}return c;}
  io(raw){
   const input=JSON.parse(raw);
   if(input.kind==='pilotConfig')return JSON.stringify({root:ROOT,shared:true,executor:EXECUTOR,settings:{commands:catalog,policyIds:this.control.policyIds,admissionsPerHour:20,jobs:[],activityAgendaDirect:false}});
@@ -207,13 +211,13 @@ function select(store,run,r,admit=false){
  if(extensions.includes(r.commandType.slice(4))&&process.env.GEAPA_ACT_EXTENSIONS_ENABLED!=='true'&&!store.hostRead('commandExecutorOwners/'+r.operationId))fail('COMMAND_TYPE_INVALID');
  store.routeId=run('(r)=>{const f=f4ActFlowExecutor_(),o=nodeRead("commandExecutorOwners/"+r.operationId),id=o?.routeId||f.select(nodeRead,r,nodeConfig);f4Core_().need(id,"ACCESS_REVOKED");return id;}',r);
  store.validPath=p=>run('(p)=>f4ActivitiesModel_().validPath(p)',p);
- if(admit)run('(x)=>{const f=f4ActFlowExecutor_(),v=f.route(nodeRead,nodeConfig,x.id),n=Date.now();f4Core_().need(v.state==="ACTIVE"&&v.executor===f4CommandExecutorId_()&&v.actorUids.includes(nodeActor.uid)&&f4ExecutorWindow_().live(v,n),"ACCESS_REVOKED");f.fields(nodeRead,x.r,v);}',{id:store.routeId,r});
+ if(admit)run('(x)=>{const f=f4ActFlowExecutor_(),v=f.route(nodeRead,nodeConfig,x.id),n=Date.now();f4Core_().need(v.state==="ACTIVE"&&v.executor===f4CommandExecutorId_()&&f.actorAllowed(nodeRead,v,nodeActor.uid,n,x.r)&&f4ExecutorWindow_().live(v,n),"ACCESS_REVOKED");f.fields(nodeRead,x.r,v);}',{id:store.routeId,r});
 }
 function preparation(store,run,input,portal){
  const type=portal?run('(x)=>nodeFlowPortalType(x)',input):input.commandType;
  if(type==='ACT.THEME_EXTRAORDINARY_AUTHORIZE')fail('COMMAND_TYPE_INVALID');
  commandInput({commandType:type,operationId:input.operationId});if(extensions.includes(type.slice(4))&&process.env.GEAPA_ACT_EXTENSIONS_ENABLED!=='true')fail('COMMAND_TYPE_INVALID');store.operationId=input.operationId;store.routeId='ACT_FLOW_'+type.slice(4);store.validPath=p=>run('(p)=>f4ActivitiesModel_().validPath(p)',p);
- run('(id)=>{const f=f4ActFlowExecutor_(),v=f.route(nodeRead,nodeConfig,id),n=Date.now();f4Core_().need(v.state==="ACTIVE"&&v.executor===f4CommandExecutorId_()&&v.actorUids.includes(nodeActor.uid)&&f4ExecutorWindow_().live(v,n),"ACCESS_REVOKED");}',store.routeId);
+ run('(id)=>{const f=f4ActFlowExecutor_(),v=f.route(nodeRead,nodeConfig,id),n=Date.now();f4Core_().need(v.state==="ACTIVE"&&v.executor===f4CommandExecutorId_()&&f.actorAllowed(nodeRead,v,nodeActor.uid,n)&&f4ExecutorWindow_().live(v,n),"ACCESS_REVOKED");}',store.routeId);
 }
 // Frequency/presentation families are deliberately not reported CURRENT until
 // the canonical producer has published them. The receipt remains recoverable.

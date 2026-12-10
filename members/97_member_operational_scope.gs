@@ -63,3 +63,11 @@ function f4MemberProfileTargetEligible_(get,id,now,importRectification=false){
  return !person.technicalAccount&&['MEMBRO_INGRESSANTE','MEMBRO_EFETIVO'].includes(state.state)&&(importRectification||person.active===true&&state.blocked===false);
 }
 function f4MemberBindingTargetEligible_(get,id,now){return f4MemberProfileTargetEligible_(get,id,now);}
+function f4MemberSelfActorEligible_(get,uid,now){
+ if(!f4Core_().id(uid))return null;
+ const b=get('memberAuthBindings/'+uid);
+ if(!b||b.uid!==uid||b.active!==true||!f4Core_().id(b.idPessoa))return null;
+ const subj=get('memberAuthzSubjects/'+b.idPessoa);
+ if(!subj||subj.idPessoa!==b.idPessoa||subj.active!==true)return null;
+ return f4MemberProfileTargetEligible_(get,b.idPessoa,now)?b.idPessoa:null;
+}

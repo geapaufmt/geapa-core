@@ -8,22 +8,26 @@ const {CONTROL,validateControl}=require('./projection-recovery.cjs');
 const {ROOT,fence,fail}=require('./environment.cjs');
 const {routes:bootstrapRoutes}=require('./member-readers.cjs');
 const {READER_ROUTES,BLOCKED_OPERATIONAL_READER_ROUTES}=require('./canonical-catalogs.cjs');
+const {isActiveSelfMember}=require('./self-member-actor.cjs');
 const MAX_SPECIALIZED_ROUTES=64;
-function control(c,uid,route,linkedSynthetic=false){
+function control(c,uid,route,linkedSynthetic=false,selfMemberActive=false){
  validateControl(c);
  const temporary=linkedSynthetic||require('./dev-institutional-reader-scope.cjs').admitted(c,uid,route,Date.now(),require('./environment.cjs').PRODUCTION);
- if(['DEV_READERS_OPERATIONAL','PROD_READERS_OPERATIONAL'].includes(c.mode)&&!c.actorUids.includes(uid)&&!temporary)fail('PILOT_DISABLED');
+ const dynamicSelf=c.selfMembersEnabled===true&&selfMemberActive===true;
+ if(['DEV_READERS_OPERATIONAL','PROD_READERS_OPERATIONAL'].includes(c.mode)&&!c.actorUids.includes(uid)&&!temporary&&!dynamicSelf)fail('PILOT_DISABLED');
  if(['DEV_READERS_OPERATIONAL','PROD_READERS_OPERATIONAL'].includes(c.mode)&&BLOCKED_OPERATIONAL_READER_ROUTES.has(route))fail('CONFIG_CAPABILITY_DISABLED');
  const r=c.specializedReaders;
- if(r?.enabled!==true||!Array.isArray(r.actorUids)||!r.actorUids.length||r.actorUids.length>(require('./environment.cjs').PRODUCTION?128:16)||!r.actorUids.includes(uid)&&!temporary||
+ if(r?.enabled!==true||!Array.isArray(r.actorUids)||!r.actorUids.length||r.actorUids.length>(require('./environment.cjs').PRODUCTION?128:16)||!r.actorUids.includes(uid)&&!temporary&&!dynamicSelf||
  !Array.isArray(r.routes)||!r.routes.length||r.routes.length>MAX_SPECIALIZED_ROUTES||r.routes.some(x=>typeof x!=='string'||!READER_ROUTES.has(x))||new Set(r.routes).size!==r.routes.length||!r.routes.includes(route))fail('PILOT_DISABLED');
  return c;
 }
 class ReaderStore extends Store{
  constructor(db,identity,request,pinned){super(db,identity);this.request=request;this.pinned=pinned;this.specializedReaders=true;this.queryConcurrency=4;this.discoveryDiagnostics=request.route==='/admin/gestao-institucional'&&request.params?.section==='governance';}
  guard(){
-  fence();const linked=require('./dev-linked-reader-scope.cjs').admitted(p=>this.hostRead(p),this.identity.uid,this.request.route,Date.now(),require('./environment.cjs').PRODUCTION);
-  const c=control(this.hostRead(CONTROL),this.identity.uid,this.request.route,linked);
+  fence();const raw=this.hostRead(CONTROL);
+  const linked=require('./dev-linked-reader-scope.cjs').admitted(p=>this.hostRead(p),this.identity.uid,this.request.route,Date.now(),require('./environment.cjs').PRODUCTION);
+  const selfMemberActive=Boolean(raw?.selfMembersEnabled===true&&!raw.actorUids?.includes(this.identity.uid)&&!linked&&isActiveSelfMember(p=>this.hostRead(p),this.identity.uid,Date.now(),{allowEgresso:true}));
+  const c=control(raw,this.identity.uid,this.request.route,linked,selfMemberActive);
   if(this.pinned&&JSON.stringify(c)!==JSON.stringify(this.pinned))fail('ACCESS_REVOKED');
   this.control=c;return c;
  }
@@ -78,7 +82,7 @@ async function readAct({db,auth,appCheck,token,appCheckToken,origin,body,hooks={
  // All domain reads, policies and epochs use one consistent Firestore snapshot.
  // Token revocation is checked again before returning any private response.
  store.beforeCommit=async()=>{
-  await hooks.beforeReturn?.();await verify();control(pinned,identity.uid,request.route,require('./dev-linked-reader-scope.cjs').admitted(p=>store.hostRead(p),identity.uid,request.route,Date.now(),require('./environment.cjs').PRODUCTION));
+  await hooks.beforeReturn?.();await verify();const linked=require('./dev-linked-reader-scope.cjs').admitted(p=>store.hostRead(p),identity.uid,request.route,Date.now(),require('./environment.cjs').PRODUCTION);const selfMemberActive=Boolean(pinned?.selfMembersEnabled===true&&!pinned.actorUids?.includes(identity.uid)&&!linked&&isActiveSelfMember(p=>store.hostRead(p),identity.uid,Date.now(),{allowEgresso:true}));control(pinned,identity.uid,request.route,linked,selfMemberActive);
   // A read-only SDK transaction need not issue a commit. Explicitly recheck the
   // observed authorization/epoch versions after producing the DTO.
   const paths=[...store.active.touched].filter(p=>/^(editorialControl|canonicalEditorial|canonicalEditorialHistory|institutionalGovernance|institutionalOperationalParameters|institutionalParameter|institutionalDirectory|institutionalEditControl|institutionalNorm|institutionalPresentation|institutionalVisibilityControl|institutionalPresidentialSubstitutions\/|activityPolicies\/|presentationCycles\/|commandExecutorRoutes\/|actFlowExecutorScopes\/|member|coreDevAdmins\/|coreDevAdministrativeGrants\/|coreDevLinkedReaderGrants\/|projectionRecoveryControl\/|actStorageControl\/|actHistoricalFile|presentationArtifacts\/|canonicalPresentations\/|canonicalActivities\/|activityRectificationProposals\/|activityExecutorControl\/|portalReaderControl\/|portalReaderResourceFences\/|activityAttendanceRegistry\/|presentationCapacityHeads\/registry$)/.test(p));

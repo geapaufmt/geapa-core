@@ -33,12 +33,16 @@ function renew(get,x){const {id,expected,now,work}=x;if(work){C.exact(work,['ope
  function assemble(tx,x,v,control,deadline){
   // Verified first association or completed self-onboarding enrolls its UID in
   // the technical reader cohort. Canonical policies remain unchanged.
-  for(const c of x.changes||[]){if(!x.accessBootstrap||!c.path.startsWith('memberAuthBindings/')||!c.data.active||c.expectedRevision!==0)continue;
+  for(const c of x.changes||[]){
+   const isBindingManage=x.authorization?.request?.kind==='EXPLICIT'&&x.authorization?.request?.capability==='MEMBERS_BINDING_MANAGE';
+   const bindingBootstrap=x.accessBootstrap&&c.path.startsWith('memberAuthBindings/')&&c.data.active&&(c.expectedRevision===0||isBindingManage);
+   if(!bindingBootstrap)continue;
    const readerPath='projectionRecoveryControl/current',reader=tx.get(readerPath).data();
    if(!reader&&x.authorization?.command?.commandType==='members.onboarding.complete')continue;
    N(reader,'ACCESS_REVOKED');
    const uid=c.data.uid,limit=f4ExecutionEnvironment_().production?128:16;
    N(reader.projectId===f4ExecutionEnvironment_().project&&reader.appCheck?.mode==='REQUIRED'&&reader.specializedReaders?.enabled===true&&Number.isSafeInteger(reader.revision)&&Array.isArray(reader.specializedReaders.actorUids)&&(reader.actorUids===undefined?!reader.mode:Array.isArray(reader.actorUids)),'ACCESS_REVOKED');
+   if(reader.selfMembersEnabled===true)continue;
    const baseActors=Array.isArray(reader.actorUids)?reader.actorUids:[];
    const actors=[...new Set([...baseActors,uid])],specialized=[...new Set([...reader.specializedReaders.actorUids,uid])];N(actors.length<=limit&&specialized.length<=limit,'SCOPE_TOO_LARGE');
    if(actors.length!==baseActors.length||specialized.length!==reader.specializedReaders.actorUids.length)v.output[readerPath]={...reader,revision:reader.revision+1,actorUids:actors,specializedReaders:{...reader.specializedReaders,actorUids:specialized}};
@@ -71,7 +75,7 @@ function renew(get,x){const {id,expected,now,work}=x;if(work){C.exact(work,['ope
    const q=x.authorization.request,governance=command?.commandType==='members.governance.boardTerm',proof=f4MemberEnrollmentCommands_().is(command)?f4MemberEnrollmentAccess_().recheck(read.get,q,x.authorization.proof,x.now):governance?f4MemberAuthz_().recheckGovernance(read.get,q,x.authorization.proof,x.now,command):command?f4MemberAuthz_().recheckCommand(read.get,q,x.authorization.proof,x.now,command):f4MemberAuthz_().recheck(read.get,q,x.authorization.proof,x.now);
    N((governance?q.schemaVersion==='member-authz-governance-request-v13'&&q.target.boardId===x.id:q.target.personId===x.id)&&!['MEMBERS_SELF_READ','MEMBERS_CASE_READ','MEMBERS_PRIVATE_AUDIT'].includes(q.capability),'M13_AUTHZ_DENIED');
    if(f4MemberEnrollmentCommands_().is(command)){const exact=f4MemberEnrollmentCommands_().proposal(read.get,command,x.now);N(exact.id===x.id&&exact.expected===x.expected&&f4MemberCommandCatalog_().equal(exact.changes,x.changes),'M13_AUTHZ_DENIED');}
-   if(x.accessBootstrap){N((q.kind==='EXPLICIT'&&q.capability==='MEMBERS_BINDING_MANAGE'||f4MemberEnrollmentCommands_().is(command)&&command.payload.action==='COMPLETE'&&q.kind==='INVITATION')&&x.changes.some(c=>c.path.startsWith('memberAuthBindings/')&&c.expectedRevision===0&&c.data.active&&c.data.idPessoa===x.id),'M13_AUTHZ_DENIED');}
+   if(x.accessBootstrap){const isBindingManage=q.kind==='EXPLICIT'&&q.capability==='MEMBERS_BINDING_MANAGE';N((isBindingManage||f4MemberEnrollmentCommands_().is(command)&&command.payload.action==='COMPLETE'&&q.kind==='INVITATION')&&x.changes.some(c=>c.path.startsWith('memberAuthBindings/')&&(c.expectedRevision===0||isBindingManage)&&c.data.active&&c.data.idPessoa===x.id),'M13_AUTHZ_DENIED');}
    for(const c of x.changes){
     if(x.accessBootstrap&&c.path==='memberAuthzSubjects/'+x.id){N(!read.get(c.path)&&c.expectedRevision===0&&c.data.active===true&&c.data.authzEpoch===1&&c.data.revision===1&&C.ms(c.data.updatedAt)===x.now,'M13_AUTHZ_DENIED');f4MemberAuthzContracts_().subject(c.data);continue;}
     if(f4MemberEnrollmentCommands_().is(command))continue;

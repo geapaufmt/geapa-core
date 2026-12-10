@@ -2,14 +2,21 @@
 function f4ActFlowExecutor_(){
  const C=f4Core_(),N=C.need,M=f4ActivitiesModel_();
  const commands=["THEME_EXTRAORDINARY_AUTHORIZE","THEME_EXTRAORDINARY_REVOKE","THEME_REGULARIZE","THEME_REGULARIZE_ADMIN",'ACTIVITY_REPLACE','ATTENDANCE_EXTRAORDINARY_AUTHORIZE','ATTENDANCE_EXTRAORDINARY_REVOKE','ACTIVITY_IMPORT_RECOGNIZE','CYCLE_OPEN','CAPACITY_ASSESSMENT_SEAL','HISTORICAL_PREAGENDA_RECOGNIZE','PRESENTATION_CONTINUITY_CONNECT','ACTIVITY_PROMOTE_OPERATIONAL','ACTIVITY_ADMIN_REVIEW','ACTIVITY_SAVE','ACTIVITY_RECTIFICATION_PROPOSE','ACTIVITY_RECTIFICATION_DECIDE','ACTIVITY_RECTIFICATION_REVOKE','ACTIVITY_PUBLICATION_SET','ACTIVITY_REALIZE','MEMBER_PRESENTATION_ACTIVITY_CREATE','SESSION_CONFIGURE','CALENDAR_RESERVE','CALENDAR_RELEASE','CALENDAR_CHANGE_PROPOSE','CALENDAR_CHANGE_CONFIRM','JOINT_PROPOSE','JOINT_CONSENT','COMPOSITION_CONFIRM','THEME_SUBMIT','THEME_COMPLEMENT','THEME_MATERIALITY_DECIDE','THEME_VALIDATE','THEME_WITHDRAW','COMPATIBILITY_REQUEST','COMPATIBILITY_DECIDE','FINAL_TITLE_CONFIRM','OPERATIONAL_CHECK','REALIZATION_RECOGNIZE','ATTENDANCE_ROSTER_APPLY','ATTENDANCE_SAVE_DRAFT','ATTENDANCE_FINALIZE','ATTENDANCE_REOPEN','ATTENDANCE_RECORD','ATTENDANCE_CORRECT','ATTENDANCE_JUSTIFICATION_REQUEST','ATTENDANCE_JUSTIFICATION_DECIDE','ATTENDANCE_EXCEPTIONAL_WINDOW_OPEN','ATTENDANCE_EXCEPTIONAL_WINDOW_CLOSE',...f4ActRemainingConsumers_().commands];
+ const selfCommands=['ACT.ATTENDANCE_JUSTIFICATION_REQUEST','ACT.ATTENDANCE_PROOF_UPLOAD_REQUEST','ACT.ARTIFACT_UPLOAD_REQUEST','ACT.PHOTO_UPLOAD_REQUEST','ACT.PHOTO_SUBMIT','ACT.CALENDAR_RESERVE','ACT.CALENDAR_RELEASE','ACT.CALENDAR_MOVE','ACT.JOINT_PROPOSE','ACT.JOINT_CONSENT','ACT.COMPOSITION_CONFIRM','ACT.THEME_SUBMIT','ACT.THEME_COMPLEMENT','ACT.THEME_WITHDRAW','ACT.THEME_REGULARIZE','ACT.COMPATIBILITY_REQUEST','ACT.DYNAMIC_SUBMIT','ACT.DYNAMIC_CANCEL','ACT.MATERIAL_SUBMIT','ACT.MATERIAL_CORRECTION_SUBMIT','ACT.FINAL_TITLE_CONFIRM','ACT.RECONSIDERATION_REQUEST','ACT.DRAFT_SAVE','ACT.DRAFT_DELETE'];
  const supports=r=>commands.includes(r?.commandType?.slice(4))&&r.commandType.startsWith('ACT.');
  const path=r=>M.path({kind:r.kind,id:r.id,...(r.parent?{parent:r.parent}:{})});
  function route(get,config,id){
   N(f4ExecutionEnvironment_().destination(config),'DESTINATION_INVALID');
   N(id.startsWith('ACT_FLOW_')&&commands.includes(id.slice(9)),'ACCESS_REVOKED');
   const v=get('commandExecutorRoutes/'+id),list=(x,n)=>Array.isArray(x)&&x.length>0&&x.length<=n&&new Set(x).size===x.length&&x.every(C.id);
-  N(v?.schemaVersion==='geapa-act-flow-route-v1'&&v.projectId===config.projectId&&v.routeId===id&&v.commandType==='ACT.'+id.slice(9)&&f4ExecutionEnvironment_().route(v)&&C.id(v.scopeId)&&f4ExecutionEnvironment_().executors.includes(v.executor)&&['ACTIVE','DRAINING','CLOSED'].includes(v.state)&&C.rev(v.epoch)&&v.epoch>0&&C.rev(v.revision)&&v.revision>0&&list(v.actorUids,f4ExecutionEnvironment_().production?128:16)&&Array.isArray(v.operationIds)&&v.operationIds.length<=100&&new Set(v.operationIds).size===v.operationIds.length&&v.operationIds.every(C.op)&&f4ExecutorBudget_().valid(v)&&f4ExecutorWindow_().valid(v),'ACCESS_REVOKED');
+  N(v?.schemaVersion==='geapa-act-flow-route-v1'&&v.projectId===config.projectId&&v.routeId===id&&v.commandType==='ACT.'+id.slice(9)&&f4ExecutionEnvironment_().route(v)&&C.id(v.scopeId)&&f4ExecutionEnvironment_().executors.includes(v.executor)&&['ACTIVE','DRAINING','CLOSED'].includes(v.state)&&C.rev(v.epoch)&&v.epoch>0&&C.rev(v.revision)&&v.revision>0&&list(v.actorUids,f4ExecutionEnvironment_().production?128:16)&&(v.selfMembersEnabled===undefined||(v.selfMembersEnabled===true&&selfCommands.includes(v.commandType)))&&Array.isArray(v.operationIds)&&v.operationIds.length<=100&&new Set(v.operationIds).size===v.operationIds.length&&v.operationIds.every(C.op)&&f4ExecutorBudget_().valid(v)&&f4ExecutorWindow_().valid(v),'ACCESS_REVOKED');
   scope(get,v);return v;
+ }
+ function actorAllowed(get,v,uid,now,r){
+  if(v.actorUids.includes(uid))return true;
+  if(v.selfMembersEnabled!==true||!selfCommands.includes(v.commandType))return false;
+  if(r?.target?.authorization?.kind&&r.target.authorization.kind!=='SELF')return false;
+  return !!f4MemberSelfActorEligible_(get,uid,now);
  }
  function scope(get,v){const s=get('actFlowExecutorScopes/'+v.scopeId);N(f4ExecutionEnvironment_().scope(s)&&s.id===v.scopeId&&C.rev(s.revision)&&s.revision>0&&Array.isArray(s.resourcePaths)&&s.resourcePaths.length>0&&s.resourcePaths.length<=480&&new Set(s.resourcePaths).size===s.resourcePaths.length&&s.resourcePaths.every(p=>M.validPath(p)&&p.split('/').length<=4),'ACCESS_REVOKED');if(s.operational)f4ActCycleBoundary_().validate(s.operational);if('modelCreateOnly'in s)N(s.modelCreateOnly===true&&!s.operational&&v.commandType==='ACT.ACTIVITY_TYPE_SAVE','ACCESS_REVOKED');return s;}
  function fields(get,r,v){
@@ -38,7 +45,7 @@ function f4ActFlowExecutor_(){
  }
  function select(get,r,config){if(!supports(r))return null;if(['ACT.ACTIVITY_SAVE','ACT.ACTIVITY_PUBLICATION_SET','ACT.ACTIVITY_REALIZE'].includes(r.commandType)&&!get('canonicalActivities/'+r.payload?.activityRef?.id)?.presentationSessionRef&&f4ActivityExecutorRoutes_().select(get,r,config))return null;const id='ACT_FLOW_'+r.commandType.slice(4);if(!get('commandExecutorRoutes/'+id))return null;const v=route(get,config,id);fields(get,r,v);return id;}
  function resource(r){return C.hash({commandType:r.commandType,scope:r.target.scope}).slice(0,32);}
- return {commands,supports,route,scope,fields,select,resource};
+ return {commands,selfCommands,supports,route,scope,fields,select,resource,actorAllowed};
 }
 
 // Reusable protected boundary for an approved cycle, independent of per-activity

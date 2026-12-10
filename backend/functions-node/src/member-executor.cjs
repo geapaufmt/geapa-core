@@ -2,13 +2,15 @@
 const {Store,decode,encode}=require('./firestore.cjs'),{createDomain}=require('./domain.cjs');
 const {fence,fail,SHARED,EXECUTOR,PROJECT,PRODUCTION,profile}=require('./environment.cjs'),{authenticate,appCheckGate}=require('./auth.cjs');
 const {windowLive}=require('./execution-window.cjs');
+const {isActiveSelfMember}=require('./self-member-actor.cjs');
 const {resolveValidatedRouteForAction,resolveCanonicalCommandTypeForAction}=require('./canonical-catalogs.cjs');
 const CONTROL='memberExecutorControl/current';
+const SELF_MEMBER_COMMANDS=['members.self.update','members.voluntary.submit'];
 const types=['members.attendance.record','members.discipline.dismiss','members.self.update','members.profile.correct','members.ingress.execute','members.voluntary.submit','members.voluntary.review','members.membership.voluntaryExit','members.onboarding.complete'];
-function control(c,uid,candidate=false){fence();if(!SHARED||c?.schemaVersion!=='member-executor-control-v1'||c.projectId!==PROJECT||!c.enabled||!windowLive(c,Date.now())||!Array.isArray(c.actorUids)||c.actorUids.length>(require('./environment.cjs').PRODUCTION?128:16)||(!candidate&&!c.actorUids.includes(uid))||!Array.isArray(c.scopeIds)||!c.scopeIds.length||c.scopeIds.length>4||!c.scopeIds.every(x=>/^[A-Za-z0-9_-]{1,48}$/.test(x))||c.appCheck?.mode!=='REQUIRED'||c.browserEnabled!==true)fail('PILOT_DISABLED');return c;}
+function control(c,uid,candidate=false,selfMemberActive=false){fence();if(!SHARED||c?.schemaVersion!=='member-executor-control-v1'||c.projectId!==PROJECT||!c.enabled||!windowLive(c,Date.now())||!Array.isArray(c.actorUids)||c.actorUids.length>(require('./environment.cjs').PRODUCTION?128:16)||(c.selfMembersEnabled!==undefined&&c.selfMembersEnabled!==true)||(!candidate&&!c.actorUids.includes(uid)&&!(c.selfMembersEnabled===true&&selfMemberActive===true))||!Array.isArray(c.scopeIds)||!c.scopeIds.length||c.scopeIds.length>4||!c.scopeIds.every(x=>/^[A-Za-z0-9_-]{1,48}$/.test(x))||c.appCheck?.mode!=='REQUIRED'||c.browserEnabled!==true)fail('PILOT_DISABLED');return c;}
 class MemberStore extends Store{
  constructor(...args){super(...args);this.specializedReaders=true;this.queryConcurrency=4;}
- guard(){const c=control(this.hostRead(CONTROL),this.identity?.uid,this.candidate);if(this.pinned&&JSON.stringify(c)!==this.pinned)fail('ACCESS_REVOKED');this.pinned=JSON.stringify(c);this.control=c;for(const id of c.scopeIds)this.hostRead('memberExecutorScopes/'+id);return c;}
+ guard(){const raw=this.hostRead(CONTROL);const selfMemberActive=Boolean(raw?.selfMembersEnabled===true&&!this.candidate&&!raw.actorUids?.includes(this.identity?.uid)&&isActiveSelfMember(p=>this.hostRead(p),this.identity?.uid,Date.now()));const c=control(raw,this.identity?.uid,this.candidate,selfMemberActive);if(this.pinned&&JSON.stringify(c)!==this.pinned)fail('ACCESS_REVOKED');this.pinned=JSON.stringify(c);this.control=c;this.selfMemberOnly=Boolean(!this.candidate&&!c.actorUids.includes(this.identity?.uid)&&c.selfMembersEnabled===true&&selfMemberActive);if(this.selfMemberOnly&&this.bindingUid)fail('ACCESS_REVOKED');for(const id of c.scopeIds)this.hostRead('memberExecutorScopes/'+id);return c;}
  io(raw){const x=JSON.parse(raw);if(x.kind==='auditClock'){if(!this.active?.native)fail('TRANSACTION_REQUIRED');return JSON.stringify(this.active.preparationAt);}if(x.kind==='pilotConfig')return JSON.stringify({root:'',shared:true,executor:EXECUTOR,settings:{commands:[],policyIds:[],admissionsPerHour:20,jobs:[],activityAgendaDirect:false}});return super.io(raw);}
  validateWrites(s){
   if(this.terminalStatus){if(s.writes.length)fail('PILOT_WRITE_DENIED');return;}
@@ -23,8 +25,9 @@ class MemberStore extends Store{
   const eligible=method=>{try{return JSON.parse(createDomain(raw=>{const q=JSON.parse(raw);if(q.kind!=='get')fail('SDK_OPERATION_DENIED');const value=this.hostRead(q.path);return JSON.stringify(value===undefined?null:encode(value));}).run('(x)=>'+method+'(nodeRead,x,Date.now())',person));}catch(e){if(s.missing.size)return false;throw e;}};
   const dynamic=this.prepared?.commandType==='members.profile.correct'&&scoped.some(v=>v?.synthetic===!PRODUCTION&&v.projectId===PROJECT&&v.profileCorrectionCurrentMembers===true)&&eligible('f4MemberProfileTargetEligible_');
   const bindingDynamic=(this.bindingAdministrative===true||this.bindingUid&&this.prepared?.commandType==='members.binding.associate')&&scoped.some(v=>v?.synthetic===!PRODUCTION&&v.projectId===PROJECT&&v.bindingCurrentMembers===true)&&eligible('f4MemberBindingTargetEligible_');
+  const selfDynamic=SELF_MEMBER_COMMANDS.includes(this.prepared?.commandType)&&scoped.some(v=>v?.synthetic===!PRODUCTION&&v.projectId===PROJECT&&v.selfCurrentMembers===true)&&this.hostRead('memberAuthBindings/'+this.identity?.uid)?.idPessoa===person&&eligible('f4MemberProfileTargetEligible_');
   if(s.missing.size)return;
-  if(!scoped.some(v=>v?.synthetic===!PRODUCTION&&v.projectId===PROJECT&&v.personIds?.includes(person))&&!fresh&&!draft&&!byEnrollment&&!dynamic&&!bindingDynamic)fail('PILOT_RESOURCE_DENIED');
+  if(!scoped.some(v=>v?.synthetic===!PRODUCTION&&v.projectId===PROJECT&&v.personIds?.includes(person))&&!fresh&&!draft&&!byEnrollment&&!dynamic&&!bindingDynamic&&!selfDynamic)fail('PILOT_RESOURCE_DENIED');
   const technical=['memberAdmissionTickets','memberAdmissionCounters','memberAdmissionUses','commandProvenance','commandRequests','commandReceipts','commandLedger','commandTombstones','commandLeases','commandReconciliation','memberAudit','commandProjectionInvalidations','commandExecutorOwners','commandExecutorRoutes'];
   const personCollections=['memberAttendanceCases','memberIdentities','memberIdentifiers','memberIdentifierClaims','memberPrivateProfiles','memberLinks','memberEvents','memberAggregateHeads','memberCurrentStates','memberStatusViews','memberScopeGrants','memberPortalProfiles','memberPublicProfiles','memberCurrentFunctions','memberCurrentDirectors','memberTransitionQueue','memberAuthzSubjects','memberVoluntaryRequests','memberVoluntaryIndexes','memberEnrollments','memberEnrollmentIndexes','memberAdmissionApprovals','memberAdmissionApprovalIndexes','memberEnrollmentFacts','memberProfileCorrections','memberProfileCorrectionIndexes','memberNotifications','memberNotificationIndexes'];
   for(const w of s.writes){const [col,id]=w.path.split('/'),d=w.mode==='delete'?null:decode(w.data),old=this.hostRead(w.path);if(s.missing.size)return;if(w.mode==='delete'){if(['memberCurrentFunctions','memberCurrentDirectors','memberFunctionProofs'].includes(col)&&id===person&&w.path.split('/')[2]==='items'&&w.path.split('/').length===4)continue;fail('PILOT_WRITE_DENIED');}
@@ -93,7 +96,7 @@ async function executeMember({db,auth,appCheck,token,appCheckToken,origin,body,h
  };
  await store.read(()=>store.guard());await phase('appCheckMs',()=>appCheckGate(appCheck,appCheckToken,store.control,origin));store.beforeCommit=async()=>{await verifyActor();if(bindingAdmin)await bindingAdmin.recheck();};
  if(body.action==='memberLegacyRegistrationStatus'){
-  if(PRODUCTION)fail('DESTINATION_INVALID');
+  if(PRODUCTION||store.selfMemberOnly)fail('DESTINATION_INVALID');
   store.terminalStatus=true;
   const dto=await store.transaction(()=>{store.guard();return run('(key)=>f4DevAdministrativeAccess_().terminalRegistration(nodeRead,nodeActor,Date.now(),key)',body.request);});
   return {dto,metrics:{...store.metrics,...phases,totalMs:performance.now()-started}};
@@ -101,7 +104,7 @@ async function executeMember({db,auth,appCheck,token,appCheckToken,origin,body,h
  if(store.control.commandTypes!==undefined&&(!Array.isArray(store.control.commandTypes)||!store.control.commandTypes.length||!store.control.commandTypes.every(t=>[...types,'members.binding.associate'].includes(t))))fail('PILOT_DISABLED');
  const commandEnabled=t=>!store.control.commandTypes||store.control.commandTypes.includes(t);
  if(body.action==='memberRegistrationApproval'){
-  if(!commandEnabled('members.ingress.execute')||store.control.portalRoutes&&!store.control.portalRoutes.includes('/admin/ingressos-membros/cadastrar'))fail('PILOT_RESOURCE_DENIED');
+  if(store.selfMemberOnly||!commandEnabled('members.ingress.execute')||store.control.portalRoutes&&!store.control.portalRoutes.includes('/admin/ingressos-membros/cadastrar'))fail('PILOT_RESOURCE_DENIED');
   store.terminalStatus=true;
   const result=await store.transaction(()=>{store.guard();return run('(q)=>f4MemberOperationalReader_({config:nodeConfig,identity:nodeActor,clock:Date.now}).registrationApproval(q)',body.request);});
   return {result,metrics:{...store.metrics,...phases,totalMs:performance.now()-started}};
@@ -135,10 +138,11 @@ async function executeMember({db,auth,appCheck,token,appCheckToken,origin,body,h
  };
  store.bindingUid=bindingAdmin?.uid;
  const select=r=>{if(!acceptedTypes.includes(r?.commandType)||!/^[a-f0-9]{32}$/.test(r.operationId))fail('COMMAND_TYPE_INVALID');store.operationId=r.operationId;store.personId=r.target?.personId;store.prepared=r;
+  if(store.selfMemberOnly&&!SELF_MEMBER_COMMANDS.includes(r.commandType))fail('ACCESS_REVOKED');
   if(store.preparation&&!commandEnabled(r.commandType))fail('PILOT_RESOURCE_DENIED');
   store.routeId=run('(r)=>{const f=f4MemberExecutor_(),o=nodeRead("commandExecutorOwners/"+r.operationId),id=o?.routeId||f.select(nodeRead,r,nodeConfig);f4Core_().need(id,"PILOT_RESOURCE_DENIED");const v=f.route(nodeRead,nodeConfig,id);f.fields(nodeRead,r,v);return id;}',r);
   if(store.candidate&&(r.commandType!=='members.onboarding.complete'||r.payload?.operation!=='ENROLLMENT'))fail('ACCESS_REVOKED');
-  if(store.preparation)run('(q)=>{const f=f4MemberExecutor_(),v=f.route(nodeRead,nodeConfig,q.id);f4Core_().need(v.state==="ACTIVE"&&f4ExecutorWindow_().live(v,Date.now(),nodeActor.uid)&&(v.actorUids.includes(nodeActor.uid)||f.invitationActor(nodeRead,q.r,nodeActor.uid,v)),"ACCESS_REVOKED");}',{id:store.routeId,r});
+  if(store.preparation)run('(q)=>{const f=f4MemberExecutor_(),v=f.route(nodeRead,nodeConfig,q.id);f4Core_().need(v.state==="ACTIVE"&&f4ExecutorWindow_().live(v,Date.now(),nodeActor.uid)&&(v.actorUids.includes(nodeActor.uid)||f.invitationActor(nodeRead,q.r,nodeActor.uid,v)||f.selfActor(nodeRead,q.r,nodeActor.uid,v)),"ACCESS_REVOKED");}',{id:store.routeId,r});
  };
  let resultLocal;
  if(['memberEnrollmentOpen','memberEnrollmentRead'].includes(body.action)){
