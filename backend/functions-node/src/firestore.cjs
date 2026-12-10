@@ -15,7 +15,7 @@ function encode(v){
 function decode(v){if('nullValue'in v)return null;if('timestampValue'in v){const s=v.timestampValue;return new Timestamp(Math.floor(Date.parse(s)/1000),Number((s.match(/\.(\d+)Z$/)?.[1]||'').padEnd(9,'0')));}
  if('mapValue'in v)return Object.fromEntries(Object.entries(v.mapValue.fields||{}).map(([k,x])=>[k,decode(x)]));if('arrayValue'in v)return (v.arrayValue.values||[]).map(decode);if('integerValue'in v)return Number(v.integerValue);if('doubleValue'in v)return v.doubleValue;if('booleanValue'in v)return v.booleanValue;if('stringValue'in v)return v.stringValue;fail('SCHEMA_INVALID');}
 class Store {
- constructor(db,identity){this.environment=fence();if(db.projectId!==this.environment.projectId)fail('DESTINATION_INVALID');this.db=db;this.identity=identity;this.action='recover';this.active=null;this.spanCollector=null;this.metrics={reads:0,writes:0,sdkCalls:0,transactions:0,transactionAttempts:0,discoveryRounds:0,firestoreMs:0,domainEvaluationMs:0,domainCpuMs:0};}
+ constructor(db,identity){this.environment=fence();if(db.projectId!==this.environment.projectId)fail('DESTINATION_INVALID');this.db=db;this.identity=identity;this.action='recover';this.active=null;this.spanCollector=null;this.maxCacheDocs=720;this.metrics={reads:0,writes:0,sdkCalls:0,transactions:0,transactionAttempts:0,discoveryRounds:0,firestoreMs:0,domainEvaluationMs:0,domainCpuMs:0};}
  hostRead(path){const s=this.active;this.ref(path);s.touched.add(path);if(!s.cache.has(path)){s.missing.add(path);return undefined;}return s.cache.get(path).encoded?decode(s.cache.get(path).encoded):undefined;}
  guard(){
   fence();if(!this.identity)fail('AUTH_BINDING_INVALID');
@@ -81,8 +81,8 @@ class Store {
      if(firstError)throw firstError;
     }
    }
-   if(s.missing.size){const paths=[...s.missing].filter(p=>!s.cache.has(p));if(s.cache.size+paths.length>720)fail('SCOPE_TOO_LARGE');for(let i=0;i<paths.length;i+=180){const part=paths.slice(i,i+180);this.metrics.reads+=part.length;const docs=await this.measure(()=> (native||this.db).getAll(...part.map(p=>this.ref(p))));for(let j=0;j<part.length;j++){const d=docs[j],data=d.exists?d.data():undefined;s.cache.set(part[j],{exists:d.exists,encoded:d.exists?encode(data):null,stamp:d.exists?encode(d.updateTime).timestampValue:null,revision:data?.revision??data?.sourceRevision??null});}}continue;}
-   if(s.cache.size>720)fail('SCOPE_TOO_LARGE');
+   if(s.missing.size){const paths=[...s.missing].filter(p=>!s.cache.has(p));if(s.cache.size+paths.length>this.maxCacheDocs)fail('SCOPE_TOO_LARGE');for(let i=0;i<paths.length;i+=180){const part=paths.slice(i,i+180);this.metrics.reads+=part.length;const docs=await this.measure(()=> (native||this.db).getAll(...part.map(p=>this.ref(p))));for(let j=0;j<part.length;j++){const d=docs[j],data=d.exists?d.data():undefined;s.cache.set(part[j],{exists:d.exists,encoded:d.exists?encode(data):null,stamp:d.exists?encode(d.updateTime).timestampValue:null,revision:data?.revision??data?.sourceRevision??null});}}continue;}
+   if(s.cache.size>this.maxCacheDocs)fail('SCOPE_TOO_LARGE');
    if(s.pendingQueries.size)continue;
    if(error)throw error;
    if(native){
@@ -100,7 +100,7 @@ class Store {
     // Validation can discover a protected cycle or another canonical source.
     // Resolve it through the same native transaction before rerunning domain
     // and write validation. Clearing it at the next round loses the read forever.
-    if(s.missing.size){const paths=[...s.missing].filter(p=>!s.cache.has(p));if(s.cache.size+paths.length>720)fail('SCOPE_TOO_LARGE');for(let i=0;i<paths.length;i+=180){const part=paths.slice(i,i+180);this.metrics.reads+=part.length;const docs=await this.measure(()=>native.getAll(...part.map(p=>this.ref(p))));docs.forEach((d,j)=>{const data=d.exists?d.data():undefined;s.cache.set(part[j],{exists:d.exists,encoded:d.exists?encode(data):null,stamp:d.exists?encode(d.updateTime).timestampValue:null,revision:data?.revision??data?.sourceRevision??null});});}continue;}
+    if(s.missing.size){const paths=[...s.missing].filter(p=>!s.cache.has(p));if(s.cache.size+paths.length>this.maxCacheDocs)fail('SCOPE_TOO_LARGE');for(let i=0;i<paths.length;i+=180){const part=paths.slice(i,i+180);this.metrics.reads+=part.length;const docs=await this.measure(()=>native.getAll(...part.map(p=>this.ref(p))));docs.forEach((d,j)=>{const data=d.exists?d.data():undefined;s.cache.set(part[j],{exists:d.exists,encoded:d.exists?encode(data):null,stamp:d.exists?encode(d.updateTime).timestampValue:null,revision:data?.revision??data?.sourceRevision??null});});}continue;}
     for(const w of s.writes){const ref=this.ref(w.path);if(!s.cache.has(w.path))fail('PRECONDITION_REQUIRED');if(w.mode==='delete')native.delete(ref);else if(w.mode==='update')native.update(ref,decode(w.data));else native.set(ref,decode(w.data));}this.metrics.writes+=s.writes.length;await this.beforeCommit?.();
    }return value;
   }fail('READ_DISCOVERY_LIMIT');}catch(e){if(this.discoveryDiagnostics)e.readDiscovery={rounds:this.metrics.discoveryRounds,trace:this.discoveryTrace||[]};throw e;}finally{this.active=null;}
