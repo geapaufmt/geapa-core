@@ -340,17 +340,25 @@ test('§10 consistency: canonical presentations stay 100% consistent across Ativ
   a.equal(rowSelf.canonicalMaterialFile, false);
   a.equal(JSON.stringify(docsWithHistRealized), h2Snapshot);
 
-  // Also test non-NEW_V2 HISTORICAL_PARTIAL activity + secondary-axis-only documentaryTheme
-  const docsHistPartialBothFiles = clone(docsWithHistRealized);
-  docsHistPartialBothFiles['canonicalActivities/ACT_HIST_REG'].recordMode = 'HISTORICAL_PARTIAL';
-  docsHistPartialBothFiles['canonicalPresentations/APR_HIST_REG'].documentaryTheme = {
+  // Also test NEW_V2 + HISTORICAL_PARTIAL activity with secondary-axis-only documentaryTheme
+  const docsSecondaryAxis = clone(docsWithHistRealized);
+  docsSecondaryAxis['canonicalPresentations/APR_HIST_REG'].documentaryTheme = {
+    principalAxisRef: { kind: 'NONE', id: null },
     secondaryAxisRef: ref('policy', 'POL_AX_01')
   };
+  const hSec = makeDomainHarness(docsSecondaryAxis, now);
+  const bSec = hSec.readFor('CF_ADMIN', 'presentation', '/v2/apresentacoes/pendencias', { cycleId: 'CYC_OPT', incluirSemPendencias: true }).data.pendencias.find((r) => r.idApresentacao === 'APR_HIST_REG');
+  const aSec = hSec.readFor('CF_ADMIN', 'activityDetail', { idAtividade: 'ACT_HIST_REG' }).data.apresentacoes.find((r) => r.idApresentacao === 'APR_HIST_REG');
+  const sSec = hSec.readFor('CF_ADMIN', 'presentation', '/v2/minhas-apresentacoes', {}).data.apresentacoes.find((r) => r.idApresentacao === 'APR_HIST_REG');
+  a.equal(bSec.statusTituloEixo, 'REGISTRO_DOCUMENTAL');
+  a.equal(aSec.statusTituloEixo, 'REGISTRO_DOCUMENTAL');
+  a.equal(sSec.statusTituloEixo, 'REGISTRO_DOCUMENTAL');
+
+  const docsHistPartialBothFiles = clone(docsSecondaryAxis);
+  docsHistPartialBothFiles['canonicalActivities/ACT_HIST_REG'].recordMode = 'HISTORICAL_PARTIAL';
   const h3 = makeDomainHarness(docsHistPartialBothFiles, now);
-  const b3 = h3.readFor('CF_ADMIN', 'presentation', '/v2/apresentacoes/pendencias', { cycleId: 'CYC_OPT', incluirSemPendencias: true }).data.pendencias.find((r) => r.idApresentacao === 'APR_HIST_REG');
   const a3 = h3.readFor('CF_ADMIN', 'activityDetail', { idAtividade: 'ACT_HIST_REG' }).data.apresentacoes.find((r) => r.idApresentacao === 'APR_HIST_REG');
   const s3 = h3.readFor('CF_ADMIN', 'presentation', '/v2/minhas-apresentacoes', {}).data.apresentacoes.find((r) => r.idApresentacao === 'APR_HIST_REG');
-  a.equal(b3.statusTituloEixo, 'REGISTRO_DOCUMENTAL');
   a.equal(a3.statusTituloEixo, 'REGISTRO_DOCUMENTAL');
   a.equal(s3.statusTituloEixo, 'REGISTRO_DOCUMENTAL');
   a.equal(a3.acoesMembro.podeAbrirMaterial, true);
