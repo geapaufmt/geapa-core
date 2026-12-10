@@ -7,6 +7,7 @@ const {authenticate,appCheckGate}=require('./auth.cjs');
 const {PROJECT,ROOT,fence,fail,PRODUCTION}=require('./environment.cjs');
 const {viewTypeOf}=require('./canonical-catalogs.cjs');
 const {canonicalProjectionErrorCode}=require('./projection-telemetry.cjs');
+const {isActiveSelfMember}=require('./self-member-actor.cjs');
 const CONTROL='projectionRecoveryControl/current',LEASE_MS=90000,WINDOW_MS=600000,MAX_BUILDS=6;
 const hash=s=>createHash('sha256').update(s).digest('hex');
 // Availability hints for the existing Portal controls, not executable commands.
@@ -26,7 +27,7 @@ function validateControl(c){
  // Institutional policies still expire independently; this is not an auth grant.
  if(operational){fence();if((!require('./execution-window.cjs').windowLive({...c,mode:PRODUCTION?'PROD_SCOPED_OPERATIONAL':'DEV_SCOPED_OPERATIONAL'},now))||!Array.isArray(c.actorUids)||!c.actorUids.length||c.actorUids.length>(PRODUCTION?128:16)||new Set(c.actorUids).size!==c.actorUids.length||c.actorUids.some(x=>typeof x!=='string'||!/^[-A-Za-z0-9_]{1,128}$/.test(x)))fail('PILOT_DISABLED');}
  else if(c?.mode!==undefined||!Number.isSafeInteger(c?.expiresAt)||c.expiresAt<=now||c.expiresAt-c.startsAt>86400000)fail('PILOT_DISABLED');
- if(c?.schemaVersion!=='activity-projection-recovery-v1'||c.projectId!==PROJECT||c.namespace!==ROOT||c.enabled!==true||!Number.isSafeInteger(c.revision)||c.revision<1||!Number.isSafeInteger(c.startsAt)||c.startsAt>now||!Array.isArray(c.policyIds)||!c.policyIds.length||c.policyIds.length>MAX_READ_POLICIES||new Set(c.policyIds).size!==c.policyIds.length||c.policyIds.some(x=>!/^[-A-Za-z0-9_]{1,128}$/.test(x)))fail('PILOT_DISABLED');
+ if(c?.schemaVersion!=='activity-projection-recovery-v1'||c.projectId!==PROJECT||c.namespace!==ROOT||c.enabled!==true||!Number.isSafeInteger(c.revision)||c.revision<1||!Number.isSafeInteger(c.startsAt)||c.startsAt>now||(c.selfMembersEnabled!==undefined&&c.selfMembersEnabled!==true)||!Array.isArray(c.policyIds)||!c.policyIds.length||c.policyIds.length>MAX_READ_POLICIES||new Set(c.policyIds).size!==c.policyIds.length||c.policyIds.some(x=>!/^[-A-Za-z0-9_]{1,128}$/.test(x)))fail('PILOT_DISABLED');
  if(c.browserEnabled!==true||c.appCheck?.mode!=='REQUIRED'||!Array.isArray(c.appCheck.appIds)||!c.appCheck.appIds.length||c.appCheck.appIds.length>4||c.appCheck.appIds.some(x=>typeof x!=='string'||!x||x.length>200))fail('PILOT_DISABLED');
  if(!Array.isArray(c.readModelCommands)||c.readModelCommands.length>MAX_READ_COMMAND_HINTS||new Set(c.readModelCommands).size!==c.readModelCommands.length||c.readModelCommands.some(x=>typeof x!=='string'||!/^[_A-Z][_A-Z0-9]{1,63}$/.test(x)))fail('PILOT_DISABLED');
  return c;
@@ -40,7 +41,8 @@ class RecoveryStore extends Store{
   // normally; no cache survives a transaction or an SDK retry.
   if(this.buildId&&this.active&&!this.active.recoveryPrefetched){this.active.recoveryPrefetched=true;for(const path of this.publishReadPaths||[])super.hostRead(path);}
   fence();const c=validateControl(this.hostRead(CONTROL));
-  if(['DEV_READERS_OPERATIONAL','PROD_READERS_OPERATIONAL'].includes(c.mode)&&!c.actorUids.includes(this.identity.uid))fail('PILOT_DISABLED');
+  const selfAllowed=c.selfMembersEnabled===true&&isActiveSelfMember(p=>this.hostRead(p),this.identity.uid,Date.now(),{allowEgresso:true});
+  if(['DEV_READERS_OPERATIONAL','PROD_READERS_OPERATIONAL'].includes(c.mode)&&!c.actorUids.includes(this.identity.uid)&&!selfAllowed)fail('PILOT_DISABLED');
   if(this.pinned&&JSON.stringify(c)!==JSON.stringify(this.pinned))fail('ACCESS_REVOKED');
   this.control=c;this.ownershipEpoch=c.revision;
   if(this.commandKey){

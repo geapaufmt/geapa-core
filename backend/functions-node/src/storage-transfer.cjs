@@ -17,7 +17,7 @@ function refToPath(r){
 }
 function peekCache(active,p){return active?.cache?.get(p)?.encoded?decode(active.cache.get(p).encoded):undefined;}
 class StorageStore extends ActivityStore{
- constructor(db,identity){super(db,identity);this.guardAuthHintPaths=new Set();}
+ constructor(db,identity){super(db,identity);this.allowSelfMember=true;this.guardAuthHintPaths=new Set();}
  touchHint(p){
   if(!p||typeof p!=='string')return;
   if(this.guardAuthHintPaths.size<MAX_GUARD_HINTS)this.guardAuthHintPaths.add(p);

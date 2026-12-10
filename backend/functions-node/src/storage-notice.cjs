@@ -2,6 +2,7 @@
 const {ActivityStore}=require('./activity-commands.cjs'),{decode,encode}=require('./firestore.cjs'),{createDomain}=require('./domain.cjs');
 const {authenticate,appCheckGate}=require('./auth.cjs'),{fail,fence}=require('./environment.cjs'),S=require('./storage-control.cjs');
 class NoticeStore extends ActivityStore{
+ constructor(...args){super(...args);this.allowSelfMember=true;}
  guard(){
   const c=super.guard(),s=S.check(p=>this.hostRead(p),this.identity.uid,c);
   if(this.storagePinned&&this.storagePinned!==JSON.stringify(s))fail('ACCESS_REVOKED');this.storagePinned=JSON.stringify(s);

@@ -3,17 +3,19 @@
 const {Store,decode}=require('./firestore.cjs');
 const {SHARED,ROOT,PROJECT,EXECUTOR,fail,fence}=require('./environment.cjs');
 const {windowLive}=require('./execution-window.cjs');
+const {isActiveSelfMember}=require('./self-member-actor.cjs');
 const {isDeepStrictEqual}=require('node:util');
 const CONTROL='activityExecutorControl/current';
 const routes={'/atividades/modelo/criar':'CREATE','/admin/atividades/salvar':'EDIT','/admin/atividades/publicar':'PUBLISH','/admin/atividades/ocultar':'HIDE','/admin/atividades/cancelar':'CANCEL','/admin/atividades/reabrir':'REOPEN','/admin/atividades/realizacao':'REALIZE'};
 const types=['ACT.ACTIVITY_SAVE','ACT.ACTIVITY_PUBLICATION_SET','ACT.ACTIVITY_REALIZE'];
-function control(c,uid){
+function control(c,uid,allowSelfMember=false,selfMemberActive=false){
  const now=Date.now(),ids=x=>Array.isArray(x)&&x.length>0&&x.length<=(require('./environment.cjs').PRODUCTION?128:16)&&new Set(x).size===x.length&&x.every(s=>typeof s==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(s));
- if(!SHARED||ROOT!==''||process.env.GEAPA_ACTIVITY_COMMANDS_ENABLED!=='true'||c?.schemaVersion!=='activity-executor-control-v1'||c.projectId!==PROJECT||c.enabled!==true||!Number.isSafeInteger(c.revision)||c.revision<1||!ids(c.actorUids)||!c.actorUids.includes(uid)||!ids(c.policyIds)||!windowLive(c,now)||c.browserEnabled!==true||c.appCheck?.mode!=='REQUIRED'||!Array.isArray(c.appCheck.appIds)||!c.appCheck.appIds.length||c.appCheck.appIds.length>4)fail('PILOT_DISABLED');
+ if(!SHARED||ROOT!==''||process.env.GEAPA_ACTIVITY_COMMANDS_ENABLED!=='true'||c?.schemaVersion!=='activity-executor-control-v1'||c.projectId!==PROJECT||c.enabled!==true||!Number.isSafeInteger(c.revision)||c.revision<1||!ids(c.actorUids)||(c.selfMembersEnabled!==undefined&&c.selfMembersEnabled!==true)||!(c.actorUids.includes(uid)||(allowSelfMember&&c.selfMembersEnabled===true&&selfMemberActive===true))||!ids(c.policyIds)||!windowLive(c,now)||c.browserEnabled!==true||c.appCheck?.mode!=='REQUIRED'||!Array.isArray(c.appCheck.appIds)||!c.appCheck.appIds.length||c.appCheck.appIds.length>4)fail('PILOT_DISABLED');
  if(c.appCheck.appIds.some(x=>typeof x!=='string'||!x||x.length>200))fail('PILOT_DISABLED');return c;
 }
 class ActivityStore extends Store{
- guard(){fence();const c=control(this.hostRead(CONTROL),this.identity?.uid);if(this.pinned&&JSON.stringify(c)!==this.pinned)fail('ACCESS_REVOKED');this.pinned=JSON.stringify(c);this.control=c;return c;}
+ constructor(...args){super(...args);this.allowSelfMember=false;}
+ guard(){fence();const raw=this.hostRead(CONTROL);const selfMemberActive=Boolean(this.allowSelfMember===true&&raw?.selfMembersEnabled===true&&!raw.actorUids?.includes(this.identity?.uid)&&isActiveSelfMember(p=>this.hostRead(p),this.identity?.uid,Date.now()));const c=control(raw,this.identity?.uid,this.allowSelfMember===true,selfMemberActive);if(this.pinned&&JSON.stringify(c)!==this.pinned)fail('ACCESS_REVOKED');this.pinned=JSON.stringify(c);this.control=c;return c;}
  io(raw){if(JSON.parse(raw).kind==='pilotConfig')return JSON.stringify({root:ROOT,shared:true,executor:EXECUTOR,settings:{commands:types.map(t=>t.slice(4)),policyIds:this.control.policyIds,admissionsPerHour:20,jobs:[],activityAgendaDirect:false}});return super.io(raw);}
  validateWrites(s){
   const target=this.activityId,operation=this.operationId;
