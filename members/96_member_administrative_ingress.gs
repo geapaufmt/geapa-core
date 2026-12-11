@@ -29,7 +29,7 @@ function f4MemberAdministrativeIngress_(){
   const course=get('memberCourseCatalog/'+data.cursoId);N(course?.schemaVersion==='member-course-v1'&&course.id===data.cursoId&&course.active===true&&course.revision===v.courseRevision,'REVISION_CONFLICT');N(!course.requiresOtherName||data.cursoNomeOutro.length>0,'COMMAND_PAYLOAD_INVALID');
   const semester=get('academicSemesters/'+v.semesterId);N(semester&&semester.revision===v.semesterRevision&&semester.label===data.semestreEntrada,'REVISION_CONFLICT');
   const identity=f4MemberRegistrationIdentity_().resolve(get,{email:data.emailPrincipal,rga:data.rga});N(identity.personId===null||identity.personId===r.target.personId,'AUTH_BINDING_INVALID');
-  if(r.payload.identity)N(r.payload.identity.displayName===(data.nomeExibicao||data.nomeCompleto),'COMMAND_PAYLOAD_INVALID');
+  if(r.payload.identity)N(r.payload.identity.displayName===data.nomeCompleto,'COMMAND_PAYLOAD_INVALID');
   for(const row of r.payload.identifiers)N(identity.identifiers.some(v=>v.kind===row.kind&&v.value===row.value),'COMMAND_PAYLOAD_INVALID');
   for(const row of identity.identifiers){const claim=get('memberIdentifierClaims/'+C.hash(row));N(claim?.active&&claim.idPessoa===r.target.personId||r.payload.identifiers.some(v=>v.kind===row.kind&&v.value===row.value),'COMMAND_PAYLOAD_INVALID');}
   return body;

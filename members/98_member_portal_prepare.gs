@@ -98,13 +98,15 @@ function f4MemberPortalPrepare_({config,identity,clock=Date.now}){
     const policy=get('memberOperationalConfig/registration');N(policy?.enabled===true&&Array.isArray(policy.semesterIds)&&policy.semesterIds.every(C.id),'ACCESS_REVOKED');
     const matches=policy.semesterIds.map(id=>get('academicSemesters/'+id)).filter(s=>s?.label===registration.semestreEntrada);N(matches.length===1,'COMMAND_PAYLOAD_INVALID');const semester=matches[0],course=get('memberCourseCatalog/'+registration.cursoId);N(course?.active,'COMMAND_PAYLOAD_INVALID');
     const identifiers=resolution.identifiers.filter(v=>!get('memberIdentifierClaims/'+C.hash(v))).map((v,i)=>({id:'I'+i+'_'+op,...v}));
-    r.commandType='members.ingress.execute';r.target={personId,linkId};r.payload={operation:'RECORD_INGRESS',identity:resolution.personId?null:{displayName:registration.nomeExibicao||registration.nomeCompleto},identifiers,startDate:registration.dataIngresso,endDate:null,originalEventId:null};r.decisionRef='ADM_'+op;cap='MEMBERS_INGRESS_EXECUTE';
+    r.commandType='members.ingress.execute';r.target={personId,linkId};r.payload={operation:'RECORD_INGRESS',identity:resolution.personId?null:{displayName:registration.nomeCompleto},identifiers,startDate:registration.dataIngresso,endDate:null,originalEventId:null};r.decisionRef='ADM_'+op;cap='MEMBERS_INGRESS_EXECUTE';
     facts={schemaVersion:'member-administrative-ingress-v1',personId,policyRevision:policy.revision,courseRevision:course.revision,semesterId:semester.id,semesterRevision:semester.revision,registration,approval:{reference:r.decisionRef,confirmedByUid:identity.uid,previouslyApproved:true}};
+    const pref=typeof registration.nomeExibicao==='string'?registration.nomeExibicao.trim():'',oldPriv=pref?get('memberPrivateProfiles/'+personId):null;
     paths=['memberLinks/'+linkId,'memberEvents/EVT_'+op,...identifiers.map(v=>'memberIdentifiers/'+v.id)];if(!resolution.personId)paths.push('memberIdentities/'+personId);
     else{
      const loaded=f4MemberAuthz_().load(get,personId,f4MemberAuthority_().validate(get('memberAuthorityControl/MEMBERS'))),at=C.civilStart(registration.dataIngresso),overlap=loaded.M.rows(loaded.d,'memberLinks').filter(l=>{const iv=loaded.M.interval(l.startDate,l.endDate);return iv.a<=at&&at<iv.z;});
      N(overlap.length<=1,'RECONCILIATION_REQUIRED');if(overlap.length)paths.push('memberLinks/'+overlap[0].id,'memberEvents/COR_'+op);
     }
+    if(pref&&(!oldPriv||oldPriv.schemaVersion==='m1-memberPrivateProfiles-v2'&&!oldPriv.preferredName))paths.push('memberPrivateProfiles/'+personId);
     resources=paths.slice();
    }else if(['/meu-vinculo/solicitar-desligamento','/meu-vinculo/solicitar-suspensao'].includes(input.route)){
     C.exact(p,['modality','reason','semesterId',...(input.route.endsWith('/solicitar-suspensao')?['startDate','endDate']:[]),...(Object.hasOwn(p,'submission')?['submission']:[])]);N(input.route.endsWith('/solicitar-suspensao')?(p.modality==='SUSPENSAO_TEMPORARIA'):(p.modality!=='SUSPENSAO_TEMPORARIA'),'COMMAND_PAYLOAD_INVALID');const a=f4MemberAuthz_().identify(get,identity.uid,now),link=a.actor.M.rows(a.actor.d,'memberLinks').find(l=>l.type===a.state.state&&a.actor.M.interval(l.startDate,l.endDate).a<=now&&now<a.actor.M.interval(l.startDate,l.endDate).z);N(link,'ACCESS_REVOKED');

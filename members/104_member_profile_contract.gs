@@ -13,7 +13,7 @@ function f4MemberProfileContract_(){
   const out={},enrollment={};
   for(const [k,v]of Object.entries(raw)){
    if(['contactEmail','phone','preferredName','academicReference','displayName'].includes(k)){
-    N(typeof v==='string'&&v.length<=(k==='contactEmail'?180:120)&&!/[\x00-\x1f<>]/.test(v),'COMMAND_PAYLOAD_INVALID');
+    N(typeof v==='string'&&v.length<=(['contactEmail','displayName'].includes(k)?180:120)&&!/[\x00-\x1f<>]/.test(v),'COMMAND_PAYLOAD_INVALID');
     out[k]=v.trim();
     if(k==='contactEmail')N(/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v),'COMMAND_PAYLOAD_INVALID');
     if(k==='phone'&&v)N(/^\+[1-9][0-9]{9,14}$/.test(v),'COMMAND_PAYLOAD_INVALID');

@@ -9,7 +9,8 @@ function f4MemberEgressRecognition_(get,entry,now){
  N(person?.active&&!person.technicalAccount&&['SEM_VINCULO','DESLIGADO'].includes(before.state.state)&&before.currentFunctions.length===0,'DOMAIN_STATE_INVALID');
  N(prior?.type==='MEMBRO_EFETIVO'&&prior.endDate===entry.exitDate&&prior.endDate!==null&&C.civilStart(C.nextDay(prior.endDate))<=now,'EGRESS_EXIT_REQUIRED');
  N(M.rows(docs,'memberLinks').every(l=>l.endDate!==null&&l.endDate<=prior.endDate),'EGRESS_LATER_LINK');
- const newId='VIN-EGRESS-'+id.replace(/^PES-/,''),eventId='EGR-'+entry.approvalRef+'-'+id.replace(/^PES-/,''),start=C.nextDay(prior.endDate);
+ const rawEventId='EGR-'+entry.approvalRef+'-'+id.replace(/^PES-/,'');
+ const newId='VIN-EGRESS-'+id.replace(/^PES-/,''),eventId=rawEventId.length<=48?rawEventId:'EGR-'+C.hash({approvalRef:entry.approvalRef,idPessoa:id}).slice(0,32),start=C.nextDay(prior.endDate);
  N(!get('memberLinks/'+newId)&&!get('memberEvents/'+eventId),'ALREADY_RECOGNIZED');
  const link={schemaVersion:'m1-memberLinks-v1',id:newId,idPessoa:id,revision:1,origin:entry.approvalRef,type:'EGRESSO',startDate:start,endDate:null,exitDate:prior.endDate};
  const event={schemaVersion:'m1-memberEvents-v1',id:eventId,idPessoa:id,revision:1,origin:entry.approvalRef,idVinculo:newId,type:'EGRESSO',effect:'EGRESSO',effectiveDate:start,endDate:null,supersedes:null,correctionPath:null,prior:null};
