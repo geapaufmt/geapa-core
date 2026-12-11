@@ -696,4 +696,123 @@ test('applyDevManifest: regenerates canonical M13 projections so f4MemberAuthz_(
   ));
   assert.equal(identified.binding.idPessoa, 'PES-000001');
   assert.equal(identified.state.sourceRevision, headRevAfter);
+
+  // 3. P1 fence: PAUSED authority or NONE writer version must fail before mutating counter or identities
+  const pausedDocs = Object.fromEntries(Object.entries(cloneDocs).map(([k, v]) => [k, decode(encode(v))]));
+  pausedDocs['memberAuthorityControl/MEMBERS'] = {
+    ...pausedDocs['memberAuthorityControl/MEMBERS'],
+    mode: 'PAUSED',
+    activeWriterVersion: 'NONE'
+  };
+  await assert.rejects(
+    () => applyDevManifest(makeMockDb(pausedDocs), 'geapa-convergencia-dev', manifest, {
+      now: f.now,
+      Timestamp,
+      environment: { environment: 'SYNTHETIC_LOCAL', projectId: 'demo-geapa-m04-local', database: '(default)', host: '127.0.0.1', port: 8184 }
+    }),
+    /M13_AUTHORITY_DENIED/
+  );
+  assert.equal(pausedDocs['memberInstitutionalCodeCounters/current'].lastIssued, cloneDocs['memberInstitutionalCodeCounters/current'].lastIssued);
+});
+
+test('manifest planner & administrative admission: flags foreign claim conflicts upfront and preserves nomeExibicao as preferredName', () => {
+  const conflictManifest = planInstitutionalCodeAttribution({
+    projectId: 'geapa-convergencia-dev',
+    identities: [
+      { id: 'PES-000005', data: { technicalAccount: false, active: true, revision: 1, institutionalCode: 'GEAPA-000005' }, headRevision: 1 },
+      { id: 'PES-000006', data: { technicalAccount: false, active: true, revision: 1 }, headRevision: 1 }
+    ],
+    existingClaims: {
+      [institutionalCodeClaimId('GEAPA-000005')]: { idPessoa: 'PES-000099', identifierId: 'PES-000099', active: true },
+      [institutionalCodeClaimId('GEAPA-000006')]: { idPessoa: 'PES-000099', identifierId: 'PES-000099', active: true }
+    }
+  });
+  assert.equal(conflictManifest.summary.conflictCount, 2);
+  const cById = Object.fromEntries(conflictManifest.entries.map(e => [e.idPessoa, e]));
+  assert.equal(cById['PES-000005'].operation, 'CONFLICT');
+  assert.ok(cById['PES-000005'].conflicts.includes('CLAIM_OWNED_BY_OTHER'));
+  assert.equal(cById['PES-000006'].operation, 'CONFLICT');
+  assert.ok(cById['PES-000006'].conflicts.includes('CLAIM_OWNED_BY_OTHER'));
+
+  const f = seed();
+  const docs = Object.fromEntries(Object.entries(f.docs).map(([p, v]) => [p, decode({ mapValue: v })]));
+  const { domain } = loadDomainWith(docs, ['members/96_member_administrative_ingress.gs', 'members/98_member_portal_prepare.gs']);
+  const op = 'cccccccccccccccccccccccccccccccc';
+  const pid = 'P_' + op;
+  const cmd = {
+    schemaVersion: 'geapa-command-v1',
+    operationId: op,
+    ownerUid: 'CF_ADMIN',
+    commandType: 'members.ingress.execute',
+    target: { personId: pid, linkId: 'V_' + op },
+    payload: {
+      operation: 'RECORD_INGRESS',
+      identity: { displayName: 'Mariana Souza e Silva' },
+      identifiers: [
+        { id: 'I0_' + op, kind: 'EMAIL', value: 'mariana.souza@example.invalid' },
+        { id: 'I1_' + op, kind: 'RGA', value: '2026123456' }
+      ],
+      startDate: '2026-11-01',
+      endDate: null,
+      originalEventId: null
+    },
+    decisionRef: 'ADM_' + op,
+    evidenceRefs: ['EV_1']
+  };
+  docs['memberOperationalConfig/registration'] = {
+    schemaVersion: 'member-registration-policy-v1',
+    id: 'registration',
+    revision: 1,
+    enabled: true,
+    exceptionalDirectAdmission: true,
+    semesterIds: ['SEM_2026_2'],
+    allowedForms: ['PROCESSO_SELETIVO'],
+    approvalRef: 'APPR_REG'
+  };
+  docs['academicSemesters/SEM_2026_2'] = { schemaVersion: 'academic-semester-v2', id: 'SEM_2026_2', revision: 1, label: '2026/2', active: true };
+  docs['memberCourseCatalog/AGRO'] = { schemaVersion: 'member-course-v1', id: 'AGRO', revision: 1, name: 'Agronomia', active: true, requiresOtherName: false };
+  docs['devProtectedInputs/' + op] = {
+    schemaVersion: 'dev-protected-input-v1',
+    operationId: op,
+    facts: {
+      schemaVersion: 'member-administrative-ingress-v1',
+      personId: pid,
+      policyRevision: 1,
+      courseRevision: 1,
+      semesterId: 'SEM_2026_2',
+      semesterRevision: 1,
+      registration: {
+        modalidadeCadastro: 'RAPIDO',
+        nomeCompleto: 'Mariana Souza e Silva',
+        nomeExibicao: 'Mari Silva',
+        emailPrincipal: 'mariana.souza@example.invalid',
+        telefone: '+5565999990000',
+        rga: '2026123456',
+        cursoId: 'AGRO',
+        cursoNomeOutro: '',
+        dataIngresso: '2026-11-01',
+        semestreEntrada: '2026/2',
+        formaIngresso: 'PROCESSO_SELETIVO',
+        origemCadastro: 'CADASTRO_MANUAL',
+        documentoReferencia: 'Ata 01/2026',
+        observacaoAdministrativa: 'Admissão excepcional homologada pela Diretoria.',
+        dadosComplementares: { dataNascimento: '', instagram: '', paisOrigemCodigo: '', municipioOrigemCodigo: '', cidadeNatal: '', ufOrigem: '', regiaoOrigem: '' }
+      },
+      approval: { reference: 'ADM_' + op, confirmedByUid: 'CF_ADMIN', previouslyApproved: true }
+    },
+    expectedRevisions: []
+  };
+
+  const prop = JSON.parse(domain.run('(x)=>f4MemberIngressCommands_().proposal(nodeRead,x.cmd,x.now)', { cmd, now: f.now }));
+  const privChange = prop.changes.find(c => c.path === 'memberPrivateProfiles/' + pid);
+  assert.ok(privChange, 'administrative admission with nomeExibicao must create memberPrivateProfiles');
+  assert.equal(privChange.data.preferredName, 'Mari Silva');
+  assert.equal(prop.target.d['memberIdentities/' + pid].displayName, 'Mariana Souza e Silva');
+  const Rproj = JSON.parse(domain.run('(x)=>{const ctl=nodeRead("memberAuthorityControl/MEMBERS"),R=f4MemberRepository_(ctl);return R.projections(x.docs,x.pid,1,x.now,R.planningHelpers().dependencies(x.docs,nodeRead));}', {
+    docs: prop.target.d,
+    pid,
+    now: f.now
+  }));
+  assert.equal(Rproj['memberPortalProfiles/' + pid].displayLabel, 'Mariana Souza e Silva');
+  assert.equal(Rproj['memberPortalProfiles/' + pid].preferredName, 'Mari Silva');
 });

@@ -157,7 +157,8 @@ function planInstitutionalCodeAttribution(inputs) {
       if (owners && owners.size > 1) baseEntry.conflicts.push('DUPLICATE_EXISTING_CODE');
       const claimId = institutionalCodeClaimId(existingCode);
       const claim = existingClaims[claimId];
-      const needsClaim = !claim || claim.idPessoa !== id || claim.active !== true;
+      if (claim && claim.idPessoa !== id) baseEntry.conflicts.push('CLAIM_OWNED_BY_OTHER');
+      const needsClaim = !claim || (claim.idPessoa === id && claim.active !== true);
       entriesById.set(id, {
         ...baseEntry,
         eligibility: 'ELIGIBLE',
@@ -196,10 +197,10 @@ function planInstitutionalCodeAttribution(inputs) {
       }
       const code = formatInstitutionalCode(n);
       const owners = codeToOwners.get(code);
-      if (owners && ([...owners].some(o => o !== id))) {
-        baseEntry.conflicts.push('CODE_ALREADY_OWNED');
-        conflicts.push({ idPessoa: id, reasons: baseEntry.conflicts });
-      }
+      const pesClaim = existingClaims[institutionalCodeClaimId(code)];
+      if (owners && [...owners].some(o => o !== id)) baseEntry.conflicts.push('CODE_ALREADY_OWNED');
+      if (pesClaim && pesClaim.idPessoa !== id) baseEntry.conflicts.push('CLAIM_OWNED_BY_OTHER');
+      if (baseEntry.conflicts.length) conflicts.push({ idPessoa: id, reasons: baseEntry.conflicts });
       registerCodeOwner(code, id);
       entriesById.set(id, {
         ...baseEntry,
@@ -428,6 +429,19 @@ function decodeFirestoreValue(v, TsCtor = Timestamp) {
   throw new Error('UNSUPPORTED_ENCODED_VALUE');
 }
 
+function assertCanonicalWriterFence(authorityDoc) {
+  if (
+    !authorityDoc ||
+    authorityDoc.schemaVersion !== 'member-authority-control-v13' ||
+    authorityDoc.id !== 'MEMBERS' ||
+    authorityDoc.mode !== 'CANONICAL' ||
+    authorityDoc.activeWriterVersion !== 'M13'
+  ) {
+    throw Object.assign(new Error('M13_AUTHORITY_DENIED'), { code: 'M13_AUTHORITY_DENIED' });
+  }
+  return authorityDoc;
+}
+
 function computeCanonicalAttributionPlan(cache, id, idRev, headRev, code, claimHash, now, environment) {
   const missing = new Set();
   const domain = createDomain(raw => {
@@ -461,8 +475,10 @@ function computeCanonicalAttributionPlan(cache, id, idRev, headRev, code, claimH
       `(x) => {
         const C = f4Core_(), F = f4Firestore_(), N = C.need;
         const rawCtl = nodeRead('memberAuthorityControl/MEMBERS');
-        const control = rawCtl ? f4MemberAuthority_().validate(rawCtl) : null;
-        const M = f4MemberModel_(true, control || undefined), R = f4MemberRepository_(control || undefined);
+        N(rawCtl, 'M13_AUTHORITY_DENIED');
+        const control = f4MemberAuthority_().validate(rawCtl);
+        N(control.mode === 'CANONICAL' && control.activeWriterVersion === 'M13', 'M13_AUTHORITY_DENIED');
+        const M = f4MemberModel_(true, control), R = f4MemberRepository_(control);
         const curHead = nodeRead('memberAggregateHeads/' + x.id);
         const curId = nodeRead('memberIdentities/' + x.id);
         N(curId && (x.idRev === null || curId.revision === x.idRev), 'IDENTITY_REVISION_CONFLICT');
@@ -530,10 +546,15 @@ async function applyDevManifest(db, projectId, manifest, options = {}) {
   const enableCounter = options.enableCounter !== false;
 
   // Step 1 (atomic counter reservation BEFORE individual P_ assignments):
-  // Guarantees neither concurrent ingress nor partial retry can re-issue any code claimed by this manifest.
+  // Enforces the canonical M13 writer fence transactionally and guarantees neither concurrent
+  // ingress nor partial retry can re-issue any code claimed by this manifest.
   await db.runTransaction(async tx => {
+    const [authSnap, snap] = await Promise.all([
+      tx.get(db.doc('memberAuthorityControl/MEMBERS')),
+      tx.get(db.doc('memberInstitutionalCodeCounters/current'))
+    ]);
+    assertCanonicalWriterFence(authSnap.exists ? authSnap.data() : null);
     const ref = db.doc('memberInstitutionalCodeCounters/current');
-    const snap = await tx.get(ref);
     const old = snap.exists ? snap.data() : null;
     const oldLast = Number.isSafeInteger(old?.lastIssued) ? old.lastIssued : 0;
     const targetLast = Math.max(oldLast, manifest.summary.targetCounterLastIssued || 0);
@@ -585,6 +606,7 @@ async function applyDevManifest(db, projectId, manifest, options = {}) {
         'portalReaderResourceFences/members_operations'
       ]);
 
+      assertCanonicalWriterFence(cache.get('memberAuthorityControl/MEMBERS'));
       const curId = cache.get('memberIdentities/' + id);
       if (!curId) throw new Error('IDENTITY_MISSING:' + id);
       if (curId.technicalAccount === true) throw new Error('TECHNICAL_ACCOUNT_EXCLUDED:' + id);
@@ -667,7 +689,11 @@ async function applyDevManifest(db, projectId, manifest, options = {}) {
   if (enableCounter) {
     counterUpdate = await db.runTransaction(async tx => {
       const ref = db.doc('memberInstitutionalCodeCounters/current');
-      const snap = await tx.get(ref);
+      const [authSnap, snap] = await Promise.all([
+        tx.get(db.doc('memberAuthorityControl/MEMBERS')),
+        tx.get(ref)
+      ]);
+      assertCanonicalWriterFence(authSnap.exists ? authSnap.data() : null);
       const old = snap.exists ? snap.data() : null;
       const oldLast = Number.isSafeInteger(old?.lastIssued) ? old.lastIssued : 0;
       const targetLast = Math.max(oldLast, manifest.summary.targetCounterLastIssued || 0);
