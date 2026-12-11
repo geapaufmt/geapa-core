@@ -1,16 +1,20 @@
 'use strict';
 /**
- * Institutional Code (`GEAPA-XXXXXX`) Attribution Planner & Idempotent DEV Applier.
+ * Institutional Code (`GEAPA-XXXXXX`) Attribution Planner & Authorized Applier.
  *
  * Strictly separates dry-run planning from CAS application:
- *  - PROD (`portal-geapa`) is STRICTLY READ-ONLY in this script (`--apply` is refused).
+ *  - Dry-run is the default mode (zero Firestore writes).
  *  - DEV (`geapa-convergencia-dev`) allows `--apply` inside per-person CAS transactions.
+ *  - PROD (`portal-geapa`) refuses `--apply` unless ALL explicit authorization flags,
+ *    environment confirmation (`--environment PROD`), `--approval-ref`, and SHA-256
+ *    approved manifest parity check pass, with PII-free administrative audit.
  *  - Manifest entries contain ZERO PII (no displayName, email, RGA, or CPF).
  *
  * Usage:
  *   node scripts/institutional-code-manifest.cjs --project geapa-convergencia-dev [--out <path>]
  *   node scripts/institutional-code-manifest.cjs --project geapa-convergencia-dev --apply [--include-synthetic-pes] [--out <path>]
  *   node scripts/institutional-code-manifest.cjs --project portal-geapa [--out <path>]
+ *   node scripts/institutional-code-manifest.cjs --project portal-geapa --apply --authorize-prod --environment PROD --approval-ref <REF> --approved-manifest <path> --approved-manifest-sha256 <sha256> [--out <path>]
  */
 const fs = require('node:fs');
 const path = require('node:path');
@@ -23,8 +27,61 @@ const { createDomain } = require('../src/domain.cjs');
 const CODE_REGEX = /^GEAPA-(?!000000$)([0-9]{6})$/;
 const PES_REGEX = /^PES-([0-9]{6})$/;
 const P_HEX_REGEX = /^P_[a-f0-9]{32}$/;
+const APPROVAL_REF_REGEX = /^[A-Z0-9][A-Z0-9_-]{5,80}$/;
+const SHA256_HEX_REGEX = /^[a-f0-9]{64}$/;
 const MAX_CODE_NUMBER = 999999;
 const SYNTHETIC_PES_THRESHOLD = 900000;
+
+function canonicalizeValue(v) {
+  if (Array.isArray(v)) return v.map(canonicalizeValue);
+  if (v && typeof v === 'object') {
+    return Object.fromEntries(
+      Object.keys(v)
+        .sort()
+        .filter(k => v[k] !== undefined)
+        .map(k => [k, canonicalizeValue(v[k])])
+    );
+  }
+  return v;
+}
+
+function computeManifestDigest(manifest) {
+  if (!manifest || typeof manifest !== 'object') {
+    throw new Error('APPROVED_MANIFEST_INVALID');
+  }
+  const core = canonicalizeValue({
+    schemaVersion: manifest.schemaVersion || null,
+    summary: manifest.summary || null,
+    entries: Array.isArray(manifest.entries) ? manifest.entries : [],
+    conflicts: Array.isArray(manifest.conflicts) ? manifest.conflicts : []
+  });
+  return crypto.createHash('sha256').update(JSON.stringify(core)).digest('hex');
+}
+
+function resolveEnvironmentTarget(projectId, database = '(default)') {
+  if (database !== '(default)') {
+    throw new Error('INVALID_TARGET_DATABASE:' + database);
+  }
+  if (projectId === 'geapa-convergencia-dev') {
+    return {
+      environment: 'DEV',
+      projectId: 'geapa-convergencia-dev',
+      database: '(default)',
+      host: 'firestore.googleapis.com',
+      port: 443
+    };
+  }
+  if (projectId === 'portal-geapa') {
+    return {
+      environment: 'PROD',
+      projectId: 'portal-geapa',
+      database: '(default)',
+      host: 'firestore.googleapis.com',
+      port: 443
+    };
+  }
+  throw new Error('UNSUPPORTED_PROJECT:' + projectId);
+}
 
 function formatInstitutionalCode(n) {
   if (!Number.isSafeInteger(n) || n < 1 || n > MAX_CODE_NUMBER) {
@@ -526,28 +583,292 @@ function computeCanonicalAttributionPlan(cache, id, idRev, headRev, code, claimH
   }
 }
 
-async function applyDevManifest(db, projectId, manifest, options = {}) {
-  if (projectId !== 'geapa-convergencia-dev') {
-    throw new Error('PROD_WRITE_FORBIDDEN_IN_CAMPAIGN: --apply is allowed ONLY on geapa-convergencia-dev');
+function validateProdApplyOptions(projectId, options = {}) {
+  const targetEnv = options.environment || resolveEnvironmentTarget(projectId, options.database || '(default)');
+  if (projectId === 'geapa-convergencia-dev') {
+    return targetEnv;
   }
-  if (manifest.conflicts.length > 0) {
-    throw new Error('MANIFEST_HAS_CONFLICTS:' + JSON.stringify(manifest.conflicts.slice(0, 5)));
+  if (projectId !== 'portal-geapa') {
+    throw new Error('UNSUPPORTED_PROJECT:' + projectId);
+  }
+  if (options.authorizeProd !== true) {
+    throw new Error('PROD_WRITE_FORBIDDEN_IN_CAMPAIGN: PROD_AUTHORIZATION_REQUIRED (--authorize-prod required)');
+  }
+  if (options.confirmEnvironment !== 'PROD') {
+    throw new Error('PROD_ENVIRONMENT_CONFIRMATION_REQUIRED');
+  }
+  if (typeof options.approvalRef !== 'string' || !APPROVAL_REF_REGEX.test(options.approvalRef)) {
+    throw new Error('PROD_APPROVAL_REF_REQUIRED');
+  }
+  if (options.includeSyntheticPes === true) {
+    throw new Error('SYNTHETIC_PES_FORBIDDEN_IN_PROD');
+  }
+  if (!options.approvedManifest || typeof options.approvedManifest !== 'object') {
+    throw new Error('APPROVED_MANIFEST_REQUIRED');
+  }
+  if (typeof options.approvedManifestSha256 !== 'string' || !SHA256_HEX_REGEX.test(options.approvedManifestSha256)) {
+    throw new Error('APPROVED_MANIFEST_SHA256_REQUIRED');
+  }
+  if (options.approvedManifest.summary?.projectId !== 'portal-geapa') {
+    throw new Error('APPROVED_MANIFEST_PROJECT_MISMATCH');
+  }
+  if ((options.approvedManifest.conflicts || []).length > 0) {
+    throw new Error('APPROVED_MANIFEST_HAS_CONFLICTS');
+  }
+  const actualDigest = computeManifestDigest(options.approvedManifest);
+  if (actualDigest !== options.approvedManifestSha256) {
+    throw new Error('APPROVED_MANIFEST_DIGEST_MISMATCH: expected ' + options.approvedManifestSha256 + ', got ' + actualDigest);
+  }
+  return targetEnv;
+}
+
+function validateLiveAgainstApproved(approvedManifest, liveManifest) {
+  if ((liveManifest.conflicts || []).length > 0) {
+    throw new Error('MANIFEST_HAS_CONFLICTS:' + JSON.stringify(liveManifest.conflicts.slice(0, 5)));
+  }
+  if (liveManifest.summary?.projectId !== approvedManifest.summary?.projectId) {
+    throw new Error('MANIFEST_PROJECT_MISMATCH:' + liveManifest.summary?.projectId);
+  }
+  const liveById = new Map((liveManifest.entries || []).map(e => [e.idPessoa, e]));
+  for (const ap of approvedManifest.entries || []) {
+    const live = liveById.get(ap.idPessoa);
+    if (ap.eligibility === 'EXCLUDED') {
+      if (live && live.eligibility !== 'EXCLUDED') {
+        throw new Error('APPROVED_MANIFEST_EXCLUDED_DRIFT:' + ap.idPessoa);
+      }
+      continue;
+    }
+    if (!['ASSIGN_INSTITUTIONAL_CODE', 'ENSURE_CLAIM_ONLY'].includes(ap.operation)) {
+      continue;
+    }
+    if (!live) {
+      throw new Error('APPROVED_MANIFEST_DRIFT_DETECTED:' + ap.idPessoa + ':MISSING');
+    }
+    if (live.operation === 'NOOP' && live.previousState?.institutionalCode === ap.proposedCode) {
+      continue; // Idempotent resume after partial completion.
+    }
+    if (live.operation === 'ENSURE_CLAIM_ONLY' && live.proposedCode === ap.proposedCode) {
+      continue; // Claim synchronization for already-written identity.
+    }
+    if (
+      live.previousState?.institutionalCode ||
+      live.expectedRevision !== ap.expectedRevision ||
+      live.headRevision !== ap.headRevision ||
+      live.technicalAccount !== false
+    ) {
+      throw new Error(
+        'APPROVED_MANIFEST_DRIFT_DETECTED:' + ap.idPessoa +
+        ':expRev=' + ap.expectedRevision + '/' + live.expectedRevision +
+        ':headRev=' + ap.headRevision + '/' + live.headRevision
+      );
+    }
+  }
+  return true;
+}
+
+async function attributeEntryTransaction(db, id, expectedRevision, headRevision, code, now, environment, TsCtor, advanceCounter = false) {
+  const claimHash = institutionalCodeClaimId(code);
+  return db.runTransaction(async tx => {
+    const cache = new Map();
+    const loadPaths = async paths => {
+      const uncached = [...new Set(paths)].filter(p => !cache.has(p));
+      for (let i = 0; i < uncached.length; i += 180) {
+        const chunk = uncached.slice(i, i + 180);
+        const refs = chunk.map(p => db.doc(p));
+        const snaps = typeof tx.getAll === 'function'
+          ? await tx.getAll(...refs)
+          : await Promise.all(refs.map(r => tx.get(r)));
+        chunk.forEach((p, idx) => cache.set(p, snaps[idx].exists ? snaps[idx].data() : null));
+      }
+    };
+
+    const initialPaths = [
+      'memberIdentities/' + id,
+      'memberAggregateHeads/' + id,
+      'memberIdentifierClaims/' + claimHash,
+      'memberAuthorityControl/MEMBERS',
+      'portalReaderResourceFences/members_operations'
+    ];
+    if (advanceCounter) {
+      initialPaths.push('memberInstitutionalCodeCounters/current');
+    }
+    await loadPaths(initialPaths);
+
+    assertCanonicalWriterFence(cache.get('memberAuthorityControl/MEMBERS'));
+    const curId = cache.get('memberIdentities/' + id);
+    if (!curId) throw new Error('IDENTITY_MISSING:' + id);
+    if (curId.technicalAccount === true) throw new Error('TECHNICAL_ACCOUNT_EXCLUDED:' + id);
+
+    let chosenCode = code;
+    let chosenNum = parseCodeNumber(chosenCode);
+    let chosenClaimHash = claimHash;
+    let counterDocToWrite = null;
+
+    if (advanceCounter && !curId.institutionalCode) {
+      const oldCounter = cache.get('memberInstitutionalCodeCounters/current');
+      let candidate = (Number.isSafeInteger(oldCounter?.lastIssued) ? oldCounter.lastIssued : 0) + 1;
+      if (chosenNum && PES_REGEX.test(id)) {
+        candidate = chosenNum;
+      } else {
+        while (candidate < SYNTHETIC_PES_THRESHOLD) {
+          const testCode = formatInstitutionalCode(candidate);
+          const testClaimPath = 'memberIdentifierClaims/' + institutionalCodeClaimId(testCode);
+          await loadPaths([testClaimPath]);
+          const existing = cache.get(testClaimPath);
+          if (!existing || existing.idPessoa === id) break;
+          candidate++;
+        }
+        if (candidate >= SYNTHETIC_PES_THRESHOLD || candidate > MAX_CODE_NUMBER) {
+          throw new Error('INSTITUTIONAL_CODE_EXHAUSTED');
+        }
+        chosenCode = formatInstitutionalCode(candidate);
+        chosenNum = candidate;
+        chosenClaimHash = institutionalCodeClaimId(chosenCode);
+      }
+      const nextCounterLast = Math.max(
+        Number.isSafeInteger(oldCounter?.lastIssued) ? oldCounter.lastIssued : 0,
+        chosenNum < SYNTHETIC_PES_THRESHOLD ? chosenNum : 0
+      );
+      if (nextCounterLast > (oldCounter?.lastIssued || 0)) {
+        counterDocToWrite = {
+          schemaVersion: 'member-institutional-code-counter-v1',
+          id: 'current',
+          enabled: oldCounter?.enabled === true,
+          revision: (Number.isSafeInteger(oldCounter?.revision) ? oldCounter.revision : 0) + 1,
+          lastIssued: nextCounterLast,
+          maxNumber: MAX_CODE_NUMBER,
+          lastPersonId: id,
+          lastCode: formatInstitutionalCode(nextCounterLast)
+        };
+      }
+    }
+
+    const curClaim = cache.get('memberIdentifierClaims/' + chosenClaimHash);
+    if (curClaim && curClaim.idPessoa !== id) {
+      throw new Error('CLAIM_COLLISION:' + chosenCode + ':' + id);
+    }
+
+    if (curId.institutionalCode === chosenCode && curClaim && curClaim.idPessoa === id && curClaim.active === true) {
+      return { status: 'NOOP', code: chosenCode };
+    }
+    if (curId.institutionalCode && curId.institutionalCode !== chosenCode) {
+      throw new Error('CODE_ALREADY_SET_DIFFERENT:' + id + ':' + curId.institutionalCode);
+    }
+
+    if (curId.institutionalCode === chosenCode) {
+      tx.set(db.doc('memberIdentifierClaims/' + chosenClaimHash), { idPessoa: id, identifierId: id, active: true });
+      return { status: 'CLAIM_SYNCED', code: chosenCode };
+    }
+
+    const curHead = cache.get('memberAggregateHeads/' + id);
+    if (!curHead) {
+      throw new Error('HEAD_MISSING:' + id);
+    }
+    await loadPaths([
+      ...(Array.isArray(curHead.paths) ? curHead.paths : []),
+      'memberCurrentFunctions/' + id + '/index/current',
+      'memberCurrentDirectors/' + id + '/index/current',
+      'memberTransitionQueue/' + id,
+      'presentationCapacityHeads/registry',
+      'presentationMemberViews/' + id
+    ]);
+
+    const preloadDeps = new Set();
+    for (const p of Array.isArray(curHead.paths) ? curHead.paths : []) {
+      if (p.startsWith('memberFunctions/')) {
+        const fn = cache.get(p);
+        if (fn?.idDiretoria) {
+          preloadDeps.add('memberBoardHeads/' + fn.idDiretoria);
+          preloadDeps.add('memberGovernanceBoards/' + fn.idDiretoria);
+        }
+        if (fn?.idTermo) {
+          preloadDeps.add('memberGovernanceBoardTerms/' + fn.idTermo);
+          preloadDeps.add('memberGovernanceTerms/' + fn.idTermo);
+        }
+        if (fn?.idCargo) {
+          preloadDeps.add('memberRoleCatalog/' + fn.idCargo);
+        }
+      }
+    }
+    for (const col of ['memberCurrentFunctions', 'memberCurrentDirectors']) {
+      const idx = cache.get(col + '/' + id + '/index/current');
+      for (const itemId of idx?.ids || []) {
+        preloadDeps.add(col + '/' + id + '/items/' + itemId);
+        if (col === 'memberCurrentFunctions') {
+          preloadDeps.add('memberFunctionProofs/' + id + '/items/' + itemId);
+        }
+      }
+    }
+    if (preloadDeps.size > 0) {
+      await loadPaths([...preloadDeps]);
+    }
+
+    let plan = null;
+    let lastMissing = [];
+    for (let round = 0; round < 64; round++) {
+      const res = computeCanonicalAttributionPlan(
+        cache,
+        id,
+        expectedRevision,
+        headRevision,
+        chosenCode,
+        chosenClaimHash,
+        now,
+        environment
+      );
+      if (!res.missing.length) {
+        plan = res;
+        break;
+      }
+      lastMissing = res.missing;
+      await loadPaths(res.missing);
+    }
+    if (!plan) throw new Error('CANONICAL_PLAN_INCOMPLETE:' + id + ':' + lastMissing.join(','));
+
+    for (const [docPath, encoded] of Object.entries(plan.writes)) {
+      tx.set(db.doc(docPath), decodeFirestoreValue(encoded, TsCtor));
+    }
+    for (const delPath of plan.deletes) {
+      tx.delete(db.doc(delPath));
+    }
+    if (counterDocToWrite) {
+      tx.set(db.doc('memberInstitutionalCodeCounters/current'), counterDocToWrite);
+    }
+
+    const fence = cache.get('portalReaderResourceFences/members_operations');
+    if (fence) {
+      const s = Math.floor(now / 1000);
+      const ns = (now - s * 1000) * 1e6;
+      tx.set(db.doc('portalReaderResourceFences/members_operations'), {
+        schemaVersion: 'portal-reader-resource-fence-v1',
+        id: 'members_operations',
+        revision: (Number.isSafeInteger(fence.revision) ? fence.revision : 0) + 1,
+        updatedAt: new TsCtor(s, ns)
+      });
+    }
+    return { status: 'APPLIED', code: chosenCode };
+  });
+}
+
+async function applyAuthorizedManifest(db, projectId, liveManifest, options = {}) {
+  const environment = validateProdApplyOptions(projectId, options);
+  const manifestToExecute = projectId === 'portal-geapa' ? options.approvedManifest : (options.approvedManifest || liveManifest);
+  if (options.approvedManifest) {
+    validateLiveAgainstApproved(options.approvedManifest, liveManifest);
+  } else if ((liveManifest.conflicts || []).length > 0) {
+    throw new Error('MANIFEST_HAS_CONFLICTS:' + JSON.stringify(liveManifest.conflicts.slice(0, 5)));
   }
 
   const now = Number.isSafeInteger(options.now) ? options.now : Date.now();
   const TsCtor = options.Timestamp || Timestamp;
-  const environment = options.environment || {
-    environment: 'DEV',
-    projectId: 'geapa-convergencia-dev',
-    database: '(default)',
-    host: 'firestore.googleapis.com',
-    port: 443
-  };
   const enableCounter = options.enableCounter !== false;
+  const manifestDigest = options.approvedManifestSha256 || computeManifestDigest(manifestToExecute);
+  const reloadManifest = typeof options.reloadManifest === 'function'
+    ? options.reloadManifest
+    : () => loadFromFirestore(db, projectId, options.includeSyntheticPes === true);
 
-  // Step 1 (atomic counter reservation BEFORE individual P_ assignments):
-  // Enforces the canonical M13 writer fence transactionally and guarantees neither concurrent
-  // ingress nor partial retry can re-issue any code claimed by this manifest.
+  let counterBefore = null;
+  // Phase 1: Atomic monotonic counter reservation BEFORE per-person attribution.
   await db.runTransaction(async tx => {
     const [authSnap, snap] = await Promise.all([
       tx.get(db.doc('memberAuthorityControl/MEMBERS')),
@@ -556,8 +877,9 @@ async function applyDevManifest(db, projectId, manifest, options = {}) {
     assertCanonicalWriterFence(authSnap.exists ? authSnap.data() : null);
     const ref = db.doc('memberInstitutionalCodeCounters/current');
     const old = snap.exists ? snap.data() : null;
+    counterBefore = old ? { enabled: old.enabled === true, lastIssued: old.lastIssued || 0, lastCode: old.lastCode || null, revision: old.revision || 0 } : null;
     const oldLast = Number.isSafeInteger(old?.lastIssued) ? old.lastIssued : 0;
-    const targetLast = Math.max(oldLast, manifest.summary.targetCounterLastIssued || 0);
+    const targetLast = Math.max(oldLast, manifestToExecute.summary.targetCounterLastIssued || 0);
     if (old && oldLast >= targetLast) return old;
     tx.set(ref, {
       schemaVersion: 'member-institutional-code-counter-v1',
@@ -566,7 +888,7 @@ async function applyDevManifest(db, projectId, manifest, options = {}) {
       revision: (Number.isSafeInteger(old?.revision) ? old.revision : 0) + 1,
       lastIssued: targetLast,
       maxNumber: MAX_CODE_NUMBER,
-      lastPersonId: manifest.summary.targetCounterLastPersonId || old?.lastPersonId || null,
+      lastPersonId: manifestToExecute.summary.targetCounterLastPersonId || old?.lastPersonId || null,
       lastCode: targetLast > 0 ? formatInstitutionalCode(targetLast) : (old?.lastCode || null)
     });
   });
@@ -574,149 +896,70 @@ async function applyDevManifest(db, projectId, manifest, options = {}) {
   let applied = 0;
   let claimsSynced = 0;
   let skipped = 0;
+  let reconciled = 0;
 
-  for (const entry of manifest.entries) {
+  // Phase 2: Idempotent, resumable per-person CAS attribution.
+  for (const entry of manifestToExecute.entries) {
     if (!['ASSIGN_INSTITUTIONAL_CODE', 'ENSURE_CLAIM_ONLY'].includes(entry.operation)) {
       skipped++;
       continue;
     }
-    const id = entry.idPessoa;
-    const code = entry.proposedCode;
-    const claimHash = institutionalCodeClaimId(code);
+    const res = await attributeEntryTransaction(
+      db,
+      entry.idPessoa,
+      entry.expectedRevision,
+      entry.headRevision,
+      entry.proposedCode,
+      now,
+      environment,
+      TsCtor,
+      false
+    );
+    if (res.status === 'APPLIED') applied++;
+    else if (res.status === 'CLAIM_SYNCED') claimsSynced++;
+    else skipped++;
+  }
 
-    const outcome = await db.runTransaction(async tx => {
-      const cache = new Map();
-      const loadPaths = async paths => {
-        const uncached = [...new Set(paths)].filter(p => !cache.has(p));
-        for (let i = 0; i < uncached.length; i += 180) {
-          const chunk = uncached.slice(i, i + 180);
-          const refs = chunk.map(p => db.doc(p));
-          const snaps = typeof tx.getAll === 'function'
-            ? await tx.getAll(...refs)
-            : await Promise.all(refs.map(r => tx.get(r)));
-          chunk.forEach((p, idx) => cache.set(p, snaps[idx].exists ? snaps[idx].data() : null));
-        }
-      };
-
-      await loadPaths([
-        'memberIdentities/' + id,
-        'memberAggregateHeads/' + id,
-        'memberIdentifierClaims/' + claimHash,
-        'memberAuthorityControl/MEMBERS',
-        'portalReaderResourceFences/members_operations'
-      ]);
-
-      assertCanonicalWriterFence(cache.get('memberAuthorityControl/MEMBERS'));
-      const curId = cache.get('memberIdentities/' + id);
-      if (!curId) throw new Error('IDENTITY_MISSING:' + id);
-      if (curId.technicalAccount === true) throw new Error('TECHNICAL_ACCOUNT_EXCLUDED:' + id);
-
-      const curClaim = cache.get('memberIdentifierClaims/' + claimHash);
-      if (curClaim && curClaim.idPessoa !== id) {
-        throw new Error('CLAIM_COLLISION:' + code + ':' + id);
+  // Phase 3: Pre-enable reconciliation pass (catches concurrent eligible registrations before enabling counter).
+  const reconcilePass = async () => {
+    for (let pass = 0; pass < 5; pass++) {
+      const scan = await reloadManifest();
+      if ((scan.conflicts || []).length > 0) {
+        throw new Error('RECONCILIATION_CONFLICTS:' + JSON.stringify(scan.conflicts.slice(0, 5)));
       }
-
-      if (curId.institutionalCode === code && curClaim && curClaim.idPessoa === id && curClaim.active === true) {
-        return 'NOOP';
-      }
-      if (curId.institutionalCode && curId.institutionalCode !== code) {
-        throw new Error('CODE_ALREADY_SET_DIFFERENT:' + id + ':' + curId.institutionalCode);
-      }
-
-      if (curId.institutionalCode === code) {
-        tx.set(db.doc('memberIdentifierClaims/' + claimHash), { idPessoa: id, identifierId: id, active: true });
-        return 'CLAIM_SYNCED';
-      }
-
-      const curHead = cache.get('memberAggregateHeads/' + id);
-      if (!curHead) {
-        throw new Error('HEAD_MISSING:' + id);
-      }
-      await loadPaths([
-        ...(Array.isArray(curHead.paths) ? curHead.paths : []),
-        'memberCurrentFunctions/' + id + '/index/current',
-        'memberCurrentDirectors/' + id + '/index/current',
-        'memberTransitionQueue/' + id,
-        'presentationCapacityHeads/registry',
-        'presentationMemberViews/' + id
-      ]);
-
-      const preloadDeps = new Set();
-      for (const p of Array.isArray(curHead.paths) ? curHead.paths : []) {
-        if (p.startsWith('memberFunctions/')) {
-          const fn = cache.get(p);
-          if (fn?.idDiretoria) {
-            preloadDeps.add('memberBoardHeads/' + fn.idDiretoria);
-            preloadDeps.add('memberGovernanceBoards/' + fn.idDiretoria);
-          }
-          if (fn?.idTermo) {
-            preloadDeps.add('memberGovernanceBoardTerms/' + fn.idTermo);
-            preloadDeps.add('memberGovernanceTerms/' + fn.idTermo);
-          }
-          if (fn?.idCargo) {
-            preloadDeps.add('memberRoleCatalog/' + fn.idCargo);
-          }
-        }
-      }
-      for (const col of ['memberCurrentFunctions', 'memberCurrentDirectors']) {
-        const idx = cache.get(col + '/' + id + '/index/current');
-        for (const itemId of idx?.ids || []) {
-          preloadDeps.add(col + '/' + id + '/items/' + itemId);
-          if (col === 'memberCurrentFunctions') {
-            preloadDeps.add('memberFunctionProofs/' + id + '/items/' + itemId);
-          }
-        }
-      }
-      if (preloadDeps.size > 0) {
-        await loadPaths([...preloadDeps]);
-      }
-
-      let plan = null;
-      let lastMissing = [];
-      for (let round = 0; round < 64; round++) {
-        const res = computeCanonicalAttributionPlan(
-          cache,
-          id,
+      const pending = (scan.entries || []).filter(
+        e => e.eligibility === 'ELIGIBLE' && ['ASSIGN_INSTITUTIONAL_CODE', 'ENSURE_CLAIM_ONLY'].includes(e.operation)
+      );
+      if (pending.length === 0) return scan;
+      for (const entry of pending) {
+        const res = await attributeEntryTransaction(
+          db,
+          entry.idPessoa,
           entry.expectedRevision,
           entry.headRevision,
-          code,
-          claimHash,
+          entry.proposedCode,
           now,
-          environment
+          environment,
+          TsCtor,
+          true
         );
-        if (!res.missing.length) {
-          plan = res;
-          break;
-        }
-        lastMissing = res.missing;
-        await loadPaths(res.missing);
+        if (res.status === 'APPLIED') reconciled++;
+        else if (res.status === 'CLAIM_SYNCED') claimsSynced++;
       }
-      if (!plan) throw new Error('CANONICAL_PLAN_INCOMPLETE:' + id + ':' + lastMissing.join(','));
+    }
+    const finalCheck = await reloadManifest();
+    const leftover = (finalCheck.entries || []).filter(
+      e => e.eligibility === 'ELIGIBLE' && ['ASSIGN_INSTITUTIONAL_CODE', 'ENSURE_CLAIM_ONLY'].includes(e.operation)
+    );
+    if (leftover.length > 0) {
+      throw new Error('RECONCILIATION_PENDING_REMAINS:' + leftover.map(e => e.idPessoa).join(','));
+    }
+    return finalCheck;
+  };
 
-      for (const [docPath, encoded] of Object.entries(plan.writes)) {
-        tx.set(db.doc(docPath), decodeFirestoreValue(encoded, TsCtor));
-      }
-      for (const delPath of plan.deletes) {
-        tx.delete(db.doc(delPath));
-      }
-
-      const fence = cache.get('portalReaderResourceFences/members_operations');
-      if (fence) {
-        const s = Math.floor(now / 1000);
-        const ns = (now - s * 1000) * 1e6;
-        tx.set(db.doc('portalReaderResourceFences/members_operations'), {
-          schemaVersion: 'portal-reader-resource-fence-v1',
-          id: 'members_operations',
-          revision: (Number.isSafeInteger(fence.revision) ? fence.revision : 0) + 1,
-          updatedAt: new TsCtor(s, ns)
-        });
-      }
-      return 'APPLIED';
-    });
-
-    if (outcome === 'APPLIED') applied++;
-    else if (outcome === 'CLAIM_SYNCED') claimsSynced++;
-    else skipped++;
+  let postReconcileScan = null;
+  if (typeof options.reloadManifest === 'function' || projectId === 'portal-geapa') {
+    postReconcileScan = await reconcilePass();
   }
 
   let counterUpdate = null;
@@ -730,7 +973,7 @@ async function applyDevManifest(db, projectId, manifest, options = {}) {
       assertCanonicalWriterFence(authSnap.exists ? authSnap.data() : null);
       const old = snap.exists ? snap.data() : null;
       const oldLast = Number.isSafeInteger(old?.lastIssued) ? old.lastIssued : 0;
-      const targetLast = Math.max(oldLast, manifest.summary.targetCounterLastIssued || 0);
+      const targetLast = Math.max(oldLast, manifestToExecute.summary.targetCounterLastIssued || 0, postReconcileScan?.summary?.targetCounterLastIssued || 0);
       const nextDoc = {
         schemaVersion: 'member-institutional-code-counter-v1',
         id: 'current',
@@ -738,7 +981,9 @@ async function applyDevManifest(db, projectId, manifest, options = {}) {
         revision: (Number.isSafeInteger(old?.revision) ? old.revision : 0) + 1,
         lastIssued: targetLast,
         maxNumber: MAX_CODE_NUMBER,
-        lastPersonId: manifest.summary.targetCounterLastPersonId || old?.lastPersonId || null,
+        lastPersonId: oldLast >= (manifestToExecute.summary.targetCounterLastIssued || 0)
+          ? (old?.lastPersonId || manifestToExecute.summary.targetCounterLastPersonId || null)
+          : (manifestToExecute.summary.targetCounterLastPersonId || old?.lastPersonId || null),
         lastCode: targetLast > 0 ? formatInstitutionalCode(targetLast) : (old?.lastCode || null)
       };
       if (old && old.enabled === true && old.lastIssued === nextDoc.lastIssued && old.lastCode === nextDoc.lastCode) {
@@ -747,40 +992,134 @@ async function applyDevManifest(db, projectId, manifest, options = {}) {
       tx.set(ref, nextDoc);
       return nextDoc;
     });
+
+    if (typeof options.reloadManifest === 'function' || projectId === 'portal-geapa') {
+      await reconcilePass();
+    }
   }
 
-  return { applied, claimsSynced, skipped, counter: counterUpdate };
+  // Phase 4: PII-free administrative audit log for PROD (and whenever approvalRef is provided).
+  let auditId = null;
+  if (projectId === 'portal-geapa' || options.approvalRef) {
+    auditId = crypto
+      .createHash('sha256')
+      .update(JSON.stringify({
+        kind: 'INSTITUTIONAL_CODE_MANIFEST_APPLY',
+        projectId,
+        approvalRef: options.approvalRef || 'DEV_RUN',
+        manifestDigest,
+        now
+      }))
+      .digest('hex')
+      .slice(0, 32);
+    await db.runTransaction(async tx => {
+      const auditRef = db.doc('memberAudit/' + auditId);
+      const snap = await tx.get(auditRef);
+      if (snap.exists) return;
+      const s = Math.floor(now / 1000);
+      const ns = (now - s * 1000) * 1e6;
+      tx.set(auditRef, {
+        schemaVersion: 'institutional-code-manifest-apply-v1',
+        kind: 'INSTITUTIONAL_CODE_MANIFEST_APPLY',
+        environment: environment.environment,
+        projectId,
+        database: environment.database,
+        approvalRef: options.approvalRef || null,
+        manifestDigestSha256: manifestDigest,
+        enableCounter,
+        applied,
+        claimsSynced,
+        reconciled,
+        skipped,
+        counterBefore,
+        counterAfter: counterUpdate
+          ? { enabled: counterUpdate.enabled === true, lastIssued: counterUpdate.lastIssued, lastCode: counterUpdate.lastCode, revision: counterUpdate.revision }
+          : null,
+        executedAt: new TsCtor(s, ns)
+      });
+    });
+  }
+
+  return { applied, claimsSynced, reconciled, skipped, manifestDigestSha256: manifestDigest, auditId, counter: counterUpdate };
+}
+
+async function applyDevManifest(db, projectId, manifest, options = {}) {
+  if (projectId !== 'geapa-convergencia-dev') {
+    throw new Error('PROD_WRITE_FORBIDDEN_IN_CAMPAIGN: --apply is allowed ONLY on geapa-convergencia-dev');
+  }
+  return applyAuthorizedManifest(db, projectId, manifest, options);
+}
+
+function parseFlagValue(args, flag) {
+  const idx = args.indexOf(flag);
+  if (idx < 0) return null;
+  if (idx + 1 >= args.length) throw new Error('MISSING_FLAG_VALUE:' + flag);
+  return args[idx + 1];
 }
 
 async function main() {
   const args = process.argv.slice(2);
-  const projectIdx = args.indexOf('--project');
-  const projectId = projectIdx >= 0 ? args[projectIdx + 1] : null;
+  const projectId = parseFlagValue(args, '--project');
   if (!['geapa-convergencia-dev', 'portal-geapa'].includes(projectId)) {
     throw new Error('Specify --project geapa-convergencia-dev or --project portal-geapa');
   }
+  const database = parseFlagValue(args, '--database') || '(default)';
+  resolveEnvironmentTarget(projectId, database);
+
   const apply = args.includes('--apply');
-  if (apply && projectId !== 'geapa-convergencia-dev') {
-    throw new Error('PROD_WRITE_FORBIDDEN_IN_CAMPAIGN: --apply is allowed ONLY on geapa-convergencia-dev');
-  }
+  const authorizeProd = args.includes('--authorize-prod');
+  const confirmEnvironment = parseFlagValue(args, '--environment');
+  const approvalRef = parseFlagValue(args, '--approval-ref');
+  const approvedManifestPath = parseFlagValue(args, '--approved-manifest');
+  const approvedManifestSha256 = parseFlagValue(args, '--approved-manifest-sha256');
+  const enableCounter = !args.includes('--no-enable-counter');
   const includeSyntheticPes = args.includes('--include-synthetic-pes');
-  const outIdx = args.indexOf('--out');
-  const outPath = outIdx >= 0 ? args[outIdx + 1] : null;
+  const outPath = parseFlagValue(args, '--out');
+
+  const approvedManifest = approvedManifestPath
+    ? JSON.parse(fs.readFileSync(path.resolve(approvedManifestPath), 'utf8'))
+    : null;
+
+  if (apply) {
+    validateProdApplyOptions(projectId, {
+      authorizeProd,
+      confirmEnvironment,
+      confirmEnvironmentProvided: confirmEnvironment !== null,
+      cliProdMode: projectId === 'portal-geapa',
+      approvalRef,
+      approvedManifest,
+      approvedManifestSha256,
+      database,
+      includeSyntheticPes
+    });
+  }
 
   const authClient = new OAuth2Client();
   authClient.setCredentials({ access_token: getAccessToken(projectId) });
   const db = new Firestore({ projectId, authClient });
 
   const manifest = await loadFromFirestore(db, projectId, includeSyntheticPes);
+  const manifestDigestSha256 = computeManifestDigest(manifest);
   let applyResult = null;
   if (apply) {
-    applyResult = await applyDevManifest(db, projectId, manifest);
+    applyResult = await applyAuthorizedManifest(db, projectId, manifest, {
+      authorizeProd,
+      confirmEnvironment,
+      confirmEnvironmentProvided: confirmEnvironment !== null,
+      cliProdMode: projectId === 'portal-geapa',
+      approvalRef,
+      approvedManifest,
+      approvedManifestSha256,
+      database,
+      enableCounter,
+      includeSyntheticPes
+    });
   }
   if (outPath) {
     fs.mkdirSync(path.dirname(outPath), { recursive: true });
-    fs.writeFileSync(outPath, JSON.stringify({ ...manifest, applyResult }, null, 2));
+    fs.writeFileSync(outPath, JSON.stringify({ ...manifest, manifestDigestSha256, applyResult }, null, 2));
   }
-  console.log(JSON.stringify({ summary: manifest.summary, conflictSample: manifest.conflicts.slice(0, 5), applyResult }, null, 2));
+  console.log(JSON.stringify({ summary: manifest.summary, manifestDigestSha256, conflictSample: manifest.conflicts.slice(0, 5), applyResult }, null, 2));
   if (manifest.conflicts.length > 0) process.exitCode = 1;
 }
 
@@ -795,11 +1134,18 @@ module.exports = {
   CODE_REGEX,
   PES_REGEX,
   P_HEX_REGEX,
+  APPROVAL_REF_REGEX,
+  SHA256_HEX_REGEX,
   MAX_CODE_NUMBER,
   SYNTHETIC_PES_THRESHOLD,
   formatInstitutionalCode,
   institutionalCodeClaimId,
   parseCodeNumber,
+  computeManifestDigest,
+  resolveEnvironmentTarget,
+  validateProdApplyOptions,
+  validateLiveAgainstApproved,
   planInstitutionalCodeAttribution,
+  applyAuthorizedManifest,
   applyDevManifest
 };
