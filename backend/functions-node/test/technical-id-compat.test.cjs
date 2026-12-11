@@ -14,6 +14,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { Timestamp } = require('firebase-admin/firestore');
 
 const { seed } = require('./fixtures.cjs');
 const { encode, decode } = require('../src/firestore.cjs');
@@ -270,11 +271,8 @@ test('133_act_portal_compat.gs: closed attendance consultation chunks identity/p
     state: 'CLOSED',
     rosterCount: 95,
     roster: {},
-    lastFinalizedAt: docs['memberEvents/' + Object.keys(docs).find(k => k.startsWith('memberEvents/')).split('/')[1]].effectiveDate
-      ? f.docs['memberAuthorityControl/MEMBERS'].mapValue ? undefined : undefined
-      : undefined
+    lastFinalizedAt: Timestamp.fromMillis(now - 3600000)
   };
-  delete docs['activityAttendanceCollections/' + actId].lastFinalizedAt;
   const facts = [];
   for (let i = 0; i < 95; i++) {
     const pid = i === 0 ? 'P_61091a24b0b046d6b539c4348abbd446' : 'PES-' + String(i + 1).padStart(6, '0');
@@ -323,8 +321,10 @@ test('133_act_portal_compat.gs: closed attendance consultation chunks identity/p
     }
     if (x.kind === 'query') {
       const col = x.plan.collection;
+      const f = x.plan.filters?.[0];
+      const fVal = f ? decode(f.value) : null;
       let rows = Object.entries(docs)
-        .filter(([p]) => p.startsWith(col + '/'))
+        .filter(([p, d]) => p.startsWith(col + '/') && (!f || (f.field === 'activityRef.id' ? d.activityRef?.id === fVal : d[f.field] === fVal)))
         .sort((a, b) => a[0].localeCompare(b[0]));
       if (x.plan.cursor?.[0]?.referenceValue) {
         const after = x.plan.cursor[0].referenceValue.split('/activityAttendance/')[1];
@@ -349,7 +349,7 @@ test('133_act_portal_compat.gs: closed attendance consultation chunks identity/p
   });
 
   const out = JSON.parse(domain.run(
-    '(x)=>{const ports={readAuthority:()=>({}),recheckAuthority:()=>{},commandAccess:()=>false,readWithAuthoritySnapshot:fn=>fn(()=>{})};return f4ActPortalCompat_({config:nodeConfig,db:f4Firestore_().connect({environment:"SYNTHETIC_LOCAL",projectId:"demo-geapa-m04-local",database:"(default)",host:"127.0.0.1",port:8184}),clock:()=>x.now,ports}).readChamada(x.actId,true);}',
+    '(x)=>{const ports={readAuthority:()=>({}),recheckAuthority:()=>{},commandAccess:()=>false,readWithAuthoritySnapshot:fn=>fn(()=>{})};return f4ActivitiesPortalCompat_({config:nodeConfig,db:f4Firestore_().connect({environment:"SYNTHETIC_LOCAL",projectId:"demo-geapa-m04-local",database:"(default)",host:"127.0.0.1",port:8184}),clock:()=>x.now,ports}).readChamada(x.actId,true);}',
     { actId, now }
   ));
   assert.equal(out.ok, true);

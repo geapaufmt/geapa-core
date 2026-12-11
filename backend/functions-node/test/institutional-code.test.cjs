@@ -588,7 +588,7 @@ test('applyDevManifest: regenerates canonical M13 projections so f4MemberAuthz_(
     revision: 1,
     origin: 'M13_COMMAND',
     idPessoa: p2,
-    type: 'MEMBRO_EFETIVO',
+    type: 'MEMBRO_INGRESSANTE',
     startDate: '2026-11-01',
     endDate: null,
     exitDate: null
@@ -694,6 +694,6 @@ test('applyDevManifest: regenerates canonical M13 projections so f4MemberAuthz_(
     '(x)=>f4MemberAuthz_().identify(nodeRead,x.uid,x.now)',
     { uid: bindingDoc.uid, now: f.now }
   ));
-  assert.equal(identified.b.idPessoa, 'PES-000001');
-  assert.equal(identified.c.sourceRevision, headRevAfter);
+  assert.equal(identified.binding.idPessoa, 'PES-000001');
+  assert.equal(identified.state.sourceRevision, headRevAfter);
 });
