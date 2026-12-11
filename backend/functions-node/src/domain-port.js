@@ -124,6 +124,7 @@ function nodePilotOperation(key,create){
 }
 
 function nodeActRead(request){
+ if(request.route==='/admin/pessoas/dados-cadastrais')return f4PeopleCadastralReader_({config:nodeConfig,identity:nodeActor,clock:Date.now}).read(request);
  if(['/admin/pessoas','/admin/pessoas/detalhe'].includes(request.route))return f4PeopleDirectory_({config:nodeConfig,identity:nodeActor,clock:Date.now}).read(request);
  if(request.route==='/members/own'){
   f4Core_().exact(request,['route','params']);
@@ -229,3 +230,5 @@ function nodeStorageNotice(input){
 // Stabilize only audit identity within a read transaction; authorization keeps the real clock.
 const nodeCorrectionReader=f4MemberProfileCorrectionReader_;
 f4MemberProfileCorrectionReader_=options=>nodeCorrectionReader({...options,auditClock:()=>nodeWire({kind:"auditClock"})});
+const nodeCadastralReader=f4PeopleCadastralReader_;
+f4PeopleCadastralReader_=options=>nodeCadastralReader({...options,auditClock:()=>nodeWire({kind:"auditClock"})});

@@ -795,14 +795,14 @@ test('R0-03 (canonical reader allowlist): validates 58 Core reader+download rout
     ])].sort();
     a.deepEqual([...COMMAND_TYPES].sort(), expectedCmds);
     a.equal(ACT_READER_ROUTES.length, 37);
-    a.equal(MEMBER_READER_ROUTES.length, 18);
+    a.equal(MEMBER_READER_ROUTES.length, 19);
     a.equal(DOWNLOAD_READER_ROUTES.length, 3);
-    a.equal(READER_ROUTES.size, 58);
+    a.equal(READER_ROUTES.size, 59);
 
-    const nonBlocked56 = [...READER_ROUTES].filter(r => !BLOCKED_OPERATIONAL_READER_ROUTES.has(r));
-    const prodSubset54 = nonBlocked56.filter(r => r !== '/admin/frequencia-rh' && r !== '/admin/frequencia-rh/providencias');
-    a.equal(nonBlocked56.length, 56);
-    a.equal(prodSubset54.length, 54);
+    const nonBlocked57 = [...READER_ROUTES].filter(r => !BLOCKED_OPERATIONAL_READER_ROUTES.has(r));
+    const prodSubset55 = nonBlocked57.filter(r => r !== '/admin/frequencia-rh' && r !== '/admin/frequencia-rh/providencias');
+    a.equal(nonBlocked57.length, 57);
+    a.equal(prodSubset55.length, 55);
 
     const baseControl = routes => ({
       schemaVersion: 'activity-projection-recovery-v1',
@@ -819,8 +819,8 @@ test('R0-03 (canonical reader allowlist): validates 58 Core reader+download rout
       specializedReaders: { enabled: true, actorUids: ['UID_1'], routes }
     });
 
-    a.ok(control(baseControl(nonBlocked56), 'UID_1', '/v2/apresentacoes/material/arquivo'));
-    a.ok(control(baseControl(prodSubset54), 'UID_1', '/meu-vinculo/notificacoes'));
+    a.ok(control(baseControl(nonBlocked57), 'UID_1', '/v2/apresentacoes/material/arquivo'));
+    a.ok(control(baseControl(prodSubset55), 'UID_1', '/meu-vinculo/notificacoes'));
     // Syntactically valid regex route NOT in Core catalog MUST fail closed
     a.throws(() => control(baseControl(['/act/context', '/evil/synthetic']), 'UID_1', '/act/context'), /PILOT_DISABLED/);
     // Blocked operational route in operational mode fails with CONFIG_CAPABILITY_DISABLED
@@ -1219,11 +1219,11 @@ test('R0-01/R0-02/R0-08 remediation: server-provenance telemetry, async rejectin
       }
     }
 
-    // 8) Exact catalog sizes (89 ACT + 10 Member = 99 commands; 129 total portal routes) & reconciler.validatePlannedWrites 32/33/64/65
+    // 8) Exact catalog sizes (89 ACT + 10 Member = 99 commands; 130 total portal routes) & reconciler.validatePlannedWrites 32/33/64/65
     a.equal(ACT_COMMAND_TYPES.size, 89);
     a.equal(MEMBER_COMMAND_TYPES.size, 10);
     a.equal(COMMAND_TYPES.size, 99);
-    a.equal(ALL_PORTAL_ROUTES.size, 129);
+    a.equal(ALL_PORTAL_ROUTES.size, 130);
 
     const now = Date.now();
     const mkRecoveryWrite = n => ({
