@@ -849,3 +849,228 @@ test('manifest planner & administrative admission: flags foreign claim conflicts
   assert.equal(Rproj['memberPortalProfiles/' + pid].displayLabel, 'Mariana Souza e Silva');
   assert.equal(Rproj['memberPortalProfiles/' + pid].preferredName, 'Mari Silva');
 });
+
+test('applyDevManifest handles identities with >= 2 functions/terms requiring > 8 naive hops cleanly', async () => {
+  const f = seed();
+  const docs = Object.fromEntries(Object.entries(f.docs).map(([p, v]) => [p, decode({ mapValue: v })]));
+  const pesId = 'PES-000008';
+  // Ensure PES-000008 exists cleanly with 2 terms and 2 board functions (> 8 naive sequential hops)
+  docs['memberIdentities/' + pesId] = {
+    schemaVersion: 'm1-memberIdentities-v1',
+    id: pesId,
+    revision: 1,
+    origin: 'PESSOAS_BASE',
+    idPessoa: pesId,
+    displayName: 'Pessoa Historica Multiplas Funcoes',
+    technicalAccount: false,
+    active: true
+  };
+  docs['memberPrivateProfiles/' + pesId] = {
+    schemaVersion: 'm1-memberPrivateProfiles-v1',
+    id: pesId,
+    revision: 1,
+    origin: 'PESSOAS_BASE',
+    idPessoa: pesId,
+    contactEmail: 'hist8@example.invalid',
+    academicReference: '202311801099'
+  };
+  docs['memberLinks/VIN-000008'] = {
+    schemaVersion: 'm1-memberLinks-v1',
+    id: 'VIN-000008',
+    revision: 1,
+    origin: 'VINCULOS_GEAPA',
+    idPessoa: pesId,
+    type: 'MEMBRO_EFETIVO',
+    startDate: '2024-05-13',
+    endDate: null,
+    exitDate: null
+  };
+  docs['memberIdentifiers/IDE-000011'] = {
+    schemaVersion: 'm1-memberIdentifiers-v1',
+    id: 'IDE-000011',
+    revision: 1,
+    origin: 'PESSOAS_IDENTIFICADORES',
+    idPessoa: pesId,
+    kind: 'EMAIL',
+    value: 'hist8@example.invalid',
+    active: true
+  };
+  docs['memberIdentifiers/IDE-000012'] = {
+    schemaVersion: 'm1-memberIdentifiers-v1',
+    id: 'IDE-000012',
+    revision: 1,
+    origin: 'PESSOAS_IDENTIFICADORES',
+    idPessoa: pesId,
+    kind: 'RGA',
+    value: '202311801099',
+    active: true
+  };
+  docs['memberGovernanceBoards/2025-2026'] = {
+    schemaVersion: 'm1-memberGovernanceBoards-v1',
+    id: '2025-2026',
+    revision: 1,
+    origin: 'SEED',
+    name: 'Diretoria 2025-2026',
+    startDate: '2025-05-19',
+    endDate: '2026-05-18'
+  };
+  docs['memberGovernanceTerms/SD_2025_1'] = {
+    schemaVersion: 'm1-memberGovernanceTerms-v1',
+    id: 'SD_2025_1',
+    revision: 1,
+    origin: 'SEED',
+    name: 'Semestre 1',
+    startDate: '2025-05-19',
+    endDate: '2025-11-18'
+  };
+  docs['memberGovernanceTerms/SD_2025_2'] = {
+    schemaVersion: 'm1-memberGovernanceTerms-v1',
+    id: 'SD_2025_2',
+    revision: 1,
+    origin: 'SEED',
+    name: 'Semestre 2',
+    startDate: '2025-11-19',
+    endDate: '2026-05-18'
+  };
+  docs['memberGovernanceBoardTerms/REL_SD_1'] = {
+    schemaVersion: 'm1-memberGovernanceBoardTerms-v1',
+    id: 'REL_SD_1',
+    revision: 1,
+    origin: 'SEED',
+    idDiretoria: '2025-2026',
+    idTermo: 'SD_2025_1',
+    startDate: '2025-05-19',
+    endDate: '2025-11-18'
+  };
+  docs['memberGovernanceBoardTerms/REL_SD_2'] = {
+    schemaVersion: 'm1-memberGovernanceBoardTerms-v1',
+    id: 'REL_SD_2',
+    revision: 1,
+    origin: 'SEED',
+    idDiretoria: '2025-2026',
+    idTermo: 'SD_2025_2',
+    startDate: '2025-11-19',
+    endDate: '2026-05-18'
+  };
+  docs['memberBoardHeads/2025-2026'] = {
+    schemaVersion: 'm11-head-v1',
+    id: '2025-2026',
+    kind: 'BOARD',
+    revision: 1,
+    paths: [
+      'memberGovernanceBoards/2025-2026',
+      'memberGovernanceBoardTerms/REL_SD_1',
+      'memberGovernanceBoardTerms/REL_SD_2'
+    ]
+  };
+  docs['memberRoleCatalog/VICE_PRESIDENTE'] = {
+    schemaVersion: 'm1-memberRoleCatalog-v1',
+    id: 'VICE_PRESIDENTE',
+    revision: 1,
+    origin: 'SEED',
+    roleKey: 'VICE_PRESIDENTE',
+    group: 'DIRETORIA',
+    active: true
+  };
+  docs['memberFunctions/VIG-LEG-1'] = {
+    schemaVersion: 'm1-memberFunctions-v1',
+    id: 'VIG-LEG-1',
+    revision: 1,
+    origin: 'VIGENCIAS_FUNCOES',
+    idPessoa: pesId,
+    idVinculo: 'VIN-000008',
+    idCargo: 'VICE_PRESIDENTE',
+    scopeKey: 'PRESIDENCIA',
+    idDiretoria: '2025-2026',
+    idTermo: 'SD_2025_1',
+    startDate: '2025-05-19',
+    endDatePlanned: '2025-11-18',
+    endDateReal: null
+  };
+  docs['memberFunctions/VIG-LEG-2'] = {
+    schemaVersion: 'm1-memberFunctions-v1',
+    id: 'VIG-LEG-2',
+    revision: 1,
+    origin: 'VIGENCIAS_FUNCOES',
+    idPessoa: pesId,
+    idVinculo: 'VIN-000008',
+    idCargo: 'VICE_PRESIDENTE',
+    scopeKey: 'PRESIDENCIA',
+    idDiretoria: '2025-2026',
+    idTermo: 'SD_2025_2',
+    startDate: '2025-11-19',
+    endDatePlanned: '2026-05-18',
+    endDateReal: null
+  };
+  docs['memberAggregateHeads/' + pesId] = {
+    schemaVersion: 'm11-head-v1',
+    id: pesId,
+    kind: 'PERSON',
+    revision: 1,
+    paths: [
+      'memberIdentities/' + pesId,
+      'memberPrivateProfiles/' + pesId,
+      'memberLinks/VIN-000008',
+      'memberIdentifiers/IDE-000011',
+      'memberIdentifiers/IDE-000012',
+      'memberFunctions/VIG-LEG-1',
+      'memberFunctions/VIG-LEG-2'
+    ].sort()
+  };
+  docs['portalReaderResourceFences/members_operations'] = {
+    schemaVersion: 'portal-reader-resource-fence-v1',
+    id: 'members_operations',
+    revision: 1,
+    resourceKey: 'members_operations',
+    tokenRevision: 1,
+    updatedAt: Timestamp.fromMillis(f.now - 1000)
+  };
+
+  const manifest = planInstitutionalCodeAttribution({
+    projectId: 'geapa-convergencia-dev',
+    identities: [
+      { id: pesId, data: docs['memberIdentities/' + pesId], headRevision: 1, active: true, technicalAccount: false }
+    ],
+    historicalPesIds: [pesId],
+    existingClaims: {},
+    existingCounter: null
+  });
+
+  const store = new Map(Object.entries(docs));
+  const fakeDb = {
+    doc(p) { return { path: p }; },
+    async runTransaction(fn) {
+      const staged = [];
+      const tx = {
+        async get(ref) {
+          const val = store.get(ref.path);
+          return { exists: val !== undefined, data: () => val };
+        },
+        async getAll(...refs) {
+          return refs.map(r => {
+            const val = store.get(r.path);
+            return { exists: val !== undefined, data: () => val };
+          });
+        },
+        set(ref, data) { staged.push({ op: 'set', path: ref.path, data }); },
+        delete(ref) { staged.push({ op: 'del', path: ref.path }); }
+      };
+      const out = await fn(tx);
+      for (const s of staged) {
+        if (s.op === 'set') store.set(s.path, s.data);
+        else store.delete(s.path);
+      }
+      return out;
+    }
+  };
+
+  const res = await applyDevManifest(fakeDb, 'geapa-convergencia-dev', manifest, {
+    now: f.now,
+    Timestamp,
+    environment: { environment: 'DEV', projectId: 'geapa-convergencia-dev', database: '(default)', host: 'firestore.googleapis.com', port: 443 }
+  });
+  assert.equal(res.applied, 1);
+  assert.equal(store.get('memberIdentities/' + pesId).institutionalCode, 'GEAPA-000008');
+  assert.equal(store.get('memberPortalProfiles/' + pesId).institutionalCode, 'GEAPA-000008');
+  assert.equal(store.get('memberIdentifierClaims/' + institutionalCodeClaimId('GEAPA-000008')).idPessoa, pesId);
+});
