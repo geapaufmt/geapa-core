@@ -237,3 +237,123 @@ test('PES-000099 vs P_<32hex> parity: own status, portal profile projections, an
   assert.equal(loaded.proj['memberPortalProfiles/' + pHex].institutionalCode, 'GEAPA-000105');
   assert.equal(loaded.proj['memberStatusViews/' + pHex].institutionalCode, 'GEAPA-000105');
 });
+
+test('133_act_portal_compat.gs: closed attendance consultation chunks identity/profile prefetch for > 90 participants (exceeding 180 paths)', () => {
+  const f = seed();
+  const docs = Object.fromEntries(Object.entries(f.docs).map(([p, v]) => [p, decode({ mapValue: v })]));
+  const actId = 'ATIV_BIG_95';
+  const now = f.now;
+  docs['presentationCycles/CICLO-1'] = {
+    schemaVersion: 'cycle-v2',
+    id: 'CICLO-1',
+    cycleLabel: '2026/2',
+    status: 'OPEN',
+    revision: 1,
+    civilStart: '2026-08-01',
+    civilEnd: '2026-12-20'
+  };
+  docs['canonicalActivities/' + actId] = {
+    schemaVersion: 'activity-v2',
+    id: actId,
+    revision: 1,
+    title: 'Reunião Geral 95',
+    status: 'OCCURRED',
+    civilDate: '2026-11-10',
+    cycleRef: { kind: 'cycle', id: 'CICLO-1' },
+    typeSnapshot: { countsAttendance: true, countsAbsence: true }
+  };
+  docs['activityAttendanceCollections/' + actId] = {
+    schemaVersion: 'attendance-collection-v2',
+    id: actId,
+    activityRef: { kind: 'activity', id: actId },
+    revision: 1,
+    state: 'CLOSED',
+    rosterCount: 95,
+    roster: {},
+    lastFinalizedAt: docs['memberEvents/' + Object.keys(docs).find(k => k.startsWith('memberEvents/')).split('/')[1]].effectiveDate
+      ? f.docs['memberAuthorityControl/MEMBERS'].mapValue ? undefined : undefined
+      : undefined
+  };
+  delete docs['activityAttendanceCollections/' + actId].lastFinalizedAt;
+  const facts = [];
+  for (let i = 0; i < 95; i++) {
+    const pid = i === 0 ? 'P_61091a24b0b046d6b539c4348abbd446' : 'PES-' + String(i + 1).padStart(6, '0');
+    docs['memberIdentities/' + pid] = {
+      schemaVersion: 'm1-memberIdentities-v1',
+      id: pid,
+      revision: 1,
+      origin: 'M13_COMMAND',
+      idPessoa: pid,
+      displayName: 'Participante Teste ' + String(i + 1).padStart(3, '0'),
+      technicalAccount: false,
+      active: true
+    };
+    docs['memberPortalProfiles/' + pid] = {
+      schemaVersion: 'safe-profile-v11',
+      idPessoa: pid,
+      displayLabel: 'Participante Teste ' + String(i + 1).padStart(3, '0'),
+      preferredName: 'Pref ' + (i + 1),
+      sourceRevision: 1
+    };
+    const fid = 'ATT_' + String(i + 1).padStart(3, '0');
+    const fact = {
+      id: fid,
+      revision: 1,
+      activityRef: { kind: 'activity', id: actId },
+      personRef: { kind: 'person', id: pid },
+      status: 'PRESENT',
+      modality: 'PRESENCIAL',
+      participantType: 'MEMBRO',
+      applicableAtDate: true,
+      countsAttendance: true,
+      countsAbsence: true
+    };
+    docs['activityAttendance/' + fid] = fact;
+    facts.push(fact);
+  }
+
+  const getManySizes = [];
+  const domain = createDomain(raw => {
+    const x = JSON.parse(raw);
+    if (x.kind === 'get') return JSON.stringify(docs[x.path] ? encode(docs[x.path]) : null);
+    if (x.kind === 'getAll') {
+      getManySizes.push(x.paths.length);
+      assert.ok(x.paths.length <= 180, 'getMany batch exceeded 180: ' + x.paths.length);
+      return JSON.stringify(x.paths.map(p => (docs[p] ? encode(docs[p]) : null)));
+    }
+    if (x.kind === 'query') {
+      const col = x.plan.collection;
+      let rows = Object.entries(docs)
+        .filter(([p]) => p.startsWith(col + '/'))
+        .sort((a, b) => a[0].localeCompare(b[0]));
+      if (x.plan.cursor?.[0]?.referenceValue) {
+        const after = x.plan.cursor[0].referenceValue.split('/activityAttendance/')[1];
+        rows = rows.filter(([p]) => p.split('/')[1] > after);
+      }
+      rows = rows.slice(0, x.plan.limit);
+      return JSON.stringify(rows.map(([p, d]) => ({ path: p, data: encode(d) })));
+    }
+    if (['inspect', 'guard'].includes(x.kind)) {
+      return JSON.stringify({
+        environment: 'SYNTHETIC_LOCAL',
+        projectId: 'demo-geapa-m04-local',
+        database: '(default)',
+        host: '127.0.0.1',
+        port: 8184
+      });
+    }
+    if (x.kind === 'pilotConfig') {
+      return JSON.stringify({ root: '', shared: true, executor: 'CANONICAL_READ_ONLY', settings: { commands: [], policyIds: [], jobs: [] } });
+    }
+    throw new Error('UNEXPECTED_IO_' + x.kind);
+  });
+
+  const out = JSON.parse(domain.run(
+    '(x)=>{const ports={readAuthority:()=>({}),recheckAuthority:()=>{},commandAccess:()=>false,readWithAuthoritySnapshot:fn=>fn(()=>{})};return f4ActPortalCompat_({config:nodeConfig,db:f4Firestore_().connect({environment:"SYNTHETIC_LOCAL",projectId:"demo-geapa-m04-local",database:"(default)",host:"127.0.0.1",port:8184}),clock:()=>x.now,ports}).readChamada(x.actId,true);}',
+    { actId, now }
+  ));
+  assert.equal(out.ok, true);
+  assert.equal(out.data.participantes.length, 95);
+  assert.equal(out.data.participantes[0].preferredName, 'Pref 1');
+  assert.deepEqual(getManySizes, [180, 10]);
+});

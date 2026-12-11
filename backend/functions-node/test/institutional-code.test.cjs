@@ -24,6 +24,7 @@ const { PROJECT } = require('../src/environment.cjs');
 const { setup } = require('./people-fixture.cjs');
 const {
   planInstitutionalCodeAttribution,
+  applyDevManifest,
   institutionalCodeClaimId
 } = require('../scripts/institutional-code-manifest.cjs');
 
@@ -565,4 +566,134 @@ test('manifest planner: preserves PES, orders P_ sequentially, ignores PES-99xxx
   assert.equal(secondPass.summary.assignCount, 0);
   assert.equal(secondPass.summary.noopCount, 4);
   assert.equal(secondPass.summary.conflictCount, 0);
+});
+
+test('applyDevManifest: regenerates canonical M13 projections so f4MemberAuthz_().identify succeeds, and pre-reserves counter on partial failure', async () => {
+  const f = seed();
+  const docs = Object.fromEntries(Object.entries(f.docs).map(([p, v]) => [p, decode({ mapValue: v })]));
+  const p2 = 'P_77777777777777777777777777777777';
+  docs['memberIdentities/' + p2] = {
+    schemaVersion: 'm1-memberIdentities-v1',
+    id: p2,
+    revision: 1,
+    origin: 'M13_COMMAND',
+    idPessoa: p2,
+    displayName: 'Carlos Alberto Nogueira',
+    technicalAccount: false,
+    active: true
+  };
+  docs['memberLinks/VINC-P2'] = {
+    schemaVersion: 'm1-memberLinks-v1',
+    id: 'VINC-P2',
+    revision: 1,
+    origin: 'M13_COMMAND',
+    idPessoa: p2,
+    type: 'MEMBRO_EFETIVO',
+    startDate: '2026-11-01',
+    endDate: null,
+    exitDate: null
+  };
+  docs['memberEvents/EVT-P2'] = {
+    schemaVersion: 'm1-memberEvents-v1',
+    id: 'EVT-P2',
+    revision: 1,
+    origin: 'M13_COMMAND',
+    idPessoa: p2,
+    idVinculo: 'VINC-P2',
+    type: 'INGRESSO',
+    effect: 'INGRESSO',
+    effectiveDate: '2026-11-01',
+    endDate: null,
+    supersedes: null,
+    correctionPath: null,
+    prior: null
+  };
+  docs['memberAggregateHeads/' + p2] = {
+    schemaVersion: 'm11-head-v1',
+    id: p2,
+    kind: 'PERSON',
+    revision: 1,
+    paths: ['memberIdentities/' + p2, 'memberLinks/VINC-P2', 'memberEvents/EVT-P2'].sort()
+  };
+
+  // Pick a real bound UID from fixtures for PES-000001
+  const bindingEntry = Object.entries(docs).find(([k, v]) => k.startsWith('memberAuthBindings/') && v.idPessoa === 'PES-000001' && v.active);
+  assert.ok(bindingEntry, 'Fixture must contain active binding for PES-000001');
+  const [bindingPath, bindingDoc] = bindingEntry;
+
+  const makeMockDb = (store, failOnPath = null) => ({
+    doc: p => ({ path: p }),
+    async runTransaction(fn) {
+      const staged = [];
+      const tx = {
+        get: async ref => ({ exists: store[ref.path] !== undefined, data: () => store[ref.path] }),
+        getAll: async (...refs) => refs.map(ref => ({ exists: store[ref.path] !== undefined, data: () => store[ref.path] })),
+        set: (ref, data) => staged.push({ op: 'set', path: ref.path, data }),
+        delete: ref => staged.push({ op: 'delete', path: ref.path })
+      };
+      const out = await fn(tx);
+      if (failOnPath && staged.some(s => s.path === failOnPath)) {
+        throw new Error('SIMULATED_CONFLICT:' + failOnPath);
+      }
+      for (const s of staged) {
+        if (s.op === 'set') store[s.path] = s.data;
+        else delete store[s.path];
+      }
+      return out;
+    }
+  });
+
+  const manifest = planInstitutionalCodeAttribution({
+    projectId: 'geapa-convergencia-dev',
+    identities: [
+      { id: 'PES-000001', data: docs['memberIdentities/PES-000001'], headRevision: docs['memberAggregateHeads/PES-000001'].revision },
+      { id: p2, data: docs['memberIdentities/' + p2], headRevision: docs['memberAggregateHeads/' + p2].revision }
+    ]
+  });
+
+  // 1. Simulated partial failure on p2 AFTER PES-000001 commits: counter must ALREADY reflect reserved lastIssued >= 2
+  const partialDocs = structuredClone ? null : null;
+  const cloneDocs = Object.fromEntries(Object.entries(docs).map(([k, v]) => [k, decode(encode(v))]));
+  cloneDocs['memberInstitutionalCodeCounters/current'] = {
+    schemaVersion: 'member-institutional-code-counter-v1',
+    id: 'current',
+    enabled: true,
+    revision: 1,
+    lastIssued: 1,
+    maxNumber: 999999,
+    lastPersonId: null,
+    lastCode: null
+  };
+  await assert.rejects(
+    () => applyDevManifest(makeMockDb(cloneDocs, 'memberIdentities/' + p2), 'geapa-convergencia-dev', manifest, {
+      now: f.now,
+      Timestamp,
+      environment: { environment: 'SYNTHETIC_LOCAL', projectId: 'demo-geapa-m04-local', database: '(default)', host: '127.0.0.1', port: 8184 }
+    }),
+    /SIMULATED_CONFLICT/
+  );
+  assert.ok(cloneDocs['memberInstitutionalCodeCounters/current'].lastIssued >= 2, 'counter must be pre-reserved before individual writes');
+
+  // 2. Clean apply: check M13 identify() succeeds with regenerated projections and queue
+  const res = await applyDevManifest(makeMockDb(docs), 'geapa-convergencia-dev', manifest, {
+    now: f.now,
+    Timestamp,
+    environment: { environment: 'SYNTHETIC_LOCAL', projectId: 'demo-geapa-m04-local', database: '(default)', host: '127.0.0.1', port: 8184 }
+  });
+  assert.equal(res.applied, 2);
+  assert.equal(res.counter.enabled, true);
+  assert.equal(docs['memberIdentities/PES-000001'].institutionalCode, 'GEAPA-000001');
+  assert.equal(docs['memberPortalProfiles/PES-000001'].institutionalCode, 'GEAPA-000001');
+  const headRevAfter = docs['memberAggregateHeads/PES-000001'].revision;
+  assert.equal(docs['memberCurrentStates/PES-000001'].sourceRevision, headRevAfter);
+  assert.equal(docs['memberTransitionQueue/PES-000001'].personRevision, headRevAfter);
+  assert.equal(docs['memberCurrentFunctions/PES-000001/index/current'].sourceRevision, headRevAfter);
+
+  const { domain } = loadDomainWith(docs);
+  const identified = JSON.parse(domain.run(
+    '(x)=>f4MemberAuthz_().identify(nodeRead,x.uid,x.now)',
+    { uid: bindingDoc.uid, now: f.now }
+  ));
+  assert.equal(identified.b.idPessoa, 'PES-000001');
+  assert.equal(identified.c.sourceRevision, headRevAfter);
 });

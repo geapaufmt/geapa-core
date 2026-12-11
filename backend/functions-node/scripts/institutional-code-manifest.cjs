@@ -16,8 +16,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const cp = require('node:child_process');
-const { Firestore } = require(path.join(__dirname, '../node_modules/@google-cloud/firestore'));
+const { Firestore, Timestamp } = require(path.join(__dirname, '../node_modules/@google-cloud/firestore'));
 const { OAuth2Client } = require(path.join(__dirname, '../node_modules/google-auth-library'));
+const { createDomain } = require('../src/domain.cjs');
 
 const CODE_REGEX = /^GEAPA-(?!000000$)([0-9]{6})$/;
 const PES_REGEX = /^PES-([0-9]{6})$/;
@@ -373,13 +374,181 @@ async function loadFromFirestore(db, projectId, includeSyntheticPes) {
   });
 }
 
-async function applyDevManifest(db, projectId, manifest) {
+function encodeFirestoreValue(v) {
+  if (v === null) return { nullValue: 'NULL_VALUE' };
+  if (v && typeof v.toMillis === 'function') {
+    const s = Number.isInteger(v.seconds) ? v.seconds : Math.floor(v.toMillis() / 1000);
+    const ns = Number.isInteger(v.nanoseconds) ? v.nanoseconds : (v.toMillis() - s * 1000) * 1e6;
+    return {
+      timestampValue: new Date(s * 1000).toISOString().replace('.000Z', '.' + String(ns).padStart(9, '0') + 'Z')
+    };
+  }
+  if (v instanceof Date) {
+    const ms = v.getTime();
+    const s = Math.floor(ms / 1000);
+    const ns = (ms - s * 1000) * 1e6;
+    return {
+      timestampValue: new Date(s * 1000).toISOString().replace('.000Z', '.' + String(ns).padStart(9, '0') + 'Z')
+    };
+  }
+  if (Array.isArray(v)) return { arrayValue: { values: v.map(encodeFirestoreValue) } };
+  if (typeof v === 'object') {
+    return {
+      mapValue: {
+        fields: Object.fromEntries(Object.entries(v).map(([k, x]) => [k, encodeFirestoreValue(x)]))
+      }
+    };
+  }
+  if (typeof v === 'string') return { stringValue: v };
+  if (typeof v === 'boolean') return { booleanValue: v };
+  if (typeof v === 'number' && Number.isFinite(v)) {
+    return Number.isInteger(v) ? { integerValue: String(v) } : { doubleValue: v };
+  }
+  throw new Error('UNSUPPORTED_FIRESTORE_VALUE:' + typeof v);
+}
+
+function decodeFirestoreValue(v, TsCtor = Timestamp) {
+  if ('nullValue' in v) return null;
+  if ('timestampValue' in v) {
+    const s = v.timestampValue;
+    const sec = Math.floor(Date.parse(s) / 1000);
+    const ns = Number((s.match(/\.(\d+)Z$/)?.[1] || '').padEnd(9, '0'));
+    return new TsCtor(sec, ns);
+  }
+  if ('mapValue' in v) {
+    return Object.fromEntries(
+      Object.entries(v.mapValue.fields || {}).map(([k, x]) => [k, decodeFirestoreValue(x, TsCtor)])
+    );
+  }
+  if ('arrayValue' in v) return (v.arrayValue.values || []).map(x => decodeFirestoreValue(x, TsCtor));
+  if ('integerValue' in v) return Number(v.integerValue);
+  if ('doubleValue' in v) return v.doubleValue;
+  if ('booleanValue' in v) return v.booleanValue;
+  if ('stringValue' in v) return v.stringValue;
+  throw new Error('UNSUPPORTED_ENCODED_VALUE');
+}
+
+function computeCanonicalAttributionPlan(cache, id, idRev, headRev, code, claimHash, now, environment) {
+  const missing = new Set();
+  const domain = createDomain(raw => {
+    const q = JSON.parse(raw);
+    if (q.kind === 'get') {
+      if (!cache.has(q.path)) {
+        missing.add(q.path);
+        return 'null';
+      }
+      const val = cache.get(q.path);
+      return JSON.stringify(val ? encodeFirestoreValue(val) : null);
+    }
+    if (q.kind === 'getAll') {
+      for (const p of q.paths) {
+        if (!cache.has(p)) missing.add(p);
+      }
+      if (missing.size > 0) return JSON.stringify(q.paths.map(() => null));
+      return JSON.stringify(q.paths.map(p => (cache.get(p) ? encodeFirestoreValue(cache.get(p)) : null)));
+    }
+    if (['inspect', 'guard'].includes(q.kind)) {
+      return JSON.stringify(environment);
+    }
+    if (q.kind === 'pilotConfig') {
+      return JSON.stringify({ root: '', shared: true, executor: 'CANONICAL_READ_ONLY', settings: { commands: [], policyIds: [], jobs: [] } });
+    }
+    throw new Error('UNEXPECTED_MANIFEST_IO_' + q.kind);
+  });
+
+  try {
+    const encodedResult = JSON.parse(domain.run(
+      `(x) => {
+        const C = f4Core_(), F = f4Firestore_(), N = C.need;
+        const rawCtl = nodeRead('memberAuthorityControl/MEMBERS');
+        const control = rawCtl ? f4MemberAuthority_().validate(rawCtl) : null;
+        const M = f4MemberModel_(true, control || undefined), R = f4MemberRepository_(control || undefined);
+        const curHead = nodeRead('memberAggregateHeads/' + x.id);
+        const curId = nodeRead('memberIdentities/' + x.id);
+        N(curId && (x.idRev === null || curId.revision === x.idRev), 'IDENTITY_REVISION_CONFLICT');
+        N(curHead && (x.headRev === null || curHead.revision === x.headRev), 'HEAD_REVISION_CONFLICT');
+        const loaded = R.load(nodeRead, x.id);
+        N(loaded.reg.revision === curHead.revision, 'HEAD_REVISION_CONFLICT');
+        const nextId = M.validate('memberIdentities', { ...curId, revision: curId.revision + 1, institutionalCode: x.code });
+        loaded.docs['memberIdentities/' + x.id] = nextId;
+        M.graph(loaded.docs);
+        const nextRev = curHead.revision + 1;
+        const out = R.projections(loaded.docs, x.id, nextRev, x.now, loaded);
+        const pending = {
+          ['memberIdentities/' + x.id]: nextId,
+          ['memberAggregateHeads/' + x.id]: { ...curHead, revision: nextRev },
+          ['memberIdentifierClaims/' + x.claimHash]: { idPessoa: x.id, identifierId: x.id, active: true }
+        };
+        if (control && typeof f4CoreDomainInvalidation_ === 'function' && Object.hasOwn(out, 'memberCurrentStates/' + x.id)) {
+          f4CoreDomainInvalidation_(nodeRead, pending, x.id, x.now);
+        }
+        const deletes = [];
+        if (control) {
+          const nextKeys = new Set(Object.keys(out));
+          for (const col of ['memberCurrentFunctions', 'memberCurrentDirectors']) {
+            const idx = nodeRead(col + '/' + x.id + '/index/current');
+            for (const itemId of idx?.ids || []) {
+              const p = col + '/' + x.id + '/items/' + itemId;
+              if (!nextKeys.has(p)) deletes.push(p);
+              if (col === 'memberCurrentFunctions') {
+                const proof = 'memberFunctionProofs/' + x.id + '/items/' + itemId;
+                if (!nextKeys.has(proof)) deletes.push(proof);
+              }
+            }
+          }
+        }
+        const writes = Object.fromEntries(Object.entries({ ...pending, ...out }).map(([p, d]) => [p, F.encode(d)]));
+        return { writes, deletes };
+      }`,
+      { id, idRev, headRev, code, claimHash, now }
+    ));
+    if (missing.size > 0) return { missing: [...missing] };
+    return { missing: [], ...encodedResult };
+  } catch (err) {
+    if (missing.size > 0) return { missing: [...missing] };
+    throw err;
+  }
+}
+
+async function applyDevManifest(db, projectId, manifest, options = {}) {
   if (projectId !== 'geapa-convergencia-dev') {
     throw new Error('PROD_WRITE_FORBIDDEN_IN_CAMPAIGN: --apply is allowed ONLY on geapa-convergencia-dev');
   }
   if (manifest.conflicts.length > 0) {
     throw new Error('MANIFEST_HAS_CONFLICTS:' + JSON.stringify(manifest.conflicts.slice(0, 5)));
   }
+
+  const now = Number.isSafeInteger(options.now) ? options.now : Date.now();
+  const TsCtor = options.Timestamp || Timestamp;
+  const environment = options.environment || {
+    environment: 'DEV',
+    projectId: 'geapa-convergencia-dev',
+    database: '(default)',
+    host: 'firestore.googleapis.com',
+    port: 443
+  };
+  const enableCounter = options.enableCounter !== false;
+
+  // Step 1 (atomic counter reservation BEFORE individual P_ assignments):
+  // Guarantees neither concurrent ingress nor partial retry can re-issue any code claimed by this manifest.
+  await db.runTransaction(async tx => {
+    const ref = db.doc('memberInstitutionalCodeCounters/current');
+    const snap = await tx.get(ref);
+    const old = snap.exists ? snap.data() : null;
+    const oldLast = Number.isSafeInteger(old?.lastIssued) ? old.lastIssued : 0;
+    const targetLast = Math.max(oldLast, manifest.summary.targetCounterLastIssued || 0);
+    if (old && oldLast >= targetLast) return old;
+    tx.set(ref, {
+      schemaVersion: 'member-institutional-code-counter-v1',
+      id: 'current',
+      enabled: old?.enabled === true,
+      revision: (Number.isSafeInteger(old?.revision) ? old.revision : 0) + 1,
+      lastIssued: targetLast,
+      maxNumber: MAX_CODE_NUMBER,
+      lastPersonId: manifest.summary.targetCounterLastPersonId || old?.lastPersonId || null,
+      lastCode: targetLast > 0 ? formatInstitutionalCode(targetLast) : (old?.lastCode || null)
+    });
+  });
 
   let applied = 0;
   let claimsSynced = 0;
@@ -395,70 +564,95 @@ async function applyDevManifest(db, projectId, manifest) {
     const claimHash = institutionalCodeClaimId(code);
 
     const outcome = await db.runTransaction(async tx => {
-      const idRef = db.doc('memberIdentities/' + id);
-      const headRef = db.doc('memberAggregateHeads/' + id);
-      const profRef = db.doc('memberPortalProfiles/' + id);
-      const statusRef = db.doc('memberStatusViews/' + id);
-      const claimRef = db.doc('memberIdentifierClaims/' + claimHash);
+      const cache = new Map();
+      const loadPaths = async paths => {
+        const uncached = [...new Set(paths)].filter(p => !cache.has(p));
+        for (let i = 0; i < uncached.length; i += 180) {
+          const chunk = uncached.slice(i, i + 180);
+          const refs = chunk.map(p => db.doc(p));
+          const snaps = typeof tx.getAll === 'function'
+            ? await tx.getAll(...refs)
+            : await Promise.all(refs.map(r => tx.get(r)));
+          chunk.forEach((p, idx) => cache.set(p, snaps[idx].exists ? snaps[idx].data() : null));
+        }
+      };
 
-      const [idSnap, headSnap, profSnap, statusSnap, claimSnap] = await Promise.all([
-        tx.get(idRef),
-        tx.get(headRef),
-        tx.get(profRef),
-        tx.get(statusRef),
-        tx.get(claimRef)
+      await loadPaths([
+        'memberIdentities/' + id,
+        'memberAggregateHeads/' + id,
+        'memberIdentifierClaims/' + claimHash,
+        'memberAuthorityControl/MEMBERS',
+        'portalReaderResourceFences/members_operations'
       ]);
 
-      if (!idSnap.exists) throw new Error('IDENTITY_MISSING:' + id);
-      const curId = idSnap.data();
+      const curId = cache.get('memberIdentities/' + id);
+      if (!curId) throw new Error('IDENTITY_MISSING:' + id);
       if (curId.technicalAccount === true) throw new Error('TECHNICAL_ACCOUNT_EXCLUDED:' + id);
-      if (claimSnap.exists && claimSnap.data().idPessoa !== id) {
+
+      const curClaim = cache.get('memberIdentifierClaims/' + claimHash);
+      if (curClaim && curClaim.idPessoa !== id) {
         throw new Error('CLAIM_COLLISION:' + code + ':' + id);
       }
 
-      if (curId.institutionalCode === code && claimSnap.exists && claimSnap.data().idPessoa === id && claimSnap.data().active === true) {
+      if (curId.institutionalCode === code && curClaim && curClaim.idPessoa === id && curClaim.active === true) {
         return 'NOOP';
       }
       if (curId.institutionalCode && curId.institutionalCode !== code) {
         throw new Error('CODE_ALREADY_SET_DIFFERENT:' + id + ':' + curId.institutionalCode);
       }
 
-      if (!claimSnap.exists || claimSnap.data().active !== true) {
-        tx.set(claimRef, { idPessoa: id, identifierId: id, active: true });
-      }
       if (curId.institutionalCode === code) {
+        tx.set(db.doc('memberIdentifierClaims/' + claimHash), { idPessoa: id, identifierId: id, active: true });
         return 'CLAIM_SYNCED';
       }
 
-      if (entry.expectedRevision !== null && curId.revision !== entry.expectedRevision) {
-        throw new Error('IDENTITY_REVISION_CONFLICT:' + id);
+      const curHead = cache.get('memberAggregateHeads/' + id);
+      if (!curHead) {
+        throw new Error('HEAD_MISSING:' + id);
       }
-      const curHead = headSnap.exists ? headSnap.data() : null;
-      if (curHead && entry.headRevision !== null && curHead.revision !== entry.headRevision) {
-        throw new Error('HEAD_REVISION_CONFLICT:' + id);
+      await loadPaths([
+        ...(Array.isArray(curHead.paths) ? curHead.paths : []),
+        'memberCurrentFunctions/' + id + '/index/current',
+        'memberCurrentDirectors/' + id + '/index/current',
+        'memberTransitionQueue/' + id
+      ]);
+
+      let plan = null;
+      for (let round = 0; round < 8; round++) {
+        const res = computeCanonicalAttributionPlan(
+          cache,
+          id,
+          entry.expectedRevision,
+          entry.headRevision,
+          code,
+          claimHash,
+          now,
+          environment
+        );
+        if (!res.missing.length) {
+          plan = res;
+          break;
+        }
+        await loadPaths(res.missing);
+      }
+      if (!plan) throw new Error('CANONICAL_PLAN_INCOMPLETE:' + id);
+
+      for (const [docPath, encoded] of Object.entries(plan.writes)) {
+        tx.set(db.doc(docPath), decodeFirestoreValue(encoded, TsCtor));
+      }
+      for (const delPath of plan.deletes) {
+        tx.delete(db.doc(delPath));
       }
 
-      const nextIdRev = (Number.isSafeInteger(curId.revision) ? curId.revision : 0) + 1;
-      tx.set(idRef, { ...curId, revision: nextIdRev, institutionalCode: code });
-
-      const nextHeadRev = curHead ? curHead.revision + 1 : null;
-      if (curHead) {
-        tx.set(headRef, { ...curHead, revision: nextHeadRev });
-      }
-      if (profSnap.exists) {
-        const curProf = profSnap.data();
-        tx.set(profRef, {
-          ...curProf,
-          institutionalCode: code,
-          ...(nextHeadRev !== null ? { sourceRevision: nextHeadRev } : {})
-        });
-      }
-      if (statusSnap.exists) {
-        const curStatus = statusSnap.data();
-        tx.set(statusRef, {
-          ...curStatus,
-          institutionalCode: code,
-          ...(nextHeadRev !== null ? { sourceRevision: nextHeadRev } : {})
+      const fence = cache.get('portalReaderResourceFences/members_operations');
+      if (fence) {
+        const s = Math.floor(now / 1000);
+        const ns = (now - s * 1000) * 1e6;
+        tx.set(db.doc('portalReaderResourceFences/members_operations'), {
+          schemaVersion: 'portal-reader-resource-fence-v1',
+          id: 'members_operations',
+          revision: (Number.isSafeInteger(fence.revision) ? fence.revision : 0) + 1,
+          updatedAt: new TsCtor(s, ns)
         });
       }
       return 'APPLIED';
@@ -469,25 +663,31 @@ async function applyDevManifest(db, projectId, manifest) {
     else skipped++;
   }
 
-  const counterUpdate = await db.runTransaction(async tx => {
-    const ref = db.doc('memberInstitutionalCodeCounters/current');
-    const snap = await tx.get(ref);
-    const old = snap.exists ? snap.data() : null;
-    const oldLast = Number.isSafeInteger(old?.lastIssued) ? old.lastIssued : 0;
-    const targetLast = Math.max(oldLast, manifest.summary.targetCounterLastIssued || 0);
-    const nextDoc = {
-      schemaVersion: 'member-institutional-code-counter-v1',
-      id: 'current',
-      enabled: true,
-      revision: (Number.isSafeInteger(old?.revision) ? old.revision : 0) + 1,
-      lastIssued: targetLast,
-      maxNumber: MAX_CODE_NUMBER,
-      lastPersonId: manifest.summary.targetCounterLastPersonId || old?.lastPersonId || null,
-      lastCode: targetLast > 0 ? formatInstitutionalCode(targetLast) : (old?.lastCode || null)
-    };
-    tx.set(ref, nextDoc);
-    return nextDoc;
-  });
+  let counterUpdate = null;
+  if (enableCounter) {
+    counterUpdate = await db.runTransaction(async tx => {
+      const ref = db.doc('memberInstitutionalCodeCounters/current');
+      const snap = await tx.get(ref);
+      const old = snap.exists ? snap.data() : null;
+      const oldLast = Number.isSafeInteger(old?.lastIssued) ? old.lastIssued : 0;
+      const targetLast = Math.max(oldLast, manifest.summary.targetCounterLastIssued || 0);
+      const nextDoc = {
+        schemaVersion: 'member-institutional-code-counter-v1',
+        id: 'current',
+        enabled: true,
+        revision: (Number.isSafeInteger(old?.revision) ? old.revision : 0) + 1,
+        lastIssued: targetLast,
+        maxNumber: MAX_CODE_NUMBER,
+        lastPersonId: manifest.summary.targetCounterLastPersonId || old?.lastPersonId || null,
+        lastCode: targetLast > 0 ? formatInstitutionalCode(targetLast) : (old?.lastCode || null)
+      };
+      if (old && old.enabled === true && old.lastIssued === nextDoc.lastIssued && old.lastCode === nextDoc.lastCode) {
+        return old;
+      }
+      tx.set(ref, nextDoc);
+      return nextDoc;
+    });
+  }
 
   return { applied, claimsSynced, skipped, counter: counterUpdate };
 }

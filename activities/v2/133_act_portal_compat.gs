@@ -2,7 +2,7 @@
 function f4ActivitiesPortalCompat_(options){
  const M=f4ActivitiesModel_(),N=M.need,C=f4Core_(),db=f4Firestore_().connect(options.config),cache=new Map(),ports=options.ports,clock=options.clock||Date.now;
  function get(path){if(!cache.has(path))cache.set(path,db.get(path));return cache.get(path);}
- function prefetch(paths){const pending=[...new Set(paths)].filter(p=>!cache.has(p));if(pending.length){const rows=db.getMany(pending);pending.forEach((p,i)=>cache.set(p,rows[i]));}}
+ function prefetch(paths){const pending=[...new Set(paths)].filter(p=>!cache.has(p));for(let i=0;i<pending.length;i+=180){const chunk=pending.slice(i,i+180);const rows=db.getMany(chunk);chunk.forEach((p,j)=>cache.set(p,rows[j]));}}
  function roster(c){prefetch(Object.values(c.roster).map(M.path));const ids=Object.values(c.roster).map(ref=>get(M.path(ref)).personRef.id);prefetch(ids.flatMap(id=>['memberAggregateHeads/'+id,'memberIdentities/'+id,'memberPortalProfiles/'+id]));prefetch(ids.flatMap(id=>get('memberAggregateHeads/'+id)?.paths?.filter(p=>p.startsWith('memberIdentifiers/'))||[]));}
  const iso=v=>Number.isFinite(M.ms(v))?new Date(M.ms(v)).toISOString():'';
  function finalization(c){const kind=c.completionRecognition?.kind;return {tipo:c.completionRecognition?(kind==='ADMINISTRATIVE_CONVENTION'||!kind?'REFERENCIA_CONVENCIONAL':kind==='LEGACY_PORTAL_FINALIZATION'?'FINALIZACAO_DOCUMENTADA':kind==='HISTORICAL_RECONCILIATION'?'RECONCILIACAO_HISTORICA':kind==='HISTORICAL_ADMINISTRATIVE_RECOVERY'?'RECUPERACAO_HISTORICA':'RECONHECIMENTO_DOCUMENTAL'):c.lastFinalizedAt?'REGISTRO_SISTEMA':c.closedAt?'ENCERRAMENTO_CANONICO':'METADADOS_INCOMPLETOS',em:iso(c.lastFinalizedAt||c.closedAt),reconciliadaEm:iso(c.completionRecognition?.reconciledAt)};}
