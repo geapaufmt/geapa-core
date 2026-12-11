@@ -756,6 +756,15 @@ test('manifest planner & administrative admission: flags foreign claim conflicts
       endDate: null,
       originalEventId: null
     },
+    expectedRevisions: [
+      { resourceType: 'memberAggregateHeads', id: pid, revision: 0 },
+      { resourceType: 'memberIdentities', id: pid, revision: 0 },
+      { resourceType: 'memberPrivateProfiles', id: pid, revision: 0 },
+      { resourceType: 'memberLinks', id: 'V_' + op, revision: 0 },
+      { resourceType: 'memberEvents', id: 'EVT_' + op, revision: 0 },
+      { resourceType: 'memberIdentifiers', id: 'I0_' + op, revision: 0 },
+      { resourceType: 'memberIdentifiers', id: 'I1_' + op, revision: 0 }
+    ],
     decisionRef: 'ADM_' + op,
     evidenceRefs: ['EV_1']
   };
@@ -771,36 +780,60 @@ test('manifest planner & administrative admission: flags foreign claim conflicts
   };
   docs['academicSemesters/SEM_2026_2'] = { schemaVersion: 'academic-semester-v2', id: 'SEM_2026_2', revision: 1, label: '2026/2', active: true };
   docs['memberCourseCatalog/AGRO'] = { schemaVersion: 'member-course-v1', id: 'AGRO', revision: 1, name: 'Agronomia', active: true, requiresOtherName: false };
-  docs['devProtectedInputs/' + op] = {
-    schemaVersion: 'dev-protected-input-v1',
-    operationId: op,
-    facts: {
-      schemaVersion: 'member-administrative-ingress-v1',
-      personId: pid,
-      policyRevision: 1,
-      courseRevision: 1,
-      semesterId: 'SEM_2026_2',
-      semesterRevision: 1,
-      registration: {
-        modalidadeCadastro: 'RAPIDO',
-        nomeCompleto: 'Mariana Souza e Silva',
-        nomeExibicao: 'Mari Silva',
-        emailPrincipal: 'mariana.souza@example.invalid',
-        telefone: '+5565999990000',
-        rga: '2026123456',
-        cursoId: 'AGRO',
-        cursoNomeOutro: '',
-        dataIngresso: '2026-11-01',
-        semestreEntrada: '2026/2',
-        formaIngresso: 'PROCESSO_SELETIVO',
-        origemCadastro: 'CADASTRO_MANUAL',
-        documentoReferencia: 'Ata 01/2026',
-        observacaoAdministrativa: 'Admissão excepcional homologada pela Diretoria.',
-        dadosComplementares: { dataNascimento: '', instagram: '', paisOrigemCodigo: '', municipioOrigemCodigo: '', cidadeNatal: '', ufOrigem: '', regiaoOrigem: '' }
-      },
-      approval: { reference: 'ADM_' + op, confirmedByUid: 'CF_ADMIN', previouslyApproved: true }
+  const facts = {
+    schemaVersion: 'member-administrative-ingress-v1',
+    personId: pid,
+    policyRevision: 1,
+    courseRevision: 1,
+    semesterId: 'SEM_2026_2',
+    semesterRevision: 1,
+    registration: {
+      modalidadeCadastro: 'RAPIDO',
+      nomeCompleto: 'Mariana Souza e Silva',
+      nomeExibicao: 'Mari Silva',
+      emailPrincipal: 'mariana.souza@example.invalid',
+      telefone: '+5565999990000',
+      rga: '2026123456',
+      cursoId: 'AGRO',
+      cursoNomeOutro: '',
+      dataIngresso: '2026-11-01',
+      semestreEntrada: '2026/2',
+      formaIngresso: 'PROCESSO_SELETIVO',
+      origemCadastro: 'CADASTRO_MANUAL',
+      documentoReferencia: 'Ata 01/2026',
+      observacaoAdministrativa: 'Admissão excepcional homologada pela Diretoria.',
+      dadosComplementares: { dataNascimento: '', instagram: '', paisOrigemCodigo: '', municipioOrigemCodigo: '', cidadeNatal: '', ufOrigem: '', regiaoOrigem: '' }
     },
-    expectedRevisions: []
+    approval: { reference: 'ADM_' + op, confirmedByUid: 'CF_ADMIN', previouslyApproved: true }
+  };
+  const actContent = {
+    schemaVersion: 'member-act-content-v13',
+    commandType: cmd.commandType,
+    target: cmd.target,
+    payload: cmd.payload,
+    expectedRevisions: cmd.expectedRevisions,
+    evidenceRefs: cmd.evidenceRefs,
+    decisionRef: cmd.decisionRef,
+    facts
+  };
+  const contentHash = JSON.parse(domain.run('(v)=>f4Core_().hash(v)', actContent));
+  docs['memberEvidenceContents/' + contentHash] = actContent;
+  docs['memberEvidenceAttestations/EV_1'] = {
+    schemaVersion: 'member-evidence-attestation-v13',
+    id: 'EV_1',
+    revision: 1,
+    active: true,
+    kind: 'BOARD_DECISION',
+    holderId: pid,
+    linkId: 'V_' + op,
+    targetResourceIds: ['memberIdentities/' + pid, 'memberLinks/V_' + op, 'memberPrivateProfiles/' + pid],
+    effect: 'INGRESSO',
+    effectiveDate: '2026-11-01',
+    issuerRef: 'CF_ADMIN',
+    approvalRef: 'ADM_' + op,
+    contentHash,
+    verifiedAt: Timestamp.fromMillis(f.now - 1000),
+    expiresAt: Timestamp.fromMillis(f.now + 3600000)
   };
 
   const prop = JSON.parse(domain.run('(x)=>f4MemberIngressCommands_().proposal(nodeRead,x.cmd,x.now)', { cmd, now: f.now }));
