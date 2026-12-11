@@ -50,7 +50,7 @@ function f4DevAdmin_(){
 function f4DevAdministrativeAccess_(){
  const C=f4Core_(),K=f4MemberAuthzContracts_(),N=K.need;
  const path=uid=>'coreDevAdministrativeGrants/'+uid;
- const fields={PEOPLE_DIRECTORY_READ:['idPessoa','displayLabel','state','categories','functions','relations','history'],MEMBERS_PROFILE_CORRECT:['displayName','cpf','rga','birthDate','countryCode','courseId'],INSTITUTIONAL_DIRECTORY_READ:['summary','fields','provenance','issues','canonical'],INSTITUTIONAL_GOVERNANCE_DRAFT:['draft'],MEMBERS_INGRESS_EXECUTE:['preRegister']};
+ const fields={PEOPLE_DIRECTORY_READ:['idPessoa','displayLabel','state','categories','functions','relations','history'],PEOPLE_CADASTRAL_READ:['displayName','preferredName','rga','contactEmail','phone','course','academicReference','accountBindingStatus','profileCompleteness','cpfMasked','cpfReveal','birthDate','naturalness','sex','individualAuthorizations'],MEMBERS_PROFILE_CORRECT:['displayName','cpf','rga','birthDate','countryCode','courseId'],INSTITUTIONAL_DIRECTORY_READ:['summary','fields','provenance','issues','canonical'],INSTITUTIONAL_GOVERNANCE_DRAFT:['draft'],MEMBERS_INGRESS_EXECUTE:['preRegister']};
  function source(get,identity,now,cap){
   // Check the server destination BEFORE reading any copied DEV grant in PROD.
   if(f4ExecutionEnvironment_().production||!f4DevBoundary_().permit({environment:'DEV',projectId:'geapa-convergencia-dev',database:'(default)'}))return null;

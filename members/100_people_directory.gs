@@ -110,7 +110,7 @@ function f4PeopleDirectory_({config,identity,clock=Date.now}) {
      // A history grant must not bypass the independent state/function masks.
      detail.presentation={...view,links:view.links.map(({state,...link})=>({...link,...(mask.includes('state')?{state}:{})})),tenures:mask.includes('functions')?view.tenures:[]};
     }
-    detail.privateFieldsAvailable=false;
+    detail.privateFieldsAvailable=f4PeopleCadastralReader_({config,identity,clock}).probeAvailability(get,p.personId,now);
     return {ok:true,data:detail,validUntil:a.expiresAt};
    }
    const staticSet=new Set(a.ids);

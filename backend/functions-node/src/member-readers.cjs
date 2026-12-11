@@ -1,6 +1,6 @@
 'use strict';
 // Transport and derived-write limits only; private DTOs and policies remain Core.
-const routes=Object.freeze(['/admin/frequencia-rh/providencias','/admin/pessoas','/admin/pessoas/detalhe','/members/own','/members/operational-context','/meu-vinculo/acompanhamento','/meu-perfil/correcoes','/admin/correcoes-cadastrais','/admin/correcoes-cadastrais/detalhe','/admin/membros','/admin/ingressos-membros','/admin/ingressos-membros/catalogos','/meu-vinculo/opcoes','/meu-vinculo/solicitacoes','/admin/solicitacoes-vinculo','/admin/solicitacoes-vinculo/detalhe','/meu-vinculo/notificacoes','/meu-vinculo/notificacoes/leitura']);
+const routes=Object.freeze(['/admin/frequencia-rh/providencias','/admin/pessoas','/admin/pessoas/detalhe','/admin/pessoas/dados-cadastrais','/members/own','/members/operational-context','/meu-vinculo/acompanhamento','/meu-perfil/correcoes','/admin/correcoes-cadastrais','/admin/correcoes-cadastrais/detalhe','/admin/membros','/admin/ingressos-membros','/admin/ingressos-membros/catalogos','/meu-vinculo/opcoes','/meu-vinculo/solicitacoes','/admin/solicitacoes-vinculo','/admin/solicitacoes-vinculo/detalhe','/meu-vinculo/notificacoes','/meu-vinculo/notificacoes/leitura']);
 const projections={'/members/own':'self','/members/operational-context':'members_context','/admin/ingressos-membros/catalogos':'members_catalog','/meu-vinculo/opcoes':'members_self','/meu-vinculo/solicitacoes':'members_self'};
 // Validate the exact receipt transitions against documents read by the same transaction.
 function validateNotificationWrites(s,params,uid){
@@ -36,6 +36,19 @@ function validateNotificationWrites(s,params,uid){
 function validateWrites(s,request,uid){
  const {fail}=require('./environment.cjs'),{decode}=require('./firestore.cjs');
  if(request.route==='/meu-vinculo/notificacoes/leitura')return validateNotificationWrites(s,request.params,uid);
+ if(request.route==='/admin/pessoas/dados-cadastrais'){
+  if(s.writes.length!==2)fail('PILOT_WRITE_DENIED');
+  let seenAudit=false,seenCounter=false;
+  for(const w of s.writes){
+   if(w.mode!=='set'||Buffer.byteLength(JSON.stringify(w.data))>=65536)fail('PILOT_WRITE_DENIED');
+   const d=decode(w.data);
+   if(/^memberAudit\/[a-f0-9]{32}$/.test(w.path)&&d.schemaVersion==='member-cadastral-read-v1'&&d.actorUid===uid&&d.targetPersonId===request.params?.personId&&d.revealCpf===(request.params?.revealCpf===true)&&d.result==='ALLOWED'&&!seenAudit){seenAudit=true;continue;}
+   if(/^memberCadastralReadCounters\/PCR_[a-f0-9]{32}$/.test(w.path)&&d.schemaVersion==='member-cadastral-read-counter-v1'&&d.uid===uid&&!seenCounter){seenCounter=true;continue;}
+   fail('PILOT_WRITE_DENIED');
+  }
+  if(!seenAudit||!seenCounter)fail('PILOT_WRITE_DENIED');
+  return;
+ }
  if(s.writes.length>1)fail('PILOT_WRITE_DENIED');
  for(const w of s.writes){const d=decode(w.data),id=projections[request.route];
   if(w.mode!=='set'||Buffer.byteLength(JSON.stringify(w.data))>=700000)fail('PILOT_WRITE_DENIED');
