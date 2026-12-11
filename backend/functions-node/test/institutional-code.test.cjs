@@ -127,9 +127,13 @@ test('mutation plan: atomic counter allocation, concurrency conflict, idempotent
   const { domain } = loadDomainWith(docs);
 
   const runMutation = (id, changes, expectedHeadRev = 0) => JSON.parse(domain.run(
-    '(x)=>f4MemberMutationPlan_().engine(nodeRead("memberAuthorityControl/MEMBERS")).mutation(nodeRead,x)',
-    { id, expected: expectedHeadRev, changes, now, boardExpected: {} }
+    '(x)=>{const db=f4Firestore_().connect({environment:"SYNTHETIC_LOCAL",projectId:"demo-geapa-m04-local",database:"(default)",host:"127.0.0.1",port:8184});return db.transaction(tx=>f4MemberMutationPlan_().planMutation(tx,{id:x.id,expected:x.expected,changes:x.changes,now:x.now,boardExpected:{},mode:"LEGACY"}));}',
+    { id, expected: expectedHeadRev, changes, now }
   ));
+  const indexPlan = plan => Object.fromEntries(
+    [...plan.sourceWrites, ...plan.headWrites, ...plan.claimWrites, ...plan.projectionWrites, ...plan.technicalWrites]
+      .map(w => [w.path, w.data])
+  );
 
   const p1 = 'P_11111111111111111111111111111111';
   const p2 = 'P_22222222222222222222222222222222';
@@ -180,41 +184,43 @@ test('mutation plan: atomic counter allocation, concurrency conflict, idempotent
   };
 
   // 1. Atomic allocation for p1
-  const res1 = runMutation(p1, [
+  const plan1 = runMutation(p1, [
     { path: 'memberIdentities/' + p1, expectedRevision: 0, data: idDoc1 },
     { path: 'memberPrivateProfiles/' + p1, expectedRevision: 0, data: privDoc1 },
     { path: 'memberLinks/VINC-P1', expectedRevision: 0, data: linkDoc1 },
     { path: 'memberEvents/EVT-P1', expectedRevision: 0, data: evtDoc1 }
   ]);
-  assert.equal(res1.pending['memberIdentities/' + p1].institutionalCode, 'GEAPA-000102');
-  assert.equal(res1.pending['memberInstitutionalCodeCounters/current'].lastIssued, 102);
-  assert.equal(res1.pending['memberInstitutionalCodeCounters/current'].lastCode, 'GEAPA-000102');
-  assert.equal(res1.pending['memberInstitutionalCodeCounters/current'].revision, 2);
-  assert.equal(res1.pending['memberInstitutionalCodeCounters/current'].lastPersonId, p1);
-  assert.equal(res1.output['memberPortalProfiles/' + p1].institutionalCode, 'GEAPA-000102');
-  assert.equal(res1.output['memberStatusViews/' + p1].institutionalCode, 'GEAPA-000102');
+  assert.ok(plan1.technicalWrites.some(w => w.path === 'memberInstitutionalCodeCounters/current'));
+  const res1 = indexPlan(plan1);
+  assert.equal(res1['memberIdentities/' + p1].institutionalCode, 'GEAPA-000102');
+  assert.equal(res1['memberInstitutionalCodeCounters/current'].lastIssued, 102);
+  assert.equal(res1['memberInstitutionalCodeCounters/current'].lastCode, 'GEAPA-000102');
+  assert.equal(res1['memberInstitutionalCodeCounters/current'].revision, 2);
+  assert.equal(res1['memberInstitutionalCodeCounters/current'].lastPersonId, p1);
+  assert.equal(res1['memberPortalProfiles/' + p1].institutionalCode, 'GEAPA-000102');
+  assert.equal(res1['memberStatusViews/' + p1].institutionalCode, 'GEAPA-000102');
 
   const claimHash102 = institutionalCodeClaimId('GEAPA-000102');
-  assert.equal(res1.pending['memberIdentifierClaims/' + claimHash102].idPessoa, p1);
-  assert.equal(res1.pending['memberIdentifierClaims/' + claimHash102].active, true);
+  assert.equal(res1['memberIdentifierClaims/' + claimHash102].idPessoa, p1);
+  assert.equal(res1['memberIdentifierClaims/' + claimHash102].active, true);
   // Claim hash from script matches Core C.hash!
   const coreClaimHash = JSON.parse(domain.run('(v)=>f4Core_().hash(v)', { kind: 'INSTITUTIONAL_CODE', value: 'GEAPA-000102' }));
   assert.equal(coreClaimHash, claimHash102);
 
   // Commit p1 into in-memory store
-  Object.assign(docs, res1.pending, res1.output);
+  Object.assign(docs, res1);
 
   // 2. Simultaneous creation p2 gets 103
   const idDoc2 = { ...idDoc1, id: p2, idPessoa: p2, displayName: 'Gabriel Augusto Almeida' };
-  const res2 = runMutation(p2, [
+  const res2 = indexPlan(runMutation(p2, [
     { path: 'memberIdentities/' + p2, expectedRevision: 0, data: idDoc2 }
-  ]);
-  assert.equal(res2.pending['memberIdentities/' + p2].institutionalCode, 'GEAPA-000103');
-  assert.equal(res2.pending['memberInstitutionalCodeCounters/current'].lastIssued, 103);
-  Object.assign(docs, res2.pending, res2.output);
+  ]));
+  assert.equal(res2['memberIdentities/' + p2].institutionalCode, 'GEAPA-000103');
+  assert.equal(res2['memberInstitutionalCodeCounters/current'].lastIssued, 103);
+  Object.assign(docs, res2);
 
   // 3. Reusing/updating existing identity preserves institutionalCode and blocks mutating it
-  const reusedUpdate = runMutation(p1, [
+  const reusedPlan = runMutation(p1, [
     {
       path: 'memberLinks/VINC-P1-EFET',
       expectedRevision: 0,
@@ -236,8 +242,9 @@ test('mutation plan: atomic counter allocation, concurrency conflict, idempotent
       data: { ...evtDoc1, id: 'EVT-P1-EFET', idVinculo: 'VINC-P1-EFET', type: 'EFETIVACAO', effect: 'EFETIVACAO', effectiveDate: '2026-11-15' }
     }
   ], 1);
-  assert.equal(reusedUpdate.output['memberPortalProfiles/' + p1].institutionalCode, 'GEAPA-000102');
-  assert.equal(reusedUpdate.pending['memberInstitutionalCodeCounters/current'], undefined);
+  const reusedUpdate = indexPlan(reusedPlan);
+  assert.equal(reusedUpdate['memberPortalProfiles/' + p1].institutionalCode, 'GEAPA-000102');
+  assert.equal(reusedUpdate['memberInstitutionalCodeCounters/current'], undefined);
 
   // Attempt to alter existing institutionalCode on p1 must fail with M1_REASSOCIATION_DENIED
   assert.throws(() => runMutation(p1, [
@@ -279,7 +286,7 @@ test('mutation plan: atomic counter allocation, concurrency conflict, idempotent
 
   // 5. Technical account never consumes counter
   const techId = 'TECH_ACCOUNT_99';
-  const resTech = runMutation(techId, [
+  const resTech = indexPlan(runMutation(techId, [
     {
       path: 'memberIdentities/' + techId,
       expectedRevision: 0,
@@ -294,9 +301,9 @@ test('mutation plan: atomic counter allocation, concurrency conflict, idempotent
         active: true
       }
     }
-  ]);
-  assert.equal(resTech.pending['memberIdentities/' + techId].institutionalCode, undefined);
-  assert.equal(resTech.pending['memberInstitutionalCodeCounters/current'], undefined);
+  ]));
+  assert.equal(resTech['memberIdentities/' + techId].institutionalCode, undefined);
+  assert.equal(resTech['memberInstitutionalCodeCounters/current'], undefined);
   assert.equal(docs['memberInstitutionalCodeCounters/current'].lastIssued, 103);
 
   // 6. Exhaustion at 999999 fails cleanly with INSTITUTIONAL_CODE_EXHAUSTED
@@ -319,7 +326,16 @@ test('mutation plan: atomic counter allocation, concurrency conflict, idempotent
 test('repository & consumer confirmation: preferredName and institutionalCode project cleanly onto safe-profile-v11 and pass status confirmation', () => {
   const f = seed();
   const docs = Object.fromEntries(Object.entries(f.docs).map(([p, v]) => [p, decode({ mapValue: v })]));
-  docs['memberPrivateProfiles/PES-000001'].preferredName = 'Ana Paula (Ana)';
+  docs['memberPrivateProfiles/PES-000001'] = {
+    schemaVersion: 'm1-memberPrivateProfiles-v2',
+    id: 'PES-000001',
+    revision: 1,
+    origin: 'M13_COMMAND',
+    idPessoa: 'PES-000001',
+    contactEmail: 'ana.paula@example.invalid',
+    academicReference: '20260001',
+    preferredName: 'Ana Paula (Ana)'
+  };
   docs['memberIdentities/PES-000001'].institutionalCode = 'GEAPA-000001';
   const { domain } = loadDomainWith(docs, ['members/86_member_consumers.gs']);
 
@@ -373,22 +389,23 @@ test('people directory: search supports GEAPA-XXXXXX case-insensitively and exac
   const pTarget = h.ids[2];
   h.docs['memberIdentities/' + pTarget].institutionalCode = 'GEAPA-000102';
   const rLower = h.read({ query: 'geapa-000102' });
-  assert.equal(rLower.items.length, 1);
-  assert.equal(rLower.items[0].idPessoa, pTarget);
-  assert.equal(rLower.items[0].institutionalCode, 'GEAPA-000102');
+  assert.equal(rLower.data.items.length, 1);
+  assert.equal(rLower.data.items[0].idPessoa, pTarget);
+  assert.equal(rLower.data.items[0].institutionalCode, 'GEAPA-000102');
 
   const rNum = h.read({ query: '000102' });
-  assert.equal(rNum.items.length, 1);
-  assert.equal(rNum.items[0].idPessoa, pTarget);
+  assert.equal(rNum.data.items.length, 1);
+  assert.equal(rNum.data.items[0].idPessoa, pTarget);
 
   // Non-attributed persons omit institutionalCode
   const rAll = h.read({ query: '' });
-  const withoutCode = rAll.items.find(x => x.idPessoa !== pTarget);
+  const withoutCode = rAll.data.items.find(x => x.idPessoa !== pTarget);
   assert.equal(Object.hasOwn(withoutCode, 'institutionalCode'), false);
 });
 
 test('member-executor write boundary: rejects direct/unauthorized writes to memberInstitutionalCodeCounters/current and accepts monotonic ingress counter increment', () => {
-  const store = new MemberStore({}, { uid: 'ACT_1' });
+  const store = new MemberStore({ projectId: 'demo-geapa-functions-local', doc: p => ({ path: p }) }, { uid: 'ACT_1' });
+  store.active = { cache: new Map(), touched: new Set(), missing: new Set() };
   store.operationId = '1'.repeat(32);
   store.personId = 'P_' + '2'.repeat(32);
   store.routeId = 'MEMBERS_INGRESS';

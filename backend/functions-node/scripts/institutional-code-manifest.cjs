@@ -110,7 +110,8 @@ function planInstitutionalCodeAttribution(inputs) {
     }
   }
 
-  const nextRegularStart = historicalMaxRegular + 1;
+  const baselineMaxRegular = historicalMaxRegular;
+  const nextRegularStart = baselineMaxRegular + 1;
   const pendingP = [];
   const entriesById = new Map();
   let conflicts = [];
@@ -283,7 +284,7 @@ function planInstitutionalCodeAttribution(inputs) {
     regularPesCount: entries.filter(e => e.kind === 'PES' && e.eligibility === 'ELIGIBLE' && e.criterion === 'PES_PRESERVE_NUMERIC').length,
     syntheticPesCount: entries.filter(e => e.kind === 'PES' && e.criterion.includes('SYNTHETIC')).length,
     pHexCount: entries.filter(e => e.kind === 'P_HEX').length,
-    historicalMaxRegular,
+    historicalMaxRegular: baselineMaxRegular,
     existingCounterLastIssued: counterLastIssued,
     nextSequenceStart: nextRegularStart,
     targetCounterLastIssued: Math.max(counterLastIssued, lastAssignedRegular),
