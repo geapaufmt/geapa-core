@@ -636,11 +636,44 @@ async function applyDevManifest(db, projectId, manifest, options = {}) {
         ...(Array.isArray(curHead.paths) ? curHead.paths : []),
         'memberCurrentFunctions/' + id + '/index/current',
         'memberCurrentDirectors/' + id + '/index/current',
-        'memberTransitionQueue/' + id
+        'memberTransitionQueue/' + id,
+        'presentationCapacityHeads/registry',
+        'presentationMemberViews/' + id
       ]);
 
+      const preloadDeps = new Set();
+      for (const p of Array.isArray(curHead.paths) ? curHead.paths : []) {
+        if (p.startsWith('memberFunctions/')) {
+          const fn = cache.get(p);
+          if (fn?.idDiretoria) {
+            preloadDeps.add('memberBoardHeads/' + fn.idDiretoria);
+            preloadDeps.add('memberGovernanceBoards/' + fn.idDiretoria);
+          }
+          if (fn?.idTermo) {
+            preloadDeps.add('memberGovernanceBoardTerms/' + fn.idTermo);
+            preloadDeps.add('memberGovernanceTerms/' + fn.idTermo);
+          }
+          if (fn?.idCargo) {
+            preloadDeps.add('memberRoleCatalog/' + fn.idCargo);
+          }
+        }
+      }
+      for (const col of ['memberCurrentFunctions', 'memberCurrentDirectors']) {
+        const idx = cache.get(col + '/' + id + '/index/current');
+        for (const itemId of idx?.ids || []) {
+          preloadDeps.add(col + '/' + id + '/items/' + itemId);
+          if (col === 'memberCurrentFunctions') {
+            preloadDeps.add('memberFunctionProofs/' + id + '/items/' + itemId);
+          }
+        }
+      }
+      if (preloadDeps.size > 0) {
+        await loadPaths([...preloadDeps]);
+      }
+
       let plan = null;
-      for (let round = 0; round < 8; round++) {
+      let lastMissing = [];
+      for (let round = 0; round < 64; round++) {
         const res = computeCanonicalAttributionPlan(
           cache,
           id,
@@ -655,9 +688,10 @@ async function applyDevManifest(db, projectId, manifest, options = {}) {
           plan = res;
           break;
         }
+        lastMissing = res.missing;
         await loadPaths(res.missing);
       }
-      if (!plan) throw new Error('CANONICAL_PLAN_INCOMPLETE:' + id);
+      if (!plan) throw new Error('CANONICAL_PLAN_INCOMPLETE:' + id + ':' + lastMissing.join(','));
 
       for (const [docPath, encoded] of Object.entries(plan.writes)) {
         tx.set(db.doc(docPath), decodeFirestoreValue(encoded, TsCtor));
