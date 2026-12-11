@@ -22,7 +22,7 @@ function control(c,uid,route,linkedSynthetic=false,selfMemberActive=false){
  return c;
 }
 class ReaderStore extends Store{
- constructor(db,identity,request,pinned){super(db,identity);this.request=request;this.pinned=pinned;this.specializedReaders=true;this.queryConcurrency=4;this.discoveryDiagnostics=request.route==='/admin/gestao-institucional'&&request.params?.section==='governance';if(request.route==='/admin/pessoas')this.maxCacheDocs=3300;}
+ constructor(db,identity,request,pinned){super(db,identity);this.request=request;this.pinned=pinned;this.specializedReaders=true;this.queryConcurrency=4;this.discoveryDiagnostics=request.route==='/admin/gestao-institucional'&&request.params?.section==='governance';if(request.route==='/admin/pessoas'||this.discoveryDiagnostics)this.maxCacheDocs=3300;}
  guard(){
   fence();const raw=this.hostRead(CONTROL);
   const linked=require('./dev-linked-reader-scope.cjs').admitted(p=>this.hostRead(p),this.identity.uid,this.request.route,Date.now(),require('./environment.cjs').PRODUCTION);
