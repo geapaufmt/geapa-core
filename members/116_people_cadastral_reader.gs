@@ -132,12 +132,14 @@ function f4PeopleCadastralReader_({config,identity,clock=Date.now,auditClock=clo
    const counterId='PCR_'+C.hash({uid:identity.uid,env:config.environment}).slice(0,32);
    const counterPath='memberCadastralReadCounters/'+counterId;
    const prevCounter=get(counterPath);
-   const auditAt=auditClock();
-   const auditId=C.hash({kind:cap,uid:identity.uid,target:p.personId,purpose,revealCpf,at:auditAt}).slice(0,32);
-   const auditPath='memberAudit/'+auditId;
-   get(auditPath);
-
    if(prevCounter)N(prevCounter.schemaVersion==='member-cadastral-read-counter-v1'&&prevCounter.uid===identity.uid,'RECONCILIATION_REQUIRED');
+   const nextCounterRevision=(prevCounter?.revision||0)+1;
+   const auditAt=auditClock();
+   const auditId=C.hash({kind:cap,uid:identity.uid,target:p.personId,purpose,revealCpf,counterRev:nextCounterRevision,at:auditAt}).slice(0,32);
+   const auditPath='memberAudit/'+auditId;
+   const existingAudit=get(auditPath);
+   N(!existingAudit,'REVISION_CONFLICT');
+
    const inWindow=!!(prevCounter&&Number.isSafeInteger(prevCounter.windowStart)&&(now<prevCounter.windowStart||(now-prevCounter.windowStart)<WINDOW_MS));
    const windowStart=inWindow?prevCounter.windowStart:now;
    const nextReads=(inWindow?prevCounter.readCount:0)+1;
@@ -167,8 +169,7 @@ function f4PeopleCadastralReader_({config,identity,clock=Date.now,auditClock=clo
    if(revealCpf&&mask.includes('cpfReveal'))out.cpf=rawCpf;
    if(mask.includes('birthDate'))out.birthDate=priv?.birthDate??null;
    if(mask.includes('naturalness')){
-    const hasNat=!!(priv?.birthCity||priv?.stateCode||priv?.countryCode);
-    out.naturalness=hasNat?{city:priv?.birthCity??null,stateCode:priv?.stateCode??null,countryCode:priv?.countryCode??null}:null;
+    out.naturalness=priv?.birthCity?{city:priv.birthCity}:null;
    }
    if(mask.includes('sex'))out.sex=priv?.sex??null;
    if(mask.includes('individualAuthorizations')){
