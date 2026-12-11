@@ -24,7 +24,10 @@ const { PROJECT } = require('../src/environment.cjs');
 const { setup } = require('./people-fixture.cjs');
 const {
   planInstitutionalCodeAttribution,
+  applyAuthorizedManifest,
   applyDevManifest,
+  computeManifestDigest,
+  validateProdApplyOptions,
   institutionalCodeClaimId
 } = require('../scripts/institutional-code-manifest.cjs');
 
@@ -1073,4 +1076,217 @@ test('applyDevManifest handles identities with >= 2 functions/terms requiring > 
   assert.equal(store.get('memberIdentities/' + pesId).institutionalCode, 'GEAPA-000008');
   assert.equal(store.get('memberPortalProfiles/' + pesId).institutionalCode, 'GEAPA-000008');
   assert.equal(store.get('memberIdentifierClaims/' + institutionalCodeClaimId('GEAPA-000008')).idPessoa, pesId);
+});
+
+test('PROD authorized manifest apply: enforces explicit gates, detects drift, resumes after interruption, reconciles concurrent arrivals, and writes PII-free audit', async () => {
+  const f = seed();
+  const docs = Object.fromEntries(Object.entries(f.docs).map(([p, v]) => [p, decode({ mapValue: v })]));
+  const p1 = 'P_' + 'a'.repeat(32);
+  const p2 = 'P_' + 'b'.repeat(32);
+  const pConcurrent = 'P_' + 'c'.repeat(32);
+
+  const addPerson = (id, name, createdDate, linkType = 'MEMBRO_INGRESSANTE', effect = 'INGRESSO') => {
+    docs['memberIdentities/' + id] = {
+      schemaVersion: 'm1-memberIdentities-v1',
+      id,
+      revision: 1,
+      origin: 'M13_COMMAND',
+      idPessoa: id,
+      displayName: name,
+      technicalAccount: false,
+      active: true
+    };
+    docs['memberLinks/LNK_' + id] = {
+      schemaVersion: 'm1-memberLinks-v1',
+      id: 'LNK_' + id,
+      revision: 1,
+      origin: 'M13_COMMAND',
+      idPessoa: id,
+      type: linkType,
+      startDate: createdDate,
+      endDate: null,
+      exitDate: null
+    };
+    docs['memberEvents/EVT_' + id] = {
+      schemaVersion: 'm1-memberEvents-v1',
+      id: 'EVT_' + id,
+      revision: 1,
+      origin: 'M13_COMMAND',
+      idPessoa: id,
+      idVinculo: 'LNK_' + id,
+      type: effect,
+      effect,
+      effectiveDate: createdDate,
+      endDate: null,
+      supersedes: null,
+      correctionPath: null,
+      prior: null
+    };
+    docs['memberAggregateHeads/' + id] = {
+      schemaVersion: 'm11-head-v1',
+      id,
+      kind: 'PERSON',
+      revision: 1,
+      paths: ['memberIdentities/' + id, 'memberLinks/LNK_' + id, 'memberEvents/EVT_' + id].sort()
+    };
+  };
+
+  addPerson(p1, 'SEGREDO PROD 1', '2026-10-01');
+  addPerson(p2, 'SEGREDO PROD 2', '2026-10-02');
+  docs['memberInstitutionalCodeCounters/current'] = {
+    schemaVersion: 'member-institutional-code-counter-v1',
+    id: 'current',
+    enabled: false,
+    revision: 1,
+    lastIssued: 101,
+    maxNumber: 999999,
+    lastPersonId: 'PES-000101',
+    lastCode: 'GEAPA-000101'
+  };
+
+  const buildManifestFromDocs = () => planInstitutionalCodeAttribution({
+    projectId: 'portal-geapa',
+    identities: Object.entries(docs)
+      .filter(([k]) => k.startsWith('memberIdentities/'))
+      .map(([, v]) => ({
+        id: v.id,
+        data: v,
+        headRevision: docs['memberAggregateHeads/' + v.id]?.revision || null,
+        createdAtMs: docs['memberEvents/EVT_' + v.id]
+          ? Date.parse(docs['memberEvents/EVT_' + v.id].effectiveDate + 'T12:00:00-04:00')
+          : null
+      })),
+    historicalPesIds: ['PES-000101'],
+    existingClaims: Object.fromEntries(
+      Object.entries(docs)
+        .filter(([k]) => k.startsWith('memberIdentifierClaims/'))
+        .map(([k, v]) => [k.split('/')[1], v])
+    ),
+    existingCounter: docs['memberInstitutionalCodeCounters/current'] || null
+  });
+
+  const approvedManifest = buildManifestFromDocs();
+  const approvedDigest = computeManifestDigest(approvedManifest);
+  assert.equal(approvedDigest, computeManifestDigest(approvedManifest));
+  assert.equal(approvedManifest.summary.targetCounterLastIssued, 103);
+
+  const makeMockDb = (store, failOnPath = null) => ({
+    doc: p => ({ path: p }),
+    async runTransaction(fn) {
+      const staged = [];
+      const tx = {
+        get: async ref => ({ exists: store[ref.path] !== undefined, data: () => store[ref.path] }),
+        getAll: async (...refs) => refs.map(ref => ({ exists: store[ref.path] !== undefined, data: () => store[ref.path] })),
+        set: (ref, data) => staged.push({ op: 'set', path: ref.path, data }),
+        delete: ref => staged.push({ op: 'delete', path: ref.path })
+      };
+      const out = await fn(tx);
+      if (failOnPath && staged.some(s => s.path === failOnPath)) {
+        throw new Error('SIMULATED_PROD_INTERRUPTION:' + failOnPath);
+      }
+      for (const s of staged) {
+        if (s.op === 'set') store[s.path] = s.data;
+        else delete store[s.path];
+      }
+      return out;
+    }
+  });
+
+  // 1. Legacy applyDevManifest still refuses portal-geapa unconditionally
+  await assert.rejects(
+    () => applyDevManifest(makeMockDb(docs), 'portal-geapa', approvedManifest),
+    /PROD_WRITE_FORBIDDEN_IN_CAMPAIGN/
+  );
+
+  // 2. validateProdApplyOptions refuses missing flags, bad digest, bad env, synthetic flag
+  assert.throws(() => validateProdApplyOptions('portal-geapa', {}), /PROD_AUTHORIZATION_REQUIRED/);
+  assert.throws(() => validateProdApplyOptions('portal-geapa', {
+    authorizeProd: true, cliProdMode: true, confirmEnvironment: 'DEV',
+    approvalRef: 'PROD_GATE_20261211', approvedManifest, approvedManifestSha256: approvedDigest
+  }), /PROD_ENVIRONMENT_CONFIRMATION_REQUIRED/);
+  assert.throws(() => validateProdApplyOptions('portal-geapa', {
+    authorizeProd: true, cliProdMode: true, confirmEnvironment: 'PROD',
+    approvalRef: 'bad', approvedManifest, approvedManifestSha256: approvedDigest
+  }), /PROD_APPROVAL_REF_REQUIRED/);
+  assert.throws(() => validateProdApplyOptions('portal-geapa', {
+    authorizeProd: true, cliProdMode: true, confirmEnvironment: 'PROD',
+    approvalRef: 'PROD_GATE_20261211', approvedManifest, approvedManifestSha256: '0'.repeat(64)
+  }), /APPROVED_MANIFEST_DIGEST_MISMATCH/);
+  assert.throws(() => validateProdApplyOptions('portal-geapa', {
+    authorizeProd: true, cliProdMode: true, confirmEnvironment: 'PROD',
+    approvalRef: 'PROD_GATE_20261211', approvedManifest, approvedManifestSha256: approvedDigest,
+    includeSyntheticPes: true
+  }), /SYNTHETIC_PES_FORBIDDEN_IN_PROD/);
+
+  // 3. Revision drift is rejected before any write
+  const driftedLive = buildManifestFromDocs();
+  driftedLive.entries.find(e => e.idPessoa === p1).expectedRevision = 99;
+  await assert.rejects(
+    () => applyAuthorizedManifest(makeMockDb(docs), 'portal-geapa', driftedLive, {
+      now: f.now,
+      Timestamp,
+      authorizeProd: true,
+      confirmEnvironment: 'PROD',
+      approvalRef: 'PROD_GATE_20261211',
+      approvedManifest,
+      approvedManifestSha256: approvedDigest,
+      reloadManifest: async () => buildManifestFromDocs()
+    }),
+    /APPROVED_MANIFEST_DRIFT_DETECTED/
+  );
+
+  // 4. Simulate interruption mid-apply on p2, then resume + concurrent arrival of pConcurrent before counter enable
+  const prodEnv = { environment: 'PROD', projectId: 'portal-geapa', database: '(default)', host: 'firestore.googleapis.com', port: 443 };
+  await assert.rejects(
+    () => applyAuthorizedManifest(makeMockDb(docs, 'memberIdentities/' + p2), 'portal-geapa', buildManifestFromDocs(), {
+      now: f.now,
+      Timestamp,
+      environment: prodEnv,
+      authorizeProd: true,
+      confirmEnvironment: 'PROD',
+      approvalRef: 'PROD_GATE_20261211',
+      approvedManifest,
+      approvedManifestSha256: approvedDigest,
+      reloadManifest: async () => buildManifestFromDocs()
+    }),
+    /SIMULATED_PROD_INTERRUPTION/
+  );
+  // Counter already pre-reserved at 103, p1 already attributed to 102, p2 still pending
+  assert.equal(docs['memberInstitutionalCodeCounters/current'].lastIssued, 103);
+  assert.equal(docs['memberInstitutionalCodeCounters/current'].enabled, false);
+  assert.equal(docs['memberIdentities/' + p1].institutionalCode, 'GEAPA-000102');
+  assert.equal(docs['memberIdentities/' + p2].institutionalCode, undefined);
+
+  // Concurrent admission creates pConcurrent while counter.enabled === false
+  addPerson(pConcurrent, 'SEGREDO CONCORRENTE', '2026-10-03');
+
+  // Resume with exact same approvedManifest + SHA-256: PES-000001 + p1 are NOOP, p2 finishes with 103, reconciliation gives pConcurrent 104, then enables counter!
+  const prodRes = await applyAuthorizedManifest(makeMockDb(docs), 'portal-geapa', buildManifestFromDocs(), {
+    now: f.now,
+    Timestamp,
+    environment: prodEnv,
+    authorizeProd: true,
+    confirmEnvironment: 'PROD',
+    approvalRef: 'PROD_GATE_20261211',
+    approvedManifest,
+    approvedManifestSha256: approvedDigest,
+    reloadManifest: async () => buildManifestFromDocs()
+  });
+
+  assert.equal(docs['memberIdentities/PES-000001'].institutionalCode, 'GEAPA-000001');
+  assert.equal(docs['memberIdentities/' + p1].institutionalCode, 'GEAPA-000102');
+  assert.equal(docs['memberIdentities/' + p2].institutionalCode, 'GEAPA-000103');
+  assert.equal(docs['memberIdentities/' + pConcurrent].institutionalCode, 'GEAPA-000104');
+  assert.equal(prodRes.reconciled, 1);
+  assert.equal(prodRes.counter.enabled, true);
+  assert.equal(prodRes.counter.lastIssued, 104);
+  assert.equal(prodRes.counter.lastCode, 'GEAPA-000104');
+
+  // PII-free administrative audit written
+  assert.ok(prodRes.auditId);
+  const auditDoc = docs['memberAudit/' + prodRes.auditId];
+  assert.equal(auditDoc.schemaVersion, 'institutional-code-manifest-apply-v1');
+  assert.equal(auditDoc.approvalRef, 'PROD_GATE_20261211');
+  assert.equal(auditDoc.manifestDigestSha256, approvedDigest);
+  assert.equal(JSON.stringify(auditDoc).includes('SEGREDO'), false);
 });

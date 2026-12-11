@@ -637,6 +637,86 @@ test('RECORD_EFFECTIVATION preserves active ASSESSORIA without extending endDate
   assert.equal(endEffect.changes.find(ch => ch.path === 'memberFunctions/' + fn.id).data.endDateReal, '2026-11-26');
 });
 
+test('ADVISOR_END succeeds even after advisor loses eligibility via SUSPENSO or DESLIGADO while blocking new appointments', () => {
+  for (const lossMode of ['SUSPENSO', 'DESLIGADO']) {
+    const ctx = createHarness();
+    const rec = ctx.create('ADVISOR_APPOINTMENT', {
+      personId: ctx.ingDynId,
+      linkId: ctx.ingDynLink,
+      responsibleFunctionId: 'VIG-002',
+      purpose: 'Assessoria antes de perder elegibilidade (' + lossMode + ')',
+      duties: 'Executar apoio operacional antes da transição disciplinar ou desligamento',
+      startDate: '2026-11-18',
+      endDate: '2026-12-20'
+    }, ctx.adminDirectorAuth);
+    const effect = ctx.enact(rec, ctx.adminDirectorAuth);
+    const fn = effect.changes.find(ch => ch.path.startsWith('memberFunctions/')).data;
+
+    ctx.docs['memberFunctions/' + fn.id] = fn;
+    ctx.docs['memberAggregateHeads/' + ctx.ingDynId].paths.push('memberFunctions/' + fn.id);
+
+    // Apply loss of eligibility (suspension or dismissal) and remove from active-state view as projections would
+    const evtId = 'EVT_LOSS_' + lossMode;
+    ctx.docs['memberEvents/' + evtId] = {
+      schemaVersion: 'm1-memberEvents-v1',
+      id: evtId,
+      revision: 1,
+      origin: 'SYNTHETIC',
+      idPessoa: ctx.ingDynId,
+      idVinculo: ctx.ingDynLink,
+      type: lossMode === 'SUSPENSO' ? 'SUSPENSAO' : 'DESLIGAMENTO',
+      effect: lossMode === 'SUSPENSO' ? 'SUSPENSAO' : 'DESLIGAMENTO',
+      effectiveDate: '2026-11-20',
+      endDate: lossMode === 'SUSPENSO' ? '2026-12-05' : null,
+      supersedes: null,
+      correctionPath: null,
+      prior: null
+    };
+    ctx.docs['memberAggregateHeads/' + ctx.ingDynId].paths.push('memberEvents/' + evtId);
+    ctx.docs['memberCurrentStates/' + ctx.ingDynId] = {
+      schemaVersion: 'member-state-v1',
+      idPessoa: ctx.ingDynId,
+      state: lossMode,
+      blocked: true,
+      sourceRevision: 2
+    };
+    ctx.h.now = Date.parse('2026-11-21T12:00:00-04:00');
+
+    // New advisor appointment must still be strictly blocked
+    assert.throws(() => ctx.create('ADVISOR_APPOINTMENT', {
+      personId: ctx.ingDynId,
+      linkId: ctx.ingDynLink,
+      responsibleFunctionId: 'VIG-002',
+      purpose: 'Nova nomeação deve falhar',
+      duties: 'Bloqueio esperado após perda de elegibilidade',
+      startDate: '2026-11-21',
+      endDate: '2026-12-10'
+    }, ctx.adminDirectorAuth), /SCOPE_INVALID|MEMBER_NOT_ELIGIBLE/);
+
+    // Dynamic candidate discovery still exposes ADVISOR_END (and NOT ADVISOR_APPOINTMENT / DIRECTOR_APPOINTMENT)
+    const list = ctx.candidates(ctx.adminDirectorAuth);
+    const lost = list.find(x => x.personId === ctx.ingDynId);
+    assert.ok(lost, lossMode + ' holder of open advisory function must remain discoverable for ADVISOR_END');
+    assert.equal(lost.state, lossMode);
+    assert.ok(lost.eligibleTypes.includes('ADVISOR_END'));
+    assert.ok(!lost.eligibleTypes.includes('ADVISOR_APPOINTMENT'));
+    assert.ok(!lost.eligibleTypes.includes('DIRECTOR_APPOINTMENT'));
+    assert.ok(lost.functions.some(f => f.id === fn.id && f.group === 'ASSESSORIA'));
+
+    // Administrative closure (ADVISOR_END) succeeds via BP_CREATE + BP_ENACT without altering loss state
+    const endRec = ctx.create('ADVISOR_END', {
+      personId: ctx.ingDynId,
+      functionId: fn.id,
+      endDate: '2026-11-21',
+      reason: 'RESPONSIBILITY_ENDED'
+    }, ctx.presidentAuth);
+    const endEffect = ctx.enact(endRec, ctx.presidentAuth);
+    const closedFn = endEffect.changes.find(ch => ch.path === 'memberFunctions/' + fn.id).data;
+    assert.equal(closedFn.endDateReal, '2026-11-21');
+    assert.equal(closedFn.endDatePlanned, '2026-12-20');
+  }
+});
+
 test('ReaderStore bumps maxCacheDocs to 3300 only for governance discovery route', () => {
   const db = { projectId: 'demo-geapa-functions-local' };
   const govStore = new ReaderStore(db, { uid: 'U1' }, { route: '/admin/gestao-institucional', params: { section: 'governance' } });
