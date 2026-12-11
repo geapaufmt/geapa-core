@@ -72,7 +72,7 @@ function f4ActivityContextActions_(options,id){
    extraordinary:allowed('ATTENDANCE_EXCEPTIONAL_WINDOW_OPEN')||allowed('ATTENDANCE_EXCEPTIONAL_WINDOW_CLOSE')?{
     eligible:eligibility.eligible,reason:eligibility.reason,canOpen:allowed('ATTENDANCE_EXCEPTIONAL_WINDOW_OPEN')&&eligibility.eligible&&!active,
     windows:windows.map(({ref,value:w})=>({id:ref.id,revision:w.revision,status:w.status==='OPEN'&&M.ms(w.newDeadline)<=now?'EXPIRED':w.status,deadline:M.ms(w.newDeadline),reasonCode:w.reasonCode,reason:w.reason,...f4ExceptionalWindowAttribution_(get,w),personIds:(w.personRefs||[]).map(r=>r.id),canClose:w.status==='OPEN'&&allowed('ATTENDANCE_EXCEPTIONAL_WINDOW_CLOSE',[ref])})),
-    recipients:eligibility.eligible?Object.values(c?.roster||{}).map(r=>get(M.path(r))).filter(f=>f?.activityRef?.id===id&&f.status==='ABSENT'&&f.applicableAtDate!==false&&f.countsAbsence!==false).map(f=>({id:f.personRef.id,label:get('memberIdentities/'+f.personRef.id)?.displayName||f.personRef.id})):[]}:null}};
+    recipients:eligibility.eligible?Object.values(c?.roster||{}).map(r=>get(M.path(r))).filter(f=>f?.activityRef?.id===id&&f.status==='ABSENT'&&f.applicableAtDate!==false&&f.countsAbsence!==false).map(f=>{const p=get('memberIdentities/'+f.personRef.id),pp=get('memberPortalProfiles/'+f.personRef.id);return {id:f.personRef.id,label:p?.displayName||f.personRef.id,...(pp?.preferredName?{preferredName:pp.preferredName}:{}),...(p?.institutionalCode?{institutionalCode:p.institutionalCode}:{})};}):[]}:null}};
  });
 }
 

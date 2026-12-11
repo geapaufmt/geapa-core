@@ -290,7 +290,7 @@ function f4BoardProcedures_(){
     if(['ORDINARY_EXTENSION','EXTRAORDINARY_EXTENSION','VOLUNTARY_EXIT','DIRECTOR_DISMISSAL'].includes(t))return fns.some(f=>f.group==='DIRETORIA');
     return true;
    });
-   return {personId:id,name:person.displayName,state:d.state.state,eligible:d.state.state==='MEMBRO_EFETIVO'&&!d.state.blocked,eligibleTypes,links:activeLinks,functions:fns};
+   return {personId:id,name:person.displayName,...(person.institutionalCode?{institutionalCode:person.institutionalCode}:{}),state:d.state.state,eligible:d.state.state==='MEMBRO_EFETIVO'&&!d.state.blocked,eligibleTypes,links:activeLinks,functions:fns};
   }).filter(Boolean);
  }
  function options(get,o,auth,c){

@@ -24,7 +24,7 @@ function f4MemberConsumers_(){
      if(!b||b.idPessoa!==r.target.personId)return {operationId:key.operationId,receipt:{state:d.state,code},canonical:{state:'COMMITTED'},projection:{kind:projectionKind,state:'NOT_CONFIRMED'}};
      const expected=d.revisionAfter.find(x=>x.resourceType==='memberAggregateHeads'&&x.id===b.idPessoa),p=tx.get('memberPortalProfiles/'+b.idPessoa).data(),h=tx.get('memberAggregateHeads/'+b.idPessoa).data();
      // Only the synchronous own display projection is confirmed, never public/contact/outbox.
-     if(expected&&p&&h&&h.revision===expected.revision&&p.sourceRevision===expected.revision){C.exact(p,['schemaVersion','idPessoa','displayLabel','sourceRevision']);N(p.schemaVersion==='safe-profile-v11'&&p.idPessoa===b.idPessoa&&typeof p.displayLabel==='string','SCHEMA_INVALID');projection='CONFIRMED';}
+     if(expected&&p&&h&&h.revision===expected.revision&&p.sourceRevision===expected.revision){C.exact(p,['schemaVersion','idPessoa','displayLabel','sourceRevision'].concat(Object.hasOwn(p,'preferredName')?['preferredName']:[],Object.hasOwn(p,'institutionalCode')?['institutionalCode']:[]));N(p.schemaVersion==='safe-profile-v11'&&p.idPessoa===b.idPessoa&&typeof p.displayLabel==='string'&&(!Object.hasOwn(p,'preferredName')||(typeof p.preferredName==='string'&&p.preferredName.trim().length>0))&&(!Object.hasOwn(p,'institutionalCode')||/^GEAPA-(?!000000$)[0-9]{6}$/.test(p.institutionalCode)),'SCHEMA_INVALID');projection='CONFIRMED';}
     }
    }
    return {operationId:key.operationId,receipt:{state:d.state,code},canonical:{state:d.state==='COMPLETED'?'COMMITTED':d.state==='FAILED'?'NOT_COMMITTED':'UNCONFIRMED'},projection:{kind:projectionKind,state:projection}};

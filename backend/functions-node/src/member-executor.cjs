@@ -66,6 +66,7 @@ class MemberStore extends Store{
    if(w.path==='portalReaderControl/current'){if(!old||d.generation!==old.generation+1)fail('PILOT_WRITE_DENIED');for(const k of Object.keys(old))if(k!=='generation'&&JSON.stringify(encode(old[k]))!==JSON.stringify(encode(d[k])))fail('PILOT_WRITE_DENIED');continue;}
    if(w.path==='portalReaderResourceFences/members_operations'){if(d.revision!==(old?.revision||0)+1)fail('PILOT_WRITE_DENIED');continue;}
    if(w.path==='presentationCapacityHeads/registry'){if(!old||d.membersEpoch!==old.membersEpoch+1)fail('PILOT_WRITE_DENIED');for(const k of Object.keys(old))if(!['membersEpoch','revision','updatedAt'].includes(k)&&JSON.stringify(encode(d[k]))!==JSON.stringify(encode(old[k])))fail('PILOT_WRITE_DENIED');continue;}
+   if(w.path==='memberInstitutionalCodeCounters/current'){if(this.preparation||this.prepared?.commandType!=='members.ingress.execute'||!['PRE_REGISTER','RECORD_INGRESS'].includes(this.prepared?.payload?.operation)||!old||old.enabled!==true||!Number.isSafeInteger(old.revision)||!Number.isSafeInteger(old.lastIssued)||d.schemaVersion!=='member-institutional-code-counter-v1'||d.id!=='current'||d.enabled!==true||d.revision!==old.revision+1||d.lastIssued!==old.lastIssued+1||d.maxNumber!==999999||d.lastIssued>d.maxNumber||d.lastPersonId!==person||d.lastCode!=='GEAPA-'+String(d.lastIssued).padStart(6,'0'))fail('PILOT_WRITE_DENIED');continue;}
    fail('PILOT_WRITE_DENIED');
   }
  }
