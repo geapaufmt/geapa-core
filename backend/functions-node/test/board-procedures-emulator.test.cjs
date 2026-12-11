@@ -209,5 +209,30 @@ test('board procedures use the governance transaction, own identities and origin
    a((await ref('institutionalGovernanceAudit/'+q.operationId).get()).exists);
    a.equal((await ref('memberLinks/VINC-002').get()).data().endDate,null);
   });
+
+  await t.test('incoming member can be appointed and ended as advisor via dynamic candidates without director eligibility',async()=>{
+   await cleanNewFunctions();await effectSeed();
+   const pid='P_'+'c'.repeat(32),lid='LNK_ING_DYN';
+   const b=db.batch();
+   b.set(ref('memberIdentities/'+pid),{schemaVersion:'m1-memberIdentities-v1',id:pid,revision:1,origin:'SYNTHETIC',idPessoa:pid,displayName:'Ingressante Dinamico Emulador',technicalAccount:false,active:true});
+   b.set(ref('memberLinks/'+lid),{schemaVersion:'m1-memberLinks-v1',id:lid,revision:1,origin:'SYNTHETIC',idPessoa:pid,type:'MEMBRO_INGRESSANTE',startDate:'2026-10-01',endDate:null,exitDate:null});
+   b.set(ref('memberEvents/EVT_ING_DYN'),{schemaVersion:'m1-memberEvents-v1',id:'EVT_ING_DYN',revision:1,origin:'SYNTHETIC',idPessoa:pid,idVinculo:lid,type:'INGRESSO',effect:'INGRESSO',effectiveDate:'2026-10-01',endDate:null,supersedes:null,correctionPath:null,prior:null});
+   b.set(ref('memberAggregateHeads/'+pid),{schemaVersion:'m11-head-v1',id:pid,kind:'PERSON',revision:1,paths:['memberIdentities/'+pid,'memberLinks/'+lid,'memberEvents/EVT_ING_DYN']});
+   b.set(ref('memberCurrentStates/'+pid),{schemaVersion:'member-state-v1',idPessoa:pid,state:'MEMBRO_INGRESSANTE',blocked:false,sourceRevision:1});
+   b.update(ref('institutionalGovernanceControl/current'),{'boardProcedures.dynamicTargetTypes':['ADVISOR_APPOINTMENT','ADVISOR_END']});
+   await b.commit();
+   await a.rejects(proposal('DIRECTOR_APPOINTMENT',{personId:pid,linkId:lid,roleId:'EXT_SYN',startDate:today,endDate:'2026-11-20'}),/SCOPE_INVALID|MEMBER_NOT_ELIGIBLE/);
+   await call('CF_OTHER','Execute',await prepare('CF_OTHER',{...input,expectedRevision:(await read())?.revision||0,proposal:{...input.proposal,type:'ADVISOR_APPOINTMENT',target:{personId:pid,linkId:lid,startDate:today,endDate:'2026-11-20',responsibleFunctionId:'VIG-002',purpose:'Assessoria sintética por ingressante',duties:'Apoio operacional exclusivo do emulador'}}}));
+   await action('CF_OTHER','BP_ENACT');
+   const enacted=(await read()).records[0],fnId=enacted.procedure.enactment.functionId;
+   a.equal((await ref('memberFunctions/'+fnId).get()).data().idCargo,'ADV_SYN');
+   a.equal((await ref('memberLinks/'+lid).get()).data().type,'MEMBRO_INGRESSANTE');
+   a.equal((await ref('memberCurrentDirectors/'+pid+'/items/'+fnId).get()).exists,false);
+   await call('CF_OTHER','Execute',await prepare('CF_OTHER',{...input,expectedRevision:(await read()).revision,proposal:{...input.proposal,type:'ADVISOR_END',target:{personId:pid,functionId:fnId,endDate:today,reason:'ASSIGNMENT_COMPLETED'}}}));
+   const endRec=(await read()).records.at(-1);
+   const endPrep=await prepare('CF_OTHER',{action:'BP_ENACT',id:endRec.id,expectedRevision:(await read()).revision,expectedRecordRevision:endRec.revision,reason:'Encerramento de assessoria de ingressante em emulador'});
+   await call('CF_OTHER','Execute',endPrep);
+   a.equal((await ref('memberFunctions/'+fnId).get()).data().endDateReal,today);
+  });
  }finally{await db.terminate();}
 });
