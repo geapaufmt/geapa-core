@@ -506,6 +506,20 @@ test('DIRETOR_ADMINISTRATIVO reads masked cadastral data, reveals CPF only on ex
   assert.equal(revealed.data.cpfRevealed, true);
   assert.equal(revealed.data.fields.cpf, '12345678901');
   assert.equal(h.writes.find(w => w.path.startsWith('memberAudit/')).decoded.revealCpf, true);
+
+  // Two identical requests within the exact same auditClock millisecond must produce 2 distinct audit docs
+  h.writes.length = 0;
+  h.readCadastral({ personId: h.pes99, revealCpf: true, purpose: 'CERTIFICATION_AND_DOCUMENTS' });
+  const rev2AuditPath = h.writes.find(w => w.path.startsWith('memberAudit/')).path;
+  h.writes.length = 0;
+  h.readCadastral({ personId: h.pes99, revealCpf: true, purpose: 'CERTIFICATION_AND_DOCUMENTS' });
+  const rev3AuditPath = h.writes.find(w => w.path.startsWith('memberAudit/')).path;
+  assert.notEqual(rev2AuditPath, rev3AuditPath);
+
+  // Naturalness returns only birthplace (birthCity) and does not borrow origin stateCode/countryCode
+  h.docs['memberPrivateProfiles/' + h.pes99].birthCity = 'Lisboa';
+  const natRes = h.readCadastral({ personId: h.pes99 });
+  assert.deepEqual(natRes.data.fields.naturalness, { city: 'Lisboa' });
 });
 
 test('DIRETOR_RECURSOS_HUMANOS receives only masked Level 2 fields and fails closed on unmasked CPF reveal', () => {
