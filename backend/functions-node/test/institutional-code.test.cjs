@@ -20,6 +20,7 @@ const { seed } = require('./fixtures.cjs');
 const { encode, decode } = require('../src/firestore.cjs');
 const { createDomain } = require('../src/domain.cjs');
 const { MemberStore } = require('../src/member-executor.cjs');
+const { PROJECT } = require('../src/environment.cjs');
 const { setup } = require('./people-fixture.cjs');
 const {
   planInstitutionalCodeAttribution,
@@ -30,24 +31,47 @@ const root = path.resolve(__dirname, '../../..');
 
 function loadDomainWith(docs, extraFiles = []) {
   const reads = [];
+  const readSet = new Map();
   const domain = createDomain(raw => {
     const x = JSON.parse(raw);
     if (x.kind === 'get') {
       reads.push(x.path);
-      return JSON.stringify(docs[x.path] ? encode(docs[x.path]) : null);
+      const val = docs[x.path] ?? null;
+      readSet.set(x.path, {
+        path: x.path,
+        revision: Number.isSafeInteger(val?.revision) ? val.revision : null
+      });
+      return JSON.stringify(val ? encode(val) : null);
     }
     if (x.kind === 'getAll') {
       reads.push(...x.paths);
-      return JSON.stringify(x.paths.map(p => (docs[p] ? encode(docs[p]) : null)));
+      return JSON.stringify(x.paths.map(p => {
+        const val = docs[p] ?? null;
+        readSet.set(p, {
+          path: p,
+          revision: Number.isSafeInteger(val?.revision) ? val.revision : null
+        });
+        return val ? encode(val) : null;
+      }));
     }
-    if (['inspect', 'guard'].includes(x.kind)) {
+    if (x.kind === 'inspect') {
       return JSON.stringify({
         environment: 'SYNTHETIC_LOCAL',
         projectId: 'demo-geapa-m04-local',
         database: '(default)',
         host: '127.0.0.1',
-        port: 8184
+        port: 8184,
+        readSet: [...readSet.values()]
       });
+    }
+    if (x.kind === 'preview') {
+      return JSON.stringify({
+        writes: (x.effects || []).map(w => ({ update: w.data || null }))
+      });
+    }
+    if (x.kind === 'guard') {
+      readSet.clear();
+      return JSON.stringify(true);
     }
     if (x.kind === 'pilotConfig') {
       return JSON.stringify({
@@ -376,7 +400,7 @@ test('repository & consumer confirmation: preferredName and institutionalCode pr
   docs['memberPortalProfiles/PES-000001'] = proj['memberPortalProfiles/PES-000001'];
 
   // When optional fields are absent on safe-profile-v11 it still confirms, and when present it confirms too!
-  const confRes = JSON.parse(domain.run('(x)=>{const tx={get:p=>({data:()=>nodeRead(p)})};const C=f4MemberConsumers_().createLocal({config:{environment:"SYNTHETIC_LOCAL",projectId:"demo-geapa-m04-local",database:"(default)",host:"127.0.0.1",port:8184},recovery:{readStatus:()=>({state:"COMPLETED",code:"OK",revisionBefore:1,revisionAfter:[{resourceType:"memberAggregateHeads",id:"PES-000001",revision:x.headRev}]})}});return C.status(tx,{uid:"UID_PES_1"},{operationId:x.op,commandType:"members.self.update",digest:x.digest});}', {
+  const confRes = JSON.parse(domain.run('(x)=>{const cfg={environment:"SYNTHETIC_LOCAL",projectId:"demo-geapa-m04-local",database:"(default)",host:"127.0.0.1",port:8184};const db=f4Firestore_().connect(cfg);const C=f4MemberConsumers_().createLocal({config:cfg,recovery:{readStatus:()=>({state:"COMPLETED",code:"OK",revisionBefore:[{resourceType:"memberAggregateHeads",id:"PES-000001",revision:Math.max(0,x.headRev-1)}],revisionAfter:[{resourceType:"memberAggregateHeads",id:"PES-000001",revision:x.headRev}]})}});return db.transaction(tx=>C.status(tx,{uid:"UID_PES_1"},{operationId:x.op,commandType:"members.self.update",digest:x.digest}));}', {
     op,
     digest: 'b'.repeat(64),
     headRev: docs['memberAggregateHeads/PES-000001'].revision
@@ -416,7 +440,7 @@ test('member-executor write boundary: rejects direct/unauthorized writes to memb
   store.inEnrollmentScope = () => false;
 
   const docs = {
-    'memberExecutorScopes/SCOPE_1': { projectId: 'demo-geapa-functions-local', synthetic: true, approvalRefs: ['APR_1'], personIds: [store.personId] },
+    'memberExecutorScopes/SCOPE_1': { projectId: PROJECT, synthetic: true, approvalRefs: ['APR_1'], personIds: [store.personId] },
     'memberInstitutionalCodeCounters/current': {
       schemaVersion: 'member-institutional-code-counter-v1',
       id: 'current',
