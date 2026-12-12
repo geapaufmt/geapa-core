@@ -619,6 +619,22 @@ function validateProdApplyOptions(projectId, options = {}) {
   if (actualDigest !== options.approvedManifestSha256) {
     throw new Error('APPROVED_MANIFEST_DIGEST_MISMATCH: expected ' + options.approvedManifestSha256 + ', got ' + actualDigest);
   }
+  const hasSyntheticAssignment = (options.approvedManifest.summary?.syntheticPesCount || 0) > 0 ||
+    (options.approvedManifest.entries || []).some(e => {
+      if (!['ASSIGN_INSTITUTIONAL_CODE', 'ENSURE_CLAIM_ONLY'].includes(e?.operation)) return false;
+      const pesMatch = PES_REGEX.exec(String(e.idPessoa || ''));
+      const codeNum = parseCodeNumber(e.proposedCode);
+      return Boolean(
+        e.technicalAccount === true ||
+        String(e.criterion || '').includes('SYNTHETIC') ||
+        (pesMatch && Number(pesMatch[1]) >= SYNTHETIC_PES_THRESHOLD) ||
+        (codeNum !== null && codeNum >= SYNTHETIC_PES_THRESHOLD) ||
+        (!pesMatch && !P_HEX_REGEX.test(String(e.idPessoa || '')))
+      );
+    });
+  if (hasSyntheticAssignment) {
+    throw new Error('SYNTHETIC_PES_FORBIDDEN_IN_PROD');
+  }
   return targetEnv;
 }
 
@@ -641,8 +657,8 @@ function validateLiveAgainstApproved(approvedManifest, liveManifest) {
     if (!['ASSIGN_INSTITUTIONAL_CODE', 'ENSURE_CLAIM_ONLY'].includes(ap.operation)) {
       continue;
     }
-    if (!live) {
-      throw new Error('APPROVED_MANIFEST_DRIFT_DETECTED:' + ap.idPessoa + ':MISSING');
+    if (!live || live.eligibility !== ap.eligibility) {
+      throw new Error('APPROVED_MANIFEST_DRIFT_DETECTED:' + ap.idPessoa + ':ELIGIBILITY_OR_MISSING');
     }
     if (live.operation === 'NOOP' && live.previousState?.institutionalCode === ap.proposedCode) {
       continue; // Idempotent resume after partial completion.

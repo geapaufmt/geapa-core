@@ -1218,6 +1218,18 @@ test('PROD authorized manifest apply: enforces explicit gates, detects drift, re
     includeSyntheticPes: true
   }), /SYNTHETIC_PES_FORBIDDEN_IN_PROD/);
 
+  // 2b. Even without --include-synthetic-pes CLI flag, a manifest containing synthetic assignments (PES-900001) must be rejected in PROD
+  const syntheticApproved = planInstitutionalCodeAttribution({
+    projectId: 'portal-geapa',
+    identities: [{ id: 'PES-900001', data: { technicalAccount: false, active: true, revision: 1 }, headRevision: 1 }],
+    includeSyntheticPes: true
+  });
+  assert.throws(() => validateProdApplyOptions('portal-geapa', {
+    authorizeProd: true, cliProdMode: true, confirmEnvironment: 'PROD',
+    approvalRef: 'PROD_GATE_20261211', approvedManifest: syntheticApproved,
+    approvedManifestSha256: computeManifestDigest(syntheticApproved)
+  }), /SYNTHETIC_PES_FORBIDDEN_IN_PROD/);
+
   // 3. Revision drift is rejected before any write
   const driftedLive = buildManifestFromDocs();
   driftedLive.entries.find(e => e.idPessoa === p1).expectedRevision = 99;
