@@ -104,11 +104,36 @@ function f4PeopleDirectory_({config,identity,clock=Date.now}) {
     N(isStatic||a.canReadDynamic,'ACCESS_REVOKED');const x=general(get,p.personId,a,now,!isStatic);N(x,isStatic?'RESOURCE_NOT_FOUND':'ACCESS_REVOKED');
     // History is institutional data too; it needs its own explicit field mask.
     const mask=x.mask,detail={...x.dto};
-    if(mask.includes('history'))detail.history={links:x.target.M.rows(x.target.d,'memberLinks').map(v=>({id:v.id,type:v.type,startDate:v.startDate,endDate:v.endDate})),functions:x.target.M.rows(x.target.d,'memberFunctions').map(v=>({id:v.id,roleKey:x.target.d['memberRoleCatalog/'+v.idCargo].roleKey,startDate:v.startDate,endDate:v.endDateReal||v.endDatePlanned}))};
+    const eventRows=x.target.M.rows(x.target.d,'memberEvents'),linkRows=x.target.M.rows(x.target.d,'memberLinks');
+    const ingressDates=eventRows.filter(e=>e.type==='INGRESSO'||(e.type==='RETIFICACAO'&&e.effect==='INGRESSO')).map(e=>e.effectiveDate).filter(Boolean).sort();
+    const linkStartDates=linkRows.map(l=>l.startDate).filter(Boolean).sort();
+    detail.entryDate=ingressDates[0]||linkStartDates[0]||null;
+    const responsibleByFnId={};
+    if(mask.includes('functions')&&x.derived.currentFunctions.some(f=>f.group==='ASSESSORIA')){
+     const drafts=get('institutionalGovernanceDrafts/current');
+     for(const r of drafts?.records||[]){
+      if(r?.kind!=='BOARD_PROCEDURE'||r.procedure?.type!=='ADVISOR_APPOINTMENT'||r.procedure?.enactment?.state!=='ENACTED')continue;
+      const fnId=r.procedure.enactment.functionId,rfId=r.procedure.enactment.responsibleFunctionId;
+      if(!fnId||!rfId||!x.derived.currentFunctions.some(f=>f.idVigencia===fnId))continue;
+      const rf=get('memberFunctions/'+rfId),dirId=rf?get('memberIdentities/'+rf.idPessoa):null;
+      if(dirId?.displayName)responsibleByFnId[fnId]=dirId.displayName;
+     }
+    }
+    if(detail.functions){
+     detail.functions=x.derived.currentFunctions.map(f=>({roleKey:f.roleKey,group:f.group,startDate:f.startDate,endDate:f.endDateReal||f.endDatePlanned,...(responsibleByFnId[f.idVigencia]?{responsibleDirectorName:responsibleByFnId[f.idVigencia]}:{})}));
+    }
+    if(mask.includes('history'))detail.history={
+     links:linkRows.map(v=>({id:v.id,type:v.type,startDate:v.startDate,endDate:v.endDate})).sort((a,b)=>b.startDate.localeCompare(a.startDate)||a.id.localeCompare(b.id)),
+     functions:x.target.M.rows(x.target.d,'memberFunctions').map(v=>{
+      const role=x.target.d['memberRoleCatalog/'+v.idCargo],board=x.target.d['memberGovernanceBoards/'+v.idDiretoria];
+      return {id:v.id,roleKey:role.roleKey,group:role.group,boardId:v.idDiretoria,boardName:board?.name||v.idDiretoria,startDate:v.startDate,endDate:v.endDateReal||v.endDatePlanned,...(responsibleByFnId[v.id]?{responsibleDirectorName:responsibleByFnId[v.id]}:{})};
+     }).sort((a,b)=>b.startDate.localeCompare(a.startDate)||a.id.localeCompare(b.id)),
+     events:eventRows.filter(e=>e.type!=='RETIFICACAO'||e.effect).map(e=>({id:e.id,type:e.type==='RETIFICACAO'?e.effect:e.type,effectiveDate:e.effectiveDate,...(e.endDate?{endDate:e.endDate}:{}),...(e.idVinculo?{linkId:e.idVinculo}:{})})).sort((a,b)=>b.effectiveDate.localeCompare(a.effectiveDate)||a.id.localeCompare(b.id))
+    };
     if(mask.includes('history')){
      const view=f4MemberTenurePresentation_(x.target.d,p.personId,x.derived,now);
      // A history grant must not bypass the independent state/function masks.
-     detail.presentation={...view,links:view.links.map(({state,...link})=>({...link,...(mask.includes('state')?{state}:{})})),tenures:mask.includes('functions')?view.tenures:[]};
+     detail.presentation={...view,links:view.links.map(({state,...link})=>({...link,...(mask.includes('state')?{state}:{})})),tenures:mask.includes('functions')?view.tenures.map(t=>{const fnId=t.segments?.find(s=>responsibleByFnId[s.idVigencia])?.idVigencia;return fnId?{...t,responsibleDirectorName:responsibleByFnId[fnId]}:t;}):[]};
     }
     detail.privateFieldsAvailable=f4PeopleCadastralReader_({config,identity,clock}).probeAvailability(get,p.personId,now);
     return {ok:true,data:detail,validUntil:a.expiresAt};
