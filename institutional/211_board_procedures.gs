@@ -38,19 +38,25 @@ function f4BoardProcedures_(){
   try{R.dependencies(d,get);}catch(e){if(lenient)return null;throw e;}
   return {h,d,M};
  }
+ function openAdvisoryFunctions(get,loaded,boardId,now){
+  const O=f4MemberOccupations_();
+  return loaded.M.rows(loaded.d,'memberFunctions').filter(f=>f.idDiretoria===boardId&&O.active(f)&&f.endDateReal===null&&C.civilStart(C.nextDay(f.endDatePlanned))>now&&get('memberRoleCatalog/'+f.idCargo)?.group==='ASSESSORIA');
+ }
  function targetAllowed(get,o,c,type,boardId,personId,auth){
   if(c?.boardProcedures?.targetPersonIds?.includes(personId))return true;
   if(auth?.technical||!dynamicTypes(c).includes(type))return false;
   const authority=f4MemberAuthority_().validate(get('memberAuthorityControl/MEMBERS'));
   const loaded=loadGeneral(get,authority,personId,true);
   if(!loaded)return false;
-  const person=loaded.d['memberIdentities/'+personId],d=loaded.M.derive(loaded.d,personId,loaded.h.revision,o.clock());
-  if(!person||person.technicalAccount||person.active!==true||d.state.blocked||!eligibleState(type,d.state.state))return false;
-  if(type==='ADVISOR_END')return d.currentFunctions.some(f=>f.idDiretoria===boardId&&f.group==='ASSESSORIA');
+  const person=loaded.d['memberIdentities/'+personId];
+  if(!person||person.technicalAccount)return false;
+  const d=loaded.M.derive(loaded.d,personId,loaded.h.revision,o.clock());
+  if(type==='ADVISOR_END')return d.currentFunctions.some(f=>f.idDiretoria===boardId&&f.group==='ASSESSORIA')||openAdvisoryFunctions(get,loaded,boardId,o.clock()).length>0;
+  if(person.active!==true||d.state.blocked||!eligibleState(type,d.state.state))return false;
   if(['ORDINARY_EXTENSION','VOLUNTARY_EXIT','DIRECTOR_DISMISSAL'].includes(type))return d.currentDirectors.some(f=>f.idDiretoria===boardId);
   return true;
  }
- function discoverMemberIds(config,includeIngressante){
+ function discoverMemberIds(config,includeIngressante,openAdvisorBoards=[]){
   const root=typeof f4DevBoundary_==='function'?f4DevBoundary_().root:'';
   const docPrefix='projects/'+config.projectId+'/databases/(default)/documents/'+(root?root+'/':'');
   const db=F.connect(config),found=new Set();
@@ -60,6 +66,17 @@ function f4BoardProcedures_(){
    for(let page=0;page<13;page++){
     const rows=db.query({collection:'memberCurrentStates',filters:[{field:'state',op:'EQUAL',value:state}],order:[{field:'__name__',direction:'ASCENDING'}],limit:20,...(cursor?{cursor:[cursor]}:{})});
     for(const r of rows){const pid=r.path.split('/')[1];if(C.id(pid))found.add(pid);}
+    N(found.size<=250,'SCOPE_TOO_LARGE');
+    if(rows.length<20)break;
+    N(page<12,'SCOPE_TOO_LARGE');
+    cursor=new F.DocumentReference(docPrefix+rows.at(-1).path);
+   }
+  }
+  for(const boardId of openAdvisorBoards){
+   let cursor=null;
+   for(let page=0;page<13;page++){
+    const rows=db.query({collection:'memberFunctions',filters:[{field:'idDiretoria',op:'EQUAL',value:boardId}],order:[{field:'__name__',direction:'ASCENDING'}],limit:20,...(cursor?{cursor:[cursor]}:{})});
+    for(const r of rows){const d=r.data;if(d&&d.endDateReal===null&&d.cancelled!==true&&C.id(d.idPessoa))found.add(d.idPessoa);}
     N(found.size<=250,'SCOPE_TOO_LARGE');
     if(rows.length<20)break;
     N(page<12,'SCOPE_TOO_LARGE');
@@ -87,7 +104,7 @@ function f4BoardProcedures_(){
   N(board&&C.civilStart(board.startDate)<=o.clock()&&o.clock()<C.civilStart(C.nextDay(board.endDate)),'BOARD_NOT_CURRENT');
   const fn=value.functionId?loaded.d['memberFunctions/'+value.functionId]:null;
   if(value.functionId){N(fn&&fn.idPessoa===value.personId&&fn.idDiretoria===boardId,'RESOURCE_NOT_FOUND');const role=get('memberRoleCatalog/'+fn.idCargo);N(role,'RESOURCE_NOT_FOUND');const occupiedIds=f4MemberOccupations_().members(loaded.M.rows(loaded.d,'memberFunctions'),fn).filter(f4MemberOccupations_().active).map(f=>f.id);
-   if(type==='ADVISOR_END')N(role.group==='ASSESSORIA'&&d.currentFunctions.some(f=>occupiedIds.includes(f.idVigencia)),'TARGET_FUNCTION_INVALID');
+   if(type==='ADVISOR_END')N(!loaded.d['memberIdentities/'+value.personId]?.technicalAccount&&role.group==='ASSESSORIA'&&(d.currentFunctions.some(f=>occupiedIds.includes(f.idVigencia))||openAdvisoryFunctions(get,loaded,boardId,o.clock()).some(f=>occupiedIds.includes(f.id))),'TARGET_FUNCTION_INVALID');
    else N(d.currentDirectors.some(f=>occupiedIds.includes(f.idVigencia)),'TARGET_FUNCTION_INVALID');
    if(type==='DIRECTOR_DISMISSAL'||type.endsWith('EXTENSION'))N(!['PRESIDENTE','VICE_PRESIDENTE'].includes(role.roleKey),'ELECTIVE_ROLE_PROTECTED');
   }
@@ -267,26 +284,39 @@ function f4BoardProcedures_(){
   if(!c?.boardProcedures?.enabled)return [];
   const staticIds=c.boardProcedures.targetPersonIds||[];N(Array.isArray(staticIds)&&staticIds.length<=50&&staticIds.every(C.id)&&new Set(staticIds).size===staticIds.length,'SCHEMA_INVALID');
   const dynTypes=auth?.technical?[]:dynamicTypes(c),staticSet=new Set(staticIds);
-  const dynamicIds=dynTypes.length?discoverMemberIds(o.config,dynTypes.some(isAdvisorType)):[];
+  const callerBoards=new Set(directors(auth).map(a=>a.idDiretoria));
+  const openAdvisorBoards=dynTypes.includes('ADVISOR_END')?(c.boardProcedures.boardIds||[]).filter(b=>callerBoards.has(b)):[];
+  const dynamicIds=dynTypes.length?discoverMemberIds(o.config,dynTypes.some(isAdvisorType),openAdvisorBoards):[];
   const ids=[...new Set([...staticIds,...dynamicIds])].sort();
   N(ids.length<=250,'SCOPE_TOO_LARGE');
   if(!ids.length)return [];
   f4GovernancePrefetchPeople_(get,o.config,ids,{generalOnly:true,staticSet});
-  const now=o.clock(),authority=f4MemberAuthority_().validate(get('memberAuthorityControl/MEMBERS')),callerBoards=new Set(directors(auth).map(a=>a.idDiretoria));
+  const now=o.clock(),authority=f4MemberAuthority_().validate(get('memberAuthorityControl/MEMBERS'));
   return ids.map(id=>{
    const isStatic=staticSet.has(id),loaded=loadGeneral(get,authority,id,!isStatic);
    if(!loaded)return null;
    const person=loaded.d['memberIdentities/'+id];
-   if(!isStatic&&(!person||person.technicalAccount||person.active!==true))return null;
+   if(!isStatic&&(!person||person.technicalAccount))return null;
    const d=loaded.M.derive(loaded.d,id,loaded.h.revision,now);
-   if(!isStatic&&d.state.blocked)return null;
-   const activeLinks=loaded.h.paths.filter(p=>p.startsWith('memberLinks/')).map(p=>loaded.d[p]).filter(l=>['MEMBRO_EFETIVO','MEMBRO_INGRESSANTE'].includes(l.type)&&!d.state.blocked&&l.type===d.state.state&&C.civilStart(l.startDate)<=now&&(!l.endDate||now<C.civilStart(C.nextDay(l.endDate)))).map(l=>({id:l.id,type:l.type}));
-   const fns=d.currentFunctions.filter(f=>callerBoards.has(f.idDiretoria)).map(f=>({id:f.idVigencia,roleKey:f.roleKey,label:get('memberRoleCatalog/'+loaded.d['memberFunctions/'+f.idVigencia].idCargo)?.name||f.roleKey,boardId:f.idDiretoria,group:f.group}));
+   const openAdvisors=dynTypes.includes('ADVISOR_END')?openAdvisorBoards.flatMap(b=>openAdvisoryFunctions(get,loaded,b,now)):[];
+   if(!isStatic&&(person.active!==true||d.state.blocked)&&openAdvisors.length===0)return null;
+   const activeLinks=(!person||person.technicalAccount||person.active!==true||d.state.blocked)?[]:loaded.h.paths.filter(p=>p.startsWith('memberLinks/')).map(p=>loaded.d[p]).filter(l=>['MEMBRO_EFETIVO','MEMBRO_INGRESSANTE'].includes(l.type)&&l.type===d.state.state&&C.civilStart(l.startDate)<=now&&(!l.endDate||now<C.civilStart(C.nextDay(l.endDate)))).map(l=>({id:l.id,type:l.type}));
+   const fnById=new Map();
+   for(const f of d.currentFunctions){
+    if(callerBoards.has(f.idDiretoria))fnById.set(f.idVigencia,{id:f.idVigencia,roleKey:f.roleKey,label:get('memberRoleCatalog/'+loaded.d['memberFunctions/'+f.idVigencia].idCargo)?.name||f.roleKey,boardId:f.idDiretoria,group:f.group});
+   }
+   for(const f of openAdvisors){
+    if(!fnById.has(f.id)){
+     const role=get('memberRoleCatalog/'+f.idCargo);
+     fnById.set(f.id,{id:f.id,roleKey:role.roleKey,label:role.name||role.roleKey,boardId:f.idDiretoria,group:role.group});
+    }
+   }
+   const fns=[...fnById.values()];
    const eligibleTypes=(c.boardProcedures.types||[]).filter(t=>{
     if(!isStatic&&!dynTypes.includes(t))return false;
+    if(t==='ADVISOR_END')return Boolean(person&&!person.technicalAccount&&fns.some(f=>f.group==='ASSESSORIA'));
     if(!person||person.technicalAccount||!person.active||d.state.blocked||!eligibleState(t,d.state.state))return false;
     if(['DIRECTOR_APPOINTMENT','TEMPORARY_OFFICE','ADVISOR_APPOINTMENT'].includes(t))return activeLinks.some(l=>t==='ADVISOR_APPOINTMENT'?['MEMBRO_EFETIVO','MEMBRO_INGRESSANTE'].includes(l.type):l.type==='MEMBRO_EFETIVO');
-    if(t==='ADVISOR_END')return fns.some(f=>f.group==='ASSESSORIA');
     if(['ORDINARY_EXTENSION','EXTRAORDINARY_EXTENSION','VOLUNTARY_EXIT','DIRECTOR_DISMISSAL'].includes(t))return fns.some(f=>f.group==='DIRETORIA');
     return true;
    });
