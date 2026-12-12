@@ -274,7 +274,7 @@ function buildRegularizationWritesInDomain(cache, id, expectedRevision, headRevi
   }
 }
 
-async function applyEntryTransaction(db, entry, now, environment, TsCtor) {
+async function applyEntryTransaction(db, entry, now, environment, TsCtor, auditId = null) {
   const { decode } = require('../src/firestore.cjs');
   const id = entry.idPessoa;
   const nextName = entry.proposedDisplayName.trim();
@@ -298,13 +298,35 @@ async function applyEntryTransaction(db, entry, now, environment, TsCtor) {
       'memberAuthorityControl/MEMBERS',
       'portalReaderResourceFences/members_operations'
     ];
+    if (auditId) initialPaths.push('memberAudit/' + auditId);
     await loadPaths(initialPaths);
 
+    const sNow = Math.floor(now / 1000);
+    const nsNow = (now - sNow * 1000) * 1e6;
+    const stampNow = new TsCtor(sNow, nsNow);
+
     const curId = cache.get('memberIdentities/' + id);
+    if (!curId) throw new Error('IDENTITY_MISSING:' + id);
     if (curId && String(curId.displayName || '').trim() === nextName) {
+      if (auditId) {
+        const curAudit = cache.get('memberAudit/' + auditId);
+        if (curAudit) {
+          tx.set(db.doc('memberAudit/' + auditId), {
+            ...curAudit,
+            noop: (curAudit.noop || 0) + 1,
+            updatedAt: stampNow
+          });
+        }
+      }
       return { status: 'NOOP' };
     }
+    if (Number.isSafeInteger(entry.expectedRevision) && curId.revision !== entry.expectedRevision) {
+      throw new Error('IDENTITY_REVISION_CONFLICT:' + id);
+    }
     const curHead = cache.get('memberAggregateHeads/' + id);
+    if (curHead && Number.isSafeInteger(entry.headRevision) && curHead.revision !== entry.headRevision) {
+      throw new Error('HEAD_REVISION_CONFLICT:' + id);
+    }
     if (curHead?.paths) await loadPaths(curHead.paths);
 
     let planOut = null;
@@ -325,10 +347,6 @@ async function applyEntryTransaction(db, entry, now, environment, TsCtor) {
       throw new Error('MISSING_DOMAIN_READ_PATHS:' + (planOut?.missing || []).join(','));
     }
 
-    const sNow = Math.floor(now / 1000);
-    const nsNow = (now - sNow * 1000) * 1e6;
-    const stampNow = new TsCtor(sNow, nsNow);
-
     // Note: memberPrivateProfiles is NEVER written by this script; preferredName stays untouched.
     for (const [docPath, encodedDoc] of Object.entries(planOut.writes || {})) {
       if (docPath.startsWith('memberPrivateProfiles/')) {
@@ -346,6 +364,20 @@ async function applyEntryTransaction(db, entry, now, environment, TsCtor) {
         updatedAt: stampNow
       });
     }
+
+    if (auditId) {
+      const curAudit = cache.get('memberAudit/' + auditId);
+      if (curAudit) {
+        const prevIds = Array.isArray(curAudit.appliedPersonIds) ? curAudit.appliedPersonIds : [];
+        const nextIds = prevIds.includes(id) ? prevIds : [...prevIds, id];
+        tx.set(db.doc('memberAudit/' + auditId), {
+          ...curAudit,
+          applied: (curAudit.applied || 0) + 1,
+          appliedPersonIds: nextIds,
+          updatedAt: stampNow
+        });
+      }
+    }
     return { status: 'APPLIED', idPessoa: id };
   });
 }
@@ -356,13 +388,49 @@ async function applyAuthorizedNameRegularization(db, projectId, options = {}) {
   const manifestDigest = options.approvedManifestSha256 || computeNameManifestDigest(manifest);
   const now = Number.isSafeInteger(options.now) ? options.now : Date.now();
   const TsCtor = options.Timestamp || Timestamp;
+  const sNow = Math.floor(now / 1000);
+  const stampNow = new TsCtor(sNow, (now - sNow * 1000) * 1e6);
   const toApply = (manifest.entries || []).filter(e => e.operation === 'REGULARIZE_DISPLAY_NAME');
+
+  // Initialize deterministic, strictly PII-free resumable audit BEFORE mutations.
+  const auditId = crypto
+    .createHash('sha256')
+    .update(JSON.stringify({ kind: 'MEMBER_NAME_REGULARIZATION_APPLY', projectId, approvalRef: options.approvalRef || 'DEV_RUN', manifestDigest }))
+    .digest('hex')
+    .slice(0, 32);
+
+  await db.runTransaction(async tx => {
+    const [authSnap, auditSnap] = await Promise.all([
+      tx.get(db.doc('memberAuthorityControl/MEMBERS')),
+      tx.get(db.doc('memberAudit/' + auditId))
+    ]);
+    const ctl = authSnap.exists ? authSnap.data() : null;
+    if (!ctl || ctl.mode !== 'CANONICAL' || ctl.activeWriterVersion !== 'M13') {
+      throw new Error('M13_AUTHORITY_DENIED');
+    }
+    const oldAudit = auditSnap?.exists ? auditSnap.data() : null;
+    tx.set(db.doc('memberAudit/' + auditId), {
+      schemaVersion: 'member-name-regularization-audit-v1',
+      kind: 'MEMBER_NAME_REGULARIZATION_APPLY',
+      status: 'IN_PROGRESS',
+      projectId,
+      environment: environment.environment,
+      approvalRef: options.approvalRef || null,
+      manifestDigestSha256: manifestDigest,
+      applied: oldAudit?.applied || 0,
+      noop: oldAudit?.noop || 0,
+      appliedPersonIds: Array.isArray(oldAudit?.appliedPersonIds) ? oldAudit.appliedPersonIds : [],
+      startedAt: oldAudit?.startedAt || stampNow,
+      updatedAt: stampNow,
+      executedAt: oldAudit?.executedAt || stampNow
+    });
+  });
 
   let applied = 0;
   let noop = 0;
   const appliedPersonIds = [];
   for (const entry of toApply) {
-    const res = await applyEntryTransaction(db, entry, now, environment, TsCtor);
+    const res = await applyEntryTransaction(db, entry, now, environment, TsCtor, auditId);
     if (res.status === 'APPLIED') {
       applied++;
       appliedPersonIds.push(entry.idPessoa);
@@ -371,26 +439,26 @@ async function applyAuthorizedNameRegularization(db, projectId, options = {}) {
     }
   }
 
-  // Write strictly PII-free administrative audit event
-  const auditId = crypto
-    .createHash('sha256')
-    .update(JSON.stringify({ kind: 'MEMBER_NAME_REGULARIZATION_APPLY', projectId, approvalRef: options.approvalRef || 'DEV_RUN', manifestDigest }))
-    .digest('hex')
-    .slice(0, 32);
-  const sNow = Math.floor(now / 1000);
-  const stampNow = new TsCtor(sNow, (now - sNow * 1000) * 1e6);
-  await db.doc('memberAudit/' + auditId).set({
-    schemaVersion: 'member-name-regularization-audit-v1',
-    kind: 'MEMBER_NAME_REGULARIZATION_APPLY',
-    status: 'COMPLETED',
-    projectId,
-    environment: environment.environment,
-    approvalRef: options.approvalRef || null,
-    manifestDigestSha256: manifestDigest,
-    applied,
-    noop,
-    appliedPersonIds,
-    executedAt: stampNow
+  await db.runTransaction(async tx => {
+    const auditSnap = await tx.get(db.doc('memberAudit/' + auditId));
+    const oldAudit = auditSnap?.exists ? auditSnap.data() : null;
+    const prevIds = Array.isArray(oldAudit?.appliedPersonIds) ? oldAudit.appliedPersonIds : [];
+    const mergedIds = [...new Set([...prevIds, ...appliedPersonIds])];
+    tx.set(db.doc('memberAudit/' + auditId), {
+      schemaVersion: 'member-name-regularization-audit-v1',
+      kind: 'MEMBER_NAME_REGULARIZATION_APPLY',
+      status: 'COMPLETED',
+      projectId,
+      environment: environment.environment,
+      approvalRef: options.approvalRef || null,
+      manifestDigestSha256: manifestDigest,
+      applied: oldAudit?.applied ?? applied,
+      noop: oldAudit?.noop ?? noop,
+      appliedPersonIds: mergedIds,
+      startedAt: oldAudit?.startedAt || stampNow,
+      updatedAt: stampNow,
+      executedAt: stampNow
+    });
   });
 
   return { applied, noop, auditId, manifestDigestSha256: manifestDigest };
