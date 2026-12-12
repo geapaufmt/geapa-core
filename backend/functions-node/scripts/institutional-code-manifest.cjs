@@ -666,8 +666,10 @@ function validateLiveAgainstApproved(approvedManifest, liveManifest) {
   return true;
 }
 
-async function attributeEntryTransaction(db, id, expectedRevision, headRevision, code, now, environment, TsCtor, advanceCounter = false) {
+async function attributeEntryTransaction(db, id, expectedRevision, headRevision, code, now, environment, TsCtor, auditOpts = null) {
   const claimHash = institutionalCodeClaimId(code);
+  const auditId = auditOpts?.auditId || null;
+  const auditField = auditOpts?.field || 'applied';
   return db.runTransaction(async tx => {
     const cache = new Map();
     const loadPaths = async paths => {
@@ -689,8 +691,8 @@ async function attributeEntryTransaction(db, id, expectedRevision, headRevision,
       'memberAuthorityControl/MEMBERS',
       'portalReaderResourceFences/members_operations'
     ];
-    if (advanceCounter) {
-      initialPaths.push('memberInstitutionalCodeCounters/current');
+    if (auditId) {
+      initialPaths.push('memberAudit/' + auditId);
     }
     await loadPaths(initialPaths);
 
@@ -699,65 +701,37 @@ async function attributeEntryTransaction(db, id, expectedRevision, headRevision,
     if (!curId) throw new Error('IDENTITY_MISSING:' + id);
     if (curId.technicalAccount === true) throw new Error('TECHNICAL_ACCOUNT_EXCLUDED:' + id);
 
-    let chosenCode = code;
-    let chosenNum = parseCodeNumber(chosenCode);
-    let chosenClaimHash = claimHash;
-    let counterDocToWrite = null;
-
-    if (advanceCounter && !curId.institutionalCode) {
-      const oldCounter = cache.get('memberInstitutionalCodeCounters/current');
-      let candidate = (Number.isSafeInteger(oldCounter?.lastIssued) ? oldCounter.lastIssued : 0) + 1;
-      if (chosenNum && PES_REGEX.test(id)) {
-        candidate = chosenNum;
-      } else {
-        while (candidate < SYNTHETIC_PES_THRESHOLD) {
-          const testCode = formatInstitutionalCode(candidate);
-          const testClaimPath = 'memberIdentifierClaims/' + institutionalCodeClaimId(testCode);
-          await loadPaths([testClaimPath]);
-          const existing = cache.get(testClaimPath);
-          if (!existing || existing.idPessoa === id) break;
-          candidate++;
-        }
-        if (candidate >= SYNTHETIC_PES_THRESHOLD || candidate > MAX_CODE_NUMBER) {
-          throw new Error('INSTITUTIONAL_CODE_EXHAUSTED');
-        }
-        chosenCode = formatInstitutionalCode(candidate);
-        chosenNum = candidate;
-        chosenClaimHash = institutionalCodeClaimId(chosenCode);
-      }
-      const nextCounterLast = Math.max(
-        Number.isSafeInteger(oldCounter?.lastIssued) ? oldCounter.lastIssued : 0,
-        chosenNum < SYNTHETIC_PES_THRESHOLD ? chosenNum : 0
-      );
-      if (nextCounterLast > (oldCounter?.lastIssued || 0)) {
-        counterDocToWrite = {
-          schemaVersion: 'member-institutional-code-counter-v1',
-          id: 'current',
-          enabled: oldCounter?.enabled === true,
-          revision: (Number.isSafeInteger(oldCounter?.revision) ? oldCounter.revision : 0) + 1,
-          lastIssued: nextCounterLast,
-          maxNumber: MAX_CODE_NUMBER,
-          lastPersonId: id,
-          lastCode: formatInstitutionalCode(nextCounterLast)
-        };
-      }
-    }
-
-    const curClaim = cache.get('memberIdentifierClaims/' + chosenClaimHash);
+    const curClaim = cache.get('memberIdentifierClaims/' + claimHash);
     if (curClaim && curClaim.idPessoa !== id) {
-      throw new Error('CLAIM_COLLISION:' + chosenCode + ':' + id);
+      throw new Error('CLAIM_COLLISION:' + code + ':' + id);
     }
 
-    if (curId.institutionalCode === chosenCode && curClaim && curClaim.idPessoa === id && curClaim.active === true) {
-      return { status: 'NOOP', code: chosenCode };
+    if (curId.institutionalCode === code && curClaim && curClaim.idPessoa === id && curClaim.active === true) {
+      return { status: 'NOOP', code };
     }
-    if (curId.institutionalCode && curId.institutionalCode !== chosenCode) {
+    if (curId.institutionalCode && curId.institutionalCode !== code) {
       throw new Error('CODE_ALREADY_SET_DIFFERENT:' + id + ':' + curId.institutionalCode);
     }
 
-    if (curId.institutionalCode === chosenCode) {
-      tx.set(db.doc('memberIdentifierClaims/' + chosenClaimHash), { idPessoa: id, identifierId: id, active: true });
-      return { status: 'CLAIM_SYNCED', code: chosenCode };
+    const s = Math.floor(now / 1000);
+    const ns = (now - s * 1000) * 1e6;
+    const stampNow = new TsCtor(s, ns);
+    const updateAudit = deltaField => {
+      if (!auditId) return;
+      const curAudit = cache.get('memberAudit/' + auditId);
+      if (curAudit) {
+        tx.set(db.doc('memberAudit/' + auditId), {
+          ...curAudit,
+          [deltaField]: (curAudit[deltaField] || 0) + 1,
+          updatedAt: stampNow
+        });
+      }
+    };
+
+    if (curId.institutionalCode === code) {
+      tx.set(db.doc('memberIdentifierClaims/' + claimHash), { idPessoa: id, identifierId: id, active: true });
+      updateAudit('claimsSynced');
+      return { status: 'CLAIM_SYNCED', code };
     }
 
     const curHead = cache.get('memberAggregateHeads/' + id);
@@ -811,8 +785,8 @@ async function attributeEntryTransaction(db, id, expectedRevision, headRevision,
         id,
         expectedRevision,
         headRevision,
-        chosenCode,
-        chosenClaimHash,
+        code,
+        claimHash,
         now,
         environment
       );
@@ -831,22 +805,18 @@ async function attributeEntryTransaction(db, id, expectedRevision, headRevision,
     for (const delPath of plan.deletes) {
       tx.delete(db.doc(delPath));
     }
-    if (counterDocToWrite) {
-      tx.set(db.doc('memberInstitutionalCodeCounters/current'), counterDocToWrite);
-    }
+    updateAudit(auditField);
 
     const fence = cache.get('portalReaderResourceFences/members_operations');
     if (fence) {
-      const s = Math.floor(now / 1000);
-      const ns = (now - s * 1000) * 1e6;
       tx.set(db.doc('portalReaderResourceFences/members_operations'), {
         schemaVersion: 'portal-reader-resource-fence-v1',
         id: 'members_operations',
         revision: (Number.isSafeInteger(fence.revision) ? fence.revision : 0) + 1,
-        updatedAt: new TsCtor(s, ns)
+        updatedAt: stampNow
       });
     }
-    return { status: 'APPLIED', code: chosenCode };
+    return { status: 'APPLIED', code };
   });
 }
 
@@ -861,18 +831,36 @@ async function applyAuthorizedManifest(db, projectId, liveManifest, options = {}
 
   const now = Number.isSafeInteger(options.now) ? options.now : Date.now();
   const TsCtor = options.Timestamp || Timestamp;
+  const sNow = Math.floor(now / 1000);
+  const nsNow = (now - sNow * 1000) * 1e6;
+  const stampNow = new TsCtor(sNow, nsNow);
   const enableCounter = options.enableCounter !== false;
   const manifestDigest = options.approvedManifestSha256 || computeManifestDigest(manifestToExecute);
   const reloadManifest = typeof options.reloadManifest === 'function'
     ? options.reloadManifest
     : () => loadFromFirestore(db, projectId, options.includeSyntheticPes === true);
 
+  const trackAudit = projectId === 'portal-geapa' || Boolean(options.approvalRef);
+  const auditId = trackAudit
+    ? crypto
+        .createHash('sha256')
+        .update(JSON.stringify({
+          kind: 'INSTITUTIONAL_CODE_MANIFEST_APPLY',
+          projectId,
+          approvalRef: options.approvalRef || 'DEV_RUN',
+          manifestDigest
+        }))
+        .digest('hex')
+        .slice(0, 32)
+    : null;
+
   let counterBefore = null;
-  // Phase 1: Atomic monotonic counter reservation BEFORE per-person attribution.
+  // Phase 1: Atomic monotonic counter reservation & resumable audit initialization BEFORE attribution.
   await db.runTransaction(async tx => {
-    const [authSnap, snap] = await Promise.all([
+    const [authSnap, snap, auditSnap] = await Promise.all([
       tx.get(db.doc('memberAuthorityControl/MEMBERS')),
-      tx.get(db.doc('memberInstitutionalCodeCounters/current'))
+      tx.get(db.doc('memberInstitutionalCodeCounters/current')),
+      ...(auditId ? [tx.get(db.doc('memberAudit/' + auditId))] : [])
     ]);
     assertCanonicalWriterFence(authSnap.exists ? authSnap.data() : null);
     const ref = db.doc('memberInstitutionalCodeCounters/current');
@@ -880,17 +868,41 @@ async function applyAuthorizedManifest(db, projectId, liveManifest, options = {}
     counterBefore = old ? { enabled: old.enabled === true, lastIssued: old.lastIssued || 0, lastCode: old.lastCode || null, revision: old.revision || 0 } : null;
     const oldLast = Number.isSafeInteger(old?.lastIssued) ? old.lastIssued : 0;
     const targetLast = Math.max(oldLast, manifestToExecute.summary.targetCounterLastIssued || 0);
-    if (old && oldLast >= targetLast) return old;
-    tx.set(ref, {
-      schemaVersion: 'member-institutional-code-counter-v1',
-      id: 'current',
-      enabled: old?.enabled === true,
-      revision: (Number.isSafeInteger(old?.revision) ? old.revision : 0) + 1,
-      lastIssued: targetLast,
-      maxNumber: MAX_CODE_NUMBER,
-      lastPersonId: manifestToExecute.summary.targetCounterLastPersonId || old?.lastPersonId || null,
-      lastCode: targetLast > 0 ? formatInstitutionalCode(targetLast) : (old?.lastCode || null)
-    });
+    if (!old || oldLast < targetLast) {
+      tx.set(ref, {
+        schemaVersion: 'member-institutional-code-counter-v1',
+        id: 'current',
+        enabled: old?.enabled === true,
+        revision: (Number.isSafeInteger(old?.revision) ? old.revision : 0) + 1,
+        lastIssued: targetLast,
+        maxNumber: MAX_CODE_NUMBER,
+        lastPersonId: manifestToExecute.summary.targetCounterLastPersonId || old?.lastPersonId || null,
+        lastCode: targetLast > 0 ? formatInstitutionalCode(targetLast) : (old?.lastCode || null)
+      });
+    }
+    if (auditId) {
+      const oldAudit = auditSnap?.exists ? auditSnap.data() : null;
+      tx.set(db.doc('memberAudit/' + auditId), {
+        schemaVersion: 'institutional-code-manifest-apply-v1',
+        kind: 'INSTITUTIONAL_CODE_MANIFEST_APPLY',
+        status: 'IN_PROGRESS',
+        environment: environment.environment,
+        projectId,
+        database: environment.database,
+        approvalRef: options.approvalRef || null,
+        manifestDigestSha256: manifestDigest,
+        enableCounter,
+        applied: oldAudit?.applied || 0,
+        claimsSynced: oldAudit?.claimsSynced || 0,
+        reconciled: oldAudit?.reconciled || 0,
+        skipped: oldAudit?.skipped || 0,
+        counterBefore: oldAudit?.counterBefore ?? counterBefore,
+        counterAfter: oldAudit?.counterAfter ?? null,
+        startedAt: oldAudit?.startedAt || stampNow,
+        updatedAt: stampNow,
+        executedAt: oldAudit?.executedAt || stampNow
+      });
+    }
   });
 
   let applied = 0;
@@ -913,14 +925,40 @@ async function applyAuthorizedManifest(db, projectId, liveManifest, options = {}
       now,
       environment,
       TsCtor,
-      false
+      auditId ? { auditId, field: 'applied' } : null
     );
     if (res.status === 'APPLIED') applied++;
     else if (res.status === 'CLAIM_SYNCED') claimsSynced++;
     else skipped++;
   }
 
-  // Phase 3: Pre-enable reconciliation pass (catches concurrent eligible registrations before enabling counter).
+  // Phase 3: Reconciliation pass (reserves planner counter range first to prevent PES/P_ collisions).
+  const reserveCounterForScan = async scan => {
+    const targetLast = scan.summary?.targetCounterLastIssued || 0;
+    if (targetLast <= 0) return;
+    await db.runTransaction(async tx => {
+      const ref = db.doc('memberInstitutionalCodeCounters/current');
+      const [authSnap, snap] = await Promise.all([
+        tx.get(db.doc('memberAuthorityControl/MEMBERS')),
+        tx.get(ref)
+      ]);
+      assertCanonicalWriterFence(authSnap.exists ? authSnap.data() : null);
+      const old = snap.exists ? snap.data() : null;
+      const oldLast = Number.isSafeInteger(old?.lastIssued) ? old.lastIssued : 0;
+      if (old && oldLast >= targetLast) return;
+      tx.set(ref, {
+        schemaVersion: 'member-institutional-code-counter-v1',
+        id: 'current',
+        enabled: old?.enabled === true,
+        revision: (Number.isSafeInteger(old?.revision) ? old.revision : 0) + 1,
+        lastIssued: targetLast,
+        maxNumber: MAX_CODE_NUMBER,
+        lastPersonId: scan.summary?.targetCounterLastPersonId || old?.lastPersonId || null,
+        lastCode: formatInstitutionalCode(targetLast)
+      });
+    });
+  };
+
   const reconcilePass = async () => {
     for (let pass = 0; pass < 5; pass++) {
       const scan = await reloadManifest();
@@ -931,6 +969,7 @@ async function applyAuthorizedManifest(db, projectId, liveManifest, options = {}
         e => e.eligibility === 'ELIGIBLE' && ['ASSIGN_INSTITUTIONAL_CODE', 'ENSURE_CLAIM_ONLY'].includes(e.operation)
       );
       if (pending.length === 0) return scan;
+      await reserveCounterForScan(scan);
       for (const entry of pending) {
         const res = await attributeEntryTransaction(
           db,
@@ -941,13 +980,16 @@ async function applyAuthorizedManifest(db, projectId, liveManifest, options = {}
           now,
           environment,
           TsCtor,
-          true
+          auditId ? { auditId, field: 'reconciled' } : null
         );
         if (res.status === 'APPLIED') reconciled++;
         else if (res.status === 'CLAIM_SYNCED') claimsSynced++;
       }
     }
     const finalCheck = await reloadManifest();
+    if ((finalCheck.conflicts || []).length > 0) {
+      throw new Error('RECONCILIATION_CONFLICTS:' + JSON.stringify(finalCheck.conflicts.slice(0, 5)));
+    }
     const leftover = (finalCheck.entries || []).filter(
       e => e.eligibility === 'ELIGIBLE' && ['ASSIGN_INSTITUTIONAL_CODE', 'ENSURE_CLAIM_ONLY'].includes(e.operation)
     );
@@ -995,47 +1037,47 @@ async function applyAuthorizedManifest(db, projectId, liveManifest, options = {}
 
     if (typeof options.reloadManifest === 'function' || projectId === 'portal-geapa') {
       await reconcilePass();
+      counterUpdate = await db.runTransaction(async tx => {
+        const snap = await tx.get(db.doc('memberInstitutionalCodeCounters/current'));
+        return snap.exists ? snap.data() : counterUpdate;
+      });
     }
+  } else {
+    counterUpdate = await db.runTransaction(async tx => {
+      const snap = await tx.get(db.doc('memberInstitutionalCodeCounters/current'));
+      return snap.exists ? snap.data() : null;
+    });
   }
 
-  // Phase 4: PII-free administrative audit log for PROD (and whenever approvalRef is provided).
-  let auditId = null;
-  if (projectId === 'portal-geapa' || options.approvalRef) {
-    auditId = crypto
-      .createHash('sha256')
-      .update(JSON.stringify({
-        kind: 'INSTITUTIONAL_CODE_MANIFEST_APPLY',
-        projectId,
-        approvalRef: options.approvalRef || 'DEV_RUN',
-        manifestDigest,
-        now
-      }))
-      .digest('hex')
-      .slice(0, 32);
+  // Phase 4: Finalize PII-free administrative audit log with refreshed counterAfter.
+  if (auditId) {
     await db.runTransaction(async tx => {
       const auditRef = db.doc('memberAudit/' + auditId);
       const snap = await tx.get(auditRef);
-      if (snap.exists) return;
-      const s = Math.floor(now / 1000);
-      const ns = (now - s * 1000) * 1e6;
+      const oldAudit = snap.exists ? snap.data() : null;
       tx.set(auditRef, {
+        ...(oldAudit || {}),
         schemaVersion: 'institutional-code-manifest-apply-v1',
         kind: 'INSTITUTIONAL_CODE_MANIFEST_APPLY',
+        status: 'COMPLETED',
         environment: environment.environment,
         projectId,
         database: environment.database,
         approvalRef: options.approvalRef || null,
         manifestDigestSha256: manifestDigest,
         enableCounter,
-        applied,
-        claimsSynced,
-        reconciled,
+        applied: oldAudit ? oldAudit.applied : applied,
+        claimsSynced: oldAudit ? oldAudit.claimsSynced : claimsSynced,
+        reconciled: oldAudit ? oldAudit.reconciled : reconciled,
         skipped,
-        counterBefore,
+        counterBefore: oldAudit?.counterBefore ?? counterBefore,
         counterAfter: counterUpdate
           ? { enabled: counterUpdate.enabled === true, lastIssued: counterUpdate.lastIssued, lastCode: counterUpdate.lastCode, revision: counterUpdate.revision }
           : null,
-        executedAt: new TsCtor(s, ns)
+        startedAt: oldAudit?.startedAt || stampNow,
+        updatedAt: stampNow,
+        completedAt: stampNow,
+        executedAt: oldAudit?.executedAt || stampNow
       });
     });
   }

@@ -1235,7 +1235,7 @@ test('PROD authorized manifest apply: enforces explicit gates, detects drift, re
     /APPROVED_MANIFEST_DRIFT_DETECTED/
   );
 
-  // 4. Simulate interruption mid-apply on p2, then resume + concurrent arrival of pConcurrent before counter enable
+  // 4. Simulate interruption mid-apply on p2: IN_PROGRESS audit preserves counterBefore & partial applied count
   const prodEnv = { environment: 'PROD', projectId: 'portal-geapa', database: '(default)', host: 'firestore.googleapis.com', port: 443 };
   await assert.rejects(
     () => applyAuthorizedManifest(makeMockDb(docs, 'memberIdentities/' + p2), 'portal-geapa', buildManifestFromDocs(), {
@@ -1251,16 +1251,34 @@ test('PROD authorized manifest apply: enforces explicit gates, detects drift, re
     }),
     /SIMULATED_PROD_INTERRUPTION/
   );
-  // Counter already pre-reserved at 103, p1 already attributed to 102, p2 still pending
+  // Counter already pre-reserved at 103, p1 already attributed to 102, p2 still pending, audit IN_PROGRESS recorded!
   assert.equal(docs['memberInstitutionalCodeCounters/current'].lastIssued, 103);
   assert.equal(docs['memberInstitutionalCodeCounters/current'].enabled, false);
   assert.equal(docs['memberIdentities/' + p1].institutionalCode, 'GEAPA-000102');
   assert.equal(docs['memberIdentities/' + p2].institutionalCode, undefined);
+  const midAudit = Object.values(docs).find(d => d?.schemaVersion === 'institutional-code-manifest-apply-v1');
+  assert.ok(midAudit, 'IN_PROGRESS audit must exist immediately upon interruption');
+  assert.equal(midAudit.status, 'IN_PROGRESS');
+  assert.equal(midAudit.applied, 1);
+  assert.equal(midAudit.counterBefore.lastIssued, 101);
 
-  // Concurrent admission creates pConcurrent while counter.enabled === false
-  addPerson(pConcurrent, 'SEGREDO CONCORRENTE', '2026-10-03');
+  // Concurrent arrival adds PES-000104 (numeric 104) AND pConcurrent (must reserve 104 -> PES, give P_ 105 without collision!)
+  addPerson('PES-000104', 'SEGREDO PES 104', '2026-10-03');
+  addPerson(pConcurrent, 'SEGREDO CONCORRENTE', '2026-10-04');
 
-  // Resume with exact same approvedManifest + SHA-256: PES-000001 + p1 are NOOP, p2 finishes with 103, reconciliation gives pConcurrent 104, then enables counter!
+  // Inject one post-enable late arrival pLate right when reloadManifest runs after counter enablement
+  const pLate = 'P_' + 'd'.repeat(32);
+  let lateAdded = false;
+  const reloadWithLate = async () => {
+    if (!lateAdded && docs['memberInstitutionalCodeCounters/current']?.enabled === true) {
+      lateAdded = true;
+      addPerson(pLate, 'SEGREDO LATE', '2026-10-05');
+    }
+    return buildManifestFromDocs();
+  };
+
+  // Resume with exact same approvedManifest + SHA-256: p1 is NOOP, p2+PES-000001+PES-000002 finish (3 in resumed pass = 4 cumulative),
+  // reconciliation reserves 105 (giving PES-000104->104, pConcurrent->105), counter enables, post-enable catches pLate->106!
   const prodRes = await applyAuthorizedManifest(makeMockDb(docs), 'portal-geapa', buildManifestFromDocs(), {
     now: f.now,
     Timestamp,
@@ -1270,23 +1288,33 @@ test('PROD authorized manifest apply: enforces explicit gates, detects drift, re
     approvalRef: 'PROD_GATE_20261211',
     approvedManifest,
     approvedManifestSha256: approvedDigest,
-    reloadManifest: async () => buildManifestFromDocs()
+    reloadManifest: reloadWithLate
   });
 
   assert.equal(docs['memberIdentities/PES-000001'].institutionalCode, 'GEAPA-000001');
   assert.equal(docs['memberIdentities/' + p1].institutionalCode, 'GEAPA-000102');
   assert.equal(docs['memberIdentities/' + p2].institutionalCode, 'GEAPA-000103');
-  assert.equal(docs['memberIdentities/' + pConcurrent].institutionalCode, 'GEAPA-000104');
-  assert.equal(prodRes.reconciled, 1);
+  assert.equal(docs['memberIdentities/PES-000104'].institutionalCode, 'GEAPA-000104');
+  assert.equal(docs['memberIdentities/' + pConcurrent].institutionalCode, 'GEAPA-000105');
+  assert.equal(docs['memberIdentities/' + pLate].institutionalCode, 'GEAPA-000106');
+  assert.equal(prodRes.applied, 3); // p2, PES-000001, PES-000002 in resumed pass (p1 was 1 earlier)
+  assert.equal(prodRes.reconciled, 3); // PES-000104 + pConcurrent + pLate
   assert.equal(prodRes.counter.enabled, true);
-  assert.equal(prodRes.counter.lastIssued, 104);
-  assert.equal(prodRes.counter.lastCode, 'GEAPA-000104');
+  assert.equal(prodRes.counter.lastIssued, 106);
+  assert.equal(prodRes.counter.lastCode, 'GEAPA-000106');
 
-  // PII-free administrative audit written
+  // Resumable PII-free administrative audit preserves original counterBefore (101) and refreshed counterAfter (106)!
   assert.ok(prodRes.auditId);
   const auditDoc = docs['memberAudit/' + prodRes.auditId];
   assert.equal(auditDoc.schemaVersion, 'institutional-code-manifest-apply-v1');
+  assert.equal(auditDoc.status, 'COMPLETED');
   assert.equal(auditDoc.approvalRef, 'PROD_GATE_20261211');
   assert.equal(auditDoc.manifestDigestSha256, approvedDigest);
+  assert.equal(auditDoc.applied, 4);
+  assert.equal(auditDoc.reconciled, 3);
+  assert.equal(auditDoc.counterBefore.lastIssued, 101);
+  assert.equal(auditDoc.counterAfter.lastIssued, 106);
+  assert.equal(auditDoc.counterAfter.lastCode, 'GEAPA-000106');
+  assert.equal(auditDoc.counterAfter.enabled, true);
   assert.equal(JSON.stringify(auditDoc).includes('SEGREDO'), false);
 });
