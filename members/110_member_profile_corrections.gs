@@ -8,7 +8,7 @@ function f4MemberProfileCorrections_(){
  const own=['SUBMIT','COMPLEMENT','CANCEL_SELF'],admin=['REVIEW','REQUEST_COMPLEMENT','REJECT','APPLY'];
  const is=r=>['members.self.update','members.profile.correct'].includes(r?.commandType)&&r.payload?.operation==='CORRECTION_REQUEST';
  function text(v,max,required=true){N(typeof v==='string'&&v.length<=max&&!/[\x00-\x08\x0b\x0c\x0e-\x1f<>]/.test(v)&&(!required||v.trim().length>0),'COMMAND_PAYLOAD_INVALID');return v.trim();}
- function value(field,v,today){N(fields.includes(field),'COMMAND_PAYLOAD_INVALID');if(field==='cpf')return f4MemberEnrollmentContract_().cpf(v);if(field==='rga'){N(typeof v==='string'&&/^[0-9]{5,20}$/.test(v),'COMMAND_PAYLOAD_INVALID');return v;}if(field==='familyNames'&&v===null)return null;return P.patch({[field]:v},false,today)[field];}
+ function value(field,v,today){N(fields.includes(field),'COMMAND_PAYLOAD_INVALID');if(field==='cpf')return f4MemberEnrollmentContract_().cpf(v);if(field==='rga'){N(typeof v==='string'&&/^[0-9]{5,20}$/.test(v),'COMMAND_PAYLOAD_INVALID');return v;}if(field==='familyNames'&&(v===null||(typeof v==='string'&&v.trim()==='')))return null;return P.patch({[field]:v},false,today)[field];}
  function validate(r){
   N(is(r),'COMMAND_TYPE_INVALID');C.exact(r.target,['personId']);N(C.id(r.target.personId),'COMMAND_PAYLOAD_INVALID');
   const p=r.payload;C.exact(p,['operation','action','requestId','field','value','reason']);N(C.op(p.requestId)&&fields.includes(p.field),'COMMAND_PAYLOAD_INVALID');text(p.reason,1000,!['REVIEW','CANCEL_SELF'].includes(p.action));
@@ -34,6 +34,7 @@ function f4MemberProfileCorrections_(){
  function changes(get,r,now,profileChanges){
   validate(r);const p=r.payload,id=r.target.personId,path='memberProfileCorrections/'+p.requestId,ip='memberProfileCorrectionIndexes/'+id,old=get(path),ix=index(get(ip),id),s=source(get,id,p.field),today=Utilities.formatDate(new Date(now),'America/Cuiaba','yyyy-MM-dd');
   let v;if(p.action==='SUBMIT'){
+   const identity=get('memberIdentities/'+id);if(Object.hasOwn(identity||{},'givenNames'))N(p.field!=='displayName','COMMAND_PAYLOAD_INVALID');
    N(!old&&!ix.activeByField[p.field]&&ix.requestIds.length<200,'OPERATION_CONFLICT');const proposed=value(p.field,p.value,today);N(!K.equal(proposed,s.value),'COMMAND_PAYLOAD_INVALID');
    v={schemaVersion:'member-profile-correction-v1',id:p.requestId,personId:id,revision:0,field:p.field,previousValue:s.value,proposedValue:proposed,baseValueHash:C.hash(s.value),status:'PENDENTE',createdAt:now,updatedAt:now,history:[]};
    ix.requestIds=ix.requestIds.concat(p.requestId);ix.activeByField={...ix.activeByField,[p.field]:p.requestId};

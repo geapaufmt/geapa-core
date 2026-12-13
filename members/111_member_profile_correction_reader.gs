@@ -32,7 +32,9 @@ function f4MemberProfileCorrectionReader_({config,identity,clock=Date.now,auditC
    const items=ix.requestIds.map(key=>W.record(get('memberProfileCorrections/'+key))).map(v=>{N(v.personId===id,'RECONCILIATION_REQUIRED');return {...dto(get,v,true),canCancel:!W.terminal.includes(v.status),canComplement:v.status==='COMPLEMENTO_SOLICITADO'};});
    const courseIds=get('memberOperationalConfig/registration')?.courseIds||[];N(Array.isArray(courseIds)&&courseIds.length<=100&&courseIds.every(C.id),'SCHEMA_INVALID');
    const courses=courseIds.map(id=>get('memberCourseCatalog/'+id)).filter(c=>c?.active).map(c=>({id:c.id,name:c.name}));
-   return {ok:true,data:{items,fields:W.fields,courses,personRevision:a.actor.actor.h.revision,validUntil:a.expires}};
+   const selfIdentity=get('memberIdentities/'+id);
+   const selfFields=Object.hasOwn(selfIdentity||{},'givenNames')?W.fields.filter(f=>f!=='displayName'):W.fields.filter(f=>!['givenNames','familyNames'].includes(f));
+   return {ok:true,data:{items,fields:selfFields,courses,personRevision:a.actor.actor.h.revision,validUntil:a.expires}};
   });
   const detail=route.endsWith('/detalhe');C.exact(params,detail?['idSolicitacao','revelarDados']:['cursor','status','field']);N(detail?C.op(params.idSolicitacao)&&typeof params.revelarDados==='boolean':(!params.status||W.statuses.includes(params.status))&&(!params.field||W.fields.includes(params.field)),'COMMAND_PAYLOAD_INVALID');
   const before=access(p=>db.get(p),clock(),false),fence=db.get('portalReaderResourceFences/members_operations')?.revision||0;

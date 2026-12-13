@@ -23,7 +23,7 @@ test('f4MemberNames_: handles compound names, particles, agnomes, compound surna
       everydayMononym: N.everydayName({ givenNames: 'Cher', familyNames: null, fullName: 'Cher' }),
       everydayCompoundGiven: N.everydayName({ givenNames: 'João Pedro', familyNames: 'da Silva Pereira' }),
       everydayCompoundSurname: N.everydayName({ givenNames: 'Beatriz', familyNames: 'Oliveira de São José' }),
-      everydayAgnome: N.everydayName({ givenNames: 'Carlos Henrique', familyNames: 'Behling Neto' }),
+      everydayAgnome: N.everydayName({ givenNames: 'Carlos Henrique', familyNames: 'Ferreira Neto' }),
       everydayAgnomeParticle: N.everydayName({ givenNames: 'Marcos', familyNames: 'da Silva Júnior' }),
       everydayNickname: N.everydayName({ givenNames: 'Gabriela', familyNames: 'de Souza', nickname: 'Gabi' }),
       everydayPrefSingle: N.everydayName({ givenNames: 'Gabriela', familyNames: 'de Souza', preferredName: 'Gabi' }),
@@ -48,7 +48,7 @@ test('f4MemberNames_: handles compound names, particles, agnomes, compound surna
   assert.equal(out.everydayMononym, 'Cher');
   assert.equal(out.everydayCompoundGiven, 'João Pereira');
   assert.equal(out.everydayCompoundSurname, 'Beatriz São José');
-  assert.equal(out.everydayAgnome, 'Carlos Behling Neto');
+  assert.equal(out.everydayAgnome, 'Carlos Ferreira Neto');
   assert.equal(out.everydayAgnomeParticle, 'Marcos Silva Júnior');
   assert.equal(out.everydayNickname, 'Gabi');
   assert.equal(out.everydayPrefSingle, 'Gabi Souza');
@@ -286,4 +286,48 @@ test('consolidated nominal manifest: handles 15+ dependency hops via batch prelo
   });
   assert.equal(rerun.applied, 0);
   assert.equal(rerun.noop, 2);
+});
+
+test('f4MemberInvitation_.amendment & f4MemberProfileCorrections_: enforce structured nominal AMEND and correction SUBMIT invariants', () => {
+  const domain = createDomain(() => {});
+  const out = JSON.parse(domain.run(`() => {
+    const I = f4MemberInvitation_();
+    const W = f4MemberProfileCorrections_();
+    const docs = {
+      'memberIdentities/P_STR': { schemaVersion: 'm1-memberIdentities-v1', id: 'P_STR', revision: 1, origin: 'M13_COMMAND', idPessoa: 'P_STR', givenNames: 'Ana', familyNames: 'Silva', displayName: 'Ana Silva', technicalAccount: false, active: true },
+      'memberIdentities/P_LEG': { schemaVersion: 'm1-memberIdentities-v1', id: 'P_LEG', revision: 1, origin: 'PESSOAS_BASE', idPessoa: 'P_LEG', displayName: 'Ana', technicalAccount: false, active: true },
+      'memberAggregateHeads/P_STR': { schemaVersion: 'm11-head-v1', id: 'P_STR', kind: 'PERSON', revision: 1, paths: ['memberIdentities/P_STR'] },
+      'memberAggregateHeads/P_LEG': { schemaVersion: 'm11-head-v1', id: 'P_LEG', kind: 'PERSON', revision: 1, paths: ['memberIdentities/P_LEG'] }
+    };
+    const get = p => docs[p] || null;
+    const oldStruct = {
+      personId: 'P_STR', status: 'PRE_REGISTERED', draft: true, approval: null,
+      registration: { givenNames: 'Ana', familyNames: 'Silva', fullName: 'Ana Silva', email: 'ana@example.invalid', rga: '202610001', phone: '+5566999990000' }
+    };
+    const amendGiven = I.amendment(get, oldStruct, { field: 'givenNames', value: 'Ana Clara' }, 1763500000000);
+    const amendMono = I.amendment(get, oldStruct, { field: 'familyNames', value: null }, 1763500000000);
+    let rejectedLegacyFullName = false;
+    try { I.amendment(get, oldStruct, { field: 'fullName', value: 'Outro Nome' }, 1763500000000); } catch (e) { rejectedLegacyFullName = e.code === 'COMMAND_PAYLOAD_INVALID'; }
+
+    let rejectedStructDisplayCorr = false;
+    const op = 'a'.repeat(32);
+    try {
+      W.changes(get, {
+        operationId: op, commandType: 'members.self.update', ownerUid: 'U_1', target: { personId: 'P_STR' },
+        payload: { operation: 'CORRECTION_REQUEST', action: 'SUBMIT', requestId: op, field: 'displayName', value: 'Ana Paula Silva', reason: 'Correção cadastral' },
+        decisionRef: null, evidenceRefs: [], expected: { 'memberProfileCorrections/': 0, 'memberProfileCorrectionIndexes/P_STR': 0 }
+      }, 1763500000000, () => []);
+    } catch (e) { rejectedStructDisplayCorr = e.code === 'COMMAND_PAYLOAD_INVALID'; }
+
+    return { amendGiven, amendMono, rejectedLegacyFullName, rejectedStructDisplayCorr };
+  }`, {}));
+
+  assert.equal(out.amendGiven.registration.fullName, 'Ana Clara Silva');
+  assert.equal(out.amendGiven.data.givenNames, 'Ana Clara');
+  assert.equal(out.amendGiven.data.displayName, 'Ana Clara Silva');
+  assert.equal(out.amendMono.registration.familyNames, null);
+  assert.equal(out.amendMono.registration.fullName, 'Ana');
+  assert.equal(out.amendMono.data.familyNames, null);
+  assert.equal(out.rejectedLegacyFullName, true);
+  assert.equal(out.rejectedStructDisplayCorr, true);
 });

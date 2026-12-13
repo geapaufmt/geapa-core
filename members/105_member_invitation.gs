@@ -55,8 +55,10 @@ function f4MemberInvitation_(){
   }return true;
  }
  function amendment(get,old,p,now){
-  const field=p.field,id=old.personId;
+  const field=p.field,id=old.personId,structured=Object.hasOwn(old.registration,'givenNames');
   N(['fullName','givenNames','familyNames','phone','rga','email'].includes(field),'COMMAND_PAYLOAD_INVALID');
+  if(structured)N(field!=='fullName','COMMAND_PAYLOAD_INVALID');
+  else N(!['givenNames','familyNames'].includes(field),'COMMAND_PAYLOAD_INVALID');
   const baseReg={...old.registration,[field]:p.value};
   if(['givenNames','familyNames'].includes(field))baseReg.fullName='';
   const registration=E.quick(baseReg);
