@@ -104,12 +104,12 @@ function f4MemberNames_() {
     if (toks.length >= 2 && AGNOMES.has(lastFold)) {
       let base = lastIdx - 1;
       while (base > 1 && PARTICLES.has(fold(toks[base]))) base--;
-      if (base > 1 && COMPOUND_PREFIXES.has(fold(toks[base - 1]))) {
+      if (base > 1 && COMPOUND_PREFIXES.has(fold(toks[base - 1])) && fold(toks[base - 1]) !== fold(toks[base])) {
         return [base - 1, base, lastIdx];
       }
       if (base > 0) return [base, lastIdx];
     }
-    if (toks.length >= 3 && COMPOUND_PREFIXES.has(fold(toks[lastIdx - 1]))) {
+    if (toks.length >= 2 && COMPOUND_PREFIXES.has(fold(toks[lastIdx - 1])) && fold(toks[lastIdx - 1]) !== lastFold) {
       return [lastIdx - 1, lastIdx];
     }
     return [lastIdx];
@@ -185,61 +185,51 @@ function f4MemberNames_() {
     return m ? 'GEAPA-' + m[1] : null;
   }
 
-  function expandedCandidate(s, step) {
-    if (step <= 0) return s.baseLabel;
-    if (s.usingNickname) {
-      const fToks = tokens(s.family);
-      if (fToks.length) {
-        const pSurn = principalSurnameTokens(fToks);
-        if (step === 1) return s.nickname + ' (' + pSurn.join(' ') + ')';
-        if (step === 2 && s.full) return s.nickname + ' · ' + s.full;
+  function expandStructuredParts(givenTokens, familyTokens, step, fullFallback, firstOverride) {
+    const fToks = Array.isArray(familyTokens) ? familyTokens : [];
+    const baseTail = principalSurnameTokens(fToks);
+    const famRest = fToks.slice(0, Math.max(0, fToks.length - baseTail.length));
+    const nonParticleMiddles = [];
+    if (!firstOverride) {
+      for (let i = 1; i < givenTokens.length; i++) {
+        if (!PARTICLES.has(fold(givenTokens[i]))) nonParticleMiddles.push({ part: 'G', idx: i });
       }
-      return s.baseLabel;
     }
-    if (s.given && s.family !== null) {
-      const gToks = tokens(s.given);
-      const fToks = tokens(s.family);
-      const baseTail = principalSurnameTokens(fToks);
-      const famRest = fToks.slice(0, Math.max(0, fToks.length - baseTail.length));
-      const nonParticleMiddles = [];
-      for (let i = 1; i < gToks.length; i++) {
-        if (!PARTICLES.has(fold(gToks[i]))) nonParticleMiddles.push({ part: 'G', idx: i });
-      }
-      for (let i = 0; i < famRest.length; i++) {
-        if (!PARTICLES.has(fold(famRest[i]))) nonParticleMiddles.push({ part: 'F', idx: i });
-      }
-      const take = Math.min(step, nonParticleMiddles.length);
-      if (take < step && s.full) return s.full;
-      // Add family middle tokens from right to left before adding given middle tokens.
-      const gSet = new Set([0]);
-      const fSet = new Set();
-      for (let j = fToks.length - baseTail.length; j < fToks.length; j++) fSet.add(j);
-      const chosen = nonParticleMiddles.slice(nonParticleMiddles.length - take);
-      for (const item of chosen) {
-        if (item.part === 'G') {
-          gSet.add(item.idx);
-          if (item.idx - 1 > 0 && PARTICLES.has(fold(gToks[item.idx - 1]))) gSet.add(item.idx - 1);
-        } else {
-          fSet.add(item.idx);
-          if (item.idx - 1 >= 0 && PARTICLES.has(fold(fToks[item.idx - 1]))) fSet.add(item.idx - 1);
-        }
-      }
-      if (fToks.length > baseTail.length && fSet.size > baseTail.length && PARTICLES.has(fold(fToks[fToks.length - baseTail.length - 1]))) {
-        fSet.add(fToks.length - baseTail.length - 1);
-      }
-      const gStr = [...gSet].sort((a, b) => a - b).map(i => gToks[i]).join(' ');
-      const fStr = [...fSet].sort((a, b) => a - b).map(i => fToks[i]).join(' ');
-      return fStr ? (gStr + ' ' + fStr) : gStr;
+    for (let i = 0; i < famRest.length; i++) {
+      if (!PARTICLES.has(fold(famRest[i]))) nonParticleMiddles.push({ part: 'F', idx: i });
     }
-    const toks = tokens(s.full);
-    if (!toks.length) return s.baseLabel;
+    const take = Math.min(step, nonParticleMiddles.length);
+    if (take < step) return fullFallback || null;
+    const gSet = firstOverride ? new Set() : new Set([0]);
+    const fSet = new Set();
+    for (let j = fToks.length - baseTail.length; j < fToks.length; j++) fSet.add(j);
+    const chosen = nonParticleMiddles.slice(nonParticleMiddles.length - take);
+    for (const item of chosen) {
+      if (item.part === 'G') {
+        gSet.add(item.idx);
+        if (item.idx - 1 > 0 && PARTICLES.has(fold(givenTokens[item.idx - 1]))) gSet.add(item.idx - 1);
+      } else {
+        fSet.add(item.idx);
+        if (item.idx - 1 >= 0 && PARTICLES.has(fold(fToks[item.idx - 1]))) fSet.add(item.idx - 1);
+      }
+    }
+    if (fToks.length > baseTail.length && fSet.size > baseTail.length && PARTICLES.has(fold(fToks[fToks.length - baseTail.length - 1]))) {
+      fSet.add(fToks.length - baseTail.length - 1);
+    }
+    const gStr = firstOverride ? firstOverride : [...gSet].sort((a, b) => a - b).map(i => givenTokens[i]).join(' ');
+    const fStr = [...fSet].sort((a, b) => a - b).map(i => fToks[i]).join(' ');
+    return fStr ? (gStr + ' ' + fStr) : gStr;
+  }
+
+  function expandLegacyFull(toks, step, fullFallback) {
+    if (!toks.length) return '';
     const tail = legacyTailIndices(toks);
     const tailStart = tail[0] ?? toks.length - 1;
     const middles = [];
     for (let i = 1; i < tailStart; i++) {
       if (!PARTICLES.has(fold(toks[i]))) middles.push(i);
     }
-    if (step > middles.length) return s.full;
+    if (step > middles.length) return fullFallback || null;
     const chosen = new Set([0, ...tail]);
     for (let k = middles.length - step; k < middles.length; k++) {
       const idx = middles[k];
@@ -247,11 +237,38 @@ function f4MemberNames_() {
       if (idx - 1 > 0 && PARTICLES.has(fold(toks[idx - 1]))) chosen.add(idx - 1);
     }
     if (tailStart - 1 > 0 && step > 0 && PARTICLES.has(fold(toks[tailStart - 1]))) chosen.add(tailStart - 1);
-    if (s.singlePref) {
-      const rest = [...chosen].filter(i => i > 0).sort((a, b) => a - b).map(i => toks[i]);
-      return rest.length ? s.singlePref + ' ' + rest.join(' ') : s.singlePref;
-    }
     return [...chosen].sort((a, b) => a - b).map(i => toks[i]).join(' ');
+  }
+
+  function expandedCandidate(s, step) {
+    if (step <= 0) return s.baseLabel;
+    // Social name homonyms may only expand within socialName tokens, never into civil given/family names.
+    if (s.mode === 'social') {
+      return expandLegacyFull(tokens(s.social), step, s.social);
+    }
+    // Nickname homonyms may append at most principal surname token(s), never civil givenNames/fullName.
+    if (s.mode === 'nickname') {
+      if (step === 1) {
+        const famToks = s.family !== null ? tokens(s.family) : (tokens(s.full).length >= 2 ? legacyTailIndices(tokens(s.full)).map(i => tokens(s.full)[i]) : []);
+        const pSurn = principalSurnameTokens(famToks);
+        if (pSurn.length) return s.nickname + ' (' + pSurn.join(' ') + ')';
+      }
+      return null;
+    }
+    // Preferred name homonyms expand only declared surname tokens (when single-token), never civil givenNames/fullName.
+    if (s.mode === 'preferred') {
+      if (s.singlePref && s.family !== null) {
+        const fToks = tokens(s.family);
+        const maxPref = fToks.length ? (s.singlePref + ' ' + s.family) : s.singlePref;
+        return expandStructuredParts([], fToks, step, maxPref, s.singlePref);
+      }
+      return null;
+    }
+    if (s.mode !== 'formal') return null;
+    if (s.given && s.family !== null) {
+      return expandStructuredParts(tokens(s.given), tokens(s.family), step, s.full, null);
+    }
+    return expandLegacyFull(tokens(s.full), step, s.full);
   }
 
   function disambiguateEverydayNames(items, options = {}) {
@@ -265,17 +282,19 @@ function f4MemberNames_() {
       const nick = collapse(src.nickname);
       const pref = collapse(src.preferredName);
       const social = collapse(src.socialName);
+      const mode = social ? 'social' : nick ? 'nickname' : pref ? 'preferred' : 'formal';
       const baseLabel = everydayName(src);
       return {
         key: collapse(src.idPessoa || src.id) || '__row_' + idx,
         id: collapse(src.idPessoa || src.id),
         code: formatCode(src.institutionalCode),
+        mode,
         given,
         family: given ? family : null,
         full,
+        social,
         nickname: nick,
-        usingNickname: Boolean(!social && nick),
-        singlePref: !social && !nick && pref && tokens(pref).length === 1 ? pref : '',
+        singlePref: mode === 'preferred' && tokens(pref).length === 1 ? pref : '',
         baseLabel,
         label: baseLabel,
         step: 0,
@@ -301,7 +320,7 @@ function f4MemberNames_() {
           s.step = nextStep;
           s.label = candidate;
           changed = true;
-        } else if (s.full && fold(s.label) !== fold(s.full)) {
+        } else if (s.mode === 'formal' && s.full && fold(s.label) !== fold(s.full)) {
           s.label = s.full;
           s.exhausted = true;
           changed = true;

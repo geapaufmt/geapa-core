@@ -34,7 +34,7 @@ function f4MemberProfileCorrections_(){
  function changes(get,r,now,profileChanges){
   validate(r);const p=r.payload,id=r.target.personId,path='memberProfileCorrections/'+p.requestId,ip='memberProfileCorrectionIndexes/'+id,old=get(path),ix=index(get(ip),id),s=source(get,id,p.field),today=Utilities.formatDate(new Date(now),'America/Cuiaba','yyyy-MM-dd');
   let v;if(p.action==='SUBMIT'){
-   const identity=get('memberIdentities/'+id);if(Object.hasOwn(identity||{},'givenNames'))N(p.field!=='displayName','COMMAND_PAYLOAD_INVALID');
+   const identity=get('memberIdentities/'+id);if(Object.hasOwn(identity||{},'givenNames'))N(p.field!=='displayName','COMMAND_PAYLOAD_INVALID');else N(!['givenNames','familyNames'].includes(p.field),'COMMAND_PAYLOAD_INVALID');
    N(!old&&!ix.activeByField[p.field]&&ix.requestIds.length<200,'OPERATION_CONFLICT');const proposed=value(p.field,p.value,today);N(!K.equal(proposed,s.value),'COMMAND_PAYLOAD_INVALID');
    v={schemaVersion:'member-profile-correction-v1',id:p.requestId,personId:id,revision:0,field:p.field,previousValue:s.value,proposedValue:proposed,baseValueHash:C.hash(s.value),status:'PENDENTE',createdAt:now,updatedAt:now,history:[]};
    ix.requestIds=ix.requestIds.concat(p.requestId);ix.activeByField={...ix.activeByField,[p.field]:p.requestId};

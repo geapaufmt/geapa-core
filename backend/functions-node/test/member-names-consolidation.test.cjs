@@ -39,6 +39,19 @@ test('f4MemberNames_: handles compound names, particles, agnomes, compound surna
         { idPessoa: 'P_5', givenNames: 'Mariana', familyNames: 'Souza', institutionalCode: 'GEAPA-000105' },
         { idPessoa: 'P_6', givenNames: 'Lucas', familyNames: 'Silva', nickname: 'Lukinha', institutionalCode: 'GEAPA-000106' },
         { idPessoa: 'P_7', givenNames: 'Lucas', familyNames: 'Mendes', nickname: 'Lukinha', institutionalCode: 'GEAPA-000107' }
+      ], { admin: true }),
+      privacySafeDisambiguation: N.disambiguateEverydayNames([
+        { idPessoa: 'P_S1', givenNames: 'CivilUm', familyNames: 'RegistroUm', socialName: 'Samira Andrade Costa', institutionalCode: 'GEAPA-000201' },
+        { idPessoa: 'P_S2', givenNames: 'CivilDois', familyNames: 'RegistroDois', socialName: 'Samira Andrade Costa', institutionalCode: 'GEAPA-000202' },
+        { idPessoa: 'P_S3', givenNames: 'CivilTres', familyNames: 'RegistroTres', socialName: 'Samira Ferreira Costa', institutionalCode: 'GEAPA-000203' },
+        { idPessoa: 'P_N1', givenNames: 'João Civil', familyNames: 'Oliveira', nickname: 'Juca', institutionalCode: 'GEAPA-000204' },
+        { idPessoa: 'P_N2', givenNames: 'Pedro Civil', familyNames: 'Oliveira', nickname: 'Juca', institutionalCode: 'GEAPA-000205' },
+        { idPessoa: 'P_P1', givenNames: 'Maria Civil', familyNames: 'Costa Lima', preferredName: 'Duda Costa', institutionalCode: 'GEAPA-000206' },
+        { idPessoa: 'P_P2', givenNames: 'Helena Civil', familyNames: 'Santos Silva', preferredName: 'Duda Costa', institutionalCode: 'GEAPA-000207' },
+        { idPessoa: 'P_P3', givenNames: 'Gabriela Civil', familyNames: 'Almeida Souza', preferredName: 'Gabi', institutionalCode: 'GEAPA-000208' },
+        { idPessoa: 'P_P4', givenNames: 'Giovana Civil', familyNames: 'Lima Souza', preferredName: 'Gabi', institutionalCode: 'GEAPA-000209' },
+        { idPessoa: 'P_M1', givenNames: 'Cher', familyNames: null, institutionalCode: 'GEAPA-000210' },
+        { idPessoa: 'P_M2', givenNames: 'Cher', familyNames: null, institutionalCode: 'GEAPA-000211' }
       ], { admin: true })
     };
   }`, {}));
@@ -63,6 +76,20 @@ test('f4MemberNames_: handles compound names, particles, agnomes, compound surna
   assert.equal(out.disambiguated[4], 'Mariana Souza · GEAPA-000105');
   assert.equal(out.disambiguated[5], 'Lukinha (Silva)');
   assert.equal(out.disambiguated[6], 'Lukinha (Mendes)');
+  assert.equal(out.privacySafeDisambiguation[0], 'Samira Andrade Costa · GEAPA-000201');
+  assert.equal(out.privacySafeDisambiguation[1], 'Samira Andrade Costa · GEAPA-000202');
+  assert.equal(out.privacySafeDisambiguation[2], 'Samira Ferreira Costa');
+  assert.equal(out.privacySafeDisambiguation[3], 'Juca (Oliveira) · GEAPA-000204');
+  assert.equal(out.privacySafeDisambiguation[4], 'Juca (Oliveira) · GEAPA-000205');
+  assert.equal(out.privacySafeDisambiguation[5], 'Duda Costa · GEAPA-000206');
+  assert.equal(out.privacySafeDisambiguation[6], 'Duda Costa · GEAPA-000207');
+  assert.equal(out.privacySafeDisambiguation[7], 'Gabi Almeida Souza');
+  assert.equal(out.privacySafeDisambiguation[8], 'Gabi Lima Souza');
+  assert.equal(out.privacySafeDisambiguation[9], 'Cher · GEAPA-000210');
+  assert.equal(out.privacySafeDisambiguation[10], 'Cher · GEAPA-000211');
+  for (const label of out.privacySafeDisambiguation) {
+    assert.equal(/CivilUm|CivilDois|CivilTres|João Civil|Pedro Civil|Maria Civil|Helena Civil|Gabriela Civil|Giovana Civil/.test(label), false);
+  }
 });
 
 test('f4MemberModel_ & f4MemberProfileContract_: enforce structured name parity, support nickname and passive socialName, and preserve preferredName & required fields', () => {
@@ -319,7 +346,42 @@ test('f4MemberInvitation_.amendment & f4MemberProfileCorrections_: enforce struc
       }, 1763500000000, () => []);
     } catch (e) { rejectedStructDisplayCorr = e.code === 'COMMAND_PAYLOAD_INVALID'; }
 
-    return { amendGiven, amendMono, rejectedLegacyFullName, rejectedStructDisplayCorr };
+    let rejectedLegacyGivenCorr = false;
+    let rejectedLegacyFamilyCorr = false;
+    try {
+      W.changes(get, {
+        operationId: op, commandType: 'members.self.update', ownerUid: 'U_2', target: { personId: 'P_LEG' },
+        payload: { operation: 'CORRECTION_REQUEST', action: 'SUBMIT', requestId: op, field: 'givenNames', value: 'Ana Clara', reason: 'Correção cadastral' },
+        decisionRef: null, evidenceRefs: [], expected: { ['memberProfileCorrections/' + op]: 0, 'memberProfileCorrectionIndexes/P_LEG': 0 }
+      }, 1763500000000, () => []);
+    } catch (e) { rejectedLegacyGivenCorr = e.code === 'COMMAND_PAYLOAD_INVALID'; }
+    try {
+      W.changes(get, {
+        operationId: op, commandType: 'members.self.update', ownerUid: 'U_2', target: { personId: 'P_LEG' },
+        payload: { operation: 'CORRECTION_REQUEST', action: 'SUBMIT', requestId: op, field: 'familyNames', value: 'Silva', reason: 'Correção cadastral' },
+        decisionRef: null, evidenceRefs: [], expected: { ['memberProfileCorrections/' + op]: 0, 'memberProfileCorrectionIndexes/P_LEG': 0 }
+      }, 1763500000000, () => []);
+    } catch (e) { rejectedLegacyFamilyCorr = e.code === 'COMMAND_PAYLOAD_INVALID'; }
+
+    const allowedLegacyDisplayCorr = W.changes(get, {
+      operationId: op, commandType: 'members.self.update', ownerUid: 'U_2', target: { personId: 'P_LEG' },
+      payload: { operation: 'CORRECTION_REQUEST', action: 'SUBMIT', requestId: op, field: 'displayName', value: 'Ana Paula', reason: 'Correção cadastral' },
+      decisionRef: null, evidenceRefs: [],
+      expectedRevisions: [
+        { resourceType: 'memberProfileCorrections', id: op, revision: 0 },
+        { resourceType: 'memberProfileCorrectionIndexes', id: 'P_LEG', revision: 0 }
+      ]
+    }, 1763500000000, () => []);
+
+    return {
+      amendGiven,
+      amendMono,
+      rejectedLegacyFullName,
+      rejectedStructDisplayCorr,
+      rejectedLegacyGivenCorr,
+      rejectedLegacyFamilyCorr,
+      allowedLegacyDisplayField: allowedLegacyDisplayCorr[0].data.field
+    };
   }`, {}));
 
   assert.equal(out.amendGiven.registration.fullName, 'Ana Clara Silva');
@@ -330,4 +392,7 @@ test('f4MemberInvitation_.amendment & f4MemberProfileCorrections_: enforce struc
   assert.equal(out.amendMono.data.familyNames, null);
   assert.equal(out.rejectedLegacyFullName, true);
   assert.equal(out.rejectedStructDisplayCorr, true);
+  assert.equal(out.rejectedLegacyGivenCorr, true);
+  assert.equal(out.rejectedLegacyFamilyCorr, true);
+  assert.equal(out.allowedLegacyDisplayField, 'displayName');
 });
