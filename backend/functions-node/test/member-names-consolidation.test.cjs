@@ -74,21 +74,21 @@ test('f4MemberNames_: handles compound names, particles, agnomes, compound surna
   assert.equal(out.disambiguated[2], 'Lucas Costa');
   assert.equal(out.disambiguated[3], 'Mariana Souza · GEAPA-000104');
   assert.equal(out.disambiguated[4], 'Mariana Souza · GEAPA-000105');
-  assert.equal(out.disambiguated[5], 'Lukinha (Silva)');
-  assert.equal(out.disambiguated[6], 'Lukinha (Mendes)');
+  assert.equal(out.disambiguated[5], 'Lukinha · GEAPA-000106');
+  assert.equal(out.disambiguated[6], 'Lukinha · GEAPA-000107');
   assert.equal(out.privacySafeDisambiguation[0], 'Samira Andrade Costa · GEAPA-000201');
   assert.equal(out.privacySafeDisambiguation[1], 'Samira Andrade Costa · GEAPA-000202');
   assert.equal(out.privacySafeDisambiguation[2], 'Samira Ferreira Costa');
-  assert.equal(out.privacySafeDisambiguation[3], 'Juca (Oliveira) · GEAPA-000204');
-  assert.equal(out.privacySafeDisambiguation[4], 'Juca (Oliveira) · GEAPA-000205');
+  assert.equal(out.privacySafeDisambiguation[3], 'Juca · GEAPA-000204');
+  assert.equal(out.privacySafeDisambiguation[4], 'Juca · GEAPA-000205');
   assert.equal(out.privacySafeDisambiguation[5], 'Duda Costa · GEAPA-000206');
   assert.equal(out.privacySafeDisambiguation[6], 'Duda Costa · GEAPA-000207');
-  assert.equal(out.privacySafeDisambiguation[7], 'Gabi Almeida Souza');
-  assert.equal(out.privacySafeDisambiguation[8], 'Gabi Lima Souza');
+  assert.equal(out.privacySafeDisambiguation[7], 'Gabi Souza · GEAPA-000208');
+  assert.equal(out.privacySafeDisambiguation[8], 'Gabi Souza · GEAPA-000209');
   assert.equal(out.privacySafeDisambiguation[9], 'Cher · GEAPA-000210');
   assert.equal(out.privacySafeDisambiguation[10], 'Cher · GEAPA-000211');
   for (const label of out.privacySafeDisambiguation) {
-    assert.equal(/CivilUm|CivilDois|CivilTres|João Civil|Pedro Civil|Maria Civil|Helena Civil|Gabriela Civil|Giovana Civil/.test(label), false);
+    assert.equal(/CivilUm|CivilDois|CivilTres|João Civil|Pedro Civil|Maria Civil|Helena Civil|Gabriela Civil|Giovana Civil|Oliveira|Almeida|Lima/.test(label), false);
   }
 });
 
@@ -395,4 +395,317 @@ test('f4MemberInvitation_.amendment & f4MemberProfileCorrections_: enforce struc
   assert.equal(out.rejectedLegacyGivenCorr, true);
   assert.equal(out.rejectedLegacyFamilyCorr, true);
   assert.equal(out.allowedLegacyDisplayField, 'displayName');
+});
+
+test('f4MemberMutationPlan_.planMutation: allows APPLY of structured givenNames/familyNames corrections updating derived displayName while blocking tampering', () => {
+  const { seed } = require('./fixtures.cjs');
+  const { decode, encode } = require('../src/firestore.cjs');
+  const f = seed();
+  const docs = Object.fromEntries(Object.entries(f.docs).map(([p, v]) => [p, decode({ mapValue: v })]));
+  const now = f.now;
+  docs['memberRoleCatalog/CARGO-001'].roleKey = 'DIRETOR_ADMINISTRATIVO';
+  docs['memberFunctions/VIG-001'].scopeKey = 'ADMINISTRACAO';
+  docs['memberIdentities/PES-000002'] = {
+    schemaVersion: 'm1-memberIdentities-v1',
+    id: 'PES-000002',
+    revision: 1,
+    origin: 'M13_COMMAND',
+    idPessoa: 'PES-000002',
+    givenNames: 'Ana',
+    familyNames: 'Silva',
+    displayName: 'Ana Silva',
+    technicalAccount: false,
+    active: true
+  };
+  const corrGivenId = 'c'.repeat(32);
+  const corrFamId = 'd'.repeat(32);
+  const basePolicy = docs['memberAuthzPolicies/CF_DEV_ACT_POLICY'];
+  docs['memberAuthzPolicies/PROFILE_CORRECT_POLICY'] = {
+    schemaVersion: 'member-authz-policy-v13',
+    id: 'PROFILE_CORRECT_POLICY',
+    revision: 1,
+    active: true,
+    origin: 'F4_M621_INSTITUTIONAL',
+    approvalRef: 'SYN_APPROVED',
+    issuedAt: basePolicy.issuedAt,
+    expiresAt: basePolicy.expiresAt,
+    proofKind: 'ROLE',
+    capabilities: ['MEMBERS_PROFILE_CORRECT'],
+    actorSelector: { kind: 'ROLE', roleKey: 'DIRETOR_ADMINISTRATIVO', group: 'DIRETORIA', actorScope: 'ADMINISTRACAO' },
+    targets: {
+      ownPerson: false,
+      allowedTargetScopes: ['ADMINISTRACAO'],
+      allowedBoards: [],
+      allowedRoles: [],
+      allowedPersons: ['PES-000002'],
+      allowedResources: [
+        'memberIdentities/PES-000002',
+        'memberProfileCorrectionIndexes/PES-000002',
+        'memberProfileCorrections/' + corrGivenId,
+        'memberProfileCorrections/' + corrFamId
+      ]
+    },
+    fieldMasks: { MEMBERS_PROFILE_CORRECT: ['displayName', 'givenNames', 'familyNames'] }
+  };
+  for (const [evId, res] of [
+    ['EV_1', ['memberProfileCorrections/' + corrGivenId, 'memberProfileCorrectionIndexes/PES-000002', 'memberIdentities/PES-000002']],
+    ['EV_2', ['memberProfileCorrections/' + corrFamId, 'memberProfileCorrectionIndexes/PES-000002', 'memberIdentities/PES-000002']],
+    ['EV_3', ['memberIdentities/PES-000002']]
+  ]) {
+    docs['memberEvidenceAttestations/' + evId] = {
+      schemaVersion: 'member-evidence-attestation-v13',
+      id: evId,
+      revision: 1,
+      active: true,
+      kind: 'CADASTRAL_EVIDENCE',
+      holderId: 'PES-000002',
+      linkId: null,
+      targetResourceIds: res,
+      effect: 'PROFILE_CORRECTION',
+      effectiveDate: '2026-12-13',
+      issuerRef: 'CF_ADMIN',
+      approvalRef: evId === 'EV_1' ? ('CORR_' + corrGivenId) : evId === 'EV_2' ? ('CORR_' + corrFamId) : 'SYN_APPROVED',
+      contentHash: 'a'.repeat(64),
+      verifiedAt: basePolicy.issuedAt,
+      expiresAt: basePolicy.expiresAt
+    };
+  }
+  docs['memberOperationalConfig/portal'] = {
+    schemaVersion: 'member-operational-portal-v1',
+    id: 'portal',
+    revision: 1,
+    enabled: true,
+    approvalRef: 'SYN_APPROVED',
+    commands: ['members.self.update', 'members.profile.correct'],
+    policyIds: ['PROFILE_CORRECT_POLICY']
+  };
+  docs['memberProfileCorrectionIndexes/PES-000002'] = {
+    schemaVersion: 'member-profile-corrections-index-v1',
+    id: 'PES-000002',
+    revision: 1,
+    requestIds: [corrGivenId],
+    activeByField: { givenNames: corrGivenId }
+  };
+  const touched = new Set();
+  const domain = createDomain((raw) => {
+    const x = JSON.parse(raw);
+    if (x.kind === 'get') {
+      touched.add(x.path);
+      return JSON.stringify(docs[x.path] ? encode(docs[x.path]) : null);
+    }
+    if (x.kind === 'getAll') {
+      for (const p of (x.paths || [])) touched.add(p);
+      return JSON.stringify((x.paths || []).map(p => (docs[p] ? encode(docs[p]) : null)));
+    }
+    if (x.kind === 'inspect') {
+      return JSON.stringify({
+        environment: 'SYNTHETIC_LOCAL',
+        projectId: 'demo-geapa-functions-local',
+        database: '(default)',
+        readSet: [...touched].map((p) => ({
+          path: p,
+          exists: !!docs[p],
+          updateTime: null,
+          revision: docs[p]?.revision ?? docs[p]?.sourceRevision ?? null
+        }))
+      });
+    }
+    if (x.kind === 'preview') return JSON.stringify({ transaction: 'NODE_SDK', writes: [] });
+    if (x.kind === 'guard') return 'null';
+    if (x.kind === 'pilotConfig') return JSON.stringify({ root: '', shared: true, executor: 'SYN_EXECUTOR', settings: { commands: ['members.self.update', 'members.profile.correct'], policyIds: ['PROFILE_CORRECT_POLICY'], jobs: [] } });
+    throw Error('UNEXPECTED_IO_' + x.kind);
+  });
+
+  function runApply(corrId, field, op, evId) {
+    const ticketId = 'TKT_' + op.slice(0, 12);
+    const baseCmd = {
+      schemaVersion: 'geapa-members-command-v13',
+      operationId: op,
+      commandType: 'members.profile.correct',
+      ownerUid: 'CF_ADMIN',
+      target: { personId: 'PES-000002' },
+      payload: { operation: 'CORRECTION_REQUEST', action: 'APPLY', requestId: corrId, field, value: null, reason: 'Documentação conferida' },
+      evidenceRefs: [evId],
+      decisionRef: 'CORR_' + corrId,
+      expectedRevisions: [
+        { resourceType: 'memberAggregateHeads', id: 'PES-000002', revision: 1 },
+        { resourceType: 'memberIdentities', id: 'PES-000002', revision: 1 },
+        { resourceType: 'memberProfileCorrectionIndexes', id: 'PES-000002', revision: 1 },
+        { resourceType: 'memberProfileCorrections', id: corrId, revision: 1 }
+      ]
+    };
+    const prep = JSON.parse(domain.run(`(x) => {
+      const T = f4Firestore_().Timestamp, K = f4MemberCommandCatalog_(), C = f4Core_(), db = f4Firestore_().connect(nodeConfig), get = p => db.get(p);
+      const body = {
+        schemaVersion: 'member-act-content-v13',
+        commandType: x.baseCmd.commandType,
+        target: x.baseCmd.target,
+        payload: x.baseCmd.payload,
+        expectedRevisions: x.baseCmd.expectedRevisions,
+        evidenceRefs: x.baseCmd.evidenceRefs,
+        decisionRef: x.baseCmd.decisionRef,
+        facts: {}
+      };
+      const contentHash = C.hash(body);
+      const q = {
+        schemaVersion: 'member-authz-request-v13',
+        uid: 'CF_ADMIN',
+        kind: 'ROLE',
+        sourceId: 'PROFILE_CORRECT_POLICY',
+        functionId: 'VIG-001',
+        actorScope: 'ADMINISTRACAO',
+        capability: 'MEMBERS_PROFILE_CORRECT',
+        expected: { authorityEpoch: 1, policyEpoch: 1, readAuthzEpoch: 1, subjectEpoch: 1, bindingVersion: 1, personRevision: 1, authorizationRevision: 1 },
+        tokenExpiresAt: T.fromMillis(x.now + 3600000),
+        admissionExpiresAt: T.fromMillis(x.now + 3600000),
+        target: {
+          personId: 'PES-000002', scopeKey: 'ADMINISTRACAO', boardId: null, roleKey: null,
+          resources: ['memberProfileCorrections/' + x.corrId, 'memberProfileCorrectionIndexes/PES-000002', 'memberIdentities/PES-000002'],
+          caseId: x.corrId, purpose: 'PROFILE_CORRECTION', fieldMask: [x.field], linkId: null, effect: 'PROFILE_CORRECTION', effectiveDate: '2026-12-13'
+        },
+        evidenceRefs: [x.evId]
+      };
+      const digest = K.digest('demo-geapa-m13-local', x.baseCmd);
+      const cmd = { ...x.baseCmd, ticketId: x.ticketId, digest, receivedAt: x.now, state: 'RECEIVED' };
+      return { body, contentHash, cmd, q, digest };
+    }`, { corrId, field, op, evId, ticketId, baseCmd, now }));
+    docs['memberEvidenceContents/' + prep.contentHash] = prep.body;
+    docs['memberEvidenceAttestations/' + evId].contentHash = prep.contentHash;
+    const savedBundle = JSON.parse(domain.run(`(x) => {
+      const T = f4Firestore_().Timestamp, K = f4MemberCommandCatalog_(), db = f4Firestore_().connect(nodeConfig), get = p => db.get(p);
+      const q = { ...x.q, tokenExpiresAt: T.fromMillis(x.now + 3600000), admissionExpiresAt: T.fromMillis(x.now + 3600000) };
+      const cmd = { ...x.cmd, receivedAt: T.fromMillis(x.now) };
+      const proof = f4MemberAuthz_().authorize(get, q, x.now).proof;
+      return {
+        cmd,
+        q,
+        proof,
+        proofExpMs: proof.expiresAt.toMillis(),
+        digest: x.digest,
+        ticketId: x.ticketId
+      };
+    }`, { q: prep.q, cmd: prep.cmd, digest: prep.digest, op, ticketId, now }));
+    const tsExp = Timestamp.fromMillis(now + 3600000);
+    const tsNow = Timestamp.fromMillis(now);
+    const tsProof = Timestamp.fromMillis(savedBundle.proofExpMs);
+    const liveCmd = { ...savedBundle.cmd, receivedAt: tsNow };
+    const liveQ = { ...savedBundle.q, tokenExpiresAt: tsExp, admissionExpiresAt: tsExp };
+    const liveProof = { ...savedBundle.proof, issuedAt: tsNow, expiresAt: tsProof };
+    docs['commandRequests/' + op] = liveCmd;
+    docs['commandProvenance/' + op] = { operationId: op, ownerUid: 'CF_ADMIN', digest: savedBundle.digest, ticketId, authRequests: [liveQ] };
+    docs['memberAdmissionTickets/' + ticketId] = {
+      ownerUid: 'CF_ADMIN',
+      digest: savedBundle.digest,
+      requestEnvelope: {
+        schemaVersion: liveCmd.schemaVersion,
+        operationId: liveCmd.operationId,
+        ownerUid: liveCmd.ownerUid,
+        commandType: liveCmd.commandType,
+        target: liveCmd.target,
+        expectedRevisions: liveCmd.expectedRevisions,
+        payload: liveCmd.payload,
+        evidenceRefs: liveCmd.evidenceRefs,
+        decisionRef: liveCmd.decisionRef,
+        digest: liveCmd.digest
+      },
+      authProofs: [liveProof]
+    };
+    return JSON.parse(domain.run(`(x) => {
+      const db = f4Firestore_().connect(nodeConfig), get = p => db.get(p);
+      const cmd = get('commandRequests/' + x.op);
+      const plan = f4MemberProfileCommands_().resolve(get, cmd, x.now);
+      const txPlan = db.transaction(tx => f4MemberMutationPlan_().planMutation(tx, plan));
+      return { txKind: txPlan.kind, idChange: plan.changes.find(c => c.path === 'memberIdentities/PES-000002') };
+    }`, { op, now }));
+  }
+
+  // 1. Seed a valid memberProfileCorrection-v1 for givenNames using Core's own hash/contract
+  docs['memberProfileCorrections/' + corrGivenId] = JSON.parse(domain.run(`(x) => {
+    const C = f4Core_();
+    return {
+      schemaVersion: 'member-profile-correction-v1',
+      id: x.id,
+      personId: 'PES-000002',
+      revision: 1,
+      field: 'givenNames',
+      previousValue: 'Ana',
+      proposedValue: 'Ana Clara',
+      baseValueHash: C.hash('Ana'),
+      status: 'EM_ANALISE',
+      createdAt: x.now,
+      updatedAt: x.now,
+      history: [{ operationId: x.id, actorUid: 'U_REQ', action: 'SUBMIT', at: x.now, reason: 'Correção' }]
+    };
+  }`, { id: corrGivenId, now }));
+
+  const outGiven = runApply(corrGivenId, 'givenNames', '1'.repeat(32), 'EV_1');
+  assert.equal(outGiven.txKind, 'TP');
+  assert.equal(outGiven.idChange.data.givenNames, 'Ana Clara');
+  assert.equal(outGiven.idChange.data.familyNames, 'Silva');
+  assert.equal(outGiven.idChange.data.displayName, 'Ana Clara Silva');
+
+  // 2. familyNames -> null (mononym) updating derived displayName cleanly
+  docs['memberProfileCorrectionIndexes/PES-000002'].activeByField = { familyNames: corrFamId };
+  docs['memberProfileCorrectionIndexes/PES-000002'].requestIds = [corrGivenId, corrFamId];
+  docs['memberProfileCorrections/' + corrFamId] = JSON.parse(domain.run(`(x) => {
+    const C = f4Core_();
+    return {
+      schemaVersion: 'member-profile-correction-v1',
+      id: x.id,
+      personId: 'PES-000002',
+      revision: 1,
+      field: 'familyNames',
+      previousValue: 'Silva',
+      proposedValue: null,
+      baseValueHash: C.hash('Silva'),
+      status: 'PENDENTE',
+      createdAt: x.now,
+      updatedAt: x.now,
+      history: [{ operationId: x.id, actorUid: 'U_REQ', action: 'SUBMIT', at: x.now, reason: 'Monônimo' }]
+    };
+  }`, { id: corrFamId, now }));
+
+  const outFam = runApply(corrFamId, 'familyNames', '2'.repeat(32), 'EV_2');
+  assert.equal(outFam.txKind, 'TP');
+  assert.equal(outFam.idChange.data.givenNames, 'Ana');
+  assert.equal(outFam.idChange.data.familyNames, null);
+  assert.equal(outFam.idChange.data.displayName, 'Ana');
+
+  // 3. Direct /admin/membros/corrigir-perfil with givenNames only & tampering rejection on mismatched displayName
+  assert.throws(() => domain.run(`(x) => {
+    const T = f4Firestore_().Timestamp;
+    const db = f4Firestore_().connect(nodeConfig);
+    const get = p => db.get(p);
+    const q = {
+      schemaVersion: 'member-authz-request-v13',
+      uid: 'CF_ADMIN',
+      kind: 'ROLE',
+      sourceId: 'PROFILE_CORRECT_POLICY',
+      functionId: 'VIG-001',
+      actorScope: 'ADMINISTRACAO',
+      capability: 'MEMBERS_PROFILE_CORRECT',
+      expected: {
+        authorityEpoch: 1, policyEpoch: 1, readAuthzEpoch: 1, subjectEpoch: 1,
+        bindingVersion: 1, personRevision: 1, authorizationRevision: 1
+      },
+      tokenExpiresAt: T.fromMillis(x.now + 3600000),
+      admissionExpiresAt: T.fromMillis(x.now + 3600000),
+      target: {
+        personId: 'PES-000002', scopeKey: 'ADMINISTRACAO', boardId: null, roleKey: null,
+        resources: ['memberIdentities/PES-000002'],
+        caseId: 'ADM_1', purpose: 'PROFILE_CORRECTION', fieldMask: ['givenNames'], linkId: null, effect: 'PROFILE_CORRECTION', effectiveDate: '2026-12-13'
+      },
+      evidenceRefs: ['EV_3']
+    };
+    const proof = f4MemberAuthz_().authorize(get, q, x.now).proof;
+    const tampered = {
+      id: 'PES-000002', expected: 1, now: x.now, boardExpected: {}, mode: 'M13', deadline: x.now + 3600000,
+      authorization: { request: q, proof },
+      changes: [{
+        path: 'memberIdentities/PES-000002', expectedRevision: 1,
+        data: { schemaVersion: 'm1-memberIdentities-v1', id: 'PES-000002', revision: 2, origin: 'M13_COMMAND', idPessoa: 'PES-000002', givenNames: 'Ana Clara', familyNames: 'Silva', displayName: 'Nome Adulterado', technicalAccount: false, active: true }
+      }]
+    };
+    return db.transaction(tx => f4MemberMutationPlan_().planMutation(tx, tampered));
+  }`, { now }), /M13_AUTHZ_DENIED/);
 });

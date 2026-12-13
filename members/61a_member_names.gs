@@ -246,22 +246,9 @@ function f4MemberNames_() {
     if (s.mode === 'social') {
       return expandLegacyFull(tokens(s.social), step, s.social);
     }
-    // Nickname homonyms may append at most principal surname token(s), never civil givenNames/fullName.
-    if (s.mode === 'nickname') {
-      if (step === 1) {
-        const famToks = s.family !== null ? tokens(s.family) : (tokens(s.full).length >= 2 ? legacyTailIndices(tokens(s.full)).map(i => tokens(s.full)[i]) : []);
-        const pSurn = principalSurnameTokens(famToks);
-        if (pSurn.length) return s.nickname + ' (' + pSurn.join(' ') + ')';
-      }
-      return null;
-    }
-    // Preferred name homonyms expand only declared surname tokens (when single-token), never civil givenNames/fullName.
-    if (s.mode === 'preferred') {
-      if (s.singlePref && s.family !== null) {
-        const fToks = tokens(s.family);
-        const maxPref = fToks.length ? (s.singlePref + ' ' + s.family) : s.singlePref;
-        return expandStructuredParts([], fToks, step, maxPref, s.singlePref);
-      }
+    // Nickname and preferredName homonyms never expose extra civil tokens during collision expansion;
+    // final pass disambiguates via institutionalCode (· GEAPA-XXXXXX).
+    if (s.mode === 'nickname' || s.mode === 'preferred') {
       return null;
     }
     if (s.mode !== 'formal') return null;
