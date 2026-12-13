@@ -5,10 +5,22 @@ function f4MemberAdministrativeIngress_(){
  const C=f4Core_(),N=C.need,K=f4MemberCommandCatalog_();
  function value(v,max=300){N(typeof v==='string'&&v.length<=max,'COMMAND_PAYLOAD_INVALID');return v.trim();}
  function normalize(p,today){
-  C.exact(p,['modalidadeCadastro','nomeCompleto','nomeExibicao','emailPrincipal','telefone','rga','cursoId','cursoNomeOutro','dataIngresso','semestreEntrada','formaIngresso','origemCadastro','documentoReferencia','observacaoAdministrativa','dadosComplementares']);
+  const hasStructured=Object.hasOwn(p,'givenNames')||Object.hasOwn(p,'familyNames');
+  C.exact(p,[...(hasStructured?['givenNames','familyNames']:[]),'modalidadeCadastro','nomeCompleto','nomeExibicao','emailPrincipal','telefone','rga','cursoId','cursoNomeOutro','dataIngresso','semestreEntrada','formaIngresso','origemCadastro','documentoReferencia','observacaoAdministrativa','dadosComplementares']);
   N(['RAPIDO','COMPLETO'].includes(p.modalidadeCadastro)&&p.formaIngresso==='PROCESSO_SELETIVO'&&['CADASTRO_INTERESSE','CADASTRO_MANUAL','SELETIVO_FECHADO'].includes(p.origemCadastro),'COMMAND_PAYLOAD_INVALID');
-  const nome=value(p.nomeCompleto,180).replace(/\s+/g,' '),email=value(p.emailPrincipal,180).toLowerCase(),rga=value(p.rga,60).replace(/[.\s-]/g,'');
-  N(nome.length>=5&&/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)&&/^[0-9]{5,30}$/.test(rga),'COMMAND_PAYLOAD_INVALID');
+  let nome,givenNames,familyNames;
+  if(hasStructured){
+   const MN=f4MemberNames_();
+   givenNames=MN.normalizePart(p.givenNames,120,true);
+   familyNames=p.familyNames===null||p.familyNames===undefined?null:(MN.normalizeNullablePart(p.familyNames,120)||null);
+   nome=MN.composeFullName(givenNames,familyNames);
+   if(typeof p.nomeCompleto==='string'&&p.nomeCompleto.trim())N(MN.collapse(p.nomeCompleto)===nome,'COMMAND_PAYLOAD_INVALID');
+  }else{
+   nome=value(p.nomeCompleto,180).replace(/\s+/g,' ');
+   N(nome.length>=5,'COMMAND_PAYLOAD_INVALID');
+  }
+  const email=value(p.emailPrincipal,180).toLowerCase(),rga=value(p.rga,60).replace(/[.\s-]/g,'');
+  N(/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)&&/^[0-9]{5,30}$/.test(rga),'COMMAND_PAYLOAD_INVALID');
   const reference=value(p.documentoReferencia),note=value(p.observacaoAdministrativa,1500);N(reference||note.length>=20,'COMMAND_PAYLOAD_INVALID');
   C.civilStart(p.dataIngresso);N(p.dataIngresso<=today&&C.id(p.cursoId)&&value(p.semestreEntrada,100).length>0,'COMMAND_PAYLOAD_INVALID');
   let phone=value(p.telefone,50).replace(/\D/g,'');if(phone){if((phone.length===12||phone.length===13)&&phone.startsWith('55'))phone=phone.slice(2);N(/^\d{10}$|^\d{2}9\d{8}$/.test(phone),'COMMAND_PAYLOAD_INVALID');phone='+55'+phone;}
@@ -18,7 +30,7 @@ function f4MemberAdministrativeIngress_(){
   if(complementary.dataNascimento){C.civilStart(complementary.dataNascimento);N(complementary.dataNascimento>='1900-01-01'&&complementary.dataNascimento<=today,'COMMAND_PAYLOAD_INVALID');}
   N(!complementary.paisOrigemCodigo||/^[A-Z]{2}$/.test(complementary.paisOrigemCodigo),'COMMAND_PAYLOAD_INVALID');N(!complementary.municipioOrigemCodigo||/^\d{7}$/.test(complementary.municipioOrigemCodigo),'COMMAND_PAYLOAD_INVALID');N(!complementary.ufOrigem||/^[A-Z]{2}$/.test(complementary.ufOrigem),'COMMAND_PAYLOAD_INVALID');
   if(p.modalidadeCadastro==='RAPIDO')N(Object.values(complementary).every(v=>v===''),'COMMAND_PAYLOAD_INVALID');
-  return {...p,nomeCompleto:nome,nomeExibicao:value(p.nomeExibicao,100),emailPrincipal:email,rga,telefone:phone,cursoNomeOutro:value(p.cursoNomeOutro,180),semestreEntrada:value(p.semestreEntrada,100),documentoReferencia:reference,observacaoAdministrativa:note,dadosComplementares:complementary};
+  return {...p,...(hasStructured?{givenNames,familyNames}:{}),nomeCompleto:nome,nomeExibicao:value(p.nomeExibicao,100),emailPrincipal:email,rga,telefone:phone,cursoNomeOutro:value(p.cursoNomeOutro,180),semestreEntrada:value(p.semestreEntrada,100),documentoReferencia:reference,observacaoAdministrativa:note,dadosComplementares:complementary};
  }
  function validate(get,r,body,now){
   const v=body.facts;C.exact(v,['schemaVersion','personId','policyRevision','courseRevision','semesterId','semesterRevision','registration','approval']);

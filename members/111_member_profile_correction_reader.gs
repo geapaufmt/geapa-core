@@ -3,7 +3,7 @@
 function f4MemberProfileCorrectionReader_({config,identity,clock=Date.now,auditClock=clock}){
  const C=f4Core_(),N=C.need,F=f4Firestore_(),K=f4MemberAuthzContracts_(),W=f4MemberProfileCorrections_(),db=F.connect(config);
  const routes=['/meu-perfil/correcoes','/admin/correcoes-cadastrais','/admin/correcoes-cadastrais/detalhe'];
- const fields={displayName:'NOME_COMPLETO',cpf:'CPF',rga:'RGA',birthDate:'DATA_NASCIMENTO',countryCode:'PAIS_ORIGEM',courseId:'CURSO_ID'};
+ const fields={displayName:'NOME_COMPLETO',givenNames:'NOMES_PROPRIOS',familyNames:'SOBRENOMES',cpf:'CPF',rga:'RGA',birthDate:'DATA_NASCIMENTO',countryCode:'PAIS_ORIGEM',courseId:'CURSO_ID'};
  function access(get,now,self){
   N(C.id(identity.uid)&&Number.isSafeInteger(identity.expiresAt)&&now<identity.expiresAt,'ACCESS_REVOKED');
   const technical=f4DevAdmin_().profile(get,identity.uid,now),actor=technical?f4DevAdmin_().identify(get,identity.uid,now):f4MemberAuthz_().identify(get,identity.uid,now),settings=f4MemberPortalPrepare_({config,identity,clock}).configuration(get);
@@ -22,7 +22,7 @@ function f4MemberProfileCorrectionReader_({config,identity,clock=Date.now,auditC
   return {actor,source,persons,dynamic,mask:self?W.fields:W.fields.filter(f=>source.fieldMasks[cap].includes(f)),expires:Math.min(identity.expiresAt,C.ms(source.expiresAt),C.ms(actor.state.validUntil))};
  }
  function dto(get,v,reveal){const privateField=['cpf','rga','birthDate'].includes(v.field),mask=x=>x==null?'':privateField?'••••'+String(x).slice(-2):String(x),identity=get('memberIdentities/'+v.personId);N(identity?.idPessoa===v.personId,'RECONCILIATION_REQUIRED');
-  return {id:v.id,revision:v.revision,campo:fields[v.field],field:v.field,status:v.status,solicitadoEm:new Date(v.createdAt).toISOString(),valorSolicitadoMascarado:mask(v.proposedValue),pessoa:{nomeExibicao:identity.displayName,...(identity.institutionalCode?{institutionalCode:identity.institutionalCode}:{}),rgaMascarado:'',emailMascarado:''},requerRevelacao:true,dadosRevelados:reveal,valorAtual:reveal?W.source(get,v.personId,v.field).value:mask(W.source(get,v.personId,v.field).value),valorSolicitado:reveal?v.proposedValue:mask(v.proposedValue),...(reveal?{valorAnterior:v.previousValue,justificativa:v.history[0].reason,historicoDecisoes:v.history.map(h=>({status:h.action,motivoPublico:h.reason,analisadoEm:new Date(h.at).toISOString()})),canAnalyze:!W.terminal.includes(v.status),canApply:['PENDENTE','EM_ANALISE'].includes(v.status)}:{canAnalyze:false,canApply:false})};
+  return {id:v.id,revision:v.revision,campo:fields[v.field],field:v.field,status:v.status,solicitadoEm:new Date(v.createdAt).toISOString(),valorSolicitadoMascarado:mask(v.proposedValue),pessoa:{nomeExibicao:identity.displayName,...(Object.hasOwn(identity,'givenNames')?{givenNames:identity.givenNames,familyNames:identity.familyNames}:{}),everydayName:f4MemberNames_().everydayName(identity),...(identity.institutionalCode?{institutionalCode:identity.institutionalCode}:{}),rgaMascarado:'',emailMascarado:''},requerRevelacao:true,dadosRevelados:reveal,valorAtual:reveal?W.source(get,v.personId,v.field).value:mask(W.source(get,v.personId,v.field).value),valorSolicitado:reveal?v.proposedValue:mask(v.proposedValue),...(reveal?{valorAnterior:v.previousValue,justificativa:v.history[0].reason,historicoDecisoes:v.history.map(h=>({status:h.action,motivoPublico:h.reason,analisadoEm:new Date(h.at).toISOString()})),canAnalyze:!W.terminal.includes(v.status),canApply:['PENDENTE','EM_ANALISE'].includes(v.status)}:{canAnalyze:false,canApply:false})};
  }
  function read(input){
   C.exact(input,['route','params']);const {route,params}=input;
@@ -32,7 +32,9 @@ function f4MemberProfileCorrectionReader_({config,identity,clock=Date.now,auditC
    const items=ix.requestIds.map(key=>W.record(get('memberProfileCorrections/'+key))).map(v=>{N(v.personId===id,'RECONCILIATION_REQUIRED');return {...dto(get,v,true),canCancel:!W.terminal.includes(v.status),canComplement:v.status==='COMPLEMENTO_SOLICITADO'};});
    const courseIds=get('memberOperationalConfig/registration')?.courseIds||[];N(Array.isArray(courseIds)&&courseIds.length<=100&&courseIds.every(C.id),'SCHEMA_INVALID');
    const courses=courseIds.map(id=>get('memberCourseCatalog/'+id)).filter(c=>c?.active).map(c=>({id:c.id,name:c.name}));
-   return {ok:true,data:{items,fields:W.fields,courses,personRevision:a.actor.actor.h.revision,validUntil:a.expires}};
+   const selfIdentity=get('memberIdentities/'+id);
+   const selfFields=Object.hasOwn(selfIdentity||{},'givenNames')?W.fields.filter(f=>f!=='displayName'):W.fields.filter(f=>!['givenNames','familyNames'].includes(f));
+   return {ok:true,data:{items,fields:selfFields,courses,personRevision:a.actor.actor.h.revision,validUntil:a.expires}};
   });
   const detail=route.endsWith('/detalhe');C.exact(params,detail?['idSolicitacao','revelarDados']:['cursor','status','field']);N(detail?C.op(params.idSolicitacao)&&typeof params.revelarDados==='boolean':(!params.status||W.statuses.includes(params.status))&&(!params.field||W.fields.includes(params.field)),'COMMAND_PAYLOAD_INVALID');
   const before=access(p=>db.get(p),clock(),false),fence=db.get('portalReaderResourceFences/members_operations')?.revision||0;

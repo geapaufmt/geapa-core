@@ -55,15 +55,21 @@ function f4MemberInvitation_(){
   }return true;
  }
  function amendment(get,old,p,now){
-  const field=p.field,id=old.personId;
-  N(['fullName','phone','rga','email'].includes(field),'COMMAND_PAYLOAD_INVALID');
-  const registration=E.quick({...old.registration,[field]:p.value});
+  const field=p.field,id=old.personId,structured=Object.hasOwn(old.registration,'givenNames');
+  N(['fullName','givenNames','familyNames','phone','rga','email'].includes(field),'COMMAND_PAYLOAD_INVALID');
+  if(structured)N(field!=='fullName','COMMAND_PAYLOAD_INVALID');
+  else N(!['givenNames','familyNames'].includes(field),'COMMAND_PAYLOAD_INVALID');
+  const baseReg={...old.registration,[field]:p.value};
+  if(['givenNames','familyNames'].includes(field))baseReg.fullName='';
+  const registration=E.quick(baseReg);
   N(registration[field]!==old.registration[field],'COMMAND_PAYLOAD_INVALID');
   if(field==='phone')return {registration};
-  if(field==='fullName'){
+  if(field==='fullName'||field==='givenNames'||field==='familyNames'){
    const path='memberIdentities/'+id,prior=get(path);
    N(prior?.idPessoa===id&&prior.active,'AUTH_BINDING_INVALID');
-   return {registration,path,prior,data:{...prior,displayName:registration.fullName,revision:prior.revision+1}};
+   const nextId={...prior,displayName:registration.fullName,revision:prior.revision+1};
+   if(Object.hasOwn(registration,'givenNames')){nextId.givenNames=registration.givenNames;nextId.familyNames=registration.familyNames;}
+   return {registration,path,prior,data:nextId};
   }
   N(['PRE_REGISTERED','INVITED'].includes(old.status)||field==='rga'&&old.status==='ACCEPTED','DOMAIN_STATE_INVALID');
   const kind=field.toUpperCase(),claim=get('memberIdentifierClaims/'+C.hash({kind,value:old.registration[field]}));

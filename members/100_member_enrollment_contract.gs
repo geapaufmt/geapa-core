@@ -5,7 +5,7 @@
 function f4MemberEnrollmentContract_(){
  const C=f4Core_(),N=C.need,K=f4MemberCommandCatalog_();
  const required=['cpf','birthDate','countryCode','city','courseId'];
- const fields=[...required,'stateCode','municipalityCode','displayName','instagram','lattes','orcid','linkedin','website','photoUrl','academicBio','interestAxisIds','optionalCommunications','birthCity','sex'];
+ const fields=[...required,'stateCode','municipalityCode','displayName','nickname','instagram','lattes','orcid','linkedin','website','photoUrl','academicBio','interestAxisIds','optionalCommunications','birthCity','sex'];
  const acknowledgement='Declaro que tive acesso ao Regimento Interno e às Normas Complementares vigentes do GEAPA, estou ciente de suas disposições e comprometo-me a cumpri-las.';
  function text(v,max,empty=true){N(typeof v==='string'&&v.length<=max&&!/[\x00-\x08\x0b\x0c\x0e-\x1f<>]/.test(v),'COMMAND_PAYLOAD_INVALID');const s=v.trim();N(empty||s.length>0,'COMMAND_PAYLOAD_INVALID');return s;}
  function cpf(value){
@@ -15,13 +15,27 @@ function f4MemberEnrollmentContract_(){
   N(digit(n.slice(0,9),10)===Number(n[9])&&digit(n.slice(0,10),11)===Number(n[10]),'COMMAND_PAYLOAD_INVALID');return n;
  }
  function quick(value){
-  C.exact(value,['fullName','email','rga','phone']);
-  const fullName=text(value.fullName,180,false).replace(/\s+/g,' '),email=text(value.email,180,false).toLowerCase(),rga=text(value.rga,40,false).replace(/[.\s-]/g,'');
-  N(fullName.length>=5&&/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)&&/^\d{5,30}$/.test(rga),'COMMAND_PAYLOAD_INVALID');
+  const hasStructured=Object.hasOwn(value||{},'givenNames')||Object.hasOwn(value||{},'familyNames');
+  C.exact(value,[...(hasStructured?['givenNames','familyNames']:[]),'fullName','email','rga','phone']);
+  let givenNames,familyNames,fullName;
+  if(hasStructured){
+   const MN=f4MemberNames_();
+   givenNames=MN.normalizePart(value.givenNames,120,true);
+   familyNames=value.familyNames===null||value.familyNames===undefined?null:(MN.normalizeNullablePart(value.familyNames,120)||null);
+   fullName=MN.composeFullName(givenNames,familyNames);
+   if(value.fullName!==undefined&&value.fullName!==null&&String(value.fullName).trim()!==''){
+    N(MN.collapse(String(value.fullName))===fullName,'COMMAND_PAYLOAD_INVALID');
+   }
+  }else{
+   fullName=text(value.fullName,180,false).replace(/\s+/g,' ');
+   N(fullName.length>=5,'COMMAND_PAYLOAD_INVALID');
+  }
+  const email=text(value.email,180,false).toLowerCase(),rga=text(value.rga,40,false).replace(/[.\s-]/g,'');
+  N(/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)&&/^\d{5,30}$/.test(rga),'COMMAND_PAYLOAD_INVALID');
   let phone=text(value.phone,40,false).replace(/[\s()+.-]/g,'');N(/^\d{10,15}$/.test(phone),'COMMAND_PAYLOAD_INVALID');
   // Local Brazilian numbers follow the pre-existing registration convention.
   if(phone.length===10||phone.length===11)phone='55'+phone;
-  return {fullName,email,rga,phone:'+'+phone};
+  return {...(hasStructured?{givenNames,familyNames}:{}),fullName,email,rga,phone:'+'+phone};
  }
  function profile(p,today){
   N(p&&Object.getPrototypeOf(p)===Object.prototype&&Object.keys(p).every(k=>fields.includes(k)),'COMMAND_PAYLOAD_INVALID');
@@ -31,6 +45,7 @@ function f4MemberEnrollmentContract_(){
    const s=text(v,key==='academicBio'?3000:key.endsWith('Url')||['lattes','linkedin','website'].includes(key)?2000:180);
    if(key==='cpf'&&s)out[key]=cpf(s);else out[key]=s;
    if(key==='birthDate'&&s){C.civilStart(s);N(s>='1900-01-01'&&s<=today,'COMMAND_PAYLOAD_INVALID');}
+   if(key==='nickname'&&s)N(s.length<=80,'COMMAND_PAYLOAD_INVALID');
    if(key==='countryCode'&&s)N(/^[A-Z]{2}$/.test(s),'COMMAND_PAYLOAD_INVALID');
    // Optional private historical facts. Birthplace is distinct from the broader city-of-origin field;
    // country of origin is not inferred from a Brazilian state or nationality.
