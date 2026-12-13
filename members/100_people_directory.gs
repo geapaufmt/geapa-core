@@ -75,7 +75,10 @@ function f4PeopleDirectory_({config,identity,clock=Date.now}) {
    if(relations.some(r=>r.type==='EXTERNAL_PARTICIPANT'))categories.push('EXTERNAL');
    if(!categories.length)categories.push('UNCLASSIFIED');
   }
-  const dto={idPessoa:id,displayLabel:person.displayName,...(person.institutionalCode?{institutionalCode:person.institutionalCode}:{})};
+  const ident=target.d['memberIdentities/'+id]||person;
+  const includeExtendedNames=mask.includes('everydayName')||mask.some(f=>['state','functions','relations','history'].includes(f));
+  const nom=includeExtendedNames?f4MemberNames_().present(ident,null):null;
+  const dto={idPessoa:id,displayLabel:person.displayName,...(nom?{everydayName:nom.everydayName}:{}),...(includeExtendedNames&&Object.hasOwn(person,'givenNames')?{givenNames:person.givenNames,familyNames:person.familyNames}:{}),...(person.institutionalCode?{institutionalCode:person.institutionalCode}:{})};
   if(mask.includes('state'))dto.state=d.state.state;
   if(mask.includes('categories'))dto.categories=categories;
   if(mask.includes('functions'))dto.functions=d.currentFunctions.map(f=>({roleKey:f.roleKey,group:f.group,startDate:f.startDate,endDate:f.endDateReal||f.endDatePlanned}));
@@ -149,7 +152,7 @@ function f4PeopleDirectory_({config,identity,clock=Date.now}) {
    N((!p.category||maskEvery('categories'))&&(!p.state||maskEvery('state'))&&(!p.role||maskEvery('functions')),'ACCESS_REVOKED');
    const snapshot=K.digest({uid:identity.uid,sources:a.sources,actorRevision:a.actor.actor.h.revision,subject:a.actor.subject.authzEpoch,authority:a.actor.control,rows:all,fence});
    if(p.snapshot)N(p.snapshot===snapshot,'DIRECTORY_CHANGED');
-   const qNorm=p.query?norm(p.query).trim():'';const rows=all.filter(v=>(!qNorm||norm(v.displayLabel+' '+v.idPessoa+(v.institutionalCode?' '+v.institutionalCode:'')).includes(qNorm)||(/^\d{6}$/.test(qNorm)&&v.institutionalCode?.slice(6)===qNorm))&&(!p.category||v.categories?.includes(p.category))&&(!p.state||v.state===p.state)&&(!p.role||v.functions?.some(f=>f.roleKey===p.role)));
+   const qNorm=p.query?norm(p.query).trim():'';const rows=all.filter(v=>(!qNorm||norm(v.displayLabel+' '+(v.givenNames||'')+' '+(v.familyNames||'')+' '+(v.everydayName||'')+' '+v.idPessoa+(v.institutionalCode?' '+v.institutionalCode:'')).includes(qNorm)||(/^\d{6}$/.test(qNorm)&&v.institutionalCode?.slice(6)===qNorm))&&(!p.category||v.categories?.includes(p.category))&&(!p.state||v.state===p.state)&&(!p.role||v.functions?.some(f=>f.roleKey===p.role)));
    rows.sort((a,b)=>{const x=norm(a.displayLabel),y=norm(b.displayLabel),cmp=x<y?-1:x>y?1:a.idPessoa.localeCompare(b.idPessoa);return p.order==='name-desc'?-cmp:cmp;});
    return {ok:true,data:{items:rows.slice((p.page-1)*p.pageSize,p.page*p.pageSize),page:p.page,pageSize:p.pageSize,total:rows.length,pages:Math.max(1,Math.ceil(rows.length/p.pageSize)),snapshot,scope:'POLICY_PERSONS',options:{states:[...new Set(all.map(v=>v.state).filter(Boolean))].sort(),roles:[...new Set(all.flatMap(v=>(v.functions||[]).map(f=>f.roleKey)))].sort()},privateFieldsIncluded:false},validUntil:a.expiresAt};
   });

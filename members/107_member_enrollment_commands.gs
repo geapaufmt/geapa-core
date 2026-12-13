@@ -85,7 +85,7 @@ function f4MemberEnrollmentCommands_(){
   const cpfs=M.rows(loaded.d,'memberIdentifiers').filter(v=>v.kind==='CPF'&&v.active);N(cpfs.length<=1&&cpfs.every(v=>v.value===facts.profile.cpf),'RECONCILIATION_REQUIRED');
   if(!cpfs.length){const key='I_CPF_'+r.operationId;N(!get('memberIdentifiers/'+key),'REVISION_CONFLICT');add('memberIdentifiers/'+key,entity('memberIdentifiers',key,{idPessoa:id,kind:'CPF',value:facts.profile.cpf,active:true}));}
   const profilePath='memberPrivateProfiles/'+id,previousProfile=get(profilePath),profile={...(previousProfile||{id,idPessoa:id,origin:'M13_COMMAND',academicReference:''}),schemaVersion:'m1-memberPrivateProfiles-v2',revision:(previousProfile?.revision||0)+1,contactEmail:old.registration.email,phone:old.registration.phone};
-  for(const [key,value]of Object.entries(facts.profile))if(key!=='cpf')profile[key==='displayName'?'preferredName':key]=value;
+  for(const [key,value]of Object.entries(facts.profile))if(key!=='cpf'&&(key!=='displayName'||String(value||'').trim()!==''))profile[key==='displayName'?'preferredName':key]=value;
   f4MemberProfileContract_().validate(profile);add(profilePath,profile);
   const linkId='V_'+old.id,eventId='EVT_'+r.operationId;
   N(!get('memberLinks/'+linkId)&&!get('memberEvents/'+eventId),'REVISION_CONFLICT');

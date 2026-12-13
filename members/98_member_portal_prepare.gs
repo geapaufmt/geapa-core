@@ -53,12 +53,14 @@ function f4MemberPortalPrepare_({config,identity,clock=Date.now}){
     N((get('memberPrivateProfiles/'+personId)?.revision||0)===p.profileRevision&&get('memberAggregateHeads/'+personId)?.revision===p.personRevision,'REVISION_CONFLICT');
     const patch=f4MemberProfileContract_().patch(p.patch,self,Utilities.formatDate(new Date(now),'America/Cuiaba','yyyy-MM-dd'));
     r.commandType=self?'members.self.update':'members.profile.correct';r.target={personId};r.payload=self?{patch}:{corrections:patch,justification:p.justification};cap=self?'MEMBERS_SELF_UPDATE':'MEMBERS_PROFILE_CORRECT';
-    paths=[...(Object.hasOwn(patch,'displayName')?['memberIdentities/'+personId]:[]),...(Object.keys(patch).some(k=>k!=='displayName')?['memberPrivateProfiles/'+personId]:[])];resources=paths.slice();
+    paths=[...(['displayName','givenNames','familyNames'].some(k=>Object.hasOwn(patch,k))?['memberIdentities/'+personId]:[]),...(Object.keys(patch).some(k=>!['displayName','givenNames','familyNames'].includes(k))?['memberPrivateProfiles/'+personId]:[])];resources=paths.slice();
     if(!self){N(C.id(p.documentReference),'COMMAND_PAYLOAD_INVALID');r.decisionRef=p.documentReference;facts={};}
    }else if(input.route==='/admin/ingressos-membros/cadastrar'){
     const selected=Object.hasOwn(p,'categoriaIngresso')||Object.hasOwn(p,'referenciaAprovacao');
-    const keys=['nomeCompleto','emailPrincipal','rga','telefone',...(selected?['categoriaIngresso','referenciaAprovacao']:[])];C.exact(p,[...keys,...(Object.hasOwn(p,'dadosComplementares')?['dadosComplementares']:[])]);
-    const E=f4MemberEnrollmentContract_(),registration=E.quick({fullName:p.nomeCompleto,email:p.emailPrincipal,rga:p.rga,phone:p.telefone});
+    const structured=Object.hasOwn(p,'givenNames')||Object.hasOwn(p,'familyNames');
+    const keys=[...(structured?['givenNames','familyNames',...(Object.hasOwn(p,'nomeCompleto')?['nomeCompleto']:[])]:['nomeCompleto']),'emailPrincipal','rga','telefone',...(selected?['categoriaIngresso','referenciaAprovacao']:[])];C.exact(p,[...keys,...(Object.hasOwn(p,'dadosComplementares')?['dadosComplementares']:[])]);
+    const E=f4MemberEnrollmentContract_(),quickInput=structured?{givenNames:p.givenNames,familyNames:p.familyNames??null,fullName:p.nomeCompleto||'',email:p.emailPrincipal,rga:p.rga,phone:p.telefone}:{fullName:p.nomeCompleto,email:p.emailPrincipal,rga:p.rga,phone:p.telefone};
+    const registration=E.quick(quickInput);
     // A plain registration is a draft. Only the explicit historical input
     // selects a pre-existing institutional approval; none is inferred here.
     const approval=selected?f4MemberPreRegistration_().locate(get,registration,p.referenciaAprovacao,now):null,approvalRef=approval?.id||null,policy=get('memberOperationalConfig/registration');
@@ -66,7 +68,7 @@ function f4MemberPortalPrepare_({config,identity,clock=Date.now}){
     if(selected)N(approval.reference===p.referenciaAprovacao&&approval.membershipType===p.categoriaIngresso,'ADMISSION_APPROVAL_REQUIRED');
     const resolution=f4MemberRegistrationIdentity_().resolve(get,{email:registration.email,rga:registration.rga}),personId=resolution.personId||'P_'+op;
     const identifiers=resolution.identifiers.filter(v=>!get('memberIdentifierClaims/'+C.hash(v))).map((v,i)=>({id:'I'+i+'_'+op,...v}));
-    r.commandType='members.ingress.execute';r.target={personId,linkId:null};r.payload={operation:'PRE_REGISTER',identity:resolution.personId?null:{displayName:registration.fullName},identifiers,registration,profile:p.dadosComplementares||{},approvalRef};r.decisionRef=approval?.reference||null;cap='MEMBERS_INGRESS_EXECUTE';
+    r.commandType='members.ingress.execute';r.target={personId,linkId:null};r.payload={operation:'PRE_REGISTER',identity:resolution.personId?null:{displayName:registration.fullName,...(Object.hasOwn(registration,'givenNames')?{givenNames:registration.givenNames,familyNames:registration.familyNames}:{})},identifiers,registration,profile:p.dadosComplementares||{},approvalRef};r.decisionRef=approval?.reference||null;cap='MEMBERS_INGRESS_EXECUTE';
     facts={schemaVersion:'member-preregistration-v1',personId,approvalRef,approvalRevision:approval?.revision||0,policyRevision:policy.revision};
     paths=['memberEnrollments/'+op,'memberEnrollmentIndexes/'+personId,...identifiers.map(v=>'memberIdentifiers/'+v.id)];if(!resolution.personId)paths.push('memberIdentities/'+personId);resources=paths.slice();
    }else if(input.route==='/admin/ingressos-membros/convite'){
@@ -90,15 +92,16 @@ function f4MemberPortalPrepare_({config,identity,clock=Date.now}){
     paths=[...new Set(['memberLinks/'+old.link.id,'memberEvents/COR_'+op,'memberLinks/'+linkId,'memberEvents/EVT_'+op])];resources=paths.slice();
    }else if(input.route==='/admin/ingressos-membros/admitir-excepcional'){
     N(get('memberOperationalConfig/registration')?.exceptionalDirectAdmission===true,'ACCESS_REVOKED');
+    const structuredAdm=Object.hasOwn(p,'givenNames')||Object.hasOwn(p,'familyNames');
     const fields=['modalidadeCadastro','nomeCompleto','nomeExibicao','emailPrincipal','telefone','rga','cursoId','cursoNomeOutro','dataIngresso','semestreEntrada','formaIngresso','origemCadastro','documentoReferencia','observacaoAdministrativa'];
-    C.exact(p,[...fields,...(Object.hasOwn(p,'dadosComplementares')?['dadosComplementares']:[]),...(Object.hasOwn(p,'chaveIdempotencia')?['chaveIdempotencia']:[])]);
-    const complementary=['dataNascimento','instagram','paisOrigemCodigo','municipioOrigemCodigo','cidadeNatal','ufOrigem','regiaoOrigem'],raw=Object.fromEntries(fields.map(k=>[k,p[k]]));
+    C.exact(p,[...fields,...(structuredAdm?['givenNames','familyNames']:[]),...(Object.hasOwn(p,'dadosComplementares')?['dadosComplementares']:[]),...(Object.hasOwn(p,'chaveIdempotencia')?['chaveIdempotencia']:[])]);
+    const complementary=['dataNascimento','instagram','paisOrigemCodigo','municipioOrigemCodigo','cidadeNatal','ufOrigem','regiaoOrigem'],raw=Object.fromEntries([...fields,...(structuredAdm?['givenNames','familyNames']:[])].map(k=>[k,k==='familyNames'?(p[k]??null):p[k]]));
     if(p.dadosComplementares)N(Object.keys(p.dadosComplementares).every(k=>complementary.includes(k)),'COMMAND_PAYLOAD_INVALID');raw.dadosComplementares=Object.fromEntries(complementary.map(k=>[k,p.dadosComplementares?.[k]||'']));
     const today=Utilities.formatDate(new Date(now),'America/Cuiaba','yyyy-MM-dd'),registration=f4MemberAdministrativeIngress_().normalize(raw,today),resolution=f4MemberRegistrationIdentity_().resolve(get,{email:registration.emailPrincipal,rga:registration.rga}),personId=resolution.personId||'P_'+op,linkId='V_'+op;
     const policy=get('memberOperationalConfig/registration');N(policy?.enabled===true&&Array.isArray(policy.semesterIds)&&policy.semesterIds.every(C.id),'ACCESS_REVOKED');
     const matches=policy.semesterIds.map(id=>get('academicSemesters/'+id)).filter(s=>s?.label===registration.semestreEntrada);N(matches.length===1,'COMMAND_PAYLOAD_INVALID');const semester=matches[0],course=get('memberCourseCatalog/'+registration.cursoId);N(course?.active,'COMMAND_PAYLOAD_INVALID');
     const identifiers=resolution.identifiers.filter(v=>!get('memberIdentifierClaims/'+C.hash(v))).map((v,i)=>({id:'I'+i+'_'+op,...v}));
-    r.commandType='members.ingress.execute';r.target={personId,linkId};r.payload={operation:'RECORD_INGRESS',identity:resolution.personId?null:{displayName:registration.nomeCompleto},identifiers,startDate:registration.dataIngresso,endDate:null,originalEventId:null};r.decisionRef='ADM_'+op;cap='MEMBERS_INGRESS_EXECUTE';
+    r.commandType='members.ingress.execute';r.target={personId,linkId};r.payload={operation:'RECORD_INGRESS',identity:resolution.personId?null:{displayName:registration.nomeCompleto,...(Object.hasOwn(registration,'givenNames')?{givenNames:registration.givenNames,familyNames:registration.familyNames}:{})},identifiers,startDate:registration.dataIngresso,endDate:null,originalEventId:null};r.decisionRef='ADM_'+op;cap='MEMBERS_INGRESS_EXECUTE';
     facts={schemaVersion:'member-administrative-ingress-v1',personId,policyRevision:policy.revision,courseRevision:course.revision,semesterId:semester.id,semesterRevision:semester.revision,registration,approval:{reference:r.decisionRef,confirmedByUid:identity.uid,previouslyApproved:true}};
     const pref=typeof registration.nomeExibicao==='string'?registration.nomeExibicao.trim():'',oldPriv=pref?get('memberPrivateProfiles/'+personId):null;
     paths=['memberLinks/'+linkId,'memberEvents/EVT_'+op,...identifiers.map(v=>'memberIdentifiers/'+v.id)];if(!resolution.personId)paths.push('memberIdentities/'+personId);

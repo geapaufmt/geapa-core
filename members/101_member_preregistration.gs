@@ -5,7 +5,7 @@ function f4MemberPreRegistration_(){
  function validate(r){
   C.exact(r.target,['personId','linkId']);N(C.id(r.target.personId)&&r.target.linkId===null&&r.evidenceRefs.length>0,'COMMAND_PAYLOAD_INVALID');
   C.exact(r.payload,['operation','identity','identifiers','registration','profile','approvalRef']);N(r.payload.operation==='PRE_REGISTER'&&(r.payload.approvalRef===null?r.decisionRef===null:C.id(r.payload.approvalRef)&&C.id(r.decisionRef))&&Array.isArray(r.payload.identifiers),'COMMAND_PAYLOAD_INVALID');
-  if(r.payload.identity!==null){C.exact(r.payload.identity,['displayName']);N(typeof r.payload.identity.displayName==='string','COMMAND_PAYLOAD_INVALID');}
+  if(r.payload.identity!==null){const idKeys=['displayName',...(['givenNames','familyNames'].filter(k=>Object.hasOwn(r.payload.identity,k)))];C.exact(r.payload.identity,idKeys);N(typeof r.payload.identity.displayName==='string','COMMAND_PAYLOAD_INVALID');if(idKeys.length>1){N(idKeys.includes('givenNames')&&idKeys.includes('familyNames'),'COMMAND_PAYLOAD_INVALID');f4MemberNames_().validateStructured(r.payload.identity.givenNames,r.payload.identity.familyNames,r.payload.identity.displayName,'COMMAND_PAYLOAD_INVALID');}}
   for(const v of r.payload.identifiers){C.exact(v,['id','kind','value']);N(C.id(v.id)&&['EMAIL','RGA'].includes(v.kind),'COMMAND_PAYLOAD_INVALID');}
   E.quick(r.payload.registration);return true;
  }
@@ -45,11 +45,11 @@ function f4MemberPreRegistration_(){
   N((a?a.id===p.approvalRef&&a.revision===facts.approvalRevision&&a.reference===r.decisionRef:facts.approvalRevision===0&&r.decisionRef===null)&&K.equal(registration,p.registration),'REVISION_CONFLICT');
   const resolution=f4MemberRegistrationIdentity_().resolve(get,{email:registration.email,rga:registration.rga});N(resolution.personId===null||resolution.personId===id,'AUTH_BINDING_INVALID');
   const identity=get('memberIdentities/'+id),h=get('memberAggregateHeads/'+id),expected=U.revision(r,'memberAggregateHeads/'+id),control=f4MemberAuthority_().validate(get('memberAuthorityControl/MEMBERS'));
-  N((h?.revision||0)===expected,'REVISION_CONFLICT');N(identity?p.identity===null:!h&&p.identity?.displayName===registration.fullName,'COMMAND_PAYLOAD_INVALID');
+  N((h?.revision||0)===expected,'REVISION_CONFLICT');N(identity?p.identity===null:!h&&p.identity?.displayName===registration.fullName&&(!Object.hasOwn(registration,'givenNames')||(p.identity.givenNames===registration.givenNames&&p.identity.familyNames===registration.familyNames)),'COMMAND_PAYLOAD_INVALID');
   if(identity){const loaded=f4MemberAuthz_().load(get,id,control),s=loaded.M.derive(loaded.d,id,loaded.h.revision,now).state;N(['SEM_VINCULO','DESLIGADO','EGRESSO','MEMBRO_EM_ESPERA'].includes(s.state),'DOMAIN_STATE_INVALID');}
   const changes=[],entity=(col,key,fields)=>({schemaVersion:'m1-'+col+'-v1',id:key,revision:1,origin:'M13_COMMAND',...fields});
   function add(path,data){const old=get(path),revision=U.revision(r,path);N((old?.revision||0)===revision&&data.revision===revision+1,'REVISION_CONFLICT');changes.push({path,expectedRevision:revision,data});}
-  if(!identity)add('memberIdentities/'+id,entity('memberIdentities',id,{idPessoa:id,displayName:registration.fullName,technicalAccount:false,active:true}));
+  if(!identity)add('memberIdentities/'+id,entity('memberIdentities',id,{idPessoa:id,displayName:registration.fullName,...(Object.hasOwn(registration,'givenNames')?{givenNames:registration.givenNames,familyNames:registration.familyNames}:{}),technicalAccount:false,active:true}));
   for(const item of p.identifiers){N(!get('memberIdentifiers/'+item.id)&&resolution.identifiers.some(v=>v.kind===item.kind&&v.value===item.value),'COMMAND_PAYLOAD_INVALID');add('memberIdentifiers/'+item.id,entity('memberIdentifiers',item.id,{idPessoa:id,kind:item.kind,value:item.value,active:true}));}
   for(const item of resolution.identifiers){const claim=get('memberIdentifierClaims/'+C.hash(item));N(claim?.active&&claim.idPessoa===id||p.identifiers.filter(v=>v.kind===item.kind&&v.value===item.value).length===1,'COMMAND_PAYLOAD_INVALID');}
   const indexPath='memberEnrollmentIndexes/'+id,index=get(indexPath);N(!index||index.schemaVersion==='member-enrollment-index-v1'&&index.personId===id&&index.activeEnrollmentId===null,'OPERATION_CONFLICT');

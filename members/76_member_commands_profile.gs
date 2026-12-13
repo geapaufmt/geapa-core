@@ -32,11 +32,23 @@ function f4MemberProfileCommands_(){
  function profileChanges(get,r,patch,now){
   for(const field of ['courseId','municipalityCode','interestAxisIds'])if(Object.hasOwn(patch,field)){if(field==='courseId'&&patch[field])N(get('memberCourseCatalog/'+patch[field])?.active===true,'COMMAND_PAYLOAD_INVALID');if(field==='municipalityCode'&&patch[field]){const city=get('memberMunicipalityCatalog/'+patch[field]);N(city?.active===true,'COMMAND_PAYLOAD_INVALID');}if(field==='interestAxisIds')for(const id of patch[field])N(get('presentationPolicyReferences/'+id)?.active===true&&get('presentationPolicyReferences/'+id)?.approved===true,'COMMAND_PAYLOAD_INVALID');}
   const changes=[];
-  for(const [col,fields]of [['memberIdentities',['displayName']],['memberPrivateProfiles',['contactEmail','academicReference',...f4MemberProfileContract_().extra]]]){
+  for(const [col,fields]of [['memberIdentities',['displayName','givenNames','familyNames']],['memberPrivateProfiles',['contactEmail','academicReference',...f4MemberProfileContract_().extra]]]){
    const applied=fields.filter(f=>Object.hasOwn(patch,f));if(!applied.length)continue;
    const path=col+'/'+r.target.personId,old=get(path);N(old?old.idPessoa===r.target.personId:col==='memberPrivateProfiles','PROFILE_MISSING');
    const revision=f4MemberFamilyInputs_().revision(r,path);N((old?.revision||0)===revision,'REVISION_CONFLICT');
-   const data={...(old?copy(old):{schemaVersion:'m1-memberPrivateProfiles-v2',id:r.target.personId,idPessoa:r.target.personId,origin:'M13_COMMAND',contactEmail:'',academicReference:''}),revision:revision+1};if(col==='memberPrivateProfiles'&&applied.some(f=>f4MemberProfileContract_().extra.includes(f)))data.schemaVersion='m1-memberPrivateProfiles-v2';for(const f of applied)data[f]=patch[f];M.validate(col,data);
+   const data={...(old?copy(old):{schemaVersion:'m1-memberPrivateProfiles-v2',id:r.target.personId,idPessoa:r.target.personId,origin:'M13_COMMAND',contactEmail:'',academicReference:''}),revision:revision+1};if(col==='memberPrivateProfiles'&&applied.some(f=>f4MemberProfileContract_().extra.includes(f)))data.schemaVersion='m1-memberPrivateProfiles-v2';for(const f of applied)data[f]=patch[f];
+   if(col==='memberIdentities'){
+    if(Object.hasOwn(patch,'givenNames')||Object.hasOwn(patch,'familyNames')){
+     N(!data.technicalAccount&&typeof data.givenNames==='string'&&data.givenNames.length>0,'COMMAND_PAYLOAD_INVALID');
+     if(!Object.hasOwn(data,'familyNames'))data.familyNames=null;
+     const derived=f4MemberNames_().composeFullName(data.givenNames,data.familyNames);
+     if(Object.hasOwn(patch,'displayName'))N(patch.displayName===derived,'COMMAND_PAYLOAD_INVALID');
+     data.displayName=derived;
+    }else if(Object.hasOwn(patch,'displayName')&&old&&Object.hasOwn(old,'givenNames')){
+     N(patch.displayName===f4MemberNames_().composeFullName(old.givenNames,old.familyNames),'COMMAND_PAYLOAD_INVALID');
+    }
+   }
+   M.validate(col,data);
    // Validate the merged origin, including an existing municipality code. A
    // city/UF edit must not leave that stable code pointing to another place.
    if(col==='memberPrivateProfiles'&&['countryCode','stateCode','city','municipalityCode'].some(k=>Object.hasOwn(patch,k))&&data.municipalityCode){const city=get('memberMunicipalityCatalog/'+data.municipalityCode);N(city?.active===true&&city.countryCode===data.countryCode&&city.stateCode===data.stateCode&&city.name===data.city,'COMMAND_PAYLOAD_INVALID');}

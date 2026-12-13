@@ -171,6 +171,7 @@
     "members/112_member_executor.gs",
     "members/60_members.gs",
     "members/61_member_model.gs",
+    "members/61a_member_names.gs",
     "members/62_member_repository.gs",
     "members/63_member_portal_views.gs",
     "members/64_member_transitions.gs",

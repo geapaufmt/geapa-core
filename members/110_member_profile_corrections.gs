@@ -2,13 +2,13 @@
 // records a proposal; the existing administrative capability applies changes.
 function f4MemberProfileCorrections_(){
  const C=f4Core_(),N=C.need,K=f4MemberCommandCatalog_(),P=f4MemberProfileContract_();
- const fields=['displayName','cpf','rga','birthDate','countryCode','courseId'];
+ const fields=['displayName','givenNames','familyNames','cpf','rga','birthDate','countryCode','courseId'];
  const statuses=['PENDENTE','EM_ANALISE','COMPLEMENTO_SOLICITADO','INDEFERIDA','CANCELADA','APLICADA'];
  const terminal=['INDEFERIDA','CANCELADA','APLICADA'];
  const own=['SUBMIT','COMPLEMENT','CANCEL_SELF'],admin=['REVIEW','REQUEST_COMPLEMENT','REJECT','APPLY'];
  const is=r=>['members.self.update','members.profile.correct'].includes(r?.commandType)&&r.payload?.operation==='CORRECTION_REQUEST';
  function text(v,max,required=true){N(typeof v==='string'&&v.length<=max&&!/[\x00-\x08\x0b\x0c\x0e-\x1f<>]/.test(v)&&(!required||v.trim().length>0),'COMMAND_PAYLOAD_INVALID');return v.trim();}
- function value(field,v,today){N(fields.includes(field),'COMMAND_PAYLOAD_INVALID');if(field==='cpf')return f4MemberEnrollmentContract_().cpf(v);if(field==='rga'){N(typeof v==='string'&&/^[0-9]{5,20}$/.test(v),'COMMAND_PAYLOAD_INVALID');return v;}return P.patch({[field]:v},false,today)[field];}
+ function value(field,v,today){N(fields.includes(field),'COMMAND_PAYLOAD_INVALID');if(field==='cpf')return f4MemberEnrollmentContract_().cpf(v);if(field==='rga'){N(typeof v==='string'&&/^[0-9]{5,20}$/.test(v),'COMMAND_PAYLOAD_INVALID');return v;}if(field==='familyNames'&&v===null)return null;return P.patch({[field]:v},false,today)[field];}
  function validate(r){
   N(is(r),'COMMAND_TYPE_INVALID');C.exact(r.target,['personId']);N(C.id(r.target.personId),'COMMAND_PAYLOAD_INVALID');
   const p=r.payload;C.exact(p,['operation','action','requestId','field','value','reason']);N(C.op(p.requestId)&&fields.includes(p.field),'COMMAND_PAYLOAD_INVALID');text(p.reason,1000,!['REVIEW','CANCEL_SELF'].includes(p.action));
@@ -25,7 +25,7 @@ function f4MemberProfileCorrections_(){
  }
  function index(v,id){if(!v)return {schemaVersion:'member-profile-corrections-index-v1',id,revision:0,requestIds:[],activeByField:{}};C.exact(v,['schemaVersion','id','revision','requestIds','activeByField']);N(v.schemaVersion==='member-profile-corrections-index-v1'&&v.id===id&&C.rev(v.revision)&&Array.isArray(v.requestIds)&&v.requestIds.length<=200&&v.requestIds.every(C.op)&&new Set(v.requestIds).size===v.requestIds.length&&v.activeByField&&Object.keys(v.activeByField).every(k=>fields.includes(k)&&v.requestIds.includes(v.activeByField[k])),'SCHEMA_INVALID');return v;}
  function source(get,id,field){
-  if(field==='displayName')return {path:'memberIdentities/'+id,value:get('memberIdentities/'+id)?.displayName||null};
+  if(['displayName','givenNames','familyNames'].includes(field))return {path:'memberIdentities/'+id,value:get('memberIdentities/'+id)?.[field]??null};
   if(!['cpf','rga'].includes(field))return {path:'memberPrivateProfiles/'+id,value:get('memberPrivateProfiles/'+id)?.[field]??null};
   const h=get('memberAggregateHeads/'+id);N(h&&Array.isArray(h.paths),'PROFILE_MISSING');const rows=h.paths.filter(p=>p.startsWith('memberIdentifiers/')).map(p=>({path:p,data:get(p)})).filter(v=>v.data?.active&&v.data.kind===field.toUpperCase());
   N(rows.length<=1&&rows.every(v=>v.data.idPessoa===id),'RECONCILIATION_REQUIRED');return rows.length?{path:rows[0].path,value:rows[0].data.value}:{path:null,value:null};
