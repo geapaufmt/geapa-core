@@ -181,9 +181,9 @@ test('cadastral CAS manifest applier: dry-run has zero writes, preserves titular
   assert.equal(cRun.applied, 1);
   assert.equal(db.docs['memberPrivateProfiles/PES-000001'].courseId, 'AGRONOMIA_UFMT_SINOP');
   assert.equal(db.docs['memberPrivateProfiles/PES-000001'].revision, 3);
+  assert.equal('memberSelfProfiles/PES-000001' in db.docs, false);
 
-  // Replay matching current revision 3 -> ALREADY_CONSISTENT (idempotent noop)
-  courseManifest.records[0].expectedProfileRevision = 3;
+  // Idempotent replay with original expectedProfileRevision (2) recognizes prior apply & preserves audit totals
   const cReplay = await applyCadastralRegularization(db, 'geapa-convergencia-dev', {
     approvedManifest: courseManifest,
     approvalRef: 'APR_DEV_COURSE',
@@ -193,4 +193,44 @@ test('cadastral CAS manifest applier: dry-run has zero writes, preserves titular
   assert.equal(cReplay.applied, 0);
   assert.equal(cReplay.conflicts, 0);
   assert.equal(cReplay.noop, 1);
+  assert.equal(db.docs['memberAudit/' + cReplay.auditId].applied, 1);
+
+  // Missing expectedProfileRevision cannot bypass CAS
+  const noRevManifest = {
+    schemaVersion: MANIFEST_SCHEMA,
+    kind: 'LATTES_URL',
+    records: [
+      { personId: 'PES-000001', institutionalCode: 'GEAPA-000001', state: 'MEMBRO_EFETIVO', classification: 'RECOVERABLE', proposedPatch: { lattes: 'https://lattes.cnpq.br/1234567890123456' } }
+    ]
+  };
+  const noRevDry = await planCadastralDryRun(db, noRevManifest);
+  assert.equal(noRevDry.counts.casConflict, 1);
+  assert.equal(noRevDry.counts.apply, 0);
+
+  // BIRTHPLACE_IBGE preserves existing conflicting birthCity and detects paused M13 authority per tx
+  db.docs['memberPrivateProfiles/PES-000001'].birthCity = 'Cuiabá';
+  const bpConflictManifest = {
+    schemaVersion: MANIFEST_SCHEMA,
+    kind: 'BIRTHPLACE_IBGE',
+    records: [
+      { personId: 'PES-000001', institutionalCode: 'GEAPA-000001', state: 'MEMBRO_EFETIVO', expectedProfileRevision: 3, classification: 'RECOVERABLE', proposedPatch: { birthplace: { countryCode: 'BR', stateCode: 'MT', municipalityCode: '5107909', municipalityName: 'Sinop', isCustom: false } } }
+    ]
+  };
+  const bpRun = await applyCadastralRegularization(db, 'geapa-convergencia-dev', {
+    approvedManifest: bpConflictManifest,
+    approvalRef: 'APR_DEV_BP',
+    now: now + 4000,
+    Timestamp
+  });
+  assert.equal(bpRun.applied, 0);
+  assert.equal(bpRun.skippedPreserved, 1);
+  assert.equal(db.docs['memberPrivateProfiles/PES-000001'].birthCity, 'Cuiabá');
+
+  db.docs['memberAuthorityControl/MEMBERS'].mode = 'PAUSED';
+  await assert.rejects(applyCadastralRegularization(db, 'geapa-convergencia-dev', {
+    approvedManifest: bpConflictManifest,
+    approvalRef: 'APR_DEV_PAUSED',
+    now: now + 5000,
+    Timestamp
+  }), /M13_AUTHORITY_DENIED/);
 });

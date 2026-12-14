@@ -124,7 +124,7 @@ function f4MemberCourseCatalogCommands_() {
       if (e?.code === 'PRESIDENTIAL_SUBSTITUTION_REQUIRED') {
         return { canManageCourses: false, roleKey: null, substitutionKind: null, substitutionRequiredHint: true };
       }
-      if (['ACCESS_REVOKED', 'AUTHORIZATION_DENIED', 'AUTH_BINDING_INVALID', 'M13_AUTHZ_DENIED'].includes(e?.code)) {
+      if (['ACCESS_REVOKED', 'AUTHORIZATION_DENIED', 'AUTH_BINDING_INVALID', 'M13_AUTHZ_DENIED', 'MEETING_OUTSIDE_BOARD', 'BOARD_COMPOSITION_UNAVAILABLE'].includes(e?.code)) {
         return { canManageCourses: false, roleKey: null, substitutionKind: null, substitutionRequiredHint: false };
       }
       throw e;

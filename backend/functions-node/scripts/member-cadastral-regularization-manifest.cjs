@@ -142,7 +142,17 @@ function isEligibleClassification(kind, classification, proposedPatch) {
   return false;
 }
 
-function evaluateRecordAction(kind, rec, currentPriv) {
+function birthplaceMatches(a, b) {
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  const keys = ['countryCode', 'stateCode', 'municipalityCode', 'municipalityName', 'city', 'stateName', 'subdivisionName', 'isCustom'];
+  const norm = (v) => (v === undefined ? null : v);
+  for (const k of keys) {
+    if (k in b && b[k] !== undefined && norm(a[k]) !== norm(b[k])) return false;
+  }
+  return true;
+}
+
+function evaluateRecordAction(kind, rec, currentPriv, replayOpts = {}) {
   const proposed = rec.proposedPatch || {};
   if (!isEligibleClassification(kind, rec.classification, proposed)) {
     return { action: 'SKIP_INELIGIBLE', reason: rec.classification || 'NOT_RECOVERABLE', patch: {} };
@@ -150,11 +160,18 @@ function evaluateRecordAction(kind, rec, currentPriv) {
   if (!currentPriv) {
     return { action: 'SKIP_MISSING_PROFILE', reason: 'PROFILE_NOT_FOUND', patch: {} };
   }
-  if (
-    Number.isSafeInteger(rec.expectedProfileRevision) &&
-    Number.isSafeInteger(currentPriv.revision) &&
-    currentPriv.revision !== rec.expectedProfileRevision
-  ) {
+  if (!Number.isSafeInteger(rec.expectedProfileRevision) || rec.expectedProfileRevision < 0) {
+    return {
+      action: 'CAS_REVISION_CONFLICT',
+      reason: 'EXPECTED_REVISION_REQUIRED',
+      actualRevision: currentPriv.revision,
+      patch: {}
+    };
+  }
+  const hasPrevApply = replayOpts.previouslyApplied === true;
+  const casMatchesExact = !Number.isSafeInteger(currentPriv.revision) || currentPriv.revision === rec.expectedProfileRevision;
+  const casMatchesPostReplay = hasPrevApply && Number.isSafeInteger(currentPriv.revision) && currentPriv.revision === rec.expectedProfileRevision + 1;
+  if (!casMatchesExact && !casMatchesPostReplay) {
     return {
       action: 'CAS_REVISION_CONFLICT',
       reason: 'REVISION_MISMATCH',
@@ -180,6 +197,9 @@ function evaluateRecordAction(kind, rec, currentPriv) {
     if (existingPhone === targetPhone && existingStatus === (proposed.phoneConfirmationStatus || 'HISTORICAL_UNCONFIRMED')) {
       return { action: 'ALREADY_CONSISTENT', reason: 'IDEMPOTENT_REPLAY', patch: {} };
     }
+    if (!casMatchesExact) {
+      return { action: 'CAS_REVISION_CONFLICT', reason: 'REVISION_MISMATCH', expectedRevision: rec.expectedProfileRevision, actualRevision: currentPriv.revision, patch: {} };
+    }
     patchToApply.phone = targetPhone;
     patchToApply.phoneConfirmationStatus = proposed.phoneConfirmationStatus || 'HISTORICAL_UNCONFIRMED';
   } else if (kind === 'COURSE_RGA') {
@@ -190,6 +210,9 @@ function evaluateRecordAction(kind, rec, currentPriv) {
     if (existingCourse && existingCourse !== targetCourse) {
       return { action: 'SKIP_TITULAR_PRESERVED', reason: 'TITULAR_COURSE_PRESENT', patch: {} };
     }
+    if (!casMatchesExact) {
+      return { action: 'CAS_REVISION_CONFLICT', reason: 'REVISION_MISMATCH', expectedRevision: rec.expectedProfileRevision, actualRevision: currentPriv.revision, patch: {} };
+    }
     patchToApply.courseId = targetCourse;
   } else if (kind === 'ENTRY_SEMESTER') {
     const existingSem = normalizeText(currentPriv.entrySemester);
@@ -199,26 +222,41 @@ function evaluateRecordAction(kind, rec, currentPriv) {
     if (existingSem && existingSem !== targetSem) {
       return { action: 'SKIP_TITULAR_PRESERVED', reason: 'TITULAR_ENTRY_SEMESTER_PRESENT', patch: {} };
     }
+    if (!casMatchesExact) {
+      return { action: 'CAS_REVISION_CONFLICT', reason: 'REVISION_MISMATCH', expectedRevision: rec.expectedProfileRevision, actualRevision: currentPriv.revision, patch: {} };
+    }
     patchToApply.entrySemester = targetSem;
     if (proposed.entrySemesterSource) patchToApply.entrySemesterSource = proposed.entrySemesterSource;
   } else if (kind === 'BIRTHPLACE_IBGE') {
     if (hasFieldValue(currentPriv, 'birthplace')) {
-      if (valuesEqual(currentPriv.birthplace, proposed.birthplace)) {
+      if (valuesEqual(currentPriv.birthplace, proposed.birthplace) || birthplaceMatches(currentPriv.birthplace, proposed.birthplace)) {
         return { action: 'ALREADY_CONSISTENT', reason: 'IDEMPOTENT_REPLAY', patch: {} };
       }
       return { action: 'SKIP_TITULAR_PRESERVED', reason: 'TITULAR_BIRTHPLACE_PRESENT', patch: {} };
     }
     const existingCity = normalizeText(currentPriv.city);
-    const targetCity = normalizeText(proposed.birthplace?.municipalityName || proposed.city);
+    const existingBirthCity = normalizeText(currentPriv.birthCity);
+    const targetCity = normalizeText(proposed.birthplace?.municipalityName || proposed.city || proposed.birthCity);
+    if (existingBirthCity && targetCity && existingBirthCity.toLowerCase() !== targetCity.toLowerCase()) {
+      return { action: 'SKIP_TITULAR_PRESERVED', reason: 'TITULAR_BIRTH_CITY_PRESENT', patch: {} };
+    }
     if (existingCity && targetCity && existingCity.toLowerCase() !== targetCity.toLowerCase()) {
       return { action: 'SKIP_TITULAR_PRESERVED', reason: 'TITULAR_CITY_PRESENT', patch: {} };
     }
+    const flatKeys = ['countryCode', 'stateCode', 'city', 'municipalityCode', 'birthCity'];
     if (proposed.birthplace) {
       patchToApply.birthplace = proposed.birthplace;
     } else {
-      for (const k of ['countryCode', 'stateCode', 'city', 'municipalityCode', 'birthCity']) {
+      const providedFlat = flatKeys.filter(k => hasFieldValue(proposed, k));
+      if (providedFlat.length && providedFlat.every(k => normalizeText(String(currentPriv[k] ?? '')) === normalizeText(String(proposed[k])))) {
+        return { action: 'ALREADY_CONSISTENT', reason: 'IDEMPOTENT_REPLAY', patch: {} };
+      }
+      for (const k of flatKeys) {
         if (hasFieldValue(proposed, k)) patchToApply[k] = proposed[k];
       }
+    }
+    if (!casMatchesExact) {
+      return { action: 'CAS_REVISION_CONFLICT', reason: 'REVISION_MISMATCH', expectedRevision: rec.expectedProfileRevision, actualRevision: currentPriv.revision, patch: {} };
     }
     if (!Object.keys(patchToApply).length) {
       return { action: 'SKIP_INELIGIBLE', reason: 'EMPTY_BIRTHPLACE_PATCH', patch: {} };
@@ -231,6 +269,9 @@ function evaluateRecordAction(kind, rec, currentPriv) {
     if (existingLattes && existingLattes !== targetLattes) {
       return { action: 'SKIP_TITULAR_PRESERVED', reason: 'TITULAR_LATTES_PRESENT', patch: {} };
     }
+    if (!casMatchesExact) {
+      return { action: 'CAS_REVISION_CONFLICT', reason: 'REVISION_MISMATCH', expectedRevision: rec.expectedProfileRevision, actualRevision: currentPriv.revision, patch: {} };
+    }
     patchToApply.lattes = targetLattes;
   } else if (kind === 'ACADEMIC_HISTORY') {
     const existingHist = normalizeText(currentPriv.academicHistory);
@@ -239,6 +280,9 @@ function evaluateRecordAction(kind, rec, currentPriv) {
     if (existingHist === targetHist) return { action: 'ALREADY_CONSISTENT', reason: 'IDEMPOTENT_REPLAY', patch: {} };
     if (existingHist && existingHist !== targetHist) {
       return { action: 'SKIP_TITULAR_PRESERVED', reason: 'TITULAR_ACADEMIC_HISTORY_PRESENT', patch: {} };
+    }
+    if (!casMatchesExact) {
+      return { action: 'CAS_REVISION_CONFLICT', reason: 'REVISION_MISMATCH', expectedRevision: rec.expectedProfileRevision, actualRevision: currentPriv.revision, patch: {} };
     }
     patchToApply.academicHistory = targetHist;
   }
@@ -362,24 +406,12 @@ function buildRecordWritesInDomain(docsMap, personId, patch, now, environment) {
         const repo = f4MemberRepository_(control);
         const dep = repo.planningHelpers().dependencies(aggDocs, get);
         const m13 = f4MemberModel_(true, control).derive(aggDocs, arg.personId, head.revision, arg.now);
-        const portalDocs = typeof f4MemberPortalViews_ === 'function'
-          ? f4MemberPortalViews_().projectM13(aggDocs, arg.personId, head.revision, arg.now, dep, control)
-          : {};
-        const selfProf = typeof f4MemberReadViews_ === 'function'
-          ? { ['memberSelfProfiles/' + arg.personId]: { schemaVersion: 'safe-contact-v1', idPessoa: arg.personId, contactEmail: nextPriv.contactEmail || '', revision: nextPriv.revision, sourceRevision: head.revision } }
-          : {};
         const writes = {};
         writes[privPath] = F.encode(nextPriv);
-        if (portalDocs['memberPortalProfiles/' + arg.personId]) {
-          writes['memberPortalProfiles/' + arg.personId] = F.encode(portalDocs['memberPortalProfiles/' + arg.personId]);
-        }
         if (m13?.state) {
           writes['memberCurrentStates/' + arg.personId] = F.encode(m13.state);
         }
-        if (selfProf['memberSelfProfiles/' + arg.personId]) {
-          writes['memberSelfProfiles/' + arg.personId] = F.encode(selfProf['memberSelfProfiles/' + arg.personId]);
-        }
-        return { writes, newProfileRevision: nextPriv.revision, patchedKeys: Object.keys(sanitized) };
+        return { writes, newProfileRevision: nextPriv.revision, patchedKeys: Object.keys(sanitized), hasDep: Boolean(dep) };
       }`,
       payload
     )
@@ -445,7 +477,7 @@ async function applyCadastralRegularization(db, projectId, options = {}) {
     .digest('hex')
     .slice(0, 32);
 
-  await db.runTransaction(async tx => {
+  const initialPriorApplied = await db.runTransaction(async tx => {
     const [authSnap, auditSnap] = await Promise.all([
       tx.get(db.doc('memberAuthorityControl/MEMBERS')),
       tx.get(db.doc('memberAudit/' + auditId))
@@ -455,6 +487,7 @@ async function applyCadastralRegularization(db, projectId, options = {}) {
       throw new Error('M13_AUTHORITY_DENIED');
     }
     const oldAudit = auditSnap?.exists ? auditSnap.data() : null;
+    const prevIds = Array.isArray(oldAudit?.appliedPersonIds) ? oldAudit.appliedPersonIds : [];
     tx.set(db.doc('memberAudit/' + auditId), {
       schemaVersion: 'member-cadastral-regularization-audit-v1',
       kind: 'CADASTRAL_REGULARIZATION_APPLY',
@@ -467,12 +500,15 @@ async function applyCadastralRegularization(db, projectId, options = {}) {
       applied: oldAudit?.applied || 0,
       noop: oldAudit?.noop || 0,
       conflicts: oldAudit?.conflicts || 0,
-      appliedPersonIds: Array.isArray(oldAudit?.appliedPersonIds) ? oldAudit.appliedPersonIds : [],
+      skippedPreserved: oldAudit?.skippedPreserved || 0,
+      appliedPersonIds: prevIds,
       startedAt: oldAudit?.startedAt || stampNow,
       updatedAt: stampNow
     });
+    return prevIds;
   });
 
+  const priorAppliedSet = new Set(initialPriorApplied);
   let applied = 0, noop = 0, conflicts = 0, skippedPreserved = 0;
   const appliedPersonIds = [];
   for (const rec of manifest.records) {
@@ -482,7 +518,7 @@ async function applyCadastralRegularization(db, projectId, options = {}) {
       const [privSnap, headSnap] = await Promise.all([tx.get(privRef), tx.get(headRef)]);
       const priv = privSnap?.exists ? privSnap.data() : null;
       const head = headSnap?.exists ? headSnap.data() : null;
-      const decision = evaluateRecordAction(manifest.kind, rec, priv);
+      const decision = evaluateRecordAction(manifest.kind, rec, priv, { previouslyApplied: priorAppliedSet.has(rec.personId) });
       if (decision.action !== 'APPLY') return decision;
       if (!head || !Array.isArray(head.paths)) return { action: 'SKIP_MISSING_PROFILE', reason: 'MISSING_HEAD', patch: {} };
 
@@ -535,6 +571,10 @@ async function applyCadastralRegularization(db, projectId, options = {}) {
         ['memberAggregateHeads/' + rec.personId, head]
       ]);
       uniqueExtra.forEach((p, idx) => docsMap.set(p, extraSnaps[idx]?.exists ? extraSnaps[idx].data() : null));
+      const ctlInTx = docsMap.get('memberAuthorityControl/MEMBERS');
+      if (!ctlInTx || ctlInTx.mode !== 'CANONICAL' || ctlInTx.activeWriterVersion !== 'M13') {
+        throw new Error('M13_AUTHORITY_DENIED');
+      }
 
       const planOut = buildRecordWritesInDomain(docsMap, rec.personId, decision.patch, now, env);
       for (const [docPath, encoded] of Object.entries(planOut.writes || {})) {
@@ -580,6 +620,7 @@ async function applyCadastralRegularization(db, projectId, options = {}) {
     const auditSnap = await tx.get(db.doc('memberAudit/' + auditId));
     const oldAudit = auditSnap?.exists ? auditSnap.data() : null;
     const prevIds = Array.isArray(oldAudit?.appliedPersonIds) ? oldAudit.appliedPersonIds : [];
+    const cumulativeIds = [...new Set([...prevIds, ...appliedPersonIds])];
     tx.set(db.doc('memberAudit/' + auditId), {
       ...(oldAudit || {}),
       schemaVersion: 'member-cadastral-regularization-audit-v1',
@@ -590,11 +631,12 @@ async function applyCadastralRegularization(db, projectId, options = {}) {
       environment: env.environment,
       approvalRef: options.approvalRef || null,
       manifestDigestSha256: manifestDigest,
-      applied,
+      applied: Math.max(oldAudit?.applied || 0, cumulativeIds.length),
+      lastRunApplied: applied,
       noop,
       conflicts,
       skippedPreserved,
-      appliedPersonIds: [...new Set([...prevIds, ...appliedPersonIds])],
+      appliedPersonIds: cumulativeIds,
       updatedAt: stampNow
     });
   });

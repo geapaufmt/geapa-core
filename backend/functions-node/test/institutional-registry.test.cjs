@@ -596,3 +596,45 @@ test('RGA admission lifecycle: mid-enrollment eligibility deactivation and UI by
  });
  assert.equal(afterDisable.result.data.classification, 'KNOWN_NOT_ELIGIBLE');
 });
+
+test('Codex review fixes: history redacts restricted channels and actorUid, Diretor de Comunicação cannot hijack AFFILIATION customField, and primaryCourseId stays aligned with catalog', async () => {
+ const f = setupIdentityFixture();
+ const { db } = f;
+ const execReg = async (uid, input) => {
+  const opId = crypto.randomBytes(16).toString('hex');
+  const prev = await manageInstitutionalRegistry({
+   db, auth: makeAuth(uid, f.now), appCheck, token: 'syn', appCheckToken: 'syn', origin: ORIGIN,
+   body: { action: 'institutionalRegistryPreview', request: { operationId: opId, input } }, hooks: { clock: () => f.now }
+  });
+  return manageInstitutionalRegistry({
+   db, auth: makeAuth(uid, f.now), appCheck, token: 'syn', appCheckToken: 'syn', origin: ORIGIN,
+   body: { action: 'institutionalRegistryExecute', request: prev.result.request }, hooks: { clock: () => f.now }
+  });
+ };
+
+ await execReg('UID_ADMIN', {
+  action: 'CHANNEL_UPSERT', expectedRevision: 1,
+  channel: { id: 'CH_BOARD_SECRET', purpose: 'WHATSAPP_BOARD_GROUP', type: 'WHATSAPP_GROUP', label: 'Diretoria', value: 'https://chat.whatsapp.com/SecretBoardGroup', description: '', visibility: 'BOARD', active: true, showInPublic: false, showInMemberArea: false, showInCommunications: false, audienceTypes: ['MEMBRO_EFETIVO'] }
+ });
+ await execReg('UID_ADMIN', {
+  action: 'CUSTOM_FIELD_UPSERT', expectedRevision: 2,
+  customField: { id: 'CF_AFF_LOCKED', key: 'predio_aff', label: 'Prédio', type: 'TEXT', visibility: 'PUBLIC', scope: 'AFFILIATION', value: 'ICAA Bloco B', active: true }
+ });
+
+ const commView = await readAct({ db, auth: makeAuth('UID_COMM', f.now), appCheck, token: 'syn', appCheckToken: 'syn', origin: ORIGIN, body: { action: 'actRead', request: { route: '/admin/gestao-institucional', params: { section: 'identity' } } }, hooks: { clock: () => f.now } });
+ const chHist = commView.result.data.registry.history.find(h => h.targetId === 'CH_BOARD_SECRET');
+ assert.ok(chHist);
+ assert.equal(chHist.redacted, true);
+ assert.equal(chHist.after.value, null);
+ assert.equal('actorUid' in chHist, false);
+
+ await assert.rejects(execReg('UID_COMM', {
+  action: 'CUSTOM_FIELD_UPSERT', expectedRevision: 3,
+  customField: { id: 'CF_AFF_LOCKED', key: 'predio_aff', label: 'Sequestrado', type: 'TEXT', visibility: 'PUBLIC', scope: 'IDENTITY', value: 'Alterado', active: true }
+ }), /AUTHORIZATION_DENIED/);
+
+ // Primary course reflects institutionalCourseIndex/current.primaryCourseId
+ db.docs['institutionalCourseIndex/current'] = { ...(db.docs['institutionalCourseIndex/current'] || {}), primaryCourseId: 'MED_VET_SYN' };
+ const v2 = await readAct({ db, auth: makeAuth('UID_ADMIN', f.now), appCheck, token: 'syn', appCheckToken: 'syn', origin: ORIGIN, body: { action: 'actRead', request: { route: '/admin/gestao-institucional', params: { section: 'identity' } } }, hooks: { clock: () => f.now } });
+ assert.equal(v2.result.data.registry.primaryCourseId, 'MED_VET_SYN');
+});

@@ -63,12 +63,16 @@ async function main() {
   }
 
   await db.runTransaction(async tx => {
-    for (const w of plan.writes) {
-      const current = await tx.get(db.doc(w.path));
+    const snaps = await Promise.all(plan.writes.map(w => tx.get(db.doc(w.path))));
+    for (let i = 0; i < plan.writes.length; i++) {
+      const w = plan.writes[i];
+      const current = snaps[i];
       const expected = (current.exists ? current.data().revision || 0 : 0) + 1;
       if (w.data.revision && w.data.revision !== expected && current.exists) {
         throw new Error('CONFLICT_' + w.path);
       }
+    }
+    for (const w of plan.writes) {
       tx.set(db.doc(w.path), w.data);
     }
   });

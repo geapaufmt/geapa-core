@@ -146,7 +146,9 @@ function f4InstitutionalRegistry_(){
 
  function projectPublic(get,doc,now){
   validate(doc);
-  const a=doc.affiliation,pv=a.publicVisibility,primary=pv.showPrimaryCourse&&a.primaryCourseId?get('memberCourseCatalog/'+a.primaryCourseId):null;
+  const a=doc.affiliation,pv=a.publicVisibility,courseIdx=get(COURSE_INDEX_PATH);
+  const effPrimaryCourseId=courseIdx?.primaryCourseId||a.primaryCourseId||null;
+  const primary=pv.showPrimaryCourse&&effPrimaryCourseId?get('memberCourseCatalog/'+effPrimaryCourseId):null;
   const safeChannels=doc.channels.filter(c=>c.active===true&&c.visibility==='PUBLIC'&&c.showInPublic===true&&c.type!=='WHATSAPP_GROUP'&&!c.purpose.startsWith('WHATSAPP_')&&!isSecretInvite(c.value))
    .sort((x,y)=>x.order-y.order||x.id.localeCompare(y.id))
    .map(({id,purpose,type,label,value,description,order})=>({id,purpose,type,label,value,description,order}));
@@ -188,7 +190,8 @@ function f4InstitutionalRegistry_(){
   const legacy=get('memberOperationalConfig/mailBrand'),doc=get(PATH);
   if(doc&&doc.schemaVersion==='institutional-identity-v1'){
    const emailCh=resolveByPurpose(doc,'PRINCIPAL_CONTACT')||doc.channels.find(c=>c.active&&c.type==='EMAIL'&&c.visibility!=='RESTRICTED');
-   const primaryCourse=doc.affiliation.primaryCourseId?get('memberCourseCatalog/'+doc.affiliation.primaryCourseId):null;
+   const courseIdx=get(COURSE_INDEX_PATH),effPrimaryId=courseIdx?.primaryCourseId||doc.affiliation.primaryCourseId||null;
+   const primaryCourse=effPrimaryId?get('memberCourseCatalog/'+effPrimaryId):null;
    const lv=legacy?.values||{};
    return {
     schemaVersion:'member-mail-brand-v1',revision:doc.revision||legacy?.revision||1,approvalRef:legacy?.approvalRef||'CANONICAL_IDENTITY',
@@ -289,7 +292,7 @@ function f4InstitutionalRegistryCommands_(){
   if(coursePerms.substitutionRequiredHint)out.substitutionRequiredHint=true;
   const c=get(CONTROL);
   if(c&&c.enabled===true&&f4ServiceAvailability_().live(c,now)&&c.actorUids?.includes(identity.uid)){
-   const check=(mask,key,sample={})=>{try{const r=control(get,config,identity,now,true,mask,sample,true);out.effectiveRoleKey=out.effectiveRoleKey||r.competence.roleKey;out.substitutionKind=out.substitutionKind||r.competence.substitutionKind;return r.competence;}catch(e){if(e.code==='PRESIDENTIAL_SUBSTITUTION_REQUIRED')out.substitutionRequiredHint=true;if(!['AUTHORIZATION_DENIED','ACCESS_REVOKED','PILOT_DISABLED','M13_AUTHZ_DENIED','PRESIDENTIAL_SUBSTITUTION_REQUIRED'].includes(e.code))throw e;return null;}};
+   const check=(mask,key,sample={})=>{try{const r=control(get,config,identity,now,true,mask,sample,true);out.effectiveRoleKey=out.effectiveRoleKey||r.competence.roleKey;out.substitutionKind=out.substitutionKind||r.competence.substitutionKind;return r.competence;}catch(e){if(e.code==='PRESIDENTIAL_SUBSTITUTION_REQUIRED')out.substitutionRequiredHint=true;if(!['AUTHORIZATION_DENIED','ACCESS_REVOKED','PILOT_DISABLED','M13_AUTHZ_DENIED','PRESIDENTIAL_SUBSTITUTION_REQUIRED','MEETING_OUTSIDE_BOARD','BOARD_COMPOSITION_UNAVAILABLE'].includes(e.code))throw e;return null;}};
    if(check('editorialIdentity'))out.canEditEditorialIdentity=true;
    if(check('constitutiveIdentity'))out.canEditConstitutiveIdentity=true;
    const chComp=check('channels');if(chComp){out.canManageChannels=true;out.canManageBoardChannels=!!chComp.canManageBoardChannels;}
@@ -345,6 +348,7 @@ function f4InstitutionalRegistryCommands_(){
    basis=R.text(input.reason||'',1000,0);
    const cf=input.customField,id=cf.id||('CF_'+operationId.slice(0,12));
    const existing=doc.customFields.find(f=>f.id===id)||null;
+   if(existing&&existing.scope==='AFFILIATION')N(competence.roleKey!=='DIRETOR_COMUNICACAO','AUTHORIZATION_DENIED');
    const candidate=R.normalizeCustomField({id,key:cf.key,label:cf.label,type:cf.type,value:cf.value,scope:cf.scope,tier:'OPTIONAL',visibility:cf.visibility,order:Number.isInteger(cf.order)?cf.order:doc.customFields.length,active:cf.active!==false,description:cf.description||'',updatedAt:now,updatedByPersonId:competence.personId});
    beforeSnapshot=existing;afterSnapshot=candidate;targetId=id;section=candidate.scope==='AFFILIATION'?'affiliation':'identity';
    doc.customFields=[...doc.customFields.filter(f=>f.id!==id),candidate].sort((a,b)=>a.order-b.order||a.id.localeCompare(b.id));
@@ -520,14 +524,34 @@ function f4InstitutionalRegistryCommands_(){
   }
   const hist=get(R.HISTORY_PATH);
   const regControl=get(CONTROL);
+  const sanitizeSnapshotChannel=ch=>{
+   if(!ch||typeof ch!=='object'||Array.isArray(ch))return ch;
+   if(ch.visibility==='RESTRICTED'||!canSeeRestricted(ch))return {...ch,value:null,redacted:true};
+   return ch;
+  };
+  const sanitizedHistory=(Array.isArray(hist?.events)?hist.events.slice(-40).reverse():[]).map(ev=>{
+   if(!ev||typeof ev!=='object')return ev;
+   const {actorUid:_omittedUid,...rest}=ev;
+   if(rest.section!=='channels')return rest;
+   const hiddenBefore=rest.before&&typeof rest.before==='object'&&!Array.isArray(rest.before)&&(rest.before.visibility==='RESTRICTED'||!canSeeRestricted(rest.before));
+   const hiddenAfter=rest.after&&typeof rest.after==='object'&&!Array.isArray(rest.after)&&(rest.after.visibility==='RESTRICTED'||!canSeeRestricted(rest.after));
+   return {
+    ...rest,
+    before:sanitizeSnapshotChannel(rest.before),
+    after:sanitizeSnapshotChannel(rest.after),
+    ...(hiddenBefore||hiddenAfter?{redacted:true}:{})
+   };
+  });
+  const derivedPrimaryCourseId=courses.find(c=>c.isPrimaryAffiliation)?.id||doc.affiliation.primaryCourseId||null;
+  const affiliationOut={...doc.affiliation,primaryCourseId:derivedPrimaryCourseId};
   return {
    schemaVersion:'institutional-registry-view-v1',configured:!!rawDoc,registryEnabled:regControl?.enabled===true&&f4ServiceAvailability_().live(regControl,now),publicationEnabled:regControl?.publicationEnabled===true,
-   revision:doc.revision,policyRevision:reg.revision||0,identity:doc.identity,affiliation:doc.affiliation,channels:sanitizedChannels,customFields:doc.customFields,
-   courses,primaryCourseId:doc.affiliation.primaryCourseId||courses.find(c=>c.isPrimaryAffiliation)?.id||null,
+   revision:doc.revision,policyRevision:reg.revision||0,identity:doc.identity,affiliation:affiliationOut,channels:sanitizedChannels,customFields:doc.customFields,
+   courses,primaryCourseId:derivedPrimaryCourseId,
    documentaryInstitutions:Array.isArray(reg.documentaryInstitutions)?reg.documentaryInstitutions:[],
    maskSyntaxHelp:{'#':'Qualquer algarismo (0 a 9)','@':'Qualquer letra (A a Z)','*':'Qualquer caractere alfanumérico (A a Z ou 0 a 9)','0-9 / A-Z':'Valores literais obrigatórios (0 não é curinga)'},
    warnings:overlapWarnings,
-   history:Array.isArray(hist?.events)?hist.events.slice(-40).reverse():[],
+   history:sanitizedHistory,
    editingPermissions:perms
   };
  }
