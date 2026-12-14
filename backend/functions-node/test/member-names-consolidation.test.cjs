@@ -145,8 +145,8 @@ test('f4MemberModel_ & f4MemberProfileContract_: enforce structured name parity,
   assert.equal(okRes.privOk.preferredName, 'Legado Preservado');
   assert.equal(okRes.privOk.nickname, 'Apelido Novo');
   assert.equal(okRes.selfPatch.nickname, 'Jota');
-  // Section 4 guardrail: required onboarding fields stay untouched
-  assert.deepEqual(okRes.missingRequired, ['cpf', 'birthDate', 'countryCode', 'city', 'courseId']);
+  // Etapa 2B-2D: essential missing fields only (demographics moved to complementary)
+  assert.deepEqual(okRes.missingRequired, ['cpf', 'courseId']);
 
   // Divergent displayName or missing paired familyNames rejects
   assert.throws(() => domain.run(`() => f4MemberModel_(true).validate('memberIdentities', {

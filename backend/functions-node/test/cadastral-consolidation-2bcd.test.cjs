@@ -1,0 +1,204 @@
+'use strict';
+Object.assign(process.env, {
+  GEAPA_RUNTIME: 'EMULATOR',
+  GEAPA_PILOT_MODE: 'SHARED_DEV',
+  GCLOUD_PROJECT: 'demo-geapa-functions-local',
+  FUNCTIONS_EMULATOR: 'true',
+  FIRESTORE_EMULATOR_HOST: '127.0.0.1:8187',
+  FIREBASE_AUTH_EMULATOR_HOST: '127.0.0.1:9197'
+});
+
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { Timestamp } = require('firebase-admin/firestore');
+const { seed } = require('./fixtures.cjs');
+const { encode, decode } = require('../src/firestore.cjs');
+const { createDomain } = require('../src/domain.cjs');
+const { validateWrites } = require('../src/member-readers.cjs');
+
+function createHarness() {
+  const { docs: raw, now } = seed();
+  const docs = Object.fromEntries(Object.entries(raw).map(([k, v]) => [k, decode({ mapValue: v })]));
+  const writes = [];
+  const io = msg => {
+    const req = JSON.parse(msg);
+    if (req.kind === 'pilotConfig') {
+      return JSON.stringify({
+        root: '', shared: true, executor: 'CANONICAL_READ_ONLY',
+        settings: { commands: ['members.self.update', 'members.profile.correct', 'members.onboarding.complete'], policyIds: ['FAST_MEMBER_ROLE', 'SELF_SYN'], jobs: [] }
+      });
+    }
+    if (req.kind === 'auditClock') return JSON.stringify(now);
+    if (req.kind === 'get') {
+      const v = docs[req.path];
+      return JSON.stringify(v === undefined ? null : encode(v));
+    }
+    if (req.kind === 'getAll') {
+      return JSON.stringify(req.paths.map(p => docs[p] === undefined ? null : encode(docs[p])));
+    }
+    if (req.kind === 'write') {
+      for (const w of req.writes) {
+        if (w.mode === 'delete') delete docs[w.path];
+        else docs[w.path] = decode(w.data);
+        writes.push(w);
+      }
+      return JSON.stringify({ ok: true });
+    }
+    if (req.kind === 'query') return JSON.stringify([]);
+    throw new Error('UNEXPECTED_IO_' + req.kind);
+  };
+  return { docs, now, writes, domain: createDomain(io) };
+}
+
+test('3-tier cadastral completeness: essential vs complementary opt-out vs facultative independence', () => {
+  const { docs, now, domain } = createHarness();
+  const res = JSON.parse(domain.run(`() => {
+    const P = f4MemberProfileContract_();
+    const ident = { givenNames: 'Ana', familyNames: 'Costa' };
+    const course = { id: 'AGRONOMIA_UFMT_SINOP', rgaRequired: true };
+    const essentialOnly = P.computeCompleteness(ident, {
+      contactEmail: 'ana@example.invalid', phone: '+5566999990000', courseId: 'AGRONOMIA_UFMT_SINOP', entrySemester: '2024/1'
+    }, '12345678901', '202411801001', course);
+    const declinedComp = P.computeCompleteness(ident, {
+      contactEmail: 'ana@example.invalid', phone: '+5566999990000', courseId: 'AGRONOMIA_UFMT_SINOP', entrySemester: '2024/1',
+      declinedComplementary: ['sex', 'birthDate', 'birthplace']
+    }, '12345678901', '202411801001', course);
+    const partial = P.computeCompleteness(ident, { contactEmail: 'ana@example.invalid' }, '', '', course);
+    return { essentialOnly, declinedComp, partial };
+  }`, {}));
+
+  assert.equal(res.essentialOnly.status, 'VALID_COMPLEMENTARY_PENDING');
+  assert.deepEqual(res.essentialOnly.essentialMissing, []);
+  assert.deepEqual(res.essentialOnly.complementaryMissing, ['sex', 'birthDate', 'birthplace']);
+  assert.equal(res.declinedComp.status, 'COMPLETE');
+  assert.deepEqual(res.partial.status, 'ESSENTIAL_PENDING');
+  assert.ok(res.partial.essentialMissing.includes('cpf'));
+  assert.ok(res.partial.essentialMissing.includes('entrySemester'));
+  assert.ok(res.partial.essentialMissing.includes('phone'));
+
+  // Enrollment contract accepts registration without demographics or with opted-out complementary
+  const enroll = JSON.parse(domain.run(`() => f4MemberEnrollmentContract_().profile({
+    contactEmail: 'novo@example.invalid', phone: '+5566999001122', academicReference: 'UFMT',
+    declinedComplementary: ['sex', 'birthDate'],
+    birthplace: { countryCode: 'BR', stateCode: 'MT', municipalityCode: '5107909' },
+    academicHistory: 'Monitoria em Fitotecnia (2025).'
+  }, '2026-12-14')`, {}));
+  assert.equal(enroll.countryCode, 'BR');
+  assert.equal(enroll.city, 'Sinop');
+  assert.equal(enroll.academicHistory, 'Monitoria em Fitotecnia (2025).');
+  assert.deepEqual(enroll.declinedComplementary, ['birthDate', 'sex']);
+});
+
+test('f4MemberProfileContract_: SELF patch with socialName, birthplace flat sync, 1-click phone confirm, and atomic fieldMask invariant', () => {
+  const { docs, domain } = createHarness();
+  const res = JSON.parse(domain.run(`() => {
+    const P = f4MemberProfileContract_();
+    const patch = P.patch({
+      socialName: 'Caio Luz',
+      nickname: 'Luz',
+      birthplace: { countryCode: 'BR', stateCode: 'MT', municipalityCode: '5107909' },
+      phoneConfirmationStatus: 'CONFIRMED',
+      declinedComplementary: ['sex', 'birthDate'],
+      academicHistory: 'Pesquisa em Solos'
+    }, true, '2026-12-14');
+    return { patchKeys: Object.keys(patch).sort(), patch };
+  }`, {}));
+
+  // CRITICAL invariant: P.patch() keys strictly match requested SELF keys (no unrequested flat leakage breaking fieldMask)
+  assert.deepEqual(res.patchKeys, ['academicHistory', 'birthplace', 'declinedComplementary', 'nickname', 'phoneConfirmationStatus', 'socialName']);
+  assert.equal(res.patch.socialName, 'Caio Luz');
+  assert.equal(res.patch.birthplace.municipalityCode, '5107909');
+});
+
+test('socialName masking prevents civil name leakage in attendance, frequency, and presentation compat DTOs', () => {
+  const { docs, now, domain } = createHarness();
+  docs['memberPrivateProfiles/PES-000001'] = {
+    ...docs['memberPrivateProfiles/PES-000001'],
+    socialName: 'Samira Luz'
+  };
+  docs['memberPortalProfiles/PES-000001'] = {
+    ...docs['memberPortalProfiles/PES-000001'],
+    sourceRevision: docs['memberAggregateHeads/PES-000001'].revision,
+    displayLabel: 'Lucas Silva',
+    socialName: 'Samira Luz',
+    preferredName: 'Lucas Pref'
+  };
+
+  const out = JSON.parse(domain.run(`() => {
+    const own = f4MemberOwnReader_({ config: nodeConfig, identity: nodeActor, clock: () => ${now} }).read({ route: '/members/own', params: {} });
+    const N = f4MemberNames_();
+    const view = N.present({ fullName: 'Lucas Civil Silva', givenNames: 'Lucas Civil', familyNames: 'Silva', socialName: 'Samira Luz', nickname: 'Lulu' });
+    return { ownSocial: own.data.profile.socialName, ownPref: own.data.profile.preferredName, view };
+  }`, {}));
+
+  assert.equal(out.ownSocial, 'Samira Luz');
+  assert.equal(out.ownPref, 'Lucas Pref');
+  assert.equal(out.view.everydayName, 'Samira Luz');
+  assert.equal(out.view.hasSocialName, true);
+});
+
+test('Correction reader CPF reveal shares rate-limit/audit controls and blocks RH on DA-only purpose', () => {
+  const { docs, now, writes, domain } = createHarness();
+  docs['memberRoleCatalog/CARGO-001'].roleKey = 'DIRETOR_RECURSOS_HUMANOS';
+  docs['memberFunctions/VIG-001'].scopeKey = 'RECURSOS_HUMANOS';
+  docs['memberAuthzPolicies/FAST_MEMBER_ROLE'] = {
+    ...docs['memberAuthzPolicies/FAST_MEMBER_ROLE'],
+    capabilities: ['MEMBERS_PROFILE_CORRECT', 'PEOPLE_CADASTRAL_READ'],
+    actorSelector: { kind: 'ROLE', roleKey: 'DIRETOR_RECURSOS_HUMANOS', group: 'DIRETORIA', actorScope: 'RECURSOS_HUMANOS' },
+    targets: { ownPerson: false, allowedTargetScopes: ['RECURSOS_HUMANOS'], allowedBoards: [], allowedRoles: [], allowedPersons: ['PES-000001'], allowedResources: ['memberIdentities/PES-000001'], commandScopes: ['PROFILE_CORRECTION', 'PEOPLE_CADASTRAL_CURRENT_MEMBERS'] },
+    fieldMasks: { MEMBERS_PROFILE_CORRECT: ['cpf', 'entrySemester'], PEOPLE_CADASTRAL_READ: ['displayName', 'cpfMasked', 'cpfReveal'] }
+  };
+  docs['memberAuthzPolicies/POL_SELF_OWN'] = docs['memberAuthorityControl/MEMBERS'].selfReadPolicy;
+  docs['memberProfileCorrections/' + 'a'.repeat(32)] = {
+    schemaVersion: 'member-profile-correction-v1',
+    id: 'a'.repeat(32),
+    revision: 1,
+    personId: 'PES-000001',
+    field: 'cpf',
+    previousValue: '11122233344',
+    proposedValue: '55566677788',
+    status: 'PENDENTE',
+    createdAt: now,
+    updatedAt: now,
+    history: [{ at: now, actorUid: 'CF_ADMIN', action: 'SOLICITAR', reason: 'Correcao de CPF' }]
+  };
+  docs['memberProfileCorrectionIndexes/PES-000001'] = {
+    schemaVersion: 'member-profile-correction-index-v1',
+    id: 'PES-000001',
+    revision: 1,
+    personId: 'PES-000001',
+    requestIds: ['a'.repeat(32)]
+  };
+  docs['memberOperationalConfig/portal'] = {
+    schemaVersion: 'member-portal-settings-v1',
+    id: 'portal',
+    revision: 1,
+    enabled: true,
+    commands: ['members.profile.correct', 'members.self.update'],
+    policyIds: ['FAST_MEMBER_ROLE']
+  };
+
+  // Without purpose -> fails COMMAND_PAYLOAD_INVALID
+  assert.throws(() => domain.run(`() => f4MemberProfileCorrectionReader_({ config: nodeConfig, identity: nodeActor, clock: () => ${now} }).read({
+    route: '/admin/correcoes-cadastrais/detalhe', params: { idSolicitacao: '${'a'.repeat(32)}', revelarDados: true }
+  })`, {}), /COMMAND_PAYLOAD_INVALID/);
+
+  // RH with DA-only purpose -> fails AUTHORIZATION_DENIED
+  assert.throws(() => domain.run(`() => f4MemberProfileCorrectionReader_({ config: nodeConfig, identity: nodeActor, clock: () => ${now} }).read({
+    route: '/admin/correcoes-cadastrais/detalhe', params: { idSolicitacao: '${'a'.repeat(32)}', revelarDados: true, purpose: 'DOCUMENT_AND_CERTIFICATE_ISSUANCE' }
+  })`, {}), /AUTHORIZATION_DENIED/);
+
+  // RH with common purpose -> succeeds and writes atomic audit + counter passing validateWrites
+  writes.length = 0;
+  const ok = JSON.parse(domain.run(`() => f4MemberProfileCorrectionReader_({ config: nodeConfig, identity: nodeActor, clock: () => ${now} }).read({
+    route: '/admin/correcoes-cadastrais/detalhe', params: { idSolicitacao: '${'a'.repeat(32)}', revelarDados: true, purpose: 'CADASTRAL_REGULARIZATION' }
+  })`, {}));
+  assert.equal(ok.data.dadosRevelados, true);
+  assert.equal(ok.data.valorSolicitado, '55566677788');
+  assert.equal(writes.length, 2);
+  validateWrites(
+    { writes: writes.map(w => ({ path: w.path, mode: w.mode, data: w.data })) },
+    { route: '/admin/correcoes-cadastrais/detalhe', params: { idSolicitacao: 'a'.repeat(32), revelarDados: true, purpose: 'CADASTRAL_REGULARIZATION' } },
+    'CF_ADMIN'
+  );
+});

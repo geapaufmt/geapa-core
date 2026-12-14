@@ -502,17 +502,17 @@ test('DIRETOR_ADMINISTRATIVO reads masked cadastral data, reveals CPF only on ex
 
   // Explicit CPF reveal requires objective purpose and writes audited reveal=true
   assert.throws(() => h.readCadastral({ personId: h.pes99, revealCpf: true }), /COMMAND_PAYLOAD_INVALID/);
-  const revealed = h.readCadastral({ personId: h.pes99, revealCpf: true, purpose: 'CERTIFICATION_AND_DOCUMENTS' });
+  const revealed = h.readCadastral({ personId: h.pes99, revealCpf: true, purpose: 'DOCUMENT_AND_CERTIFICATE_ISSUANCE' });
   assert.equal(revealed.data.cpfRevealed, true);
   assert.equal(revealed.data.fields.cpf, '12345678901');
   assert.equal(h.writes.find(w => w.path.startsWith('memberAudit/')).decoded.revealCpf, true);
 
   // Two identical requests within the exact same auditClock millisecond must produce 2 distinct audit docs
   h.writes.length = 0;
-  h.readCadastral({ personId: h.pes99, revealCpf: true, purpose: 'CERTIFICATION_AND_DOCUMENTS' });
+  h.readCadastral({ personId: h.pes99, revealCpf: true, purpose: 'DOCUMENT_AND_CERTIFICATE_ISSUANCE' });
   const rev2AuditPath = h.writes.find(w => w.path.startsWith('memberAudit/')).path;
   h.writes.length = 0;
-  h.readCadastral({ personId: h.pes99, revealCpf: true, purpose: 'CERTIFICATION_AND_DOCUMENTS' });
+  h.readCadastral({ personId: h.pes99, revealCpf: true, purpose: 'DOCUMENT_AND_CERTIFICATE_ISSUANCE' });
   const rev3AuditPath = h.writes.find(w => w.path.startsWith('memberAudit/')).path;
   assert.notEqual(rev2AuditPath, rev3AuditPath);
 
@@ -522,12 +522,11 @@ test('DIRETOR_ADMINISTRATIVO reads masked cadastral data, reveals CPF only on ex
   assert.deepEqual(natRes.data.fields.naturalness, { city: 'Lisboa' });
 });
 
-test('DIRETOR_RECURSOS_HUMANOS receives only masked Level 2 fields and fails closed on unmasked CPF reveal', () => {
-  const h = setupCadastral({ role: 'DIRETOR_RECURSOS_HUMANOS', mask: LEVEL2_MASK });
-
-  // Newly admitted P_ ingressante is dynamically readable via PEOPLE_CADASTRAL_CURRENT_MEMBERS
-  const res = h.readCadastral({ personId: h.pNew });
-  assert.equal(res.data.idPessoa, h.pNew);
+test('DIRETOR_RECURSOS_HUMANOS receives masked CPF by default, can reveal for common purposes when policy includes cpfReveal, and is denied DA-only purpose', () => {
+  // Without cpfReveal in policy mask, RH still stays fail-closed
+  const hNoReveal = setupCadastral({ role: 'DIRETOR_RECURSOS_HUMANOS', mask: LEVEL2_MASK });
+  const res = hNoReveal.readCadastral({ personId: hNoReveal.pNew });
+  assert.equal(res.data.idPessoa, hNoReveal.pNew);
   assert.equal(res.data.institutionalCode, 'GEAPA-000102');
   assert.equal(res.data.canRevealCpf, false);
   assert.equal(res.data.fields.contactEmail, 'lucas.syn@example.invalid');
@@ -535,8 +534,19 @@ test('DIRETOR_RECURSOS_HUMANOS receives only masked Level 2 fields and fails clo
   assert.equal(res.data.fields.profileCompleteness.complete, false);
   assert.equal(Object.hasOwn(res.data.fields, 'cpfMasked'), false);
   assert.equal(Object.hasOwn(res.data.fields, 'birthDate'), false);
+  assert.throws(() => hNoReveal.readCadastral({ personId: hNoReveal.pNew, revealCpf: true, purpose: 'CADASTRAL_REGULARIZATION' }), /CAPABILITY_REQUIRED/);
 
-  assert.throws(() => h.readCadastral({ personId: h.pNew, revealCpf: true, purpose: 'HR_MEMBER_MANAGEMENT' }), /CAPABILITY_REQUIRED/);
+  // With approved RH 11-field mask (10 + cpfReveal): default masked, common purposes reveal audited, DA-only denied
+  const hRh = setupCadastral({ role: 'DIRETOR_RECURSOS_HUMANOS', mask: [...LEVEL2_MASK, 'cpfMasked', 'cpfReveal'] });
+  const maskedRh = hRh.readCadastral({ personId: hRh.pes99 });
+  assert.equal(maskedRh.data.canRevealCpf, true);
+  assert.equal(maskedRh.data.cpfRevealed, false);
+  assert.equal(maskedRh.data.fields.cpfMasked, '***.***.***-01');
+  assert.equal(Object.hasOwn(maskedRh.data.fields, 'cpf'), false);
+  const revealedRh = hRh.readCadastral({ personId: hRh.pes99, revealCpf: true, purpose: 'CADASTRAL_REGULARIZATION' });
+  assert.equal(revealedRh.data.cpfRevealed, true);
+  assert.equal(revealedRh.data.fields.cpf, '12345678901');
+  assert.throws(() => hRh.readCadastral({ personId: hRh.pes99, revealCpf: true, purpose: 'DOCUMENT_AND_CERTIFICATE_ISSUANCE' }), /CAPABILITY_REQUIRED/);
 });
 
 test('9-profile matrix: PRESIDENTE, other directors, ASSESSOR, MEMBRO_COMUM, EX_DIRETOR, SEM_VINCULO are denied cadastral read', () => {
@@ -648,9 +658,9 @@ test('negative security checks: egress scope, payload/fieldMask injection, polic
   // Rate limit triggers RATE_LIMIT_EXCEEDED after 15 CPF reveals in 10 minutes
   const rl = setupCadastral({ role: 'DIRETOR_ADMINISTRATIVO' });
   for (let i = 0; i < 15; i++) {
-    rl.readCadastral({ personId: rl.pes99, revealCpf: true, purpose: 'HR_MEMBER_MANAGEMENT' });
+    rl.readCadastral({ personId: rl.pes99, revealCpf: true, purpose: 'CADASTRAL_REGULARIZATION' });
   }
-  assert.throws(() => rl.readCadastral({ personId: rl.pes99, revealCpf: true, purpose: 'HR_MEMBER_MANAGEMENT' }), /RATE_LIMIT_EXCEEDED/);
+  assert.throws(() => rl.readCadastral({ personId: rl.pes99, revealCpf: true, purpose: 'CADASTRAL_REGULARIZATION' }), /RATE_LIMIT_EXCEEDED/);
 
   // Verify HTTP adapter returns 429 + Cache-Control: no-store on RATE_LIMIT_EXCEEDED
   const headers = {};
