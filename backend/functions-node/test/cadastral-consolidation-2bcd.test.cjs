@@ -396,12 +396,31 @@ test('Documentary-only course identification persists academicContext across PRE
     applicableTo: null,
     notes: ''
   };
+  docs['memberCourseCatalog/AGRONOMIA_UFMT_SINOP'] = {
+    schemaVersion: 'member-course-v1',
+    id: 'AGRONOMIA_UFMT_SINOP',
+    revision: 1,
+    name: 'Agronomia - UFMT Sinop',
+    shortName: 'Agronomia',
+    institution: 'UFMT',
+    campus: 'Sinop',
+    academicUnit: 'ICAA',
+    level: 'GRADUACAO',
+    patterns: [{ id: 'PAT_801', mask: '######801###', institution: 'UFMT', campus: 'Sinop', active: true }],
+    supportsDocumentaryIdentification: false,
+    active: true,
+    eligibleForIngress: true,
+    isPrimaryAffiliation: true,
+    applicableFrom: null,
+    applicableTo: null,
+    notes: ''
+  };
   docs['institutionalCourseIndex/current'] = {
     schemaVersion: 'institutional-course-index-v1',
     id: 'current',
     revision: 1,
-    courseIds: [docCourseId],
-    patternsByCourse: {}
+    courseIds: ['AGRONOMIA_UFMT_SINOP', docCourseId],
+    patternsByCourse: { AGRONOMIA_UFMT_SINOP: ['######801###'] }
   };
   docs['memberOperationalConfig/registration'] = {
     schemaVersion: 'member-registration-policy-v1',
@@ -410,7 +429,7 @@ test('Documentary-only course identification persists academicContext across PRE
     enabled: true,
     stagedEnrollment: true,
     invitationLifetimeHours: 72,
-    courseIds: [docCourseId],
+    courseIds: ['AGRONOMIA_UFMT_SINOP', docCourseId],
     interestAxisIds: [],
     documentaryInstitutions: ['IFMT'],
     fallbackToLegacyNoCourseCode: false
