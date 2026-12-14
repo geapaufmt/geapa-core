@@ -697,3 +697,40 @@ test('GitHub Codex P2s: COURSE_SET_PRIMARY propagates to projectPublic, mailBran
  assert.equal(replaySync.noop, true);
  assert.equal(replaySync.writes.length, 0);
 });
+
+test('institutional incorporation falls back on empty strings and repairs empty SYSTEM_INCORPORATION email channels idempotently', () => {
+ const f = makeRegistryFixture();
+ delete f.docs['institutionalIdentity/current'];
+ delete f.docs['publicInstitutional/current'];
+ f.docs['memberOperationalConfig/mailBrand'] = {
+  values: { officialEmail: '   ', quote: '', orgName: ' ', shortName: '', greenColor: '#167d0a', brownColor: '#5c371a', blackColor: '#163226' }
+ };
+ const plan = planInstitutionalIncorporation({ docs: f.docs, now: f.now, publishPublic: true });
+ assert.equal(plan.noop, false);
+ const created = plan.writes.find(w => w.path === 'institutionalIdentity/current').data;
+ const emailCh = created.channels.find(c => c.id === 'CH_PRINCIPAL_EMAIL');
+ assert.equal(emailCh.value, 'secretaria.geapaufmt@gmail.com');
+ assert.ok(created.identity.slogan.length > 0);
+ // Must pass strict canonical domain validation
+ f.docs['institutionalIdentity/current'] = created;
+ const domain = createDomain(raw => {
+  const req = JSON.parse(raw);
+  if (req.kind === 'get') return f.docs[req.path] ? JSON.stringify(encode(f.docs[req.path])) : 'null';
+  return 'null';
+ });
+ domain.run('()=>{ const R=f4InstitutionalRegistry_(); R.validate(nodeTx.get(R.PATH).data()); }');
+
+ // Also test repair of an existing doc corrupted with empty CH_PRINCIPAL_EMAIL from SYSTEM_INCORPORATION
+ const corrupted = JSON.parse(JSON.stringify(created));
+ corrupted.channels = corrupted.channels.map(c => c.id === 'CH_PRINCIPAL_EMAIL' ? { ...c, value: '' } : c);
+ f.docs['institutionalIdentity/current'] = corrupted;
+ const repairPlan = planInstitutionalIncorporation({ docs: f.docs, now: f.now + 1000, publishPublic: true });
+ assert.equal(repairPlan.noop, false);
+ const repaired = repairPlan.writes.find(w => w.path === 'institutionalIdentity/current').data;
+ assert.equal(repaired.revision, corrupted.revision + 1);
+ assert.equal(repaired.channels.find(c => c.id === 'CH_PRINCIPAL_EMAIL').value, 'secretaria.geapaufmt@gmail.com');
+ for (const w of repairPlan.writes) f.docs[w.path] = w.data;
+ domain.run('()=>{ const R=f4InstitutionalRegistry_(); R.validate(nodeTx.get(R.PATH).data()); }');
+ const replay = planInstitutionalIncorporation({ docs: f.docs, now: f.now + 2000, publishPublic: true });
+ assert.equal(replay.noop, true);
+});
