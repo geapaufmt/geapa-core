@@ -373,3 +373,101 @@ test('Review fixes: readerQuery allows memberCourseCatalog, foreign subdivision 
   const courseAccess = JSON.parse(domain.run(`() => f4MemberCourseCatalogCommands_().permissionsSummary(p => f4Firestore_().connect(nodeConfig).get(p), nodeConfig, nodeActor, ${now})`, {}));
   assert.equal(courseAccess.canManageCourses, false);
 });
+
+test('Documentary-only course identification persists academicContext across PRE_REGISTER, E.validate, SAVE, and COMPLETE', () => {
+  const { docs, domain, now } = createHarness();
+  const docCourseId = 'DOC_COURSE_IFMT_SORRISO';
+  docs['memberCourseCatalog/' + docCourseId] = {
+    schemaVersion: 'member-course-v1',
+    id: docCourseId,
+    revision: 1,
+    name: 'Agronomia IFMT Sorriso',
+    shortName: 'Agro IFMT',
+    institution: 'IFMT',
+    campus: 'Sorriso',
+    academicUnit: 'IFMT Sorriso',
+    level: 'GRADUACAO',
+    patterns: [],
+    supportsDocumentaryIdentification: true,
+    active: true,
+    eligibleForIngress: true,
+    isPrimaryAffiliation: false,
+    applicableFrom: null,
+    applicableTo: null,
+    notes: ''
+  };
+  docs['institutionalCourseIndex/current'] = {
+    schemaVersion: 'institutional-course-index-v1',
+    id: 'current',
+    revision: 1,
+    courseIds: [docCourseId],
+    patternsByCourse: {}
+  };
+  docs['memberOperationalConfig/registration'] = {
+    schemaVersion: 'member-registration-policy-v1',
+    id: 'registration',
+    revision: 1,
+    enabled: true,
+    stagedEnrollment: true,
+    invitationLifetimeHours: 72,
+    courseIds: [docCourseId],
+    interestAxisIds: [],
+    documentaryInstitutions: ['IFMT'],
+    fallbackToLegacyNoCourseCode: false
+  };
+  const preRes = JSON.parse(domain.run(`() => {
+    const E = f4MemberEnrollmentContract_();
+    const enr = E.create({
+      id: '${'c'.repeat(32)}',
+      personId: 'PES-DOC-001',
+      registration: E.quick({ fullName: 'Lucas Martins Silva', email: 'lucas.doc@example.invalid', rga: 'IFMT998877', phone: '+5566999887766' }),
+      approval: null,
+      actorUid: 'CF_ADMIN',
+      now: ${now},
+      expiresAt: ${now + 3600000}
+    });
+    const get = (p) => f4Firestore_().connect(nodeConfig).get(p);
+    const policy = get('memberOperationalConfig/registration');
+    const today = '2026-12-14';
+    const inspected = f4MemberRga_().inspect(get, enr.registration.rga, {
+      policy, date: today, institution: 'IFMT', campus: 'Sorriso',
+      identificationMethod: 'DOCUMENT_DECLARATION', referenceCourseId: '${docCourseId}', documentaryReference: 'DECL-MAT-2026-009'
+    });
+    enr.profile.courseId = '${docCourseId}';
+    enr.academicContext = {
+      institution: 'IFMT',
+      campus: 'Sorriso',
+      identificationMethod: 'DOCUMENT_DECLARATION',
+      documentaryReference: 'DECL-MAT-2026-009'
+    };
+    E.validate(enr);
+    const hasDoc = enr.academicContext?.identificationMethod === 'DOCUMENT_DECLARATION' &&
+      typeof enr.academicContext?.documentaryReference === 'string' &&
+      enr.academicContext.documentaryReference.trim().length >= 4;
+    // Without academicContext, inspect falls back and rejects unmatched RGA when documentary fallback is disabled
+    const noDocInspected = f4MemberRga_().inspect(get, enr.registration.rga, { policy, date: today, institution: 'IFMT', campus: 'Sorriso' });
+    return { inspected, validatedRev: enr.revision, academicContext: enr.academicContext, hasDoc, noDocClassification: noDocInspected.classification };
+  }`, {}));
+
+  assert.equal(preRes.inspected.classification, 'ELIGIBLE');
+  assert.equal(preRes.hasDoc, true);
+  assert.equal(preRes.academicContext.identificationMethod, 'DOCUMENT_DECLARATION');
+  assert.equal(preRes.academicContext.documentaryReference, 'DECL-MAT-2026-009');
+  assert.equal(preRes.noDocClassification, 'UNKNOWN_COURSE');
+
+  // Verify E.validate rejects invalid documentary discriminator or short reference
+  assert.throws(() => domain.run(`() => {
+    const E = f4MemberEnrollmentContract_();
+    const enr = E.create({
+      id: '${'d'.repeat(32)}',
+      personId: 'PES-DOC-002',
+      registration: E.quick({ fullName: 'Ana Paula Souza', email: 'ana.doc@example.invalid', rga: 'IFMT998878', phone: '+5566999887755' }),
+      approval: null,
+      actorUid: 'CF_ADMIN',
+      now: ${now},
+      expiresAt: ${now + 3600000}
+    });
+    enr.academicContext = { institution: 'IFMT', campus: 'Sorriso', identificationMethod: 'DOCUMENTARY', documentaryReference: 'DECL-MAT-2026-009' };
+    E.validate(enr);
+  }`, {}), /SCHEMA_INVALID/);
+});

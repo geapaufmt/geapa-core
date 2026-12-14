@@ -29,7 +29,8 @@ function f4MemberEnrollmentPortal_({config,identity,clock=Date.now}){
    const entrySemester=core_parseEntrySemesterFromRga_(v.registration.rga);
    const docInsts=typeof f4MemberRga_==='function'&&Array.isArray(s.policy?.documentaryInstitutions)?s.policy.documentaryInstitutions.map(f4MemberRga_().foldText):[];
    const docAuthorized=knownCourse&&knownCourse.supportsDocumentaryIdentification===true&&typeof f4MemberRga_==='function'&&docInsts.includes(f4MemberRga_().foldText(knownCourse.institution||''));
-   const courseEligibilityBlocked=!!(rgaInfo&&['KNOWN_NOT_ELIGIBLE','UNKNOWN_COURSE','AMBIGUOUS_COURSE'].includes(rgaInfo.classification)&&!docAuthorized);
+   const hasDocEvidence=v.academicContext?.identificationMethod==='DOCUMENT_DECLARATION'&&typeof v.academicContext?.documentaryReference==='string'&&v.academicContext.documentaryReference.trim().length>=4;
+   const courseEligibilityBlocked=!!(rgaInfo&&['KNOWN_NOT_ELIGIBLE','UNKNOWN_COURSE','AMBIGUOUS_COURSE'].includes(rgaInfo.classification)&&!(docAuthorized&&hasDocEvidence));
    if(v.status==='INVITED')return {ok:true,data:{enrollmentId:v.id,revision:v.revision,status:v.status,admissionApprovalPending,registration:v.registration,membershipType:v.approval?.membershipType||null,entrySemester,rgaIdentification:rgaInfo,courseEligibilityBlocked,expiresAt:v.expiresAt}};
    let c;
    try{c=D.catalog(get,now);}catch(error){
@@ -46,7 +47,7 @@ function f4MemberEnrollmentPortal_({config,identity,clock=Date.now}){
    if(v.normAcknowledgement&&c.norms.length&&v.normAcknowledgement.termVersion===c.configuration.normTermVersion){
     try{const currentNorm=E.normReceipt({personId:v.personId,enrollmentId:v.id,uid:identity.uid,catalog:c.norms,accepted:true,now,termVersion:v.normAcknowledgement.termVersion});normAcknowledgementCurrent=K.equal({...currentNorm,at:v.normAcknowledgement.at},v.normAcknowledgement);}catch{normAcknowledgementCurrent=false;}
    }
-   const courseConfirmed=!!v.profile.courseId&&(s.approval?.courseId===v.profile.courseId||(rgaInfo?.classification==='ELIGIBLE'&&rgaInfo.course?.id===v.profile.courseId)||docAuthorized);
+   const courseConfirmed=!!v.profile.courseId&&(s.approval?.courseId===v.profile.courseId||(rgaInfo?.classification==='ELIGIBLE'&&rgaInfo.course?.id===v.profile.courseId)||(docAuthorized&&hasDocEvidence));
    // Identity, CPF and draft data are returned only to the verified invitee.
    return {ok:true,data:{enrollmentId:v.id,revision:v.revision,status:v.status,admissionApprovalPending,registration:v.registration,membershipType:v.approval?.membershipType||null,entrySemester,derivedEntrySemester:rgaInfo?.derivedEntrySemester||f4MemberRga_().extractEntrySemester(v.registration.rga,null),rgaIdentification:rgaInfo,courseEligibilityBlocked,profile:v.profile,expiresAt:v.expiresAt,missing:complete.missing,completeness:complete,courseConfirmed,courses,interestAxes,norms:c.norms.map(n=>({id:n.id,version:n.version,label:n.label||n.title||n.id,pdfUrl:n.pdfUrl})),termsUnavailable:!c.norms.length,normTermVersion:c.configuration.normTermVersion,acknowledgement:E.acknowledgement,normAcknowledgement:v.normAcknowledgement,normAcknowledgementCurrent,imageTerm:c.configuration.imageTerm||null,imageManifestation:v.imageManifestation}};
   });

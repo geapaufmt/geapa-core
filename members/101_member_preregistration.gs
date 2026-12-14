@@ -70,6 +70,14 @@ function f4MemberPreRegistration_(){
      N(!enrollment.profile.courseId||enrollment.profile.courseId===inspected.course.id,'COURSE_IDENTIFICATION_MISMATCH');
      enrollment.profile.courseId=enrollment.profile.courseId||inspected.course.id;
     }
+    if(ctx.identificationMethod==='DOCUMENT_DECLARATION'&&inspected.classification==='ELIGIBLE'&&String(ctx.documentaryReference||'').trim().length>=4){
+     enrollment.academicContext={
+      institution:String(ctx.institution||inspected.course?.institution||'').trim(),
+      campus:String(ctx.campus||inspected.course?.campus||'').trim(),
+      identificationMethod:'DOCUMENT_DECLARATION',
+      documentaryReference:String(ctx.documentaryReference||'').trim()
+     };
+    }
    }
   }
   if(enrollment.profile.courseId)E.eligibleCourse(get,policy,enrollment.profile.courseId);N(!get('memberEnrollments/'+r.operationId),'OPERATION_CONFLICT');add('memberEnrollments/'+r.operationId,enrollment);

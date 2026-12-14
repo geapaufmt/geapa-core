@@ -115,6 +115,14 @@ function f4MemberEnrollmentContract_(){
    N(C.id(e.reference)&&C.id(e.approvedBy)&&C.civilStart(e.on)<=now,'SCHEMA_INVALID');
   }
  }
+ function validateAcademicContext(ac){
+  N(ac&&typeof ac==='object'&&!Array.isArray(ac),'SCHEMA_INVALID');
+  C.exact(ac,['institution','campus','identificationMethod','documentaryReference']);
+  N(typeof ac.institution==='string'&&ac.institution.length<=180&&typeof ac.campus==='string'&&ac.campus.length<=180,'SCHEMA_INVALID');
+  N(ac.identificationMethod===null||ac.identificationMethod===''||['DOCUMENT_DECLARATION','RGA_MASK'].includes(ac.identificationMethod),'SCHEMA_INVALID');
+  N(ac.documentaryReference===null||(typeof ac.documentaryReference==='string'&&ac.documentaryReference.length<=240),'SCHEMA_INVALID');
+  if(ac.identificationMethod==='DOCUMENT_DECLARATION')N(typeof ac.documentaryReference==='string'&&ac.documentaryReference.trim().length>=4,'SCHEMA_INVALID');
+ }
  function create({id,personId,registration,approval,actorUid,now,expiresAt}){
   N(C.op(id)&&C.id(personId)&&C.id(actorUid)&&Number.isSafeInteger(now)&&Number.isSafeInteger(expiresAt)&&expiresAt>now,'COMMAND_PAYLOAD_INVALID');
   if(approval!==null){validateApprovalShape(approval,now);
@@ -123,7 +131,8 @@ function f4MemberEnrollmentContract_(){
   return {schemaVersion:'member-enrollment-v1',id,personId,revision:1,registration:quick(registration),approval:approval===null?null:{...approval},...(approval===null?{draft:true}:{}),createdBy:actorUid,createdAt:now,updatedAt:now,expiresAt,uid:null,status:'PRE_REGISTERED',invitedAt:null,respondedAt:null,completedAt:null,profile:{},normAcknowledgement:null,imageManifestation:null};
  }
  function validate(v){
-  C.exact(v,['schemaVersion','id','personId','revision','registration','approval','createdBy','createdAt','updatedAt','expiresAt','uid','status','invitedAt','respondedAt','completedAt','profile','normAcknowledgement','imageManifestation',...(Object.hasOwn(v,'review')?['review']:[]),...(Object.hasOwn(v,'approvalId')?['approvalId']:[]),...(Object.hasOwn(v,'draft')?['draft']:[])]);
+  C.exact(v,['schemaVersion','id','personId','revision','registration','approval','createdBy','createdAt','updatedAt','expiresAt','uid','status','invitedAt','respondedAt','completedAt','profile','normAcknowledgement','imageManifestation',...(Object.hasOwn(v,'academicContext')?['academicContext']:[]),...(Object.hasOwn(v,'review')?['review']:[]),...(Object.hasOwn(v,'approvalId')?['approvalId']:[]),...(Object.hasOwn(v,'draft')?['draft']:[])]);
+  if(Object.hasOwn(v,'academicContext'))validateAcademicContext(v.academicContext);
   if(Object.hasOwn(v,'draft'))N(v.draft===true,'SCHEMA_INVALID');
   if(Object.hasOwn(v,'approvalId'))N(v.approval!==null&&C.id(v.approvalId),'SCHEMA_INVALID');
   if(v.review){C.exact(v.review,['state','at','actorUid','note']);N(['ACKNOWLEDGED','CORRECTION_REQUESTED','RESOLVED'].includes(v.review.state)&&C.id(v.review.actorUid)&&Number.isSafeInteger(v.review.at)&&v.review.at>=v.createdAt&&v.review.at<=v.updatedAt,'SCHEMA_INVALID');text(v.review.note,500,false);}

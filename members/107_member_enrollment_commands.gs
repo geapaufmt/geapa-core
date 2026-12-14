@@ -54,7 +54,7 @@ function f4MemberEnrollmentCommands_(){
      const docInsts=Array.isArray(s.policy?.documentaryInstitutions)?s.policy.documentaryInstitutions.map(f4MemberRga_().foldText):[];
      const checkCourse=p.profile.courseId?get('memberCourseCatalog/'+p.profile.courseId):knownCourse;
      const docAuthorized=checkCourse&&checkCourse.supportsDocumentaryIdentification===true&&docInsts.includes(f4MemberRga_().foldText(checkCourse.institution||''));
-     const hasDocEvidence=old.academicContext?.identificationMethod==='DOCUMENTARY'&&typeof old.academicContext?.documentaryReference==='string'&&old.academicContext.documentaryReference.trim().length>0;
+     const hasDocEvidence=old.academicContext?.identificationMethod==='DOCUMENT_DECLARATION'&&typeof old.academicContext?.documentaryReference==='string'&&old.academicContext.documentaryReference.trim().length>=4;
      if(!(docAuthorized&&hasDocEvidence)){
       const inspected=f4MemberRga_().inspect(get,old.registration.rga,{policy:s.policy,date:today,institution:knownCourse?.institution||'',campus:knownCourse?.campus||''});
       if(inspected.classification!=='LEGACY_NO_COURSE_CODE'){
@@ -93,7 +93,7 @@ function f4MemberEnrollmentCommands_(){
   if(typeof f4MemberRga_==='function'){
    const docInsts=Array.isArray(s.policy?.documentaryInstitutions)?s.policy.documentaryInstitutions.map(f4MemberRga_().foldText):[];
    const docAuthorized=completedCourse.supportsDocumentaryIdentification===true&&docInsts.includes(f4MemberRga_().foldText(completedCourse.institution||''));
-   const hasDocEvidence=old.academicContext?.identificationMethod==='DOCUMENTARY'&&typeof old.academicContext?.documentaryReference==='string'&&old.academicContext.documentaryReference.trim().length>0;
+   const hasDocEvidence=old.academicContext?.identificationMethod==='DOCUMENT_DECLARATION'&&typeof old.academicContext?.documentaryReference==='string'&&old.academicContext.documentaryReference.trim().length>=4;
    if(!(docAuthorized&&hasDocEvidence)){
     const inspected=f4MemberRga_().inspect(get,old.registration.rga,{policy:s.policy,date:today,institution:completedCourse.institution||'',campus:completedCourse.campus||''});
     if(inspected.classification!=='LEGACY_NO_COURSE_CODE'){

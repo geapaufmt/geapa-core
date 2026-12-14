@@ -123,7 +123,8 @@ function f4MemberInvitation_(){
     const existingCourse=old.profile?.courseId?get('memberCourseCatalog/'+old.profile.courseId):null;
     const docInsts=Array.isArray(policy?.documentaryInstitutions)?policy.documentaryInstitutions.map(f4MemberRga_().foldText):[];
     const docAuthorized=existingCourse&&existingCourse.supportsDocumentaryIdentification===true&&docInsts.includes(f4MemberRga_().foldText(existingCourse.institution||''));
-    if(!docAuthorized){
+    const hasDocEvidence=old.academicContext?.identificationMethod==='DOCUMENT_DECLARATION'&&typeof old.academicContext?.documentaryReference==='string'&&old.academicContext.documentaryReference.trim().length>=4;
+    if(!(docAuthorized&&hasDocEvidence)){
      const inspected=f4MemberRga_().inspect(get,old.registration.rga,{policy,date:today,institution:existingCourse?.institution||'',campus:existingCourse?.campus||''});
      if(inspected.classification!=='LEGACY_NO_COURSE_CODE'){
       N(inspected.classification!=='AMBIGUOUS_COURSE','COURSE_AMBIGUOUS');
