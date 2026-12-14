@@ -20,15 +20,32 @@ function createHarness() {
   const { docs: raw, now } = seed();
   const docs = Object.fromEntries(Object.entries(raw).map(([k, v]) => [k, decode({ mapValue: v })]));
   const writes = [];
+  const sp = docs['memberAuthorityControl/MEMBERS'].selfReadPolicy;
+  docs['memberAuthzPolicies/' + sp.policyId] = {
+    schemaVersion: 'member-authz-policy-v13',
+    id: sp.policyId,
+    revision: sp.policyRevision,
+    active: true,
+    origin: 'F4_M621_INSTITUTIONAL',
+    approvalRef: 'SYN_SELF',
+    issuedAt: sp.issuedAt,
+    expiresAt: sp.expiresAt,
+    proofKind: 'SELF',
+    capabilities: ['MEMBERS_SELF_READ'],
+    actorSelector: { kind: 'SELF' },
+    targets: { ownPerson: true, allowedTargetScopes: [], allowedBoards: [], allowedRoles: [], allowedPersons: [], allowedResources: [], commandScopes: ['OWN_MEMBER_RESOURCES'] },
+    fieldMasks: sp.fieldMasks
+  };
   const io = msg => {
     const req = JSON.parse(msg);
+    if (req.kind === 'guard' || req.kind === 'inspect') return 'null';
     if (req.kind === 'pilotConfig') {
       return JSON.stringify({
         root: '', shared: true, executor: 'CANONICAL_READ_ONLY',
-        settings: { commands: ['members.self.update', 'members.profile.correct', 'members.onboarding.complete'], policyIds: ['FAST_MEMBER_ROLE', 'SELF_SYN'], jobs: [] }
+        settings: { enabled: true, commands: ['members.self.update', 'members.profile.correct', 'members.onboarding.complete'], policyIds: ['FAST_MEMBER_ROLE', sp.policyId], jobs: [] }
       });
     }
-    if (req.kind === 'auditClock') return JSON.stringify(now);
+    if (req.kind === 'auditClock') return JSON.stringify(now + 100);
     if (req.kind === 'get') {
       const v = docs[req.path];
       return JSON.stringify(v === undefined ? null : encode(v));
@@ -119,27 +136,48 @@ test('f4MemberProfileContract_: SELF patch with socialName, birthplace flat sync
 
 test('socialName masking prevents civil name leakage in attendance, frequency, and presentation compat DTOs', () => {
   const { docs, now, domain } = createHarness();
+  docs['memberIdentities/PES-000001'] = {
+    ...docs['memberIdentities/PES-000001'],
+    givenNames: 'Lucas Civil',
+    familyNames: 'Silva',
+    displayName: 'Lucas Civil Silva'
+  };
   docs['memberPrivateProfiles/PES-000001'] = {
     ...docs['memberPrivateProfiles/PES-000001'],
-    socialName: 'Samira Luz'
+    socialName: 'Samira Luz',
+    preferredName: 'Lucas Pref'
   };
   docs['memberPortalProfiles/PES-000001'] = {
     ...docs['memberPortalProfiles/PES-000001'],
     sourceRevision: docs['memberAggregateHeads/PES-000001'].revision,
-    displayLabel: 'Lucas Silva',
+    displayLabel: 'Lucas Civil Silva',
     socialName: 'Samira Luz',
     preferredName: 'Lucas Pref'
   };
+  docs['memberRoleCatalog/CARGO-001'].roleKey = 'DIRETOR_ADMINISTRATIVO';
+  docs['memberFunctions/VIG-001'].scopeKey = 'ADMINISTRACAO';
+  docs['memberAuthzPolicies/FAST_MEMBER_ROLE'] = {
+    ...docs['memberAuthzPolicies/FAST_MEMBER_ROLE'],
+    capabilities: ['PEOPLE_DIRECTORY_READ'],
+    actorSelector: { kind: 'ROLE', roleKey: 'DIRETOR_ADMINISTRATIVO', group: 'DIRETORIA', actorScope: 'ADMINISTRACAO' },
+    targets: { ownPerson: false, allowedTargetScopes: ['ADMINISTRACAO'], allowedBoards: [], allowedRoles: [], allowedPersons: ['PES-000001'], allowedResources: ['memberIdentities/PES-000001'], commandScopes: [] },
+    fieldMasks: { PEOPLE_DIRECTORY_READ: ['idPessoa', 'displayLabel', 'everydayName', 'state'] }
+  };
 
   const out = JSON.parse(domain.run(`() => {
-    const own = f4MemberOwnReader_({ config: nodeConfig, identity: nodeActor, clock: () => ${now} }).read({ route: '/members/own', params: {} });
-    const N = f4MemberNames_();
-    const view = N.present({ fullName: 'Lucas Civil Silva', givenNames: 'Lucas Civil', familyNames: 'Silva', socialName: 'Samira Luz', nickname: 'Lulu' });
-    return { ownSocial: own.data.profile.socialName, ownPref: own.data.profile.preferredName, view };
+    const own = f4MemberOwnReader_().read(p => { const raw = nodeWire({ kind: 'get', path: p }); return raw === null ? undefined : codec.decode(raw); }, { uid: 'CF_ADMIN', expiresAt: ${now} + 60000 }, { view: 'profile' }, ${now});
+    const dir = f4PeopleDirectory_({ config: nodeConfig, identity: nodeActor, clock: () => ${now} }).read({ route: '/admin/pessoas', params: { query: '', category: '', state: '', role: '', order: 'name-asc', page: 1, pageSize: 10 } });
+    const dirCivilSearch = f4PeopleDirectory_({ config: nodeConfig, identity: nodeActor, clock: () => ${now} }).read({ route: '/admin/pessoas', params: { query: 'Lucas', category: '', state: '', role: '', order: 'name-asc', page: 1, pageSize: 10 } });
+    const view = f4MemberNames_().present({ fullName: 'Lucas Civil Silva', givenNames: 'Lucas Civil', familyNames: 'Silva', socialName: 'Samira Luz', nickname: 'Lulu' });
+    return { ownSocial: own.data.socialName, ownPref: own.data.preferredName, dirRow: dir.data.items[0], dirCivilHits: dirCivilSearch.data.items.length, view };
   }`, {}));
 
   assert.equal(out.ownSocial, 'Samira Luz');
   assert.equal(out.ownPref, 'Lucas Pref');
+  assert.equal(out.dirRow.displayLabel, 'Samira Luz');
+  assert.equal(out.dirRow.everydayName, 'Samira Luz');
+  assert.equal(Object.hasOwn(out.dirRow, 'givenNames'), false);
+  assert.equal(out.dirCivilHits, 0);
   assert.equal(out.view.everydayName, 'Samira Luz');
   assert.equal(out.view.hasSocialName, true);
 });

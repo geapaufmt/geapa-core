@@ -53,7 +53,9 @@ test('f4MemberRga_.inspect: matches ######801### exclusively, detects ambiguity,
   const domain = createDomain(() => 'null');
   const courses = [
     {
+      schemaVersion: 'member-course-v1',
       id: 'AGRONOMIA_UFMT_SINOP',
+      revision: 1,
       name: 'Agronomia - UFMT Sinop',
       institution: 'UFMT',
       campus: 'Sinop',
@@ -63,7 +65,9 @@ test('f4MemberRga_.inspect: matches ######801### exclusively, detects ambiguity,
       patterns: [{ id: 'PAT_801', courseId: 'AGRONOMIA_UFMT_SINOP', institution: 'UFMT', campus: 'Sinop', mask: '######801###', length: 12, active: true }]
     },
     {
+      schemaVersion: 'member-course-v1',
       id: 'ZOO_EXTERNAL_SINOP',
+      revision: 1,
       name: 'Zootecnia - Unemat',
       institution: 'UNEMAT',
       campus: 'Sinop',
@@ -136,7 +140,7 @@ test('Course catalog CRUD command lifecycle works for DIRETOR_ADMINISTRATIVO and
   docs['memberAggregateHeads/PES-000002'] = { ...docs['memberAggregateHeads/PES-000001'], id: 'PES-000002', paths: ['memberIdentities/PES-000002', 'memberLinks/LNK_MEM_2'] };
 
   const db = database(docs);
-  const iat = Math.floor(now / 1000);
+  const iat = Math.floor(Date.now() / 1000);
   const auth = {
     verifyIdToken: async tok => ({
       uid: tok,
