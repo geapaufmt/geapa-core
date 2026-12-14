@@ -11,14 +11,15 @@ const shapes={
  presentationUnitHeads:[[],['personRef'],['cycleRef']],presentationFlowCases:[['cycleRef']],
  presentationThematicRequests:[['cycleRef','workflowState']],calendarAssignments:[['unitRef']],
  activityAttendance:[['ownerPersonRef'],['activityRef.id']],activityJustifications:[['state']],presentationArtifacts:[['activityRef']],
- activityRectificationProposals:[['activityRef.id']]
+ activityRectificationProposals:[['activityRef.id']],
+ memberCourseCatalog:[[]]
 };
 for(const c of material)shapes[c]=[['presentationRef']];
 function readerQuery(db,p,decode){
  const members=require('./member-query.cjs').memberQuery(db,p,decode);if(members)return members;
  const configHistory=/^presentationCycles\/[A-Za-z0-9_-]{1,48}\/configRevisions$/.test(p?.collection||''),allowed=configHistory?[[]]:shapes[p?.collection];
  if(!p||Object.keys(p).some(k=>!['collection','filters','limit','order','cursor'].includes(k))||!allowed||
- !Number.isInteger(p.limit)||p.limit<1||p.limit>(configHistory?21:['canonicalActivities','presentationArtifacts','activityAttendance'].includes(p.collection)?100:p.collection==='presentationCycles'?50:['presentationUnitHeads','canonicalPresentations'].includes(p.collection)?26:20)||!Array.isArray(p.filters)||
+ !Number.isInteger(p.limit)||p.limit<1||p.limit>(configHistory?21:['canonicalActivities','presentationArtifacts','activityAttendance','memberCourseCatalog'].includes(p.collection)?100:p.collection==='presentationCycles'?50:['presentationUnitHeads','canonicalPresentations'].includes(p.collection)?26:20)||!Array.isArray(p.filters)||
  !allowed.some(shape=>JSON.stringify(shape)===JSON.stringify(p.filters.map(f=>f.field))))fail('QUERY_NOT_IN_PILOT');
  const calendar=p.collection==='calendarAssignments',cycleOrder=p.collection==='presentationCycles'&&!p.filters.length&&(JSON.stringify(p.order)===JSON.stringify([{field:'civilStart',direction:'DESCENDING'},{field:'__name__',direction:'DESCENDING'}])||JSON.stringify(p.order)===JSON.stringify([{field:'civilStart',direction:'ASCENDING'},{field:'__name__',direction:'ASCENDING'}]));
  const order=calendar?[{field:'createdAt',direction:'DESCENDING'},{field:'__name__',direction:'ASCENDING'}]:cycleOrder?p.order:[{field:'__name__',direction:'ASCENDING'}];

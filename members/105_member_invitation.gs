@@ -78,10 +78,23 @@ function f4MemberInvitation_(){
   N(prior?.active&&prior.kind===kind&&prior.idPessoa===id&&prior.value===old.registration[field]&&head?.paths.includes(path),'AUTH_BINDING_INVALID');
   const target=get('memberIdentifierClaims/'+C.hash({kind,value:registration[field]}));
   N(!target?.active,'OPERATION_CONFLICT');
+  let resolvedCourseId=null;
+  if(field==='rga'&&typeof f4MemberRga_==='function'){
+   const policy=get('memberOperationalConfig/registration');
+   const today=Utilities.formatDate(new Date(now),'America/Cuiaba','yyyy-MM-dd');
+   const existingCourse=old.profile?.courseId?get('memberCourseCatalog/'+old.profile.courseId):null;
+   const inspected=f4MemberRga_().inspect(get,registration.rga,{policy,date:today,institution:existingCourse?.institution||'',campus:existingCourse?.campus||''});
+   if(inspected.classification!=='LEGACY_NO_COURSE_CODE'){
+    N(inspected.classification!=='INVALID_FORMAT','COMMAND_PAYLOAD_INVALID');
+    N(inspected.classification!=='AMBIGUOUS_COURSE','COURSE_AMBIGUOUS');
+    N(inspected.classification==='ELIGIBLE','COURSE_NOT_ELIGIBLE');
+    resolvedCourseId=inspected.course?.id||null;
+   }
+  }
   const revokedApproval=old.draft===true&&old.approval!==null?f4MemberPreRegistration_().approval(get,old.approvalId,old.registration,now):null;
   const approval=old.approval===null||old.draft===true?null:f4MemberPreRegistration_().locate(get,registration,old.approval.reference,now);
   if(approval)N(approval.reference===old.approval.reference&&approval.membershipType===old.approval.membershipType,'ADMISSION_APPROVAL_REQUIRED');
-  return {registration,path,prior,data:{...prior,value:registration[field],revision:prior.revision+1},approval,revokedApproval};
+  return {registration,path,prior,data:{...prior,value:registration[field],revision:prior.revision+1},approval,revokedApproval,resolvedCourseId};
  }
  function proposal(get,r,now){
   validate(r);const p=r.payload,id=r.target.personId,path='memberEnrollments/'+p.enrollmentId,old=E.validate(get(path)),indexPath='memberEnrollmentIndexes/'+id,index=get(indexPath),policy=get('memberOperationalConfig/registration');
@@ -102,13 +115,31 @@ function f4MemberInvitation_(){
    N(p.action!=='ACKNOWLEDGE'||old.review?.state!=='CORRECTION_REQUESTED','DOMAIN_STATE_INVALID');
   }
   if(resolving)N(old.review?.state==='CORRECTION_REQUESTED','DOMAIN_STATE_INVALID');
-  if(['SEND','RESEND'].includes(p.action)&&requiresReview(policy))N(old.review?.state==='ACKNOWLEDGED','ADMISSION_APPROVAL_REQUIRED');
+  if(['SEND','RESEND'].includes(p.action)){
+   if(requiresReview(policy))N(old.review?.state==='ACKNOWLEDGED','ADMISSION_APPROVAL_REQUIRED');
+   if(old.profile?.courseId)E.eligibleCourse(get,policy,old.profile.courseId);
+   if(typeof f4MemberRga_==='function'){
+    const today=Utilities.formatDate(new Date(now),'America/Cuiaba','yyyy-MM-dd');
+    const existingCourse=old.profile?.courseId?get('memberCourseCatalog/'+old.profile.courseId):null;
+    const docInsts=Array.isArray(policy?.documentaryInstitutions)?policy.documentaryInstitutions.map(f4MemberRga_().foldText):[];
+    const docAuthorized=existingCourse&&existingCourse.supportsDocumentaryIdentification===true&&docInsts.includes(f4MemberRga_().foldText(existingCourse.institution||''));
+    const hasDocEvidence=old.academicContext?.identificationMethod==='DOCUMENT_DECLARATION'&&typeof old.academicContext?.documentaryReference==='string'&&old.academicContext.documentaryReference.trim().length>=4;
+    if(!(docAuthorized&&hasDocEvidence)){
+     const inspected=f4MemberRga_().inspect(get,old.registration.rga,{policy,date:today,institution:existingCourse?.institution||'',campus:existingCourse?.campus||''});
+     if(inspected.classification!=='LEGACY_NO_COURSE_CODE'){
+      N(inspected.classification!=='AMBIGUOUS_COURSE','COURSE_AMBIGUOUS');
+      N(inspected.classification==='ELIGIBLE','COURSE_NOT_ELIGIBLE');
+     }
+    }
+   }
+  }
   N(p.action==='SEND'?old.status==='PRE_REGISTERED':p.action==='RESEND'?['INVITED','ACCEPTED'].includes(old.status):['PRE_REGISTERED','INVITED','ACCEPTED'].includes(old.status),'DOMAIN_STATE_INVALID');
   const revision=U.revision(r,path),expected=U.revision(r,'memberAggregateHeads/'+id),h=get('memberAggregateHeads/'+id);N(old.revision===revision&&h?.revision===expected,'REVISION_CONFLICT');
   const next={...old,revision:old.revision+1,updatedAt:now};
   const amend=p.action==='AMEND'?amendment(get,old,p,now):null,decisions=p.action==='CONFIRM_ADMISSION'?decision(get,old,r,now):[];
   if(amend){
    next.registration=amend.registration;
+   if(amend.resolvedCourseId){next.profile={...(next.profile||{}),courseId:amend.resolvedCourseId};}
    if(amend.approval){const a=amend.approval;next.approvalId=a.id;next.approval=f4MemberPreRegistration_().snapshot(a);}
    if(amend.revokedApproval){next.approval=null;delete next.approvalId;}
    next.review={state:'RESOLVED',at:now,actorUid:r.ownerUid,note:p.reason};

@@ -4,8 +4,8 @@
 // sole producer of a membership event after these facts have been validated.
 function f4MemberEnrollmentContract_(){
  const C=f4Core_(),N=C.need,K=f4MemberCommandCatalog_();
- const required=['cpf','birthDate','countryCode','city','courseId'];
- const fields=[...required,'stateCode','municipalityCode','displayName','nickname','instagram','lattes','orcid','linkedin','website','photoUrl','academicBio','interestAxisIds','optionalCommunications','birthCity','sex'];
+ const required=['cpf','courseId'];
+ const fields=[...required,'birthDate','countryCode','city','stateCode','municipalityCode','displayName','nickname','socialName','instagram','lattes','orcid','linkedin','website','photoUrl','academicBio','academicHistory','interestAxisIds','optionalCommunications','birthCity','sex','birthplace','declinedComplementary','entrySemester','entrySemesterSource','phoneConfirmationStatus','phoneConfirmedAt'];
  const acknowledgement='Declaro que tive acesso ao Regimento Interno e às Normas Complementares vigentes do GEAPA, estou ciente de suas disposições e comprometo-me a cumpri-las.';
  function text(v,max,empty=true){N(typeof v==='string'&&v.length<=max&&!/[\x00-\x08\x0b\x0c\x0e-\x1f<>]/.test(v),'COMMAND_PAYLOAD_INVALID');const s=v.trim();N(empty||s.length>0,'COMMAND_PAYLOAD_INVALID');return s;}
  function cpf(value){
@@ -30,11 +30,12 @@ function f4MemberEnrollmentContract_(){
    fullName=text(value.fullName,180,false).replace(/\s+/g,' ');
    N(fullName.length>=5,'COMMAND_PAYLOAD_INVALID');
   }
-  const email=text(value.email,180,false).toLowerCase(),rga=text(value.rga,40,false).replace(/[.\s-]/g,'');
-  N(/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)&&/^\d{5,30}$/.test(rga),'COMMAND_PAYLOAD_INVALID');
-  let phone=text(value.phone,40,false).replace(/[\s()+.-]/g,'');N(/^\d{10,15}$/.test(phone),'COMMAND_PAYLOAD_INVALID');
+  const email=text(value.email,180,false).toLowerCase(),rga=typeof f4MemberRga_==='function'?f4MemberRga_().clean(text(value.rga,40,false)):text(value.rga,40,false).toUpperCase().replace(/[.\s\/-]+/g,'');
+  N(/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)&&/^[A-Z0-9]{5,30}$/.test(rga),'COMMAND_PAYLOAD_INVALID');
+  let phone=text(value.phone,40,false).replace(/[\s()+.-]/g,'');N(/^\d{7,15}$/.test(phone),'COMMAND_PAYLOAD_INVALID');
   // Local Brazilian numbers follow the pre-existing registration convention.
   if(phone.length===10||phone.length===11)phone='55'+phone;
+  N(/^[1-9]\d{6,14}$/.test(phone),'COMMAND_PAYLOAD_INVALID');
   return {...(hasStructured?{givenNames,familyNames}:{}),fullName,email,rga,phone:'+'+phone};
  }
  function profile(p,today){
@@ -42,15 +43,32 @@ function f4MemberEnrollmentContract_(){
   const out={};for(const [key,v]of Object.entries(p)){
    if(key==='interestAxisIds'){N(Array.isArray(v)&&v.length<=20&&v.every(C.id)&&new Set(v).size===v.length,'COMMAND_PAYLOAD_INVALID');out[key]=v.slice();continue;}
    if(key==='optionalCommunications'){N(typeof v==='boolean','COMMAND_PAYLOAD_INVALID');out[key]=v;continue;}
-   const s=text(v,key==='academicBio'?3000:key.endsWith('Url')||['lattes','linkedin','website'].includes(key)?2000:180);
-   if(key==='cpf'&&s)out[key]=cpf(s);else out[key]=s;
+   if(key==='declinedComplementary'){out[key]=typeof f4MemberGeo_==='function'?f4MemberGeo_().normalizeDeclinedComplementary(v):[];continue;}
+   if(key==='birthplace'){
+    if(v===null){out.birthplace=null;out.countryCode='';out.stateCode='';out.municipalityCode='';out.city='';}
+    else{const bp=f4MemberGeo_().normalizeBirthplace(v);out.birthplace=bp;Object.assign(out,f4MemberGeo_().syncFlatFields(bp));}
+    continue;
+   }
+   if(key==='phoneConfirmedAt'){N(v===null||(Number.isSafeInteger(v)&&v>=0),'COMMAND_PAYLOAD_INVALID');out[key]=v;continue;}
+   if(key==='phoneConfirmationStatus'){N(v===null||['CONFIRMED','HISTORICAL_UNCONFIRMED','UNCONFIRMED'].includes(v),'COMMAND_PAYLOAD_INVALID');out[key]=v;continue;}
+   if(key==='entrySemesterSource'){N(v===null||['RGA_DERIVED','DECLARED','MIGRATED'].includes(v),'COMMAND_PAYLOAD_INVALID');out[key]=v;continue;}
+   const s=text(v,key==='academicBio'||key==='academicHistory'?3000:key.endsWith('Url')||['lattes','linkedin','website'].includes(key)?2000:180);
+   if(key==='cpf'&&s)out[key]=cpf(s);
+   else if(key==='entrySemester'&&s)out[key]=typeof f4MemberRga_==='function'?f4MemberRga_().normalizeEntrySemester(s):s;
+   else out[key]=s;
+   if(key==='socialName')out[key]=s.replace(/\s+/g,' ');
    if(key==='birthDate'&&s){C.civilStart(s);N(s>='1900-01-01'&&s<=today,'COMMAND_PAYLOAD_INVALID');}
    if(key==='nickname'&&s)N(s.length<=80,'COMMAND_PAYLOAD_INVALID');
    if(key==='countryCode'&&s)N(/^[A-Z]{2}$/.test(s),'COMMAND_PAYLOAD_INVALID');
    // Optional private historical facts. Birthplace is distinct from the broader city-of-origin field;
    // country of origin is not inferred from a Brazilian state or nationality.
    if(key==='sex'&&s)N(s.length<=60,'COMMAND_PAYLOAD_INVALID');
-   if(key==='stateCode'&&s)N(['AC','AL','AP','AM','BA','CE','DF','ES','GO','MA','MT','MS','MG','PA','PB','PR','PE','PI','RJ','RN','RS','RO','RR','SC','SP','SE','TO'].includes(s),'COMMAND_PAYLOAD_INVALID');
+   if(key==='stateCode'&&s){
+    const rawCc=String(p.countryCode||p.birthplace?.countryCode||'').trim().toUpperCase();
+    const isBr=rawCc==='BR'||(!rawCc&&!/^[A-Z]{2}-[A-Z0-9]{1,6}$/.test(s));
+    if(isBr)N(['AC','AL','AP','AM','BA','CE','DF','ES','GO','MA','MT','MS','MG','PA','PB','PR','PE','PI','RJ','RN','RS','RO','RR','SC','SP','SE','TO'].includes(s),'COMMAND_PAYLOAD_INVALID');
+    else N(/^[A-Z0-9-]{1,16}$/.test(s),'COMMAND_PAYLOAD_INVALID');
+   }
    if(key==='municipalityCode'&&s)N(/^\d{7}$/.test(s),'COMMAND_PAYLOAD_INVALID');
    if(key==='courseId'&&s)N(C.id(s),'COMMAND_PAYLOAD_INVALID');
    if(['lattes','linkedin','website','photoUrl'].includes(key)&&s)N(/^https:\/\/[^\s/@]+(?:\/[^\s]*)?$/.test(s),'COMMAND_PAYLOAD_INVALID');
@@ -61,18 +79,28 @@ function f4MemberEnrollmentContract_(){
  }
  function eligibleCourse(get,policy,id){
   const course=get('memberCourseCatalog/'+id);
-  N(Array.isArray(policy?.courseIds)&&policy.courseIds.includes(id)&&course?.active===true&&course.id===id&&course.schemaVersion==='member-course-v1'&&C.rev(course.revision)&&course.revision>0,'COMMAND_PAYLOAD_INVALID');
+  N(Array.isArray(policy?.courseIds)&&policy.courseIds.includes(id)&&course?.active===true&&course.eligibleForIngress!==false&&course.id===id&&course.schemaVersion==='member-course-v1'&&C.rev(course.revision)&&course.revision>0,'COMMAND_PAYLOAD_INVALID');
   return course;
  }
  function completeness(get,p,today){
-  const v=profile(p,today),missing=required.filter(k=>!v[k]);
-  if(v.countryCode==='BR'&&!v.stateCode)missing.push('stateCode');
+  const v=profile(p,today),essentialMissing=required.filter(k=>!v[k]);
   if(v.countryCode==='BR'&&v.stateCode){N(['AC','AL','AP','AM','BA','CE','DF','ES','GO','MA','MT','MS','MG','PA','PB','PR','PE','PI','RJ','RN','RS','RO','RR','SC','SP','SE','TO'].includes(v.stateCode),'COMMAND_PAYLOAD_INVALID');}
-  if(v.municipalityCode){const city=get('memberMunicipalityCatalog/'+v.municipalityCode);N(city?.active&&city.countryCode===v.countryCode&&city.stateCode===v.stateCode&&city.name===v.city,'COMMAND_PAYLOAD_INVALID');}
+  if(v.municipalityCode&&!v.birthplace){
+   const cityDoc=get('memberMunicipalityCatalog/'+v.municipalityCode);
+   if(cityDoc){N(cityDoc?.active&&cityDoc.countryCode===v.countryCode&&cityDoc.stateCode===v.stateCode&&cityDoc.name===v.city,'COMMAND_PAYLOAD_INVALID');}
+   else if(typeof f4MemberGeo_==='function'&&v.countryCode==='BR'){const m=f4MemberGeo_().findMunicipality(v.stateCode,v.municipalityCode);N(m&&(!v.city||f4MemberGeo_().fold(m.name)===f4MemberGeo_().fold(v.city)),'COMMAND_PAYLOAD_INVALID');}
+   else N(false,'COMMAND_PAYLOAD_INVALID');
+  }
+  const declined=Array.isArray(v.declinedComplementary)?v.declinedComplementary:[];
+  const hasBirthplace=Boolean(v.birthplace?.municipalityName||v.city||v.birthCity);
+  const complementaryMissing=[];
+  if(!v.sex&&!declined.includes('sex'))complementaryMissing.push('sex');
+  if(!v.birthDate&&!declined.includes('birthDate'))complementaryMissing.push('birthDate');
+  if(!hasBirthplace&&!declined.includes('birthplace'))complementaryMissing.push('birthplace');
   let course=null;if(v.courseId){course=get('memberCourseCatalog/'+v.courseId);N(course?.schemaVersion==='member-course-v1'&&course.id===v.courseId&&course.active===true&&C.rev(course.revision)&&course.revision>0,'COMMAND_PAYLOAD_INVALID');}
-  // Academic institution/campus/level come from the course catalog. Semester
-  // derived from RGA may be unknown and never blocks enrollment.
-  return {complete:missing.length===0,missing,profile:v,course};
+  // Academic institution/campus/level come from the course catalog. Complementary
+  // demographic fields NEVER block enrollment completion.
+  return {complete:essentialMissing.length===0,missing:essentialMissing,essentialMissing,complementaryMissing,declinedComplementary:declined,profile:v,course};
  }
  function identity(invite,verified,now,projectId){
   N(projectId===f4ExecutionEnvironment_().project&&verified?.projectId===projectId&&verified.emailVerified===true&&C.id(verified.uid)&&Number.isSafeInteger(verified.expiresAt)&&now<verified.expiresAt,'AUTH_BINDING_INVALID');
@@ -87,6 +115,14 @@ function f4MemberEnrollmentContract_(){
    N(C.id(e.reference)&&C.id(e.approvedBy)&&C.civilStart(e.on)<=now,'SCHEMA_INVALID');
   }
  }
+ function validateAcademicContext(ac){
+  N(ac&&typeof ac==='object'&&!Array.isArray(ac),'SCHEMA_INVALID');
+  C.exact(ac,['institution','campus','identificationMethod','documentaryReference']);
+  N(typeof ac.institution==='string'&&ac.institution.length<=180&&typeof ac.campus==='string'&&ac.campus.length<=180,'SCHEMA_INVALID');
+  N(ac.identificationMethod===null||ac.identificationMethod===''||['DOCUMENT_DECLARATION','RGA_MASK'].includes(ac.identificationMethod),'SCHEMA_INVALID');
+  N(ac.documentaryReference===null||(typeof ac.documentaryReference==='string'&&ac.documentaryReference.length<=240),'SCHEMA_INVALID');
+  if(ac.identificationMethod==='DOCUMENT_DECLARATION')N(typeof ac.documentaryReference==='string'&&ac.documentaryReference.trim().length>=4,'SCHEMA_INVALID');
+ }
  function create({id,personId,registration,approval,actorUid,now,expiresAt}){
   N(C.op(id)&&C.id(personId)&&C.id(actorUid)&&Number.isSafeInteger(now)&&Number.isSafeInteger(expiresAt)&&expiresAt>now,'COMMAND_PAYLOAD_INVALID');
   if(approval!==null){validateApprovalShape(approval,now);
@@ -95,7 +131,8 @@ function f4MemberEnrollmentContract_(){
   return {schemaVersion:'member-enrollment-v1',id,personId,revision:1,registration:quick(registration),approval:approval===null?null:{...approval},...(approval===null?{draft:true}:{}),createdBy:actorUid,createdAt:now,updatedAt:now,expiresAt,uid:null,status:'PRE_REGISTERED',invitedAt:null,respondedAt:null,completedAt:null,profile:{},normAcknowledgement:null,imageManifestation:null};
  }
  function validate(v){
-  C.exact(v,['schemaVersion','id','personId','revision','registration','approval','createdBy','createdAt','updatedAt','expiresAt','uid','status','invitedAt','respondedAt','completedAt','profile','normAcknowledgement','imageManifestation',...(Object.hasOwn(v,'review')?['review']:[]),...(Object.hasOwn(v,'approvalId')?['approvalId']:[]),...(Object.hasOwn(v,'draft')?['draft']:[])]);
+  C.exact(v,['schemaVersion','id','personId','revision','registration','approval','createdBy','createdAt','updatedAt','expiresAt','uid','status','invitedAt','respondedAt','completedAt','profile','normAcknowledgement','imageManifestation',...(Object.hasOwn(v,'academicContext')?['academicContext']:[]),...(Object.hasOwn(v,'review')?['review']:[]),...(Object.hasOwn(v,'approvalId')?['approvalId']:[]),...(Object.hasOwn(v,'draft')?['draft']:[])]);
+  if(Object.hasOwn(v,'academicContext'))validateAcademicContext(v.academicContext);
   if(Object.hasOwn(v,'draft'))N(v.draft===true,'SCHEMA_INVALID');
   if(Object.hasOwn(v,'approvalId'))N(v.approval!==null&&C.id(v.approvalId),'SCHEMA_INVALID');
   if(v.review){C.exact(v.review,['state','at','actorUid','note']);N(['ACKNOWLEDGED','CORRECTION_REQUESTED','RESOLVED'].includes(v.review.state)&&C.id(v.review.actorUid)&&Number.isSafeInteger(v.review.at)&&v.review.at>=v.createdAt&&v.review.at<=v.updatedAt,'SCHEMA_INVALID');text(v.review.note,500,false);}

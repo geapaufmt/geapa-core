@@ -23,24 +23,33 @@ function f4MemberEnrollmentPortal_({config,identity,clock=Date.now}){
    N(['INVITED','ACCEPTED'].includes(v.status)&&now<v.expiresAt&&get('memberEnrollmentIndexes/'+v.personId)?.activeEnrollmentId===v.id,'ACCESS_REVOKED');
    let admissionApprovalPending=false;
    if(v.approval===null){try{f4MemberPreRegistration_().locate(get,v.registration,null,now);}catch(error){if(!['ADMISSION_APPROVAL_REQUIRED','ADMISSION_APPROVAL_INACTIVE','ADMISSION_APPROVAL_AMBIGUOUS','ADMISSION_CATEGORY_INVALID'].includes(error.code))throw error;admissionApprovalPending=true;}}
-   if(v.status==='INVITED')return {ok:true,data:{enrollmentId:v.id,revision:v.revision,status:v.status,admissionApprovalPending,registration:v.registration,membershipType:v.approval?.membershipType||null,entrySemester:core_parseEntrySemesterFromRga_(v.registration.rga),expiresAt:v.expiresAt}};
+   const today=Utilities.formatDate(new Date(now),'America/Cuiaba','yyyy-MM-dd');
+   const knownCourse=v.profile?.courseId?get('memberCourseCatalog/'+v.profile.courseId):null;
+   const rgaInfo=typeof f4MemberRga_==='function'?f4MemberRga_().inspect(get,v.registration.rga,{policy:s.policy,date:today,institution:knownCourse?.institution||'',campus:knownCourse?.campus||''}):null;
+   const entrySemester=core_parseEntrySemesterFromRga_(v.registration.rga);
+   const docInsts=typeof f4MemberRga_==='function'&&Array.isArray(s.policy?.documentaryInstitutions)?s.policy.documentaryInstitutions.map(f4MemberRga_().foldText):[];
+   const docAuthorized=knownCourse&&knownCourse.supportsDocumentaryIdentification===true&&typeof f4MemberRga_==='function'&&docInsts.includes(f4MemberRga_().foldText(knownCourse.institution||''));
+   const hasDocEvidence=v.academicContext?.identificationMethod==='DOCUMENT_DECLARATION'&&typeof v.academicContext?.documentaryReference==='string'&&v.academicContext.documentaryReference.trim().length>=4;
+   const courseEligibilityBlocked=!!(rgaInfo&&['KNOWN_NOT_ELIGIBLE','UNKNOWN_COURSE','AMBIGUOUS_COURSE'].includes(rgaInfo.classification)&&!(docAuthorized&&hasDocEvidence));
+   if(v.status==='INVITED')return {ok:true,data:{enrollmentId:v.id,revision:v.revision,status:v.status,admissionApprovalPending,registration:v.registration,membershipType:v.approval?.membershipType||null,entrySemester,rgaIdentification:rgaInfo,courseEligibilityBlocked,expiresAt:v.expiresAt}};
    let c;
    try{c=D.catalog(get,now);}catch(error){
     if(error.code!=='ACCESS_REVOKED')throw error;
     // A missing approved publication blocks acknowledgement and completion only.
     c={norms:[],configuration:{normTermVersion:null}};
    }
-   const today=Utilities.formatDate(new Date(now),'America/Cuiaba','yyyy-MM-dd'),complete=E.completeness(get,v.profile,today),ids=s.policy.courseIds;
+   const complete=E.completeness(get,v.profile,today),ids=s.policy.courseIds;
    N(Array.isArray(ids)&&ids.length<=100&&ids.every(C.id),'SCHEMA_INVALID');
-   const courses=ids.map(id=>get('memberCourseCatalog/'+id)).filter(v=>v?.active===true).map(v=>({id:v.id,name:v.name,institution:v.institution||null,campus:v.campus||null,level:v.level||null}));
+   const courses=ids.map(id=>get('memberCourseCatalog/'+id)).filter(cv=>typeof f4MemberRga_==='function'?f4MemberRga_().isEligibleForIngress(cv,s.policy):cv?.active===true).map(cv=>({id:cv.id,name:cv.name,institution:cv.institution||null,campus:cv.campus||null,level:cv.level||null,supportsDocumentaryIdentification:cv.supportsDocumentaryIdentification===true}));
    const axisIds=s.policy.interestAxisIds||[];N(Array.isArray(axisIds)&&axisIds.length<=100&&axisIds.every(C.id),'SCHEMA_INVALID');
    const interestAxes=axisIds.map(id=>get('presentationPolicyReferences/'+id)).filter(v=>v?.active===true&&v.approved===true).map(v=>({id:v.id,name:v.label||v.name||v.id}));
    let normAcknowledgementCurrent=false;
    if(v.normAcknowledgement&&c.norms.length&&v.normAcknowledgement.termVersion===c.configuration.normTermVersion){
     try{const currentNorm=E.normReceipt({personId:v.personId,enrollmentId:v.id,uid:identity.uid,catalog:c.norms,accepted:true,now,termVersion:v.normAcknowledgement.termVersion});normAcknowledgementCurrent=K.equal({...currentNorm,at:v.normAcknowledgement.at},v.normAcknowledgement);}catch{normAcknowledgementCurrent=false;}
    }
+   const courseConfirmed=!!v.profile.courseId&&(s.approval?.courseId===v.profile.courseId||(rgaInfo?.classification==='ELIGIBLE'&&rgaInfo.course?.id===v.profile.courseId)||(docAuthorized&&hasDocEvidence));
    // Identity, CPF and draft data are returned only to the verified invitee.
-   return {ok:true,data:{enrollmentId:v.id,revision:v.revision,status:v.status,admissionApprovalPending,registration:v.registration,membershipType:v.approval?.membershipType||null,entrySemester:core_parseEntrySemesterFromRga_(v.registration.rga),profile:v.profile,expiresAt:v.expiresAt,missing:complete.missing,courseConfirmed:s.approval?.courseId===v.profile.courseId&&!!v.profile.courseId,courses,interestAxes,norms:c.norms.map(n=>({id:n.id,version:n.version,label:n.label||n.title||n.id,pdfUrl:n.pdfUrl})),termsUnavailable:!c.norms.length,normTermVersion:c.configuration.normTermVersion,acknowledgement:E.acknowledgement,normAcknowledgement:v.normAcknowledgement,normAcknowledgementCurrent,imageTerm:c.configuration.imageTerm||null,imageManifestation:v.imageManifestation}};
+   return {ok:true,data:{enrollmentId:v.id,revision:v.revision,status:v.status,admissionApprovalPending,registration:v.registration,membershipType:v.approval?.membershipType||null,entrySemester,derivedEntrySemester:rgaInfo?.derivedEntrySemester||f4MemberRga_().extractEntrySemester(v.registration.rga,null),rgaIdentification:rgaInfo,courseEligibilityBlocked,profile:v.profile,expiresAt:v.expiresAt,missing:complete.missing,completeness:complete,courseConfirmed,courses,interestAxes,norms:c.norms.map(n=>({id:n.id,version:n.version,label:n.label||n.title||n.id,pdfUrl:n.pdfUrl})),termsUnavailable:!c.norms.length,normTermVersion:c.configuration.normTermVersion,acknowledgement:E.acknowledgement,normAcknowledgement:v.normAcknowledgement,normAcknowledgementCurrent,imageTerm:c.configuration.imageTerm||null,imageManifestation:v.imageManifestation}};
   });
  }
  function prepare(input){

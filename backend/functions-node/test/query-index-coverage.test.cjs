@@ -272,7 +272,8 @@ test('src/query.cjs: every allowed collection and filter shape is covered', () =
     { collection: 'presentationCorrectionOpportunities', filters: [{ field: 'presentationRef', op: 'EQUAL', value: sampleFilterValue('presentationCorrectionOpportunities', 'presentationRef') }], limit: 20 },
     { collection: 'activityPolicies', filters: [], limit: 20 },
     { collection: 'activityRectificationProposals', filters: [{ field: 'activityRef.id', op: 'EQUAL', value: sampleFilterValue('activityRectificationProposals', 'activityRef.id') }], limit: 20 },
-    { collection: 'memberFunctions', filters: [{ field: 'idDiretoria', op: 'EQUAL', value: sampleFilterValue('memberFunctions', 'idDiretoria') }], limit: 20 }
+    { collection: 'memberFunctions', filters: [{ field: 'idDiretoria', op: 'EQUAL', value: sampleFilterValue('memberFunctions', 'idDiretoria') }], limit: 20 },
+    { collection: 'memberCourseCatalog', filters: [], limit: 100 }
   ];
 
   // Ensure every collection listed in src/query.cjs is exercised.

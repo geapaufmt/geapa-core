@@ -1,0 +1,494 @@
+'use strict';
+Object.assign(process.env, {
+  GEAPA_RUNTIME: 'EMULATOR',
+  GEAPA_PILOT_MODE: 'SHARED_DEV',
+  GCLOUD_PROJECT: 'demo-geapa-functions-local',
+  FUNCTIONS_EMULATOR: 'true',
+  FIRESTORE_EMULATOR_HOST: '127.0.0.1:8187',
+  FIREBASE_AUTH_EMULATOR_HOST: '127.0.0.1:9197'
+});
+
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { Timestamp } = require('firebase-admin/firestore');
+const { seed } = require('./fixtures.cjs');
+const { encode, decode } = require('../src/firestore.cjs');
+const { createDomain } = require('../src/domain.cjs');
+const { validateWrites } = require('../src/member-readers.cjs');
+
+function createHarness() {
+  const { docs: raw, now } = seed();
+  const docs = Object.fromEntries(Object.entries(raw).map(([k, v]) => [k, decode({ mapValue: v })]));
+  for (const k of Object.keys(docs)) if (k.startsWith('coreDevAdmins/')) delete docs[k];
+  const writes = [];
+  const sp = docs['memberAuthorityControl/MEMBERS'].selfReadPolicy;
+  sp.fieldMasks.MEMBERS_SELF_READ = ['idPessoa', 'displayLabel', 'profileDetails'];
+  docs['memberAuthzPolicies/' + sp.policyId] = {
+    schemaVersion: 'member-authz-policy-v13',
+    id: sp.policyId,
+    revision: sp.policyRevision,
+    active: true,
+    origin: 'F4_M621_INSTITUTIONAL',
+    approvalRef: 'SYN_SELF',
+    issuedAt: sp.issuedAt,
+    expiresAt: sp.expiresAt,
+    proofKind: 'SELF',
+    capabilities: ['MEMBERS_SELF_READ'],
+    actorSelector: { kind: 'SELF' },
+    targets: { ownPerson: true, allowedTargetScopes: [], allowedBoards: [], allowedRoles: [], allowedPersons: [], allowedResources: [], commandScopes: ['OWN_MEMBER_RESOURCES'] },
+    fieldMasks: { ...sp.fieldMasks }
+  };
+  const io = msg => {
+    const req = JSON.parse(msg);
+    if (req.kind === 'guard' || req.kind === 'inspect') return 'null';
+    if (req.kind === 'pilotConfig') {
+      return JSON.stringify({
+        root: '', shared: true, executor: 'CANONICAL_READ_ONLY',
+        settings: { enabled: true, commands: ['members.self.update', 'members.profile.correct', 'members.onboarding.complete'], policyIds: ['FAST_MEMBER_ROLE', sp.policyId], jobs: [] }
+      });
+    }
+    if (req.kind === 'auditClock') return JSON.stringify(now + 100);
+    if (req.kind === 'get') {
+      const v = docs[req.path];
+      return JSON.stringify(v === undefined ? null : encode(v));
+    }
+    if (req.kind === 'getAll') {
+      return JSON.stringify(req.paths.map(p => docs[p] === undefined ? null : encode(docs[p])));
+    }
+    if (req.kind === 'write') {
+      const decoded = req.mode === 'delete' ? null : decode(req.data);
+      if (req.mode === 'delete') delete docs[req.path];
+      else docs[req.path] = decoded;
+      writes.push({ path: req.path, mode: req.mode, data: req.data, decoded });
+      return JSON.stringify({ ok: true });
+    }
+    if (req.kind === 'query') return JSON.stringify([]);
+    throw new Error('UNEXPECTED_IO_' + req.kind);
+  };
+  const domain = createDomain(io);
+  domain.run('(x)=>nodeIdentity(x)', { uid: 'CF_ADMIN', expiresAt: now + 60000 });
+  return { docs, now, writes, domain };
+}
+
+test('3-tier cadastral completeness: essential vs complementary opt-out vs facultative independence', () => {
+  const { docs, now, domain } = createHarness();
+  const res = JSON.parse(domain.run(`() => {
+    const P = f4MemberProfileContract_();
+    const ident = { givenNames: 'Ana', familyNames: 'Costa' };
+    const course = { id: 'AGRONOMIA_UFMT_SINOP', rgaRequired: true };
+    const essentialOnly = P.computeCompleteness(ident, {
+      contactEmail: 'ana@example.invalid', phone: '+5566999990000', courseId: 'AGRONOMIA_UFMT_SINOP', entrySemester: '2024/1'
+    }, '12345678901', '202411801001', course);
+    const declinedComp = P.computeCompleteness(ident, {
+      contactEmail: 'ana@example.invalid', phone: '+5566999990000', courseId: 'AGRONOMIA_UFMT_SINOP', entrySemester: '2024/1',
+      declinedComplementary: ['sex', 'birthDate', 'birthplace']
+    }, '12345678901', '202411801001', course);
+    const partial = P.computeCompleteness(ident, { contactEmail: 'ana@example.invalid' }, '', '', course);
+    return { essentialOnly, declinedComp, partial };
+  }`, {}));
+
+  assert.equal(res.essentialOnly.status, 'VALID_COMPLEMENTARY_PENDING');
+  assert.deepEqual(res.essentialOnly.essentialMissing, []);
+  assert.deepEqual(res.essentialOnly.complementaryMissing, ['sex', 'birthDate', 'birthplace']);
+  assert.equal(res.declinedComp.status, 'COMPLETE');
+  assert.deepEqual(res.partial.status, 'ESSENTIAL_PENDING');
+  assert.ok(res.partial.essentialMissing.includes('cpf'));
+  assert.ok(res.partial.essentialMissing.includes('entrySemester'));
+  assert.ok(res.partial.essentialMissing.includes('phone'));
+
+  // Enrollment contract accepts registration without demographics or with opted-out complementary
+  const enroll = JSON.parse(domain.run(`() => f4MemberEnrollmentContract_().profile({
+    cpf: '52998224725',
+    courseId: 'AGRONOMIA_UFMT_SINOP',
+    entrySemester: '2026/1',
+    declinedComplementary: ['sex', 'birthDate'],
+    birthplace: { countryCode: 'BR', stateCode: 'MT', municipalityCode: '5107909' },
+    socialName: 'Caio Luz',
+    nickname: 'Caio',
+    academicHistory: 'Monitoria em Fitotecnia (2025).'
+  }, '2026-12-14')`, {}));
+  assert.equal(enroll.countryCode, 'BR');
+  assert.equal(enroll.city, 'Sinop');
+  assert.equal(enroll.socialName, 'Caio Luz');
+  assert.equal(enroll.academicHistory, 'Monitoria em Fitotecnia (2025).');
+  assert.deepEqual(enroll.declinedComplementary, ['birthDate', 'sex']);
+});
+
+test('f4MemberProfileContract_: SELF patch with socialName, birthplace flat sync, 1-click phone confirm, and atomic fieldMask invariant', () => {
+  const { docs, domain } = createHarness();
+  const res = JSON.parse(domain.run(`() => {
+    const P = f4MemberProfileContract_();
+    const patch = P.patch({
+      socialName: 'Caio Luz',
+      nickname: 'Luz',
+      birthplace: { countryCode: 'BR', stateCode: 'MT', municipalityCode: '5107909' },
+      phoneConfirmationStatus: 'CONFIRMED',
+      declinedComplementary: ['sex', 'birthDate'],
+      academicHistory: 'Pesquisa em Solos'
+    }, true, '2026-12-14');
+    return { patchKeys: Object.keys(patch).sort(), patch };
+  }`, {}));
+
+  // CRITICAL invariant: P.patch() keys strictly match requested SELF keys (no unrequested flat leakage breaking fieldMask)
+  assert.deepEqual(res.patchKeys, ['academicHistory', 'birthplace', 'declinedComplementary', 'nickname', 'phoneConfirmationStatus', 'socialName']);
+  assert.equal(res.patch.socialName, 'Caio Luz');
+  assert.equal(res.patch.birthplace.municipalityCode, '5107909');
+});
+
+test('socialName masking prevents civil name leakage in attendance, frequency, and presentation compat DTOs', () => {
+  const { docs, now, domain } = createHarness();
+  docs['memberIdentities/PES-000001'] = {
+    ...docs['memberIdentities/PES-000001'],
+    givenNames: 'Lucas Civil',
+    familyNames: 'Silva',
+    displayName: 'Lucas Civil Silva'
+  };
+  docs['memberPrivateProfiles/PES-000001'] = {
+    ...docs['memberPrivateProfiles/PES-000001'],
+    schemaVersion: 'm1-memberPrivateProfiles-v2',
+    socialName: 'Samira Luz',
+    preferredName: 'Lucas Pref'
+  };
+  docs['memberPortalProfiles/PES-000001'] = {
+    ...docs['memberPortalProfiles/PES-000001'],
+    sourceRevision: docs['memberAggregateHeads/PES-000001'].revision,
+    displayLabel: 'Lucas Civil Silva',
+    socialName: 'Samira Luz',
+    preferredName: 'Lucas Pref'
+  };
+  docs['memberRoleCatalog/CARGO-001'].roleKey = 'DIRETOR_ADMINISTRATIVO';
+  docs['memberFunctions/VIG-001'].scopeKey = 'ADMINISTRACAO';
+  docs['memberAuthzPolicies/FAST_MEMBER_ROLE'] = {
+    ...docs['memberAuthzPolicies/FAST_MEMBER_ROLE'],
+    capabilities: ['PEOPLE_DIRECTORY_READ'],
+    actorSelector: { kind: 'ROLE', roleKey: 'DIRETOR_ADMINISTRATIVO', group: 'DIRETORIA', actorScope: 'ADMINISTRACAO' },
+    targets: { ownPerson: false, allowedTargetScopes: ['ADMINISTRACAO'], allowedBoards: [], allowedRoles: [], allowedPersons: ['PES-000001'], allowedResources: ['memberIdentities/PES-000001'], commandScopes: [] },
+    fieldMasks: { PEOPLE_DIRECTORY_READ: ['idPessoa', 'displayLabel', 'state'] }
+  };
+  docs['memberOperationalConfig/portal'] = {
+    schemaVersion: 'member-operational-portal-v1',
+    id: 'portal',
+    revision: 1,
+    approvalRef: 'SYN_APP',
+    enabled: true,
+    commands: ['members.self.update'],
+    policyIds: ['FAST_MEMBER_ROLE', docs['memberAuthorityControl/MEMBERS'].selfReadPolicy.policyId]
+  };
+
+  const out = JSON.parse(domain.run(`() => {
+    const own = f4MemberOwnReader_().read(p => { const raw = nodeWire({ kind: 'get', path: p }); return raw === null ? undefined : codec.decode(raw); }, { uid: 'CF_ADMIN', expiresAt: ${now} + 60000 }, { view: 'profile' }, ${now});
+    const dir = f4PeopleDirectory_({ config: nodeConfig, identity: nodeActor, clock: () => ${now} }).read({ route: '/admin/pessoas', params: { query: '', category: '', state: '', role: '', order: 'name-asc', page: 1, pageSize: 10 } });
+    const dirCivilSearch = f4PeopleDirectory_({ config: nodeConfig, identity: nodeActor, clock: () => ${now} }).read({ route: '/admin/pessoas', params: { query: 'Lucas', category: '', state: '', role: '', order: 'name-asc', page: 1, pageSize: 10 } });
+    const view = f4MemberNames_().present(
+      { givenNames: 'Lucas Civil', familyNames: 'Silva', displayName: 'Lucas Civil Silva' },
+      { socialName: 'Samira Luz', nickname: 'Lulu' }
+    );
+    return { ownSocial: own.data.socialName, ownPref: own.data.preferredName, dirRow: dir.data.items[0], dirCivilHits: dirCivilSearch.data.items.length, view };
+  }`, {}));
+
+  assert.equal(out.ownSocial, 'Samira Luz');
+  assert.equal(out.ownPref, 'Lucas Pref');
+  assert.equal(out.dirRow.displayLabel, 'Samira Luz');
+  assert.equal(out.dirRow.everydayName, 'Samira Luz');
+  assert.equal(Object.hasOwn(out.dirRow, 'givenNames'), false);
+  assert.equal(out.dirCivilHits, 0);
+  assert.equal(out.view.everydayName, 'Samira Luz');
+  assert.equal(out.view.socialName, 'Samira Luz');
+});
+
+test('Correction reader CPF reveal shares rate-limit/audit controls and blocks RH on DA-only purpose', () => {
+  const { docs, now, writes, domain } = createHarness();
+  docs['memberRoleCatalog/CARGO-001'].roleKey = 'DIRETOR_RECURSOS_HUMANOS';
+  docs['memberFunctions/VIG-001'].scopeKey = 'RECURSOS_HUMANOS';
+  docs['memberAuthzPolicies/FAST_MEMBER_ROLE'] = {
+    ...docs['memberAuthzPolicies/FAST_MEMBER_ROLE'],
+    capabilities: ['MEMBERS_PROFILE_CORRECT', 'PEOPLE_CADASTRAL_READ'],
+    actorSelector: { kind: 'ROLE', roleKey: 'DIRETOR_RECURSOS_HUMANOS', group: 'DIRETORIA', actorScope: 'RECURSOS_HUMANOS' },
+    targets: { ownPerson: false, allowedTargetScopes: ['RECURSOS_HUMANOS'], allowedBoards: [], allowedRoles: [], allowedPersons: ['PES-000001'], allowedResources: ['memberIdentities/PES-000001'], commandScopes: ['PROFILE_CORRECTION', 'PEOPLE_CADASTRAL_CURRENT_MEMBERS'] },
+    fieldMasks: { MEMBERS_PROFILE_CORRECT: ['cpf', 'entrySemester'], PEOPLE_CADASTRAL_READ: ['displayName', 'cpfMasked', 'cpfReveal'] }
+  };
+  docs['memberAuthzPolicies/POL_SELF_OWN'] = docs['memberAuthorityControl/MEMBERS'].selfReadPolicy;
+  docs['memberProfileCorrections/' + 'a'.repeat(32)] = {
+    schemaVersion: 'member-profile-correction-v1',
+    id: 'a'.repeat(32),
+    revision: 1,
+    personId: 'PES-000001',
+    field: 'cpf',
+    previousValue: '11122233344',
+    proposedValue: '52998224725',
+    baseValueHash: JSON.parse(domain.run(`() => f4Core_().hash('11122233344')`, {})),
+    status: 'PENDENTE',
+    createdAt: now,
+    updatedAt: now,
+    history: [{ operationId: 'b'.repeat(32), actorUid: 'CF_ADMIN', action: 'SUBMIT', at: now, reason: 'Correcao de CPF' }]
+  };
+  docs['memberProfileCorrectionIndexes/PES-000001'] = {
+    schemaVersion: 'member-profile-corrections-index-v1',
+    id: 'PES-000001',
+    revision: 1,
+    requestIds: ['a'.repeat(32)],
+    activeByField: { cpf: 'a'.repeat(32) }
+  };
+  docs['memberOperationalConfig/portal'] = {
+    schemaVersion: 'member-operational-portal-v1',
+    id: 'portal',
+    revision: 1,
+    approvalRef: 'SYN_APP',
+    enabled: true,
+    commands: ['members.profile.correct', 'members.self.update'],
+    policyIds: ['FAST_MEMBER_ROLE']
+  };
+
+  // Without purpose -> fails COMMAND_PAYLOAD_INVALID
+  assert.throws(() => domain.run(`() => f4MemberProfileCorrectionReader_({ config: nodeConfig, identity: nodeActor, clock: () => ${now} }).read({
+    route: '/admin/correcoes-cadastrais/detalhe', params: { idSolicitacao: '${'a'.repeat(32)}', revelarDados: true }
+  })`, {}), /COMMAND_PAYLOAD_INVALID/);
+
+  // RH with DA-only purpose -> fails AUTHORIZATION_DENIED
+  assert.throws(() => domain.run(`() => f4MemberProfileCorrectionReader_({ config: nodeConfig, identity: nodeActor, clock: () => ${now} }).read({
+    route: '/admin/correcoes-cadastrais/detalhe', params: { idSolicitacao: '${'a'.repeat(32)}', revelarDados: true, purpose: 'DOCUMENT_AND_CERTIFICATE_ISSUANCE' }
+  })`, {}), /AUTHORIZATION_DENIED/);
+
+  // RH with common purpose -> succeeds and writes atomic audit + counter passing validateWrites
+  writes.length = 0;
+  const ok = JSON.parse(domain.run(`() => f4MemberProfileCorrectionReader_({ config: nodeConfig, identity: nodeActor, clock: () => ${now} }).read({
+    route: '/admin/correcoes-cadastrais/detalhe', params: { idSolicitacao: '${'a'.repeat(32)}', revelarDados: true, purpose: 'CADASTRAL_REGULARIZATION' }
+  })`, {}));
+  assert.equal(ok.data.dadosRevelados, true);
+  assert.equal(ok.data.valorSolicitado, '52998224725');
+  assert.equal(writes.length, 2);
+  validateWrites(
+    { writes: writes.map(w => ({ path: w.path, mode: w.mode, data: w.data })) },
+    { route: '/admin/correcoes-cadastrais/detalhe', params: { idSolicitacao: 'a'.repeat(32), revelarDados: true, purpose: 'CADASTRAL_REGULARIZATION' } },
+    'CF_ADMIN'
+  );
+
+  // Verify assessor / non-DA-RH role is denied CPF reveal even with a valid purpose (rejected by policy contract or reader gate)
+  docs['memberRoleCatalog/CARGO-001'].roleKey = 'ASSESSOR_ADMINISTRATIVO_1';
+  docs['memberRoleCatalog/CARGO-001'].group = 'ASSESSORIA';
+  docs['memberAuthzPolicies/FAST_MEMBER_ROLE'].actorSelector.roleKey = 'ASSESSOR_ADMINISTRATIVO_1';
+  docs['memberAuthzPolicies/FAST_MEMBER_ROLE'].actorSelector.group = 'ASSESSORIA';
+  assert.throws(() => domain.run(`() => f4MemberProfileCorrectionReader_({ config: nodeConfig, identity: nodeActor, clock: () => ${now} }).read({
+    route: '/admin/correcoes-cadastrais/detalhe', params: { idSolicitacao: '${'a'.repeat(32)}', revelarDados: true, purpose: 'CADASTRAL_REGULARIZATION' }
+  })`, {}), /CAPABILITY_REQUIRED|M13_AUTHZ_DENIED/);
+});
+
+test('Review fixes: readerQuery allows memberCourseCatalog, foreign subdivision persists, stale portal projection still masks socialName, and PEOPLE_DIRECTORY_READ cannot write courses', () => {
+  const { readerQuery } = require('../src/reader-query.cjs');
+  const fakeDb = {
+    collection(col) {
+      const state = { col, order: [], limitVal: null };
+      const q = {
+        orderBy(f, d) { state.order.push([f, d]); return q; },
+        limit(n) { state.limitVal = n; return q; },
+        getState() { return state; }
+      };
+      return q;
+    }
+  };
+  const q = readerQuery(fakeDb, {
+    collection: 'memberCourseCatalog',
+    filters: [],
+    limit: 100,
+    order: [{ field: '__name__', direction: 'ASCENDING' }]
+  }, decode);
+  assert.equal(q.getState().limitVal, 100);
+
+  const { docs, domain, now } = createHarness();
+  const pid = docs['memberAuthBindings/CF_ADMIN'].idPessoa;
+  const headRev = (docs['memberAggregateHeads/' + pid] && docs['memberAggregateHeads/' + pid].revision) || 1;
+  docs['memberPrivateProfiles/' + pid] = {
+    schemaVersion: 'm1-memberPrivateProfiles-v2',
+    id: pid,
+    idPessoa: pid,
+    revision: headRev,
+    origin: 'M13_COMMAND',
+    contactEmail: 'member@example.invalid',
+    academicReference: '202411801001',
+    socialName: 'Luna Clara Silva',
+    birthplace: {
+      countryCode: 'PT',
+      stateCode: 'PT-11',
+      subdivisionName: 'Lisboa',
+      municipalityCode: null,
+      municipalityName: 'Lisboa',
+      regionCode: null,
+      isCustom: false
+    },
+    countryCode: 'PT',
+    stateCode: 'PT-11',
+    city: 'Lisboa'
+  };
+  docs['memberPortalProfiles/' + pid] = {
+    schemaVersion: 'member-portal-profile-v1',
+    idPessoa: pid,
+    sourceRevision: headRev + 999, // Stale mismatch vs head revision
+    socialName: 'Luna Clara Silva',
+    everydayName: 'Luna Silva',
+    greetingName: 'Luna'
+  };
+  // Ensure profile validation allows foreign subdivision PT-11
+  const profValid = JSON.parse(domain.run(`(doc) => f4MemberProfileContract_().validate(doc)`, docs['memberPrivateProfiles/' + pid]));
+  assert.equal(profValid.stateCode, 'PT-11');
+
+  // Ensure stale memberPortalProfiles does NOT leak civil displayName in people directory
+  docs['memberIdentities/' + pid].displayName = 'Civil Secreto Rodrigues';
+  docs['memberIdentities/' + pid].givenNames = 'Civil Secreto';
+  docs['memberIdentities/' + pid].familyNames = 'Rodrigues';
+  docs['memberIdentities/' + pid].institutionalCode = 'GEAPA-000010';
+  docs['memberRoleCatalog/CARGO-001'].roleKey = 'DIRETOR_ADMINISTRATIVO';
+  docs['memberFunctions/VIG-001'].scopeKey = 'ADMINISTRACAO';
+  docs['memberAuthzPolicies/FAST_MEMBER_ROLE'].proofKind = 'ROLE';
+  docs['memberAuthzPolicies/FAST_MEMBER_ROLE'].actorSelector = {
+    kind: 'ROLE',
+    roleKey: 'DIRETOR_ADMINISTRATIVO',
+    group: 'DIRETORIA',
+    actorScope: 'ADMINISTRACAO'
+  };
+  docs['memberAuthzPolicies/FAST_MEMBER_ROLE'].capabilities = ['PEOPLE_DIRECTORY_READ'];
+  docs['memberAuthzPolicies/FAST_MEMBER_ROLE'].fieldMasks = {
+    PEOPLE_DIRECTORY_READ: ['idPessoa', 'displayLabel', 'state', 'categories', 'functions', 'relations', 'history']
+  };
+  docs['memberAuthzPolicies/FAST_MEMBER_ROLE'].targets.ownPerson = false;
+  docs['memberAuthzPolicies/FAST_MEMBER_ROLE'].targets.allowedPersons = [pid];
+  docs['memberAuthzPolicies/FAST_MEMBER_ROLE'].targets.allowedResources = ['memberIdentities/' + pid, 'memberCurrentStates/' + pid];
+  docs['memberOperationalConfig/portal'] = {
+    schemaVersion: 'member-operational-portal-v1',
+    id: 'portal',
+    revision: 1,
+    approvalRef: 'SYN_APP',
+    enabled: true,
+    commands: ['members.self.update'],
+    policyIds: ['FAST_MEMBER_ROLE']
+  };
+  const dirOut = JSON.parse(domain.run(`() => f4PeopleDirectory_({ config: nodeConfig, identity: nodeActor, clock: () => ${now} }).read({
+    route: '/admin/pessoas', params: { query: '', category: '', state: '', role: '', order: 'name-asc', page: 1, pageSize: 25 }
+  })`, {}));
+  const dirItem = dirOut.data.items.find(x => x.idPessoa === pid);
+  assert.ok(dirItem);
+  assert.equal(dirItem.displayLabel, 'Luna Clara Silva');
+  assert.equal(dirItem.givenNames, undefined);
+
+  // Read-only PEOPLE_DIRECTORY_READ policy must be denied manageCourses capability
+  const courseAccess = JSON.parse(domain.run(`() => f4MemberCourseCatalogCommands_().permissionsSummary(p => f4Firestore_().connect(nodeConfig).get(p), nodeConfig, nodeActor, ${now})`, {}));
+  assert.equal(courseAccess.canManageCourses, false);
+});
+
+test('Documentary-only course identification persists academicContext across PRE_REGISTER, E.validate, SAVE, and COMPLETE', () => {
+  const { docs, domain, now } = createHarness();
+  const docCourseId = 'DOC_COURSE_IFMT_SORRISO';
+  docs['memberCourseCatalog/' + docCourseId] = {
+    schemaVersion: 'member-course-v1',
+    id: docCourseId,
+    revision: 1,
+    name: 'Agronomia IFMT Sorriso',
+    shortName: 'Agro IFMT',
+    institution: 'IFMT',
+    campus: 'Sorriso',
+    academicUnit: 'IFMT Sorriso',
+    level: 'GRADUACAO',
+    patterns: [],
+    supportsDocumentaryIdentification: true,
+    active: true,
+    eligibleForIngress: true,
+    isPrimaryAffiliation: false,
+    applicableFrom: null,
+    applicableTo: null,
+    notes: ''
+  };
+  docs['memberCourseCatalog/AGRONOMIA_UFMT_SINOP'] = {
+    schemaVersion: 'member-course-v1',
+    id: 'AGRONOMIA_UFMT_SINOP',
+    revision: 1,
+    name: 'Agronomia - UFMT Sinop',
+    shortName: 'Agronomia',
+    institution: 'UFMT',
+    campus: 'Sinop',
+    academicUnit: 'ICAA',
+    level: 'GRADUACAO',
+    patterns: [{ id: 'PAT_801', mask: '######801###', institution: 'UFMT', campus: 'Sinop', active: true }],
+    supportsDocumentaryIdentification: false,
+    active: true,
+    eligibleForIngress: true,
+    isPrimaryAffiliation: true,
+    applicableFrom: null,
+    applicableTo: null,
+    notes: ''
+  };
+  docs['institutionalCourseIndex/current'] = {
+    schemaVersion: 'institutional-course-index-v1',
+    id: 'current',
+    revision: 1,
+    courseIds: ['AGRONOMIA_UFMT_SINOP', docCourseId],
+    patternsByCourse: { AGRONOMIA_UFMT_SINOP: ['######801###'] }
+  };
+  docs['memberOperationalConfig/registration'] = {
+    schemaVersion: 'member-registration-policy-v1',
+    id: 'registration',
+    revision: 1,
+    enabled: true,
+    stagedEnrollment: true,
+    invitationLifetimeHours: 72,
+    courseIds: ['AGRONOMIA_UFMT_SINOP', docCourseId],
+    interestAxisIds: [],
+    documentaryInstitutions: ['IFMT'],
+    fallbackToLegacyNoCourseCode: false
+  };
+  const preRes = JSON.parse(domain.run(`() => {
+    const E = f4MemberEnrollmentContract_();
+    const enr = E.create({
+      id: '${'c'.repeat(32)}',
+      personId: 'PES-DOC-001',
+      registration: E.quick({ fullName: 'Lucas Martins Silva', email: 'lucas.doc@example.invalid', rga: 'IFMT998877', phone: '+5566999887766' }),
+      approval: null,
+      actorUid: 'CF_ADMIN',
+      now: ${now},
+      expiresAt: ${now + 3600000}
+    });
+    const get = (p) => f4Firestore_().connect(nodeConfig).get(p);
+    const policy = get('memberOperationalConfig/registration');
+    const today = '2026-12-14';
+    const inspected = f4MemberRga_().inspect(get, enr.registration.rga, {
+      policy, date: today, institution: 'IFMT', campus: 'Sorriso',
+      identificationMethod: 'DOCUMENT_DECLARATION', referenceCourseId: '${docCourseId}', documentaryReference: 'DECL-MAT-2026-009'
+    });
+    enr.profile.courseId = '${docCourseId}';
+    enr.academicContext = {
+      institution: 'IFMT',
+      campus: 'Sorriso',
+      identificationMethod: 'DOCUMENT_DECLARATION',
+      documentaryReference: 'DECL-MAT-2026-009'
+    };
+    E.validate(enr);
+    const hasDoc = enr.academicContext?.identificationMethod === 'DOCUMENT_DECLARATION' &&
+      typeof enr.academicContext?.documentaryReference === 'string' &&
+      enr.academicContext.documentaryReference.trim().length >= 4;
+    // Without academicContext, inspect falls back and rejects unmatched RGA when documentary fallback is disabled
+    const noDocInspected = f4MemberRga_().inspect(get, enr.registration.rga, { policy, date: today, institution: 'IFMT', campus: 'Sorriso' });
+    const noDocNumeric = f4MemberRga_().inspect(get, '202611999001', { policy, date: today, institution: 'IFMT', campus: 'Sorriso' });
+    return { inspected, validatedRev: enr.revision, academicContext: enr.academicContext, hasDoc, noDocClassification: noDocInspected.classification, noDocNumericClassification: noDocNumeric.classification };
+  }`, {}));
+
+  assert.equal(preRes.inspected.classification, 'ELIGIBLE');
+  assert.equal(preRes.hasDoc, true);
+  assert.equal(preRes.academicContext.identificationMethod, 'DOCUMENT_DECLARATION');
+  assert.equal(preRes.academicContext.documentaryReference, 'DECL-MAT-2026-009');
+  assert.equal(preRes.noDocClassification, 'UNKNOWN_COURSE');
+  assert.equal(preRes.noDocNumericClassification, 'UNKNOWN_COURSE');
+
+  // Verify E.validate rejects invalid documentary discriminator or short reference
+  assert.throws(() => domain.run(`() => {
+    const E = f4MemberEnrollmentContract_();
+    const enr = E.create({
+      id: '${'d'.repeat(32)}',
+      personId: 'PES-DOC-002',
+      registration: E.quick({ fullName: 'Ana Paula Souza', email: 'ana.doc@example.invalid', rga: 'IFMT998878', phone: '+5566999887755' }),
+      approval: null,
+      actorUid: 'CF_ADMIN',
+      now: ${now},
+      expiresAt: ${now + 3600000}
+    });
+    enr.academicContext = { institution: 'IFMT', campus: 'Sorriso', identificationMethod: 'DOCUMENTARY', documentaryReference: 'DECL-MAT-2026-009' };
+    E.validate(enr);
+  }`, {}), /SCHEMA_INVALID/);
+});

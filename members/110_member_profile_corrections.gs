@@ -2,13 +2,13 @@
 // records a proposal; the existing administrative capability applies changes.
 function f4MemberProfileCorrections_(){
  const C=f4Core_(),N=C.need,K=f4MemberCommandCatalog_(),P=f4MemberProfileContract_();
- const fields=['displayName','givenNames','familyNames','cpf','rga','birthDate','countryCode','courseId'];
+ const fields=['displayName','givenNames','familyNames','cpf','rga','birthDate','countryCode','courseId','entrySemester'];
  const statuses=['PENDENTE','EM_ANALISE','COMPLEMENTO_SOLICITADO','INDEFERIDA','CANCELADA','APLICADA'];
  const terminal=['INDEFERIDA','CANCELADA','APLICADA'];
  const own=['SUBMIT','COMPLEMENT','CANCEL_SELF'],admin=['REVIEW','REQUEST_COMPLEMENT','REJECT','APPLY'];
  const is=r=>['members.self.update','members.profile.correct'].includes(r?.commandType)&&r.payload?.operation==='CORRECTION_REQUEST';
  function text(v,max,required=true){N(typeof v==='string'&&v.length<=max&&!/[\x00-\x08\x0b\x0c\x0e-\x1f<>]/.test(v)&&(!required||v.trim().length>0),'COMMAND_PAYLOAD_INVALID');return v.trim();}
- function value(field,v,today){N(fields.includes(field),'COMMAND_PAYLOAD_INVALID');if(field==='cpf')return f4MemberEnrollmentContract_().cpf(v);if(field==='rga'){N(typeof v==='string'&&/^[0-9]{5,20}$/.test(v),'COMMAND_PAYLOAD_INVALID');return v;}if(field==='familyNames'&&(v===null||(typeof v==='string'&&v.trim()==='')))return null;return P.patch({[field]:v},false,today)[field];}
+ function value(field,v,today){N(fields.includes(field),'COMMAND_PAYLOAD_INVALID');if(field==='cpf')return f4MemberEnrollmentContract_().cpf(v);if(field==='rga'){const cleaned=typeof f4MemberRga_==='function'?f4MemberRga_().clean(v):String(v||'').trim().toUpperCase().replace(/[.\s\/-]+/g,'');N(/^[A-Z0-9]{5,30}$/.test(cleaned),'COMMAND_PAYLOAD_INVALID');return cleaned;}if(field==='familyNames'&&(v===null||(typeof v==='string'&&v.trim()==='')))return null;return P.patch({[field]:v},false,today)[field];}
  function validate(r){
   N(is(r),'COMMAND_TYPE_INVALID');C.exact(r.target,['personId']);N(C.id(r.target.personId),'COMMAND_PAYLOAD_INVALID');
   const p=r.payload;C.exact(p,['operation','action','requestId','field','value','reason']);N(C.op(p.requestId)&&fields.includes(p.field),'COMMAND_PAYLOAD_INVALID');text(p.reason,1000,!['REVIEW','CANCEL_SELF'].includes(p.action));

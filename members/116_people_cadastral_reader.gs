@@ -4,7 +4,9 @@
 function f4PeopleCadastralReader_({config,identity,clock=Date.now,auditClock=clock}) {
  const C=f4Core_(),K=f4MemberAuthzContracts_(),N=K.need,A=f4MemberAuthz_(),F=f4Firestore_(),db=F.connect(config);
  const route='/admin/pessoas/dados-cadastrais',cap='PEOPLE_CADASTRAL_READ';
- const PURPOSES=['ADMINISTRATIVE_CADASTRAL_CONSULTATION','HR_MEMBER_MANAGEMENT','CERTIFICATION_AND_DOCUMENTS','ACADEMIC_VERIFICATION','REGULATORY_COMPLIANCE'];
+ const COMMON_PURPOSES=['CIVIL_IDENTITY_VERIFICATION','CADASTRAL_REGULARIZATION','DUPLICATE_VERIFICATION','INGRESS_PROCEDURES','TENURE_MANAGEMENT'];
+ const DA_ONLY_PURPOSES=['DOCUMENT_AND_CERTIFICATE_ISSUANCE'];
+ const PURPOSES=['ADMINISTRATIVE_CADASTRAL_CONSULTATION',...COMMON_PURPOSES,...DA_ONLY_PURPOSES];
  const GENERAL_PATH=p=>/^member(Identities|Links|Events|Functions)\/[A-Za-z0-9_-]{1,48}$/.test(p);
  const FULL_PATH=p=>/^member(Identities|Identifiers|PrivateProfiles|Links|Events|Functions)\/[A-Za-z0-9_-]{1,48}$/.test(p);
  const WINDOW_MS=10*60*1000,MAX_READS=60,MAX_CPF_REVEALS=15;
@@ -119,7 +121,14 @@ function f4PeopleCadastralReader_({config,identity,clock=Date.now,auditClock=clo
    const acc=resolveAccess(get,now);
    const target=evaluateTarget(get,acc,p.personId,now,true);
    const mask=target.mask;
-   if(revealCpf)N(mask.includes('cpfReveal'),'CAPABILITY_REQUIRED');
+   const isAdminOrDev=target.actorRoleKey==='DIRETOR_ADMINISTRATIVO'||target.actorRoleKey==='DEV_SYNTHETIC_GRANT';
+   const allowedPurposes=isAdminOrDev?PURPOSES:['ADMINISTRATIVE_CADASTRAL_CONSULTATION',...COMMON_PURPOSES];
+   const allowedRevealPurposes=isAdminOrDev?[...COMMON_PURPOSES,...DA_ONLY_PURPOSES]:COMMON_PURPOSES;
+   if(DA_ONLY_PURPOSES.includes(purpose))N(isAdminOrDev,'CAPABILITY_REQUIRED');
+   if(revealCpf){
+    N(mask.includes('cpfReveal'),'CAPABILITY_REQUIRED');
+    N(allowedRevealPurposes.includes(purpose),'CAPABILITY_REQUIRED');
+   }
 
    const priv=target.docs['memberPrivateProfiles/'+p.personId]||null;
    const course=mask.includes('course')&&priv?.courseId?get('memberCourseCatalog/'+priv.courseId):null;
@@ -153,23 +162,37 @@ function f4PeopleCadastralReader_({config,identity,clock=Date.now,auditClock=clo
 
    const out={};
    if(mask.includes('displayName'))out.displayName=target.person.displayName||null;
+   if(mask.includes('givenNames'))out.givenNames=target.person.givenNames??null;
+   if(mask.includes('familyNames'))out.familyNames=target.person.familyNames??null;
    if(mask.includes('preferredName'))out.preferredName=(typeof priv?.preferredName==='string'&&priv.preferredName.trim())?priv.preferredName.trim():null;
+   if(mask.includes('nickname'))out.nickname=(typeof priv?.nickname==='string'&&priv.nickname.trim())?priv.nickname.trim():null;
+   if(mask.includes('socialName'))out.socialName=(typeof priv?.socialName==='string'&&priv.socialName.trim())?priv.socialName.trim():null;
    if(mask.includes('rga'))out.rga=rawRga;
    if(mask.includes('contactEmail'))out.contactEmail=priv?.contactEmail??null;
    if(mask.includes('phone'))out.phone=priv?.phone??null;
+   if(mask.includes('phoneConfirmationStatus'))out.phoneConfirmationStatus=priv?.phoneConfirmationStatus??null;
    if(mask.includes('course'))out.course=priv?.courseId?(course?.id===priv.courseId&&typeof course.name==='string'?{id:course.id,name:course.name}:{id:priv.courseId,name:null}):null;
+   if(mask.includes('entrySemester'))out.entrySemester=priv?.entrySemester??null;
    if(mask.includes('academicReference'))out.academicReference=priv?.academicReference??null;
    if(mask.includes('accountBindingStatus'))out.accountBindingStatus=accountBindingStatus;
    if(mask.includes('profileCompleteness')){
-    const missing=['cpf','birthDate','countryCode','city','courseId'].filter(k=>k==='cpf'?!pickId('CPF'):!priv?.[k]);
-    if(priv?.countryCode==='BR'&&!priv?.stateCode)missing.push('stateCode');
-    out.profileCompleteness={complete:missing.length===0,missingFields:missing,profileRevision:priv?.revision||0};
+    const courseForCompleteness=priv?.courseId?(course||get('memberCourseCatalog/'+priv.courseId)):null;
+    const comp=f4MemberProfileContract_().computeCompleteness(target.person,priv||{},pickId('CPF'),pickId('RGA'),courseForCompleteness);
+    out.profileCompleteness={
+     complete:comp.status==='COMPLETE',
+     status:comp.status,
+     essentialMissing:comp.essentialMissing,
+     complementaryMissing:comp.complementaryMissing,
+     declinedComplementary:comp.declinedComplementary,
+     missingFields:comp.missing,
+     profileRevision:priv?.revision||0
+    };
    }
    if(mask.includes('cpfMasked')&&!revealCpf)out.cpfMasked=maskCpf(rawCpf);
    if(revealCpf&&mask.includes('cpfReveal'))out.cpf=rawCpf;
    if(mask.includes('birthDate'))out.birthDate=priv?.birthDate??null;
    if(mask.includes('naturalness')){
-    out.naturalness=priv?.birthCity?{city:priv.birthCity}:null;
+    out.naturalness=typeof f4MemberGeo_==='function'?f4MemberGeo_().projectForCadastral(priv):(priv?.birthCity?{city:priv.birthCity}:null);
    }
    if(mask.includes('sex'))out.sex=priv?.sex??null;
    if(mask.includes('individualAuthorizations')){
@@ -177,8 +200,8 @@ function f4PeopleCadastralReader_({config,identity,clock=Date.now,auditClock=clo
    }
 
    const categories=[];
-   if(mask.some(f=>['displayName','preferredName','rga','course','academicReference','accountBindingStatus','profileCompleteness'].includes(f)))categories.push('ADMINISTRATIVE_ACAD_IDENTIFICATION');
-   if(mask.some(f=>['contactEmail','phone'].includes(f)))categories.push('CONTACT');
+   if(mask.some(f=>['displayName','givenNames','familyNames','preferredName','nickname','socialName','rga','course','entrySemester','academicReference','accountBindingStatus','profileCompleteness'].includes(f)))categories.push('ADMINISTRATIVE_ACAD_IDENTIFICATION');
+   if(mask.some(f=>['contactEmail','phone','phoneConfirmationStatus'].includes(f)))categories.push('CONTACT');
    if(mask.some(f=>['cpfMasked','birthDate','naturalness','sex','individualAuthorizations'].includes(f)))categories.push('RESTRICTED_CIVIL');
    if(revealCpf)categories.push('CPF_REVEAL');
 
@@ -216,6 +239,8 @@ function f4PeopleCadastralReader_({config,identity,clock=Date.now,auditClock=clo
      purpose,
      legalBasis:'ART_20_REGIMENTO_INTERNO_LGPD_FINALIDADE_ADMINISTRATIVA',
      authorizedFields:mask.filter(f=>f!=='cpfReveal'),
+     allowedPurposes,
+     allowedRevealPurposes,
      canRevealCpf:mask.includes('cpfReveal'),
      cpfRevealed:revealCpf,
      fields:out
@@ -225,5 +250,5 @@ function f4PeopleCadastralReader_({config,identity,clock=Date.now,auditClock=clo
   });
  }
 
- return {route,read,resolveAccess,probeAvailability,PURPOSES};
+ return {route,read,resolveAccess,probeAvailability,PURPOSES,COMMON_PURPOSES,DA_ONLY_PURPOSES};
 }
