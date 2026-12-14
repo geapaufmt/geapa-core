@@ -76,9 +76,13 @@ function f4PeopleDirectory_({config,identity,clock=Date.now}) {
    if(!categories.length)categories.push('UNCLASSIFIED');
   }
   const ident=target.d['memberIdentities/'+id]||person;
+  const rawPortal=get('memberPortalProfiles/'+id);
+  const portalProf=rawPortal&&rawPortal.sourceRevision===h.revision?rawPortal:null;
+  const social=typeof portalProf?.socialName==='string'?portalProf.socialName.trim():'';
+  const nick=typeof portalProf?.nickname==='string'?portalProf.nickname.trim():'';
   const includeExtendedNames=mask.includes('everydayName')||mask.some(f=>['state','functions','relations','history'].includes(f));
-  const nom=includeExtendedNames?f4MemberNames_().present(ident,null):null;
-  const dto={idPessoa:id,displayLabel:person.displayName,...(nom?{everydayName:nom.everydayName}:{}),...(includeExtendedNames&&Object.hasOwn(person,'givenNames')?{givenNames:person.givenNames,familyNames:person.familyNames}:{}),...(person.institutionalCode?{institutionalCode:person.institutionalCode}:{})};
+  const nom=includeExtendedNames?f4MemberNames_().present(ident,portalProf):null;
+  const dto={idPessoa:id,displayLabel:social||person.displayName,...(nom?{everydayName:nom.everydayName}:{}),...(social?{socialName:social}:{}),...(nick?{nickname:nick}:{}),...(!social&&includeExtendedNames&&Object.hasOwn(person,'givenNames')?{givenNames:person.givenNames,familyNames:person.familyNames}:{}),...(person.institutionalCode?{institutionalCode:person.institutionalCode}:{})};
   if(mask.includes('state'))dto.state=d.state.state;
   if(mask.includes('categories'))dto.categories=categories;
   if(mask.includes('functions'))dto.functions=d.currentFunctions.map(f=>({roleKey:f.roleKey,group:f.group,startDate:f.startDate,endDate:f.endDateReal||f.endDatePlanned}));
@@ -91,7 +95,7 @@ function f4PeopleDirectory_({config,identity,clock=Date.now}) {
   const get=p=>tx.get(p).data(),batch=paths=>{for(let i=0;i<paths.length;i+=150)tx.getAll(paths.slice(i,i+150));};
   batch(ids.map(id=>'memberAggregateHeads/'+id));
   const paths=[...new Set(ids.flatMap(id=>{const h=get('memberAggregateHeads/'+id);if(!staticSet.has(id)&&!validHead(h,id))return [];N(h&&h.id===id&&h.kind==='PERSON'&&Array.isArray(h.paths),'RECONCILIATION_REQUIRED');return h.paths.filter(generalPath);} ))];
-  N(paths.length<=2500,'SCOPE_TOO_LARGE');batch(paths);batch(ids.map(id=>'memberInstitutionalRelations/'+id));
+  N(paths.length<=2500,'SCOPE_TOO_LARGE');batch(paths);batch(ids.flatMap(id=>['memberInstitutionalRelations/'+id,'memberPortalProfiles/'+id]));
  }
  function read(input){
   C.exact(input,['route','params']);N(routes.includes(input.route),'COMMAND_TYPE_INVALID');const p=input.params;

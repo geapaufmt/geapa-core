@@ -176,14 +176,8 @@ function f4MemberGeo_() {
       };
     }
     const hasBirthCity = typeof priv.birthCity === 'string' && priv.birthCity.trim() !== '';
-    if (hasBirthCity && !priv.city && !priv.countryCode && !priv.stateCode) {
-      return { city: priv.birthCity.trim() };
-    }
     if (hasBirthCity) {
-      return {
-        city: priv.birthCity.trim(),
-        legacySource: 'birthCity'
-      };
+      return { city: priv.birthCity.trim() };
     }
     const city = typeof priv.city === 'string' && priv.city.trim() ? priv.city.trim() : null;
     const stateCode = typeof priv.stateCode === 'string' && priv.stateCode.trim() ? priv.stateCode.trim() : null;

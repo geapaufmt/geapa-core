@@ -77,8 +77,18 @@ test('f4MemberRga_.inspect: matches ######801### exclusively, detects ambiguity,
 
   const out = JSON.parse(domain.run(`(courses) => {
     const R = f4MemberRga_();
-    const match801 = R.inspect({ rga: '202521801042' }, courses);
-    const docDecl = R.inspect({ rga: '00991234', courseId: 'ZOO_EXTERNAL_SINOP', identificationMethod: 'DOCUMENT_DECLARATION', documentaryReference: 'Historico ESC-2026' }, courses);
+    const policy = {
+      courseIds: ['AGRONOMIA_UFMT_SINOP', 'ZOO_EXTERNAL_SINOP'],
+      documentaryInstitutions: ['UNEMAT']
+    };
+    const match801 = R.inspect(() => null, '202521801042', { courses, policy });
+    const docDecl = R.inspect(() => null, '00991234', {
+      courses,
+      policy,
+      identificationMethod: 'DOCUMENT_DECLARATION',
+      referenceCourseId: 'ZOO_EXTERNAL_SINOP',
+      documentaryReference: 'Historico ESC-2026'
+    });
     return { match801, docDecl };
   }`, courses));
 
@@ -89,9 +99,13 @@ test('f4MemberRga_.inspect: matches ######801### exclusively, detects ambiguity,
   assert.equal(out.docDecl.identificationMethod, 'DOCUMENT_DECLARATION');
 
   // Documentary declaration rejected when course does NOT enable supportsDocumentaryIdentification
-  assert.throws(() => domain.run(`(courses) => f4MemberRga_().inspect({
-    rga: '202521801042', courseId: 'AGRONOMIA_UFMT_SINOP', identificationMethod: 'DOCUMENT_DECLARATION', documentaryReference: 'Doc'
-  }, courses)`, courses), /DOCUMENTARY_IDENTIFICATION_NOT_ALLOWED/);
+  assert.throws(() => domain.run(`(courses) => f4MemberRga_().inspect(() => null, '202521801042', {
+    courses,
+    policy: { courseIds: ['AGRONOMIA_UFMT_SINOP'], documentaryInstitutions: ['UFMT'] },
+    identificationMethod: 'DOCUMENT_DECLARATION',
+    referenceCourseId: 'AGRONOMIA_UFMT_SINOP',
+    documentaryReference: 'Doc'
+  })`, courses), /DOCUMENTARY_IDENTIFICATION_NOT_ALLOWED/);
 });
 
 test('Course catalog CRUD command lifecycle works for DIRETOR_ADMINISTRATIVO and rejects common members', async () => {
@@ -122,7 +136,20 @@ test('Course catalog CRUD command lifecycle works for DIRETOR_ADMINISTRATIVO and
   docs['memberAggregateHeads/PES-000002'] = { ...docs['memberAggregateHeads/PES-000001'], id: 'PES-000002', paths: ['memberIdentities/PES-000002', 'memberLinks/LNK_MEM_2'] };
 
   const db = database(docs);
-  const auth = { verifyIdToken: async tok => ({ uid: tok, sub: tok, email: tok + '@example.invalid', email_verified: true, auth_time: Math.floor(now / 1000) }) };
+  const iat = Math.floor(now / 1000);
+  const auth = {
+    verifyIdToken: async tok => ({
+      uid: tok,
+      sub: tok,
+      aud: PROJECT,
+      iss: 'https://securetoken.google.com/' + PROJECT,
+      iat,
+      exp: iat + 3600,
+      auth_time: iat,
+      email: tok + '@example.invalid',
+      email_verified: true
+    })
+  };
   const appCheck = { verifyToken: async () => ({ appId: 'SYN_APP' }) };
   const opId = '11223344556677889900aabbccddeeff';
 

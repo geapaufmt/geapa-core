@@ -62,15 +62,12 @@ function f4MemberProfileCorrectionReader_({config,identity,clock=Date.now,auditC
    const isCpfReveal=detail&&params.revelarDados&&values[0].field==='cpf';
    let counterWrite=null;
    if(isCpfReveal){
-    // Guard CPF plaintext reveal in correction details with identical safeguards to PEOPLE_CADASTRAL_READ.
+    // Guard CPF plaintext reveal in correction details with shared rate limit, purpose binding, and audit-before-delivery
+    // without depending on PEOPLE_CADASTRAL_READ being globally enabled in PROD.
     const roleKey=a.technical?'DEV_ADMIN':a.source.actorSelector?.roleKey;
+    N(a.technical||['DIRETOR_ADMINISTRATIVO','DIRETOR_RECURSOS_HUMANOS'].includes(roleKey),'CAPABILITY_REQUIRED');
     N(Object.hasOwn(params,'purpose')&&[...COMMON_PURPOSES,...DA_ONLY_PURPOSES].includes(params.purpose),'COMMAND_PAYLOAD_INVALID');
-    if(!a.technical){
-     const cad=f4PeopleCadastralReader_({config,identity,clock}).resolveAccess(get,now);
-     const permitting=cad.forTarget(values[0].personId,true);
-     N(permitting.some(x=>x.mask.includes('cpfReveal')),'CAPABILITY_REQUIRED');
-     if(DA_ONLY_PURPOSES.includes(params.purpose))N(roleKey!=='DIRETOR_RECURSOS_HUMANOS','AUTHORIZATION_DENIED');
-    }
+    if(!a.technical&&DA_ONLY_PURPOSES.includes(params.purpose))N(roleKey!=='DIRETOR_RECURSOS_HUMANOS','AUTHORIZATION_DENIED');
     const counterId='PCR_'+C.hash({uid:identity.uid,env:config.environment}).slice(0,32),counterPath='memberCadastralReadCounters/'+counterId,prevCounter=get(counterPath);
     if(prevCounter)N(prevCounter.schemaVersion==='member-cadastral-read-counter-v1'&&prevCounter.uid===identity.uid,'RECONCILIATION_REQUIRED');
     const WINDOW_MS=10*60*1000,MAX_READS=60,MAX_CPF_REVEALS=15;

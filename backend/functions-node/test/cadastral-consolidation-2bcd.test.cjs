@@ -47,7 +47,9 @@ function createHarness() {
     if (req.kind === 'query') return JSON.stringify([]);
     throw new Error('UNEXPECTED_IO_' + req.kind);
   };
-  return { docs, now, writes, domain: createDomain(io) };
+  const domain = createDomain(io);
+  domain.run('(x)=>nodeIdentity(x)', { uid: 'CF_ADMIN', expiresAt: now + 60000 });
+  return { docs, now, writes, domain };
 }
 
 test('3-tier cadastral completeness: essential vs complementary opt-out vs facultative independence', () => {
@@ -78,13 +80,18 @@ test('3-tier cadastral completeness: essential vs complementary opt-out vs facul
 
   // Enrollment contract accepts registration without demographics or with opted-out complementary
   const enroll = JSON.parse(domain.run(`() => f4MemberEnrollmentContract_().profile({
-    contactEmail: 'novo@example.invalid', phone: '+5566999001122', academicReference: 'UFMT',
+    cpf: '52998224725',
+    courseId: 'AGRONOMIA_UFMT_SINOP',
+    entrySemester: '2026/1',
     declinedComplementary: ['sex', 'birthDate'],
     birthplace: { countryCode: 'BR', stateCode: 'MT', municipalityCode: '5107909' },
+    socialName: 'Caio Luz',
+    nickname: 'Caio',
     academicHistory: 'Monitoria em Fitotecnia (2025).'
   }, '2026-12-14')`, {}));
   assert.equal(enroll.countryCode, 'BR');
   assert.equal(enroll.city, 'Sinop');
+  assert.equal(enroll.socialName, 'Caio Luz');
   assert.equal(enroll.academicHistory, 'Monitoria em Fitotecnia (2025).');
   assert.deepEqual(enroll.declinedComplementary, ['birthDate', 'sex']);
 });
@@ -201,4 +208,13 @@ test('Correction reader CPF reveal shares rate-limit/audit controls and blocks R
     { route: '/admin/correcoes-cadastrais/detalhe', params: { idSolicitacao: 'a'.repeat(32), revelarDados: true, purpose: 'CADASTRAL_REGULARIZATION' } },
     'CF_ADMIN'
   );
+
+  // Verify assessor / non-DA-RH role is denied CPF reveal even with a valid purpose
+  docs['memberRoleCatalog/CARGO-001'].roleKey = 'ASSESSOR_ADMINISTRATIVO';
+  docs['memberRoleCatalog/CARGO-001'].group = 'ASSESSORIA';
+  docs['memberAuthzPolicies/FAST_MEMBER_ROLE'].actorSelector.roleKey = 'ASSESSOR_ADMINISTRATIVO';
+  docs['memberAuthzPolicies/FAST_MEMBER_ROLE'].actorSelector.group = 'ASSESSORIA';
+  assert.throws(() => domain.run(`() => f4MemberProfileCorrectionReader_({ config: nodeConfig, identity: nodeActor, clock: () => ${now} }).read({
+    route: '/admin/correcoes-cadastrais/detalhe', params: { idSolicitacao: '${'a'.repeat(32)}', revelarDados: true, purpose: 'CADASTRAL_REGULARIZATION' }
+  })`, {}), /CAPABILITY_REQUIRED/);
 });
