@@ -629,4 +629,67 @@ test('Codex review fixes: history redacts restricted channels and actorUid, Dire
  f.docs['institutionalCourseIndex/current'] = { ...(f.docs['institutionalCourseIndex/current'] || {}), courseIds: ['AGRONOMIA_UFMT_SINOP', 'MED_VET_SYN'], primaryCourseId: 'MED_VET_SYN' };
  const v2 = await readAct({ db, auth: makeAuth('UID_ADMIN', f.now), appCheck, token: 'syn', appCheckToken: 'syn', origin: ORIGIN, body: { action: 'actRead', request: { route: '/admin/gestao-institucional', params: { section: 'identity', query: '', kind: '', page: 1 } } }, hooks: { clock: () => f.now } });
  assert.equal(v2.result.data.registry.primaryCourseId, 'MED_VET_SYN');
+
+ // GitHub Codex P1: CUSTOM_FIELD_REMOVE requires 'affiliation' mask when removing an AFFILIATION customField
+ const limitedAdminDb = makeMemoryDb({
+  ...f.docs,
+  'memberAuthzPolicies/POL_REG_PES_ADMIN': {
+   ...f.docs['memberAuthzPolicies/POL_REG_PES_ADMIN'],
+   fieldMasks: { INSTITUTIONAL_CONTACT_EDIT: ['customFields'] }
+  }
+ });
+ await assert.rejects(manageInstitutionalRegistry({
+  db: limitedAdminDb, auth: makeAuth('UID_ADMIN', f.now), appCheck, token: 'syn', appCheckToken: 'syn', origin: ORIGIN,
+  body: { action: 'institutionalRegistryPreview', request: { operationId: crypto.randomBytes(16).toString('hex'), input: { action: 'CUSTOM_FIELD_REMOVE', expectedRevision: 3, fieldId: 'CF_AFF_LOCKED' } } },
+  hooks: { clock: () => f.now }
+ }), /AUTHORIZATION_DENIED/);
+});
+
+test('GitHub Codex P2s: COURSE_SET_PRIMARY propagates to projectPublic, mailBrandValues, index and re-incorporation preserves it', async () => {
+ const f = makeRegistryFixture();
+ const db = makeMemoryDb(f.docs);
+ const execCat = async (uid, input) => {
+  const prev = await manageMemberCourseCatalog({
+   db, auth: makeAuth(uid, f.now), appCheck, token: 'syn', appCheckToken: 'syn', origin: ORIGIN,
+   body: { action: 'memberCourseCatalogPreview', request: { operationId: crypto.randomBytes(16).toString('hex'), input } },
+   hooks: { clock: () => f.now }
+  });
+  return manageMemberCourseCatalog({
+   db, auth: makeAuth(uid, f.now), appCheck, token: 'syn', appCheckToken: 'syn', origin: ORIGIN,
+   body: { action: 'memberCourseCatalogExecute', request: prev.result.request },
+   hooks: { clock: () => f.now }
+  });
+ };
+
+ await execCat('UID_ADMIN', {
+  action: 'COURSE_UPSERT', expectedCourseRevision: 0, expectedPolicyRevision: f.docs['memberOperationalConfig/registration'].revision,
+  basis: 'Cadastro de Medicina Veterinária sintética.',
+  course: { id: 'MED_VET_SYN', name: 'Medicina Veterinária', shortName: 'Med Vet', institution: 'UFMT', campus: 'Câmpus Universitário de Sinop', academicUnit: 'ICAA', level: 'GRADUACAO', patterns: [{ id: 'PAT_802', institution: 'UFMT', campus: 'Câmpus Universitário de Sinop', mask: '######802###', active: true }], active: true, eligibleForIngress: true, isPrimaryAffiliation: false, applicableFrom: null, applicableTo: null, notes: '' }
+ });
+ await execCat('UID_ADMIN', {
+  action: 'COURSE_SET_PRIMARY', courseId: 'MED_VET_SYN', expectedCourseRevision: 1,
+  expectedPolicyRevision: f.docs['memberOperationalConfig/registration'].revision,
+  basis: 'Alternância administrativa controlada para curso principal secundário.'
+ });
+
+ assert.equal(f.docs['institutionalCourseIndex/current'].primaryCourseId, 'MED_VET_SYN');
+ assert.equal(f.docs['memberCourseCatalog/AGRONOMIA_UFMT_SINOP'].isPrimaryAffiliation, false);
+ assert.equal(f.docs['memberCourseCatalog/MED_VET_SYN'].isPrimaryAffiliation, true);
+
+ // Verify projectPublic & mailBrandValues resolve MED_VET_SYN from catalog even if affiliation.primaryCourseId still references Agro
+ const domain = createDomain(p => (f.docs[p] ? JSON.stringify(f.docs[p]) : 'null'));
+ const proj = JSON.parse(domain.run('()=>{ const R=f4InstitutionalRegistry_(); const g=p=>nodeTx.get(p).data(); return R.projectPublic(g,g(R.PATH),Date.now()); }'));
+ const brand = JSON.parse(domain.run('()=>{ const R=f4InstitutionalRegistry_(); return R.mailBrandValues(p=>nodeTx.get(p).data()); }'));
+ assert.equal(proj.affiliation.primaryCourse.id, 'MED_VET_SYN');
+ assert.equal(brand.values.courseName, 'Medicina Veterinária');
+
+ // Re-incorporation never resets AGRONOMIA_UFMT_SINOP back to primary
+ const syncRun = planInstitutionalIncorporation({ docs: f.docs, now: f.now + 5000, publishPublic: true });
+ assert(!syncRun.writes.some(w => w.path === 'memberCourseCatalog/AGRONOMIA_UFMT_SINOP'));
+ for (const w of syncRun.writes) f.docs[w.path] = w.data;
+ assert.equal(f.docs['memberCourseCatalog/AGRONOMIA_UFMT_SINOP'].isPrimaryAffiliation, false);
+ assert.equal(f.docs['publicInstitutional/current'].affiliation.primaryCourse.id, 'MED_VET_SYN');
+ const replaySync = planInstitutionalIncorporation({ docs: f.docs, now: f.now + 6000, publishPublic: true });
+ assert.equal(replaySync.noop, true);
+ assert.equal(replaySync.writes.length, 0);
 });

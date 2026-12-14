@@ -144,11 +144,21 @@ function f4InstitutionalRegistry_(){
   return doc;
  }
 
+ function resolvePrimaryCourse(get,doc){
+  const courseIdx=get(COURSE_INDEX_PATH);
+  const courseIds=Array.isArray(courseIdx?.courseIds)?courseIdx.courseIds:[];
+  for(const cid of courseIds){
+   const c=get('memberCourseCatalog/'+cid);
+   if(c&&c.isPrimaryAffiliation===true)return c;
+  }
+  const fallbackId=courseIdx?.primaryCourseId||doc?.affiliation?.primaryCourseId||null;
+  return fallbackId?get('memberCourseCatalog/'+fallbackId):null;
+ }
+
  function projectPublic(get,doc,now){
   validate(doc);
-  const a=doc.affiliation,pv=a.publicVisibility,courseIdx=get(COURSE_INDEX_PATH);
-  const effPrimaryCourseId=courseIdx?.primaryCourseId||a.primaryCourseId||null;
-  const primary=pv.showPrimaryCourse&&effPrimaryCourseId?get('memberCourseCatalog/'+effPrimaryCourseId):null;
+  const a=doc.affiliation,pv=a.publicVisibility;
+  const primary=pv.showPrimaryCourse?resolvePrimaryCourse(get,doc):null;
   const safeChannels=doc.channels.filter(c=>c.active===true&&c.visibility==='PUBLIC'&&c.showInPublic===true&&c.type!=='WHATSAPP_GROUP'&&!c.purpose.startsWith('WHATSAPP_')&&!isSecretInvite(c.value))
    .sort((x,y)=>x.order-y.order||x.id.localeCompare(y.id))
    .map(({id,purpose,type,label,value,description,order})=>({id,purpose,type,label,value,description,order}));
@@ -190,8 +200,7 @@ function f4InstitutionalRegistry_(){
   const legacy=get('memberOperationalConfig/mailBrand'),doc=get(PATH);
   if(doc&&doc.schemaVersion==='institutional-identity-v1'){
    const emailCh=resolveByPurpose(doc,'PRINCIPAL_CONTACT')||doc.channels.find(c=>c.active&&c.type==='EMAIL'&&c.visibility!=='RESTRICTED');
-   const courseIdx=get(COURSE_INDEX_PATH),effPrimaryId=courseIdx?.primaryCourseId||doc.affiliation.primaryCourseId||null;
-   const primaryCourse=effPrimaryId?get('memberCourseCatalog/'+effPrimaryId):null;
+   const primaryCourse=resolvePrimaryCourse(get,doc);
    const lv=legacy?.values||{};
    return {
     schemaVersion:'member-mail-brand-v1',revision:doc.revision||legacy?.revision||1,approvalRef:legacy?.approvalRef||'CANONICAL_IDENTITY',
@@ -229,12 +238,17 @@ function f4InstitutionalRegistryCommands_(){
   return !!(sub&&sub.active===true&&sub.boardId===boardId&&sub.personId===personId&&sub.functionId===functionId&&Number.isSafeInteger(sub.startsAt)&&Number.isSafeInteger(sub.endsAt)&&sub.startsAt<=now&&now<sub.endsAt&&typeof sub.reason==='string'&&sub.reason.trim().length>=5);
  }
 
- function requiredMaskFor(input){
+ function requiredMaskFor(input,currentDoc){
   const a=input?.action;
   if(a==='IDENTITY_EDITORIAL_UPDATE')return 'editorialIdentity';
   if(a==='IDENTITY_CONSTITUTIVE_UPDATE')return 'constitutiveIdentity';
   if(['CUSTOM_FIELD_UPSERT','CUSTOM_FIELD_REMOVE','CUSTOM_FIELD_REORDER'].includes(a)){
    if(input?.scope==='AFFILIATION'||input?.customField?.scope==='AFFILIATION')return 'affiliation';
+   const targetFieldId=a==='CUSTOM_FIELD_REMOVE'?input?.fieldId:input?.customField?.id;
+   if(targetFieldId&&Array.isArray(currentDoc?.customFields)){
+    const existing=currentDoc.customFields.find(f=>f.id===targetFieldId);
+    if(existing&&existing.scope==='AFFILIATION')return 'affiliation';
+   }
    return 'customFields';
   }
   if(['CHANNEL_UPSERT','CHANNEL_SET_ACTIVE','CHANNEL_REMOVE','CHANNEL_REORDER'].includes(a))return 'channels';
@@ -429,7 +443,7 @@ function f4InstitutionalRegistryCommands_(){
  }
 
  function preview(tx,options,input,operationId='0'.repeat(32)){
-  const get=p=>tx.get(p).data(),now=options.clock(),maskKey=requiredMaskFor(input);
+  const get=p=>tx.get(p).data(),now=options.clock(),maskKey=requiredMaskFor(input,get(R.PATH));
   const {c,auth,competence}=control(get,options.config,options.identity,now,true,maskKey,input);
   const p=prepareState(get,options,input,operationId,competence);
   return {action:input.action,section:p.section,targetId:p.targetId,beforeRevision:p.beforeRevision,afterRevision:p.afterRevision,beforeSnapshot:p.beforeSnapshot,afterSnapshot:p.afterSnapshot,basis:p.basis,roleKey:competence.roleKey,substitutionKind:competence.substitutionKind,warnings:[],documentHash:p.baseHash,epoch:c.epoch,controlRevision:c.revision,validUntil:Math.min(auth.validUntil,f4ServiceAvailability_().bound(c,now+60000)),publicUpdate:c.publicationEnabled===true&&p.identityChanged};
@@ -454,7 +468,7 @@ function f4InstitutionalRegistryCommands_(){
   const {digest:given,...semantic}=r;N(given===digest(options.config,options.identity.uid,semantic),'OPERATION_CONFLICT');
   const get=p=>tx.get(p).data(),now=options.clock();
   if(get('institutionalRegistryReceipts/'+r.operationId))return status(tx,options,{operationId:r.operationId,digest:r.digest});
-  const maskKey=requiredMaskFor(r.input);
+  const maskKey=requiredMaskFor(r.input,get(R.PATH));
   const {c,auth,competence}=control(get,options.config,options.identity,now,true,maskKey,r.input);
   const p=prepareState(get,options,r.input,r.operationId,competence);
   N(r.epoch===c.epoch&&r.controlRevision===c.revision&&p.baseHash===r.documentHash,'REVISION_CONFLICT');

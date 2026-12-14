@@ -248,7 +248,8 @@ function f4MemberCourseCatalogCommands_() {
         writes.push({ path: regPath, data: { ...reg, revision: reg.revision + 1, courseIds: nextCourseIds } });
       }
       const nextIndexIds = [...new Set([...cIdx.courseIds, raw.id])].sort();
-      writes.push({ path: COURSE_INDEX_PATH, data: { schemaVersion: 'institutional-course-index-v1', revision: (cIdx.revision || 0) + 1, courseIds: nextIndexIds, updatedAt: now } });
+      const nextPrimaryCourseId = isPrimary ? raw.id : (courseList.find(c => c.id !== raw.id && c.isPrimaryAffiliation === true)?.id || cIdx.primaryCourseId || null);
+      writes.push({ path: COURSE_INDEX_PATH, data: { schemaVersion: 'institutional-course-index-v1', revision: (cIdx.revision || 0) + 1, courseIds: nextIndexIds, primaryCourseId: nextPrimaryCourseId, updatedAt: now } });
     } else {
       C.exact(input, ['action', 'courseId', 'expectedCourseRevision', 'expectedPolicyRevision', ...(input.action === 'COURSE_SET_ELIGIBILITY' ? ['eligibleForIngress'] : []), 'basis']);
       N(C.id(input.courseId) && C.rev(input.expectedCourseRevision) && C.rev(input.expectedPolicyRevision) && input.expectedPolicyRevision === reg.revision, 'REVISION_CONFLICT');
@@ -275,6 +276,7 @@ function f4MemberCourseCatalogCommands_() {
             writes.push({ path: 'memberCourseCatalog/' + other.id, data: { ...other, revision: (other.revision || 1) + 1, isPrimaryAffiliation: false, updatedAt: now, updatedByPersonId: access.personId } });
           }
         }
+        writes.push({ path: COURSE_INDEX_PATH, data: { schemaVersion: 'institutional-course-index-v1', revision: (cIdx.revision || 0) + 1, courseIds: [...new Set([...cIdx.courseIds, old.id])].sort(), primaryCourseId: old.id, updatedAt: now } });
       } else {
         N(old.active === true, 'DOMAIN_STATE_INVALID');
         N(old.isPrimaryAffiliation !== true, 'COURSE_PRIMARY_REQUIRED');

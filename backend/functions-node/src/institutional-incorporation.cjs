@@ -63,10 +63,17 @@ function planInstitutionalIncorporation({ docs = {}, now = Date.now(), actorPers
     }
   }
 
+  const existingPrimary = Object.entries(docs)
+    .filter(([p]) => p.startsWith('memberCourseCatalog/'))
+    .map(([, v]) => v)
+    .find(c => c && c.isPrimaryAffiliation === true) || null;
+
+  let needsPrimarySeed = false;
   if (agro) {
     const hasPatterns = Array.isArray(agro.patterns) && agro.patterns.length > 0;
     const has801 = hasPatterns && agro.patterns.some(p => p.mask === '######801###');
-    if (!has801 || agro.isPrimaryAffiliation !== true) {
+    needsPrimarySeed = !existingPrimary && agro.isPrimaryAffiliation !== true;
+    if (!has801 || needsPrimarySeed) {
       const nextPatterns = hasPatterns
         ? agro.patterns.slice()
         : [{
@@ -100,7 +107,7 @@ function planInstitutionalIncorporation({ docs = {}, now = Date.now(), actorPers
         rgaCodes: nextCodes,
         active: agro.active !== false,
         eligibleForIngress: agro.eligibleForIngress !== false,
-        isPrimaryAffiliation: true,
+        isPrimaryAffiliation: needsPrimarySeed ? true : agro.isPrimaryAffiliation === true,
         normativeBasis: agro.normativeBasis || 'Ata AGE 26/11/2026 e Regimento Interno GEAPA 2026',
         updatedAt: now,
         updatedByPersonId: actorPersonId
@@ -110,10 +117,13 @@ function planInstitutionalIncorporation({ docs = {}, now = Date.now(), actorPers
   }
 
   const sortedCourseIds = [...courseIds].filter(Boolean).sort();
+  const resolvedPrimaryCourseId = existingPrimary?.id
+    || (agro && needsPrimarySeed ? 'AGRONOMIA_UFMT_SINOP' : (existingCourseIndex?.primaryCourseId || existingIdentity?.affiliation?.primaryCourseId || null));
   const nextCourseIndex = {
     schemaVersion: 'institutional-course-index-v1',
     revision: (existingCourseIndex?.revision || 0) + 1,
     courseIds: sortedCourseIds,
+    ...(resolvedPrimaryCourseId ? { primaryCourseId: resolvedPrimaryCourseId } : {}),
     updatedAt: now
   };
 
@@ -150,7 +160,7 @@ function planInstitutionalIncorporation({ docs = {}, now = Date.now(), actorPers
       campus: 'Câmpus Universitário de Sinop',
       institute: normalizeText(mb.instituteName, 'Instituto de Ciências Agrárias e Ambientais'),
       instituteAcronym: normalizeText(mb.instituteShortName, 'ICAA'),
-      primaryCourseId: agro ? 'AGRONOMIA_UFMT_SINOP' : (existingIdentity?.affiliation?.primaryCourseId || null),
+      primaryCourseId: resolvedPrimaryCourseId || (agro ? 'AGRONOMIA_UFMT_SINOP' : null),
       otherAffiliations: existingIdentity?.affiliation?.otherAffiliations || [],
       municipality: 'Sinop',
       stateCode: 'MT',
@@ -223,7 +233,7 @@ function planInstitutionalIncorporation({ docs = {}, now = Date.now(), actorPers
 
   const identityChanged = !alreadyCanonical;
   const needsPublicSync = publishPublic && (!existingPublic || existingPublic.schemaVersion !== 'geapa-public-institutional-v1' || identityChanged || extraCourseWrites.length > 0);
-  const primaryCourseId = nextIdentity.affiliation?.primaryCourseId;
+  const primaryCourseId = resolvedPrimaryCourseId || nextIdentity.affiliation?.primaryCourseId;
   const primaryCourseObj = primaryCourseId
     ? (extraCourseWrites.find(w => w.path === 'memberCourseCatalog/' + primaryCourseId)?.data || docs['memberCourseCatalog/' + primaryCourseId] || null)
     : null;
@@ -279,7 +289,9 @@ function planInstitutionalIncorporation({ docs = {}, now = Date.now(), actorPers
   const writes = [];
   if (identityChanged) writes.push({ path: 'institutionalIdentity/current', data: nextIdentity });
   for (const w of extraCourseWrites) writes.push(w);
-  const indexChanged = !existingCourseIndex || JSON.stringify(existingCourseIndex.courseIds || []) !== JSON.stringify(sortedCourseIds);
+  const indexChanged = !existingCourseIndex
+    || JSON.stringify(existingCourseIndex.courseIds || []) !== JSON.stringify(sortedCourseIds)
+    || (resolvedPrimaryCourseId != null && existingCourseIndex.primaryCourseId !== resolvedPrimaryCourseId);
   if (indexChanged) writes.push({ path: 'institutionalCourseIndex/current', data: nextCourseIndex });
   if (needsPublicSync && (!existingPublic || !stableProjectionEqual(existingPublic, nextPublic))) {
     writes.push({ path: 'publicInstitutional/current', data: nextPublic });
