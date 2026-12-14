@@ -338,10 +338,18 @@ test('Review fixes: readerQuery allows memberCourseCatalog, foreign subdivision 
   docs['memberIdentities/' + pid].institutionalCode = 'GEAPA-000010';
   docs['memberRoleCatalog/CARGO-001'].roleKey = 'DIRETOR_ADMINISTRATIVO';
   docs['memberFunctions/VIG-001'].scopeKey = 'ADMINISTRACAO';
-  docs['memberAuthzPolicies/FAST_MEMBER_ROLE'].actorSelector.roleKey = 'DIRETOR_ADMINISTRATIVO';
-  docs['memberAuthzPolicies/FAST_MEMBER_ROLE'].actorSelector.actorScope = 'ADMINISTRACAO';
+  docs['memberAuthzPolicies/FAST_MEMBER_ROLE'].proofKind = 'ROLE';
+  docs['memberAuthzPolicies/FAST_MEMBER_ROLE'].actorSelector = {
+    kind: 'ROLE',
+    roleKey: 'DIRETOR_ADMINISTRATIVO',
+    group: 'DIRETORIA',
+    actorScope: 'ADMINISTRACAO'
+  };
   docs['memberAuthzPolicies/FAST_MEMBER_ROLE'].capabilities = ['PEOPLE_DIRECTORY_READ'];
-  docs['memberAuthzPolicies/FAST_MEMBER_ROLE'].fieldMasks = { PEOPLE_DIRECTORY_READ: ['idPessoa', 'displayLabel', 'state', 'everydayName'] };
+  docs['memberAuthzPolicies/FAST_MEMBER_ROLE'].fieldMasks = {
+    PEOPLE_DIRECTORY_READ: ['idPessoa', 'displayLabel', 'state', 'categories', 'functions', 'relations', 'history']
+  };
+  docs['memberAuthzPolicies/FAST_MEMBER_ROLE'].targets.ownPerson = false;
   docs['memberAuthzPolicies/FAST_MEMBER_ROLE'].targets.allowedPersons = [pid];
   docs['memberAuthzPolicies/FAST_MEMBER_ROLE'].targets.allowedResources = ['memberIdentities/' + pid, 'memberCurrentStates/' + pid];
   docs['memberOperationalConfig/portal'] = {
@@ -353,7 +361,7 @@ test('Review fixes: readerQuery allows memberCourseCatalog, foreign subdivision 
     commands: ['members.self.update'],
     policyIds: ['FAST_MEMBER_ROLE']
   };
-  const dirOut = JSON.parse(domain.run(`() => f4PeopleDirectoryReader_({ config: nodeConfig, identity: nodeActor, clock: () => ${now} }).read({
+  const dirOut = JSON.parse(domain.run(`() => f4PeopleDirectory_({ config: nodeConfig, identity: nodeActor, clock: () => ${now} }).read({
     route: '/admin/pessoas', params: { query: '', category: '', state: '', role: '', order: 'name-asc', page: 1, pageSize: 25 }
   })`, {}));
   const dirItem = dirOut.data.items.find(x => x.idPessoa === pid);
