@@ -232,7 +232,7 @@ function planInstitutionalIncorporation({ docs = {}, now = Date.now(), actorPers
   };
 
   const identityChanged = !alreadyCanonical;
-  const needsPublicSync = publishPublic && (!existingPublic || existingPublic.schemaVersion !== 'geapa-public-institutional-v1' || identityChanged || extraCourseWrites.length > 0);
+  const needsPublicSync = publishPublic;
   const primaryCourseId = resolvedPrimaryCourseId || nextIdentity.affiliation?.primaryCourseId;
   const primaryCourseObj = primaryCourseId
     ? (extraCourseWrites.find(w => w.path === 'memberCourseCatalog/' + primaryCourseId)?.data || docs['memberCourseCatalog/' + primaryCourseId] || null)

@@ -31,7 +31,7 @@ const { executeMember } = require('../src/member-executor.cjs');
 const { readAct } = require('../src/act-readers.cjs');
 const { planInstitutionalIncorporation } = require('../src/institutional-incorporation.cjs');
 const { createDomain } = require('../src/domain.cjs');
-const { decode } = require('../src/firestore.cjs');
+const { decode, encode } = require('../src/firestore.cjs');
 const { PROJECT, DEMO, EXECUTOR } = require('../src/environment.cjs');
 
 const ORIGIN = 'https://geapa-convergencia-dev.web.app';
@@ -677,7 +677,11 @@ test('GitHub Codex P2s: COURSE_SET_PRIMARY propagates to projectPublic, mailBran
  assert.equal(f.docs['memberCourseCatalog/MED_VET_SYN'].isPrimaryAffiliation, true);
 
  // Verify projectPublic & mailBrandValues resolve MED_VET_SYN from catalog even if affiliation.primaryCourseId still references Agro
- const domain = createDomain(p => (f.docs[p] ? JSON.stringify(f.docs[p]) : 'null'));
+ const domain = createDomain(raw => {
+  const req = JSON.parse(raw);
+  if (req.kind === 'get') return f.docs[req.path] ? JSON.stringify(encode(f.docs[req.path])) : 'null';
+  return 'null';
+ });
  const proj = JSON.parse(domain.run('()=>{ const R=f4InstitutionalRegistry_(); const g=p=>nodeTx.get(p).data(); return R.projectPublic(g,g(R.PATH),Date.now()); }'));
  const brand = JSON.parse(domain.run('()=>{ const R=f4InstitutionalRegistry_(); return R.mailBrandValues(p=>nodeTx.get(p).data()); }'));
  assert.equal(proj.affiliation.primaryCourse.id, 'MED_VET_SYN');
