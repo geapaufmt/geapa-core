@@ -25,8 +25,8 @@ const ORIGIN = 'https://geapa-convergencia-dev.web.app';
 const rulesHost = process.env.FIRESTORE_EMULATOR_HOST || '127.0.0.1:8187';
 const authHost = process.env.FIREBASE_AUTH_EMULATOR_HOST || '127.0.0.1:9197';
 
-async function loadRules() {
- const rulesText = fs.readFileSync(path.join(__dirname, 'fixtures', 'synthetic-full-base.rules'), 'utf8');
+async function loadRules(rulesFilePath = path.join(__dirname, 'fixtures', 'synthetic-full-base.rules')) {
+ const rulesText = fs.readFileSync(rulesFilePath, 'utf8');
  const res = await fetch(`http://${rulesHost}/emulator/v1/projects/${DEMO}:securityRules`, {
   method: 'PUT',
   headers: { 'Content-Type': 'application/json' },
@@ -161,6 +161,7 @@ test('institutional registry emulator: atomic commit, publicInstitutional projec
    assert.equal(anonPrivateCtrl.status, 403);
   });
  } finally {
-  await db.terminate();
+  await db.terminate().catch(() => {});
+  await loadRules(path.join(__dirname, 'firestore.rules')).catch(() => {});
  }
 });
