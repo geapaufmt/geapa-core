@@ -1,0 +1,649 @@
+#!/usr/bin/env node
+'use strict';
+/**
+ * Canonical Idempotent CAS Historical Cadastral Regularization Planner & Applier.
+ *
+ * Supports `geapa-historical-regularization-manifest-v1` manifests:
+ *  - PHONE_E164
+ *  - COURSE_RGA
+ *  - ENTRY_SEMESTER
+ *  - BIRTHPLACE_IBGE
+ *  - LATTES_URL
+ *  - ACADEMIC_HISTORY
+ *
+ * Guarantees:
+ *  - Dry-run is the default mode (ZERO Firestore writes).
+ *  - Batched Firestore preloading (<=180 docs/call) and 64-round safety ceiling.
+ *  - Per-record CAS check (`expectedProfileRevision` & canonical `memberPrivateProfiles.revision`).
+ *  - Never overwrites post-migration titular values or confirmed phones (`CONFIRMED`).
+ *  - Idempotent on replay (`ALREADY_CONSISTENT` / `noop`).
+ *  - Writes through canonical Core domain contracts (`f4MemberProfileContract_`,
+ *    `f4MemberPortalViews_`, `f4MemberReadViews_`) + bumps `portalReaderResourceFences/members_operations`
+ *    and records strictly PII-free resumable `memberAudit`.
+ *  - Refuses PROD (`portal-geapa`) `--apply` without explicit authorization flags and SHA-256 parity.
+ */
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const cp = require('node:child_process');
+const { Firestore, Timestamp } = require(path.join(__dirname, '../node_modules/@google-cloud/firestore'));
+const { OAuth2Client } = require(path.join(__dirname, '../node_modules/google-auth-library'));
+const { createDomain } = require('../src/domain.cjs');
+const { encode: encodeFirestoreValue } = require('../src/firestore.cjs');
+const { APPROVAL_REF_REGEX, SHA256_HEX_REGEX, resolveEnvironmentTarget } = require('./institutional-code-manifest.cjs');
+
+const MANIFEST_SCHEMA = 'geapa-historical-regularization-manifest-v1';
+const SUPPORTED_KINDS = new Set([
+  'PHONE_E164',
+  'COURSE_RGA',
+  'ENTRY_SEMESTER',
+  'BIRTHPLACE_IBGE',
+  'LATTES_URL',
+  'ACADEMIC_HISTORY'
+]);
+const ALLOWED_PATCH_KEYS = new Set([
+  'phone',
+  'phoneConfirmationStatus',
+  'courseId',
+  'entrySemester',
+  'entrySemesterSource',
+  'birthplace',
+  'countryCode',
+  'stateCode',
+  'city',
+  'municipalityCode',
+  'birthCity',
+  'lattes',
+  'academicHistory'
+]);
+const BATCH_CHUNK_SIZE = 180;
+const MAX_BATCH_ROUNDS = 64;
+
+function canonicalizeValue(v) {
+  if (Array.isArray(v)) return v.map(canonicalizeValue);
+  if (v && typeof v === 'object') {
+    return Object.fromEntries(
+      Object.keys(v)
+        .sort()
+        .filter(k => v[k] !== undefined)
+        .map(k => [k, canonicalizeValue(v[k])])
+    );
+  }
+  return v;
+}
+
+function computeCadastralManifestDigest(manifest) {
+  if (!manifest || typeof manifest !== 'object') {
+    throw new Error('CADASTRAL_MANIFEST_INVALID');
+  }
+  const core = canonicalizeValue({
+    schemaVersion: manifest.schemaVersion,
+    kind: manifest.kind,
+    records: Array.isArray(manifest.records) ? manifest.records : []
+  });
+  return crypto.createHash('sha256').update(JSON.stringify(core)).digest('hex');
+}
+
+function validateManifestContract(manifest) {
+  if (!manifest || manifest.schemaVersion !== MANIFEST_SCHEMA || !SUPPORTED_KINDS.has(manifest.kind)) {
+    throw new Error('CADASTRAL_MANIFEST_SCHEMA_INVALID');
+  }
+  if (!Array.isArray(manifest.records)) {
+    throw new Error('CADASTRAL_MANIFEST_RECORDS_INVALID');
+  }
+  const seen = new Set();
+  for (const rec of manifest.records) {
+    if (!rec || typeof rec.personId !== 'string' || !/^[A-Za-z0-9_-]{1,48}$/.test(rec.personId)) {
+      throw new Error('CADASTRAL_MANIFEST_PERSON_INVALID');
+    }
+    if (seen.has(rec.personId)) throw new Error('CADASTRAL_MANIFEST_DUPLICATE_PERSON:' + rec.personId);
+    seen.add(rec.personId);
+    if (rec.proposedPatch !== undefined && rec.proposedPatch !== null) {
+      if (typeof rec.proposedPatch !== 'object' || Array.isArray(rec.proposedPatch)) {
+        throw new Error('CADASTRAL_MANIFEST_PATCH_INVALID:' + rec.personId);
+      }
+      for (const k of Object.keys(rec.proposedPatch)) {
+        if (!ALLOWED_PATCH_KEYS.has(k)) {
+          throw new Error('CADASTRAL_MANIFEST_PATCH_FIELD_FORBIDDEN:' + k);
+        }
+      }
+    }
+  }
+}
+
+function normalizeText(v) {
+  return typeof v === 'string' ? v.trim() : '';
+}
+
+function hasFieldValue(obj, key) {
+  if (!obj || !Object.hasOwn(obj, key)) return false;
+  const val = obj[key];
+  if (val === null || val === undefined) return false;
+  if (typeof val === 'string') return val.trim().length > 0;
+  if (typeof val === 'object') return Object.keys(val).length > 0;
+  return true;
+}
+
+function valuesEqual(a, b) {
+  return JSON.stringify(canonicalizeValue(a ?? null)) === JSON.stringify(canonicalizeValue(b ?? null));
+}
+
+function isEligibleClassification(kind, classification, proposedPatch) {
+  if (!proposedPatch || !Object.keys(proposedPatch).length) return false;
+  if (classification === 'RECOVERABLE') return true;
+  if (
+    kind === 'PHONE_E164' &&
+    classification === 'REQUIRES_CONFIRMATION' &&
+    normalizeText(proposedPatch.phone) &&
+    proposedPatch.phoneConfirmationStatus === 'HISTORICAL_UNCONFIRMED'
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function evaluateRecordAction(kind, rec, currentPriv) {
+  const proposed = rec.proposedPatch || {};
+  if (!isEligibleClassification(kind, rec.classification, proposed)) {
+    return { action: 'SKIP_INELIGIBLE', reason: rec.classification || 'NOT_RECOVERABLE', patch: {} };
+  }
+  if (!currentPriv) {
+    return { action: 'SKIP_MISSING_PROFILE', reason: 'PROFILE_NOT_FOUND', patch: {} };
+  }
+  if (
+    Number.isSafeInteger(rec.expectedProfileRevision) &&
+    Number.isSafeInteger(currentPriv.revision) &&
+    currentPriv.revision !== rec.expectedProfileRevision
+  ) {
+    return {
+      action: 'CAS_REVISION_CONFLICT',
+      reason: 'REVISION_MISMATCH',
+      expectedRevision: rec.expectedProfileRevision,
+      actualRevision: currentPriv.revision,
+      patch: {}
+    };
+  }
+
+  // Titular preservation & idempotency check
+  const patchToApply = {};
+  if (kind === 'PHONE_E164') {
+    const existingPhone = normalizeText(currentPriv.phone);
+    const existingStatus = normalizeText(currentPriv.phoneConfirmationStatus);
+    const targetPhone = normalizeText(proposed.phone);
+    if (!targetPhone) return { action: 'SKIP_INELIGIBLE', reason: 'EMPTY_PHONE', patch: {} };
+    if (existingPhone && existingPhone !== targetPhone) {
+      return { action: 'SKIP_TITULAR_PRESERVED', reason: 'TITULAR_PHONE_PRESENT', patch: {} };
+    }
+    if (existingPhone === targetPhone && existingStatus === 'CONFIRMED') {
+      return { action: 'ALREADY_CONSISTENT', reason: 'PHONE_CONFIRMED_BY_TITULAR', patch: {} };
+    }
+    if (existingPhone === targetPhone && existingStatus === (proposed.phoneConfirmationStatus || 'HISTORICAL_UNCONFIRMED')) {
+      return { action: 'ALREADY_CONSISTENT', reason: 'IDEMPOTENT_REPLAY', patch: {} };
+    }
+    patchToApply.phone = targetPhone;
+    patchToApply.phoneConfirmationStatus = proposed.phoneConfirmationStatus || 'HISTORICAL_UNCONFIRMED';
+  } else if (kind === 'COURSE_RGA') {
+    const existingCourse = normalizeText(currentPriv.courseId);
+    const targetCourse = normalizeText(proposed.courseId);
+    if (!targetCourse) return { action: 'SKIP_INELIGIBLE', reason: 'EMPTY_COURSE', patch: {} };
+    if (existingCourse === targetCourse) return { action: 'ALREADY_CONSISTENT', reason: 'IDEMPOTENT_REPLAY', patch: {} };
+    if (existingCourse && existingCourse !== targetCourse) {
+      return { action: 'SKIP_TITULAR_PRESERVED', reason: 'TITULAR_COURSE_PRESENT', patch: {} };
+    }
+    patchToApply.courseId = targetCourse;
+  } else if (kind === 'ENTRY_SEMESTER') {
+    const existingSem = normalizeText(currentPriv.entrySemester);
+    const targetSem = normalizeText(proposed.entrySemester);
+    if (!targetSem) return { action: 'SKIP_INELIGIBLE', reason: 'EMPTY_ENTRY_SEMESTER', patch: {} };
+    if (existingSem === targetSem) return { action: 'ALREADY_CONSISTENT', reason: 'IDEMPOTENT_REPLAY', patch: {} };
+    if (existingSem && existingSem !== targetSem) {
+      return { action: 'SKIP_TITULAR_PRESERVED', reason: 'TITULAR_ENTRY_SEMESTER_PRESENT', patch: {} };
+    }
+    patchToApply.entrySemester = targetSem;
+    if (proposed.entrySemesterSource) patchToApply.entrySemesterSource = proposed.entrySemesterSource;
+  } else if (kind === 'BIRTHPLACE_IBGE') {
+    if (hasFieldValue(currentPriv, 'birthplace')) {
+      if (valuesEqual(currentPriv.birthplace, proposed.birthplace)) {
+        return { action: 'ALREADY_CONSISTENT', reason: 'IDEMPOTENT_REPLAY', patch: {} };
+      }
+      return { action: 'SKIP_TITULAR_PRESERVED', reason: 'TITULAR_BIRTHPLACE_PRESENT', patch: {} };
+    }
+    const existingCity = normalizeText(currentPriv.city);
+    const targetCity = normalizeText(proposed.birthplace?.municipalityName || proposed.city);
+    if (existingCity && targetCity && existingCity.toLowerCase() !== targetCity.toLowerCase()) {
+      return { action: 'SKIP_TITULAR_PRESERVED', reason: 'TITULAR_CITY_PRESENT', patch: {} };
+    }
+    if (proposed.birthplace) {
+      patchToApply.birthplace = proposed.birthplace;
+    } else {
+      for (const k of ['countryCode', 'stateCode', 'city', 'municipalityCode', 'birthCity']) {
+        if (hasFieldValue(proposed, k)) patchToApply[k] = proposed[k];
+      }
+    }
+    if (!Object.keys(patchToApply).length) {
+      return { action: 'SKIP_INELIGIBLE', reason: 'EMPTY_BIRTHPLACE_PATCH', patch: {} };
+    }
+  } else if (kind === 'LATTES_URL') {
+    const existingLattes = normalizeText(currentPriv.lattes);
+    const targetLattes = normalizeText(proposed.lattes);
+    if (!targetLattes) return { action: 'SKIP_INELIGIBLE', reason: 'EMPTY_LATTES', patch: {} };
+    if (existingLattes === targetLattes) return { action: 'ALREADY_CONSISTENT', reason: 'IDEMPOTENT_REPLAY', patch: {} };
+    if (existingLattes && existingLattes !== targetLattes) {
+      return { action: 'SKIP_TITULAR_PRESERVED', reason: 'TITULAR_LATTES_PRESENT', patch: {} };
+    }
+    patchToApply.lattes = targetLattes;
+  } else if (kind === 'ACADEMIC_HISTORY') {
+    const existingHist = normalizeText(currentPriv.academicHistory);
+    const targetHist = normalizeText(proposed.academicHistory);
+    if (!targetHist) return { action: 'SKIP_INELIGIBLE', reason: 'EMPTY_ACADEMIC_HISTORY', patch: {} };
+    if (existingHist === targetHist) return { action: 'ALREADY_CONSISTENT', reason: 'IDEMPOTENT_REPLAY', patch: {} };
+    if (existingHist && existingHist !== targetHist) {
+      return { action: 'SKIP_TITULAR_PRESERVED', reason: 'TITULAR_ACADEMIC_HISTORY_PRESENT', patch: {} };
+    }
+    patchToApply.academicHistory = targetHist;
+  }
+
+  return { action: 'APPLY', reason: rec.classification, patch: patchToApply };
+}
+
+function validateApplyOptions(projectId, options = {}) {
+  const env = resolveEnvironmentTarget(projectId);
+  if (!options.approvedManifest) {
+    throw new Error('CADASTRAL_APPLY_REQUIRES_MANIFEST');
+  }
+  validateManifestContract(options.approvedManifest);
+  const actualDigest = computeCadastralManifestDigest(options.approvedManifest);
+  if (env.environment === 'PROD') {
+    if (options.authorizeProd !== true || options.confirmEnvironment !== 'PROD') {
+      throw new Error('PROD_CADASTRAL_APPLY_BLOCKED_MISSING_AUTHORIZATION');
+    }
+    if (!APPROVAL_REF_REGEX.test(String(options.approvalRef || ''))) {
+      throw new Error('PROD_CADASTRAL_APPLY_REQUIRES_APPROVAL_REF');
+    }
+    if (
+      !SHA256_HEX_REGEX.test(String(options.approvedManifestSha256 || '')) ||
+      options.approvedManifestSha256 !== actualDigest
+    ) {
+      throw new Error('PROD_CADASTRAL_APPLY_MANIFEST_DIGEST_MISMATCH');
+    }
+  } else if (options.approvedManifestSha256 && options.approvedManifestSha256 !== actualDigest) {
+    throw new Error('DEV_CADASTRAL_APPLY_MANIFEST_DIGEST_MISMATCH');
+  }
+  return { env, manifestDigest: actualDigest };
+}
+
+async function preloadDocsBatched(db, paths) {
+  const cache = new Map();
+  const unique = [...new Set(paths.filter(Boolean))];
+  for (let i = 0, round = 0; i < unique.length; i += BATCH_CHUNK_SIZE, round++) {
+    if (round >= MAX_BATCH_ROUNDS) throw new Error('PRELOAD_SAFETY_CEILING_EXCEEDED');
+    const slice = unique.slice(i, i + BATCH_CHUNK_SIZE);
+    const snaps = await db.getAll(...slice.map(p => db.doc(p)));
+    slice.forEach((p, idx) => {
+      const snap = snaps[idx];
+      cache.set(p, snap?.exists ? snap.data() : null);
+    });
+  }
+  return cache;
+}
+
+function decodeDoc(encoded, TsCtor) {
+  const rec = value => {
+    if (!value || typeof value !== 'object') return value;
+    if (Object.hasOwn(value, 'nullValue')) return null;
+    if (Object.hasOwn(value, 'booleanValue')) return value.booleanValue;
+    if (Object.hasOwn(value, 'integerValue')) return Number(value.integerValue);
+    if (Object.hasOwn(value, 'doubleValue')) return Number(value.doubleValue);
+    if (Object.hasOwn(value, 'stringValue')) return value.stringValue;
+    if (Object.hasOwn(value, 'timestampValue')) {
+      const ms = Date.parse(value.timestampValue);
+      const sec = Math.floor(ms / 1000);
+      return new TsCtor(sec, (ms - sec * 1000) * 1e6);
+    }
+    if (Object.hasOwn(value, 'arrayValue')) return (value.arrayValue.values || []).map(rec);
+    if (Object.hasOwn(value, 'mapValue')) {
+      const out = {};
+      for (const [k, v] of Object.entries(value.mapValue.fields || {})) out[k] = rec(v);
+      return out;
+    }
+    return value;
+  };
+  return rec(encoded);
+}
+
+function buildRecordWritesInDomain(docsMap, personId, patch, now, environment) {
+  const reads = new Map(docsMap);
+  const domain = createDomain(raw => {
+    const req = JSON.parse(raw);
+    if (req.kind === 'get') {
+      const val = reads.get(req.path);
+      return JSON.stringify(val ? encodeFirestoreValue(val) : null);
+    }
+    if (req.kind === 'getAll') {
+      return JSON.stringify(req.paths.map(p => (reads.get(p) ? encodeFirestoreValue(reads.get(p)) : null)));
+    }
+    if (req.kind === 'inspect') {
+      return JSON.stringify({
+        environment: environment.environment,
+        projectId: environment.projectId,
+        database: '(default)',
+        readSet: []
+      });
+    }
+    return 'null';
+  });
+
+  const payload = { personId, patch, now };
+  return JSON.parse(
+    domain.run(
+      `(arg) => {
+        const P = f4MemberProfileContract_();
+        const C = f4Core_();
+        const F = f4Firestore_();
+        const get = p => nodeTx.get(p).data();
+        const privPath = 'memberPrivateProfiles/' + arg.personId;
+        const headPath = 'memberAggregateHeads/' + arg.personId;
+        const oldPriv = P.validate(get(privPath));
+        const head = get(headPath);
+        C.need(head && head.id === arg.personId && head.kind === 'PERSON', 'RECONCILIATION_REQUIRED');
+        const today = Utilities.formatDate(new Date(arg.now), 'America/Cuiaba', 'yyyy-MM-dd');
+        const sanitized = P.patch(arg.patch, false, today);
+        const nextPriv = P.validate({ ...oldPriv, ...sanitized, revision: oldPriv.revision + 1 });
+        const ident = get('memberIdentities/' + arg.personId);
+        C.need(ident && ident.idPessoa === arg.personId, 'UNRESOLVED_DEPENDENCY');
+        const control = f4MemberAuthority_().validate(get('memberAuthorityControl/MEMBERS'));
+        const aggDocs = {};
+        for (const p of head.paths) {
+          aggDocs[p] = p === privPath ? nextPriv : get(p);
+        }
+        const m13 = f4MemberModel_(true, control).derive(aggDocs, arg.personId, head.revision, arg.now);
+        const portalDocs = typeof f4MemberPortalViews_ === 'function'
+          ? f4MemberPortalViews_().projectM13(aggDocs, arg.personId, head.revision, arg.now, { boards: [] }, control)
+          : {};
+        const selfProf = typeof f4MemberReadViews_ === 'function'
+          ? { ['memberSelfProfiles/' + arg.personId]: { schemaVersion: 'safe-contact-v1', idPessoa: arg.personId, contactEmail: nextPriv.contactEmail || '', revision: nextPriv.revision, sourceRevision: head.revision } }
+          : {};
+        const writes = {};
+        writes[privPath] = F.encode(nextPriv);
+        if (portalDocs['memberPortalProfiles/' + arg.personId]) {
+          writes['memberPortalProfiles/' + arg.personId] = F.encode(portalDocs['memberPortalProfiles/' + arg.personId]);
+        }
+        if (m13?.state) {
+          writes['memberCurrentStates/' + arg.personId] = F.encode(m13.state);
+        }
+        if (selfProf['memberSelfProfiles/' + arg.personId]) {
+          writes['memberSelfProfiles/' + arg.personId] = F.encode(selfProf['memberSelfProfiles/' + arg.personId]);
+        }
+        return { writes, newProfileRevision: nextPriv.revision, patchedKeys: Object.keys(sanitized) };
+      }`,
+      payload
+    )
+  );
+}
+
+async function planCadastralDryRun(db, manifest, options = {}) {
+  validateManifestContract(manifest);
+  const paths = [];
+  for (const r of manifest.records) {
+    paths.push('memberPrivateProfiles/' + r.personId);
+    paths.push('memberAggregateHeads/' + r.personId);
+  }
+  const cache = options.preloadedCache || (await preloadDocsBatched(db, paths));
+  const counts = {
+    total: manifest.records.length,
+    apply: 0,
+    alreadyConsistent: 0,
+    skipTitularPreserved: 0,
+    skipIneligible: 0,
+    skipMissingProfile: 0,
+    casConflict: 0
+  };
+  const items = [];
+  for (const rec of manifest.records) {
+    const currentPriv = cache.get('memberPrivateProfiles/' + rec.personId) || null;
+    const decision = evaluateRecordAction(manifest.kind, rec, currentPriv);
+    if (decision.action === 'APPLY') counts.apply++;
+    else if (decision.action === 'ALREADY_CONSISTENT') counts.alreadyConsistent++;
+    else if (decision.action === 'SKIP_TITULAR_PRESERVED') counts.skipTitularPreserved++;
+    else if (decision.action === 'SKIP_MISSING_PROFILE') counts.skipMissingProfile++;
+    else if (decision.action === 'CAS_REVISION_CONFLICT') counts.casConflict++;
+    else counts.skipIneligible++;
+    items.push({
+      personId: rec.personId,
+      institutionalCode: rec.institutionalCode || null,
+      state: rec.state || null,
+      action: decision.action,
+      reason: decision.reason,
+      patchedKeys: Object.keys(decision.patch)
+    });
+  }
+  return {
+    schemaVersion: 'geapa-cadastral-dry-run-v1',
+    kind: manifest.kind,
+    manifestDigestSha256: computeCadastralManifestDigest(manifest),
+    counts,
+    items
+  };
+}
+
+async function applyCadastralRegularization(db, projectId, options = {}) {
+  const { env, manifestDigest } = validateApplyOptions(projectId, options);
+  const manifest = options.approvedManifest;
+  const now = Number.isSafeInteger(options.now) ? options.now : Date.now();
+  const TsCtor = options.Timestamp || Timestamp;
+  const sNow = Math.floor(now / 1000);
+  const stampNow = new TsCtor(sNow, (now - sNow * 1000) * 1e6);
+
+  const auditId = crypto
+    .createHash('sha256')
+    .update(JSON.stringify({ kind: 'CADASTRAL_REGULARIZATION_APPLY', manifestKind: manifest.kind, projectId, approvalRef: options.approvalRef || 'DEV_RUN', manifestDigest }))
+    .digest('hex')
+    .slice(0, 32);
+
+  await db.runTransaction(async tx => {
+    const [authSnap, auditSnap] = await Promise.all([
+      tx.get(db.doc('memberAuthorityControl/MEMBERS')),
+      tx.get(db.doc('memberAudit/' + auditId))
+    ]);
+    const ctl = authSnap.exists ? authSnap.data() : null;
+    if (!ctl || ctl.mode !== 'CANONICAL' || ctl.activeWriterVersion !== 'M13') {
+      throw new Error('M13_AUTHORITY_DENIED');
+    }
+    const oldAudit = auditSnap?.exists ? auditSnap.data() : null;
+    tx.set(db.doc('memberAudit/' + auditId), {
+      schemaVersion: 'member-cadastral-regularization-audit-v1',
+      kind: 'CADASTRAL_REGULARIZATION_APPLY',
+      manifestKind: manifest.kind,
+      status: 'IN_PROGRESS',
+      projectId,
+      environment: env.environment,
+      approvalRef: options.approvalRef || null,
+      manifestDigestSha256: manifestDigest,
+      applied: oldAudit?.applied || 0,
+      noop: oldAudit?.noop || 0,
+      conflicts: oldAudit?.conflicts || 0,
+      appliedPersonIds: Array.isArray(oldAudit?.appliedPersonIds) ? oldAudit.appliedPersonIds : [],
+      startedAt: oldAudit?.startedAt || stampNow,
+      updatedAt: stampNow
+    });
+  });
+
+  let applied = 0, noop = 0, conflicts = 0, skippedPreserved = 0;
+  const appliedPersonIds = [];
+  for (const rec of manifest.records) {
+    const candidate = await db.runTransaction(async tx => {
+      const privRef = db.doc('memberPrivateProfiles/' + rec.personId);
+      const headRef = db.doc('memberAggregateHeads/' + rec.personId);
+      const [privSnap, headSnap] = await Promise.all([tx.get(privRef), tx.get(headRef)]);
+      const priv = privSnap?.exists ? privSnap.data() : null;
+      const head = headSnap?.exists ? headSnap.data() : null;
+      const decision = evaluateRecordAction(manifest.kind, rec, priv);
+      if (decision.action !== 'APPLY') return decision;
+      if (!head || !Array.isArray(head.paths)) return { action: 'SKIP_MISSING_PROFILE', reason: 'MISSING_HEAD', patch: {} };
+
+      const extraPaths = [
+        'memberAuthorityControl/MEMBERS',
+        'memberIdentities/' + rec.personId,
+        'memberPortalProfiles/' + rec.personId,
+        'portalReaderResourceFences/members_operations',
+        'memberAudit/' + auditId,
+        ...head.paths.filter(p => p !== 'memberPrivateProfiles/' + rec.personId && p !== 'memberIdentities/' + rec.personId)
+      ];
+      if (decision.patch.courseId) extraPaths.push('memberCourseCatalog/' + decision.patch.courseId);
+      const uniqueExtra = [...new Set(extraPaths)];
+      const extraSnaps = uniqueExtra.length ? await tx.getAll(...uniqueExtra.map(p => db.doc(p))) : [];
+      const docsMap = new Map([
+        ['memberPrivateProfiles/' + rec.personId, priv],
+        ['memberAggregateHeads/' + rec.personId, head]
+      ]);
+      uniqueExtra.forEach((p, idx) => docsMap.set(p, extraSnaps[idx]?.exists ? extraSnaps[idx].data() : null));
+
+      const planOut = buildRecordWritesInDomain(docsMap, rec.personId, decision.patch, now, env);
+      for (const [docPath, encoded] of Object.entries(planOut.writes || {})) {
+        tx.set(db.doc(docPath), decodeDoc(encoded, TsCtor));
+      }
+      const fence = docsMap.get('portalReaderResourceFences/members_operations');
+      if (fence) {
+        tx.set(db.doc('portalReaderResourceFences/members_operations'), {
+          schemaVersion: 'portal-reader-resource-fence-v1',
+          id: 'members_operations',
+          revision: (Number.isSafeInteger(fence.revision) ? fence.revision : 0) + 1,
+          updatedAt: stampNow
+        });
+      }
+      const curAudit = docsMap.get('memberAudit/' + auditId);
+      if (curAudit) {
+        const prevIds = Array.isArray(curAudit.appliedPersonIds) ? curAudit.appliedPersonIds : [];
+        const nextIds = prevIds.includes(rec.personId) ? prevIds : [...prevIds, rec.personId];
+        tx.set(db.doc('memberAudit/' + auditId), {
+          ...curAudit,
+          applied: (curAudit.applied || 0) + 1,
+          appliedPersonIds: nextIds,
+          updatedAt: stampNow
+        });
+      }
+      return { action: 'APPLIED', reason: 'COMMITTED', patch: decision.patch };
+    });
+
+    if (candidate.action === 'APPLIED') {
+      applied++;
+      appliedPersonIds.push(rec.personId);
+    } else if (candidate.action === 'CAS_REVISION_CONFLICT') {
+      conflicts++;
+    } else if (candidate.action === 'SKIP_TITULAR_PRESERVED') {
+      skippedPreserved++;
+      noop++;
+    } else {
+      noop++;
+    }
+  }
+
+  await db.runTransaction(async tx => {
+    const auditSnap = await tx.get(db.doc('memberAudit/' + auditId));
+    const oldAudit = auditSnap?.exists ? auditSnap.data() : null;
+    const prevIds = Array.isArray(oldAudit?.appliedPersonIds) ? oldAudit.appliedPersonIds : [];
+    tx.set(db.doc('memberAudit/' + auditId), {
+      ...(oldAudit || {}),
+      schemaVersion: 'member-cadastral-regularization-audit-v1',
+      kind: 'CADASTRAL_REGULARIZATION_APPLY',
+      manifestKind: manifest.kind,
+      status: 'COMPLETED',
+      projectId,
+      environment: env.environment,
+      approvalRef: options.approvalRef || null,
+      manifestDigestSha256: manifestDigest,
+      applied,
+      noop,
+      conflicts,
+      skippedPreserved,
+      appliedPersonIds: [...new Set([...prevIds, ...appliedPersonIds])],
+      updatedAt: stampNow
+    });
+  });
+
+  return { applied, noop, conflicts, skippedPreserved, auditId, manifestDigestSha256: manifestDigest };
+}
+
+function getAccessToken(projectId) {
+  const account = projectId === 'portal-geapa' ? 'geapaufmt@gmail.com' : 'geapadev@gmail.com';
+  return cp.execFileSync('gcloud.cmd', ['auth', 'print-access-token', '--account=' + account], {
+    encoding: 'utf8',
+    shell: true
+  }).trim();
+}
+
+function parseArgs(argv) {
+  const out = { manifests: [], project: '', apply: false, authorizeProd: false, environment: '', approvalRef: '', approvedManifestSha256: '' };
+  const args = argv.slice(2);
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === '--apply') out.apply = true;
+    else if (a === '--dry-run') out.apply = false;
+    else if (a === '--authorize-prod') out.authorizeProd = true;
+    else if (a === '--project' && args[i + 1]) out.project = args[++i];
+    else if (a.startsWith('--project=')) out.project = a.slice('--project='.length);
+    else if (a === '--environment' && args[i + 1]) out.environment = args[++i];
+    else if (a === '--approval-ref' && args[i + 1]) out.approvalRef = args[++i];
+    else if (a === '--approved-manifest-sha256' && args[i + 1]) out.approvedManifestSha256 = args[++i];
+    else if (a === '--manifest' && args[i + 1]) out.manifests.push(args[++i]);
+    else if (a.startsWith('--manifest=')) out.manifests.push(a.slice('--manifest='.length));
+  }
+  return out;
+}
+
+async function main() {
+  const args = parseArgs(process.argv);
+  if (!['geapa-convergencia-dev', 'portal-geapa'].includes(args.project) || !args.manifests.length) {
+    throw new Error('Uso: --project <geapa-convergencia-dev|portal-geapa> --manifest <path> [--dry-run|--apply]');
+  }
+  const authClient = new OAuth2Client();
+  authClient.setCredentials({ access_token: getAccessToken(args.project) });
+  const db = new Firestore({ projectId: args.project, authClient });
+
+  const results = [];
+  for (const mPath of args.manifests) {
+    const manifest = JSON.parse(fs.readFileSync(path.resolve(mPath), 'utf8'));
+    const dryRun = await planCadastralDryRun(db, manifest);
+    let applyResult = null;
+    if (args.apply) {
+      applyResult = await applyCadastralRegularization(db, args.project, {
+        approvedManifest: manifest,
+        authorizeProd: args.authorizeProd,
+        confirmEnvironment: args.environment,
+        approvalRef: args.approvalRef,
+        approvedManifestSha256: args.approvedManifestSha256
+      });
+    }
+    // Strictly PII-free output: counts + digests + GEAPA codes/personIds only
+    results.push({
+      manifestFile: path.basename(mPath),
+      kind: dryRun.kind,
+      manifestDigestSha256: dryRun.manifestDigestSha256,
+      dryRunCounts: dryRun.counts,
+      applyResult
+    });
+  }
+  console.log(JSON.stringify({ projectId: args.project, mode: args.apply ? 'apply' : 'dry-run', results }, null, 2));
+}
+
+if (require.main === module) {
+  main().catch(err => {
+    console.error(err?.message || err);
+    process.exit(1);
+  });
+}
+
+module.exports = {
+  MANIFEST_SCHEMA,
+  SUPPORTED_KINDS,
+  ALLOWED_PATCH_KEYS,
+  computeCadastralManifestDigest,
+  validateManifestContract,
+  evaluateRecordAction,
+  validateApplyOptions,
+  preloadDocsBatched,
+  buildRecordWritesInDomain,
+  planCadastralDryRun,
+  applyCadastralRegularization,
+  parseArgs
+};

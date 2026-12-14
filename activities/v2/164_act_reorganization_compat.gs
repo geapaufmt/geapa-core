@@ -5,7 +5,7 @@ function f4ActivitiesReorganizationCompat_(options){
  function read(input){
   C.exact(input,['idApresentacao',...['unitCursor','flowCursor'].filter(k=>k in input)]);const z=calendar.context(input.idApresentacao);
   const unitRows=z.board?db.query({collection:'presentationUnitHeads',filters:[{field:'cycleRef',op:'EQUAL',value:z.u.cycleRef}],order:[{field:'__name__',direction:'ASCENDING'}],limit:20,...(input.unitCursor?{cursor:cursor(input.unitCursor,'presentationUnitHeads')}:{})}):[];
-  function unit(u){const a=u.assignmentRef&&db.get(M.path(u.assignmentRef)),s=a&&db.get(M.path(a.sessionRef)),person=db.get('memberIdentities/'+u.personRef.id);return {id:u.id,revision:u.revision,nome:person?.displayName||'Participante',sessionId:s?.id||null,data:s?.civilDate||null};}
+  function unit(u){const a=u.assignmentRef&&db.get(M.path(u.assignmentRef)),s=a&&db.get(M.path(a.sessionRef)),nome=typeof f4MemberNames_==='function'?f4MemberNames_().everydayLabel(db,u.personRef.id,'Participante'):(db.get('memberIdentities/'+u.personRef.id)?.displayName||'Participante');return {id:u.id,revision:u.revision,nome,sessionId:s?.id||null,data:s?.civilDate||null};}
   const units=unitRows.map(r=>unit(r.data));if(z.board&&!units.some(u=>u.id===z.u.id))units.unshift(unit(z.u));
   const rows=db.query({collection:'presentationFlowCases',filters:[{field:'cycleRef',op:'EQUAL',value:z.u.cycleRef}],order:[{field:'__name__',direction:'ASCENDING'}],limit:20,...(input.flowCursor?{cursor:cursor(input.flowCursor,'presentationFlowCases')}:{})});
   const sessions=calendar.sessionOptions(z).sessions,sessionDates=new Map(sessions.map(s=>[s.id,s.data]));

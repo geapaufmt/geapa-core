@@ -311,8 +311,8 @@ function f4ActivitiesActivityCompat_(options){
     }
     const proposals=all('activityRectificationProposals',[{field:'activityRef.id',op:'EQUAL',value:a.id}]).map(r=>r.data).sort((x,y)=>(M.ms(y.proposedAt)||0)-(M.ms(x.proposedAt)||0));
     propostasRetificacao=proposals.map(pr=>{
-     const propName=pr.proposerPersonId&&db.get('memberIdentities/'+pr.proposerPersonId)?.displayName||pr.proposerPersonId||'';
-     const decName=pr.decidedByPersonId&&db.get('memberIdentities/'+pr.decidedByPersonId)?.displayName||pr.decidedByPersonId||'';
+     const propName=pr.proposerPersonId?(typeof f4MemberNames_==='function'?f4MemberNames_().everydayLabel(db,pr.proposerPersonId,pr.proposerPersonId):(db.get('memberIdentities/'+pr.proposerPersonId)?.displayName||pr.proposerPersonId)):'';
+     const decName=pr.decidedByPersonId?(typeof f4MemberNames_==='function'?f4MemberNames_().everydayLabel(db,pr.decidedByPersonId,pr.decidedByPersonId):(db.get('memberIdentities/'+pr.decidedByPersonId)?.displayName||pr.decidedByPersonId)):'';
      const isPending=pr.state==='PENDING';
      return {id:pr.id||'',revision:pr.revision??0,estado:pr.state||'',criadaEm:iso(pr.proposedAt),proponentePessoaId:pr.proposerPersonId||'',proponenteNome:propName,baseActivityRevision:pr.baseActivityRevision??null,motivo:pr.reason||'',alteracoes:pr.changes||[],impactos:pr.impacts||[],decididaEm:pr.decidedAt?iso(pr.decidedAt):'',decisorNome:decName,motivoDecisao:pr.decisionReason||pr.revokeReason||'',podeDecidir:!!(isPending&&editPolicy.podeDecidirRetificacaoNivel3&&pr.proposerPersonId!==scope.auth.personId),podeRevogar:!!(isPending&&(pr.proposerPersonId===scope.auth.personId||editPolicy.podeDecidirRetificacaoNivel3))};
     });

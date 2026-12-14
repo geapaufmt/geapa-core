@@ -45,7 +45,7 @@ function f4MemberEnrollmentContract_(){
    if(key==='optionalCommunications'){N(typeof v==='boolean','COMMAND_PAYLOAD_INVALID');out[key]=v;continue;}
    if(key==='declinedComplementary'){out[key]=typeof f4MemberGeo_==='function'?f4MemberGeo_().normalizeDeclinedComplementary(v):[];continue;}
    if(key==='birthplace'){
-    if(v===null){out.birthplace=null;out.countryCode='';out.stateCode='';out.municipalityCode='';out.city='';}
+    if(v===null){out.birthplace=null;out.countryCode='';out.stateCode='';out.municipalityCode='';out.city='';out.birthCity='';}
     else{const bp=f4MemberGeo_().normalizeBirthplace(v);out.birthplace=bp;Object.assign(out,f4MemberGeo_().syncFlatFields(bp));}
     continue;
    }

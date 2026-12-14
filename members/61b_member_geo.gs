@@ -150,13 +150,14 @@ function f4MemberGeo_() {
 
   function syncFlatFields(bp) {
     if (!bp) {
-      return { countryCode: '', stateCode: '', municipalityCode: '', city: '' };
+      return { countryCode: '', stateCode: '', municipalityCode: '', city: '', birthCity: '' };
     }
     return {
       countryCode: bp.countryCode,
       stateCode: bp.stateCode || '',
       municipalityCode: bp.municipalityCode || '',
-      city: bp.municipalityName || ''
+      city: bp.municipalityName || '',
+      birthCity: bp.municipalityName || ''
     };
   }
 
@@ -175,14 +176,20 @@ function f4MemberGeo_() {
         isCustom: bp.isCustom === true
       };
     }
+    const countryCode = typeof priv.countryCode === 'string' && priv.countryCode.trim() ? priv.countryCode.trim() : null;
+    const stateCode = typeof priv.stateCode === 'string' && priv.stateCode.trim() ? priv.stateCode.trim() : null;
+    const municipalityCode = typeof priv.municipalityCode === 'string' && priv.municipalityCode.trim() ? priv.municipalityCode.trim() : null;
     const hasBirthCity = typeof priv.birthCity === 'string' && priv.birthCity.trim() !== '';
     if (hasBirthCity) {
-      return { city: priv.birthCity.trim() };
+      return {
+        countryCode,
+        stateCode,
+        municipalityCode,
+        city: priv.birthCity.trim(),
+        legacySource: 'birthCity'
+      };
     }
     const city = typeof priv.city === 'string' && priv.city.trim() ? priv.city.trim() : null;
-    const stateCode = typeof priv.stateCode === 'string' && priv.stateCode.trim() ? priv.stateCode.trim() : null;
-    const countryCode = typeof priv.countryCode === 'string' && priv.countryCode.trim() ? priv.countryCode.trim() : null;
-    const municipalityCode = typeof priv.municipalityCode === 'string' && priv.municipalityCode.trim() ? priv.municipalityCode.trim() : null;
     if (!city && !stateCode && !countryCode && !municipalityCode) return null;
     return {
       countryCode,

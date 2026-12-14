@@ -77,6 +77,7 @@ function f4MemberProfileContract_() {
       if (!Object.hasOwn(raw, 'stateCode')) delete out.stateCode;
       if (!Object.hasOwn(raw, 'municipalityCode')) delete out.municipalityCode;
       if (!Object.hasOwn(raw, 'city')) delete out.city;
+      if (!Object.hasOwn(raw, 'birthCity')) delete out.birthCity;
     }
     if (self && Object.hasOwn(out, 'phoneConfirmationStatus') && out.phoneConfirmationStatus !== 'CONFIRMED') {
       N(false, 'COMMAND_PAYLOAD_INVALID');
