@@ -446,14 +446,16 @@ test('Documentary-only course identification persists academicContext across PRE
       enr.academicContext.documentaryReference.trim().length >= 4;
     // Without academicContext, inspect falls back and rejects unmatched RGA when documentary fallback is disabled
     const noDocInspected = f4MemberRga_().inspect(get, enr.registration.rga, { policy, date: today, institution: 'IFMT', campus: 'Sorriso' });
-    return { inspected, validatedRev: enr.revision, academicContext: enr.academicContext, hasDoc, noDocClassification: noDocInspected.classification };
+    const noDocNumeric = f4MemberRga_().inspect(get, '202611999001', { policy, date: today, institution: 'IFMT', campus: 'Sorriso' });
+    return { inspected, validatedRev: enr.revision, academicContext: enr.academicContext, hasDoc, noDocClassification: noDocInspected.classification, noDocNumericClassification: noDocNumeric.classification };
   }`, {}));
 
   assert.equal(preRes.inspected.classification, 'ELIGIBLE');
   assert.equal(preRes.hasDoc, true);
   assert.equal(preRes.academicContext.identificationMethod, 'DOCUMENT_DECLARATION');
   assert.equal(preRes.academicContext.documentaryReference, 'DECL-MAT-2026-009');
-  assert.equal(preRes.noDocClassification, 'UNKNOWN_COURSE');
+  assert.equal(preRes.noDocClassification, 'INVALID_FORMAT');
+  assert.equal(preRes.noDocNumericClassification, 'UNKNOWN_COURSE');
 
   // Verify E.validate rejects invalid documentary discriminator or short reference
   assert.throws(() => domain.run(`() => {
