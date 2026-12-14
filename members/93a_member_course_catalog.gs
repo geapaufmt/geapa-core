@@ -331,8 +331,8 @@ function f4MemberCourseCatalogCommands_() {
     const oldRate = get(bucket), start = Math.floor(now / 3600000) * 3600000, count = oldRate?.windowStart === start ? oldRate.count : 0;
     N(Number.isInteger(count) && count >= 0 && count < 60, 'RATE_LIMIT_EXCEEDED');
 
-    for (const w of p.writes) tx.set(w.path, w.data);
     const fence = get('portalReaderResourceFences/members_operations');
+    for (const w of p.writes) tx.set(w.path, w.data);
     if (fence) {
       tx.set('portalReaderResourceFences/members_operations', { ...fence, revision: (fence.revision || 0) + 1, updatedAt: now });
     }

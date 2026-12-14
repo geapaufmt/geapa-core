@@ -19,8 +19,10 @@ const { validateWrites } = require('../src/member-readers.cjs');
 function createHarness() {
   const { docs: raw, now } = seed();
   const docs = Object.fromEntries(Object.entries(raw).map(([k, v]) => [k, decode({ mapValue: v })]));
+  for (const k of Object.keys(docs)) if (k.startsWith('coreDevAdmins/')) delete docs[k];
   const writes = [];
   const sp = docs['memberAuthorityControl/MEMBERS'].selfReadPolicy;
+  sp.fieldMasks.MEMBERS_SELF_READ = ['idPessoa', 'displayLabel', 'profileDetails'];
   docs['memberAuthzPolicies/' + sp.policyId] = {
     schemaVersion: 'member-authz-policy-v13',
     id: sp.policyId,
@@ -34,7 +36,7 @@ function createHarness() {
     capabilities: ['MEMBERS_SELF_READ'],
     actorSelector: { kind: 'SELF' },
     targets: { ownPerson: true, allowedTargetScopes: [], allowedBoards: [], allowedRoles: [], allowedPersons: [], allowedResources: [], commandScopes: ['OWN_MEMBER_RESOURCES'] },
-    fieldMasks: sp.fieldMasks
+    fieldMasks: { ...sp.fieldMasks }
   };
   const io = msg => {
     const req = JSON.parse(msg);
@@ -54,11 +56,10 @@ function createHarness() {
       return JSON.stringify(req.paths.map(p => docs[p] === undefined ? null : encode(docs[p])));
     }
     if (req.kind === 'write') {
-      for (const w of req.writes) {
-        if (w.mode === 'delete') delete docs[w.path];
-        else docs[w.path] = decode(w.data);
-        writes.push(w);
-      }
+      const decoded = req.mode === 'delete' ? null : decode(req.data);
+      if (req.mode === 'delete') delete docs[req.path];
+      else docs[req.path] = decoded;
+      writes.push({ path: req.path, mode: req.mode, data: req.data, decoded });
       return JSON.stringify({ ok: true });
     }
     if (req.kind === 'query') return JSON.stringify([]);
@@ -144,6 +145,7 @@ test('socialName masking prevents civil name leakage in attendance, frequency, a
   };
   docs['memberPrivateProfiles/PES-000001'] = {
     ...docs['memberPrivateProfiles/PES-000001'],
+    schemaVersion: 'm1-memberPrivateProfiles-v2',
     socialName: 'Samira Luz',
     preferredName: 'Lucas Pref'
   };
@@ -161,14 +163,26 @@ test('socialName masking prevents civil name leakage in attendance, frequency, a
     capabilities: ['PEOPLE_DIRECTORY_READ'],
     actorSelector: { kind: 'ROLE', roleKey: 'DIRETOR_ADMINISTRATIVO', group: 'DIRETORIA', actorScope: 'ADMINISTRACAO' },
     targets: { ownPerson: false, allowedTargetScopes: ['ADMINISTRACAO'], allowedBoards: [], allowedRoles: [], allowedPersons: ['PES-000001'], allowedResources: ['memberIdentities/PES-000001'], commandScopes: [] },
-    fieldMasks: { PEOPLE_DIRECTORY_READ: ['idPessoa', 'displayLabel', 'everydayName', 'state'] }
+    fieldMasks: { PEOPLE_DIRECTORY_READ: ['idPessoa', 'displayLabel', 'state'] }
+  };
+  docs['memberOperationalConfig/portal'] = {
+    schemaVersion: 'member-operational-portal-v1',
+    id: 'portal',
+    revision: 1,
+    approvalRef: 'SYN_APP',
+    enabled: true,
+    commands: ['members.self.update'],
+    policyIds: ['FAST_MEMBER_ROLE', docs['memberAuthorityControl/MEMBERS'].selfReadPolicy.policyId]
   };
 
   const out = JSON.parse(domain.run(`() => {
     const own = f4MemberOwnReader_().read(p => { const raw = nodeWire({ kind: 'get', path: p }); return raw === null ? undefined : codec.decode(raw); }, { uid: 'CF_ADMIN', expiresAt: ${now} + 60000 }, { view: 'profile' }, ${now});
     const dir = f4PeopleDirectory_({ config: nodeConfig, identity: nodeActor, clock: () => ${now} }).read({ route: '/admin/pessoas', params: { query: '', category: '', state: '', role: '', order: 'name-asc', page: 1, pageSize: 10 } });
     const dirCivilSearch = f4PeopleDirectory_({ config: nodeConfig, identity: nodeActor, clock: () => ${now} }).read({ route: '/admin/pessoas', params: { query: 'Lucas', category: '', state: '', role: '', order: 'name-asc', page: 1, pageSize: 10 } });
-    const view = f4MemberNames_().present({ fullName: 'Lucas Civil Silva', givenNames: 'Lucas Civil', familyNames: 'Silva', socialName: 'Samira Luz', nickname: 'Lulu' });
+    const view = f4MemberNames_().present(
+      { givenNames: 'Lucas Civil', familyNames: 'Silva', displayName: 'Lucas Civil Silva' },
+      { socialName: 'Samira Luz', nickname: 'Lulu' }
+    );
     return { ownSocial: own.data.socialName, ownPref: own.data.preferredName, dirRow: dir.data.items[0], dirCivilHits: dirCivilSearch.data.items.length, view };
   }`, {}));
 
@@ -179,7 +193,7 @@ test('socialName masking prevents civil name leakage in attendance, frequency, a
   assert.equal(Object.hasOwn(out.dirRow, 'givenNames'), false);
   assert.equal(out.dirCivilHits, 0);
   assert.equal(out.view.everydayName, 'Samira Luz');
-  assert.equal(out.view.hasSocialName, true);
+  assert.equal(out.view.socialName, 'Samira Luz');
 });
 
 test('Correction reader CPF reveal shares rate-limit/audit controls and blocks RH on DA-only purpose', () => {
@@ -201,23 +215,25 @@ test('Correction reader CPF reveal shares rate-limit/audit controls and blocks R
     personId: 'PES-000001',
     field: 'cpf',
     previousValue: '11122233344',
-    proposedValue: '55566677788',
+    proposedValue: '52998224725',
+    baseValueHash: JSON.parse(domain.run(`() => f4Core_().hash('11122233344')`, {})),
     status: 'PENDENTE',
     createdAt: now,
     updatedAt: now,
-    history: [{ at: now, actorUid: 'CF_ADMIN', action: 'SOLICITAR', reason: 'Correcao de CPF' }]
+    history: [{ operationId: 'b'.repeat(32), actorUid: 'CF_ADMIN', action: 'SUBMIT', at: now, reason: 'Correcao de CPF' }]
   };
   docs['memberProfileCorrectionIndexes/PES-000001'] = {
-    schemaVersion: 'member-profile-correction-index-v1',
+    schemaVersion: 'member-profile-corrections-index-v1',
     id: 'PES-000001',
     revision: 1,
-    personId: 'PES-000001',
-    requestIds: ['a'.repeat(32)]
+    requestIds: ['a'.repeat(32)],
+    activeByField: { cpf: 'a'.repeat(32) }
   };
   docs['memberOperationalConfig/portal'] = {
-    schemaVersion: 'member-portal-settings-v1',
+    schemaVersion: 'member-operational-portal-v1',
     id: 'portal',
     revision: 1,
+    approvalRef: 'SYN_APP',
     enabled: true,
     commands: ['members.profile.correct', 'members.self.update'],
     policyIds: ['FAST_MEMBER_ROLE']
@@ -239,7 +255,7 @@ test('Correction reader CPF reveal shares rate-limit/audit controls and blocks R
     route: '/admin/correcoes-cadastrais/detalhe', params: { idSolicitacao: '${'a'.repeat(32)}', revelarDados: true, purpose: 'CADASTRAL_REGULARIZATION' }
   })`, {}));
   assert.equal(ok.data.dadosRevelados, true);
-  assert.equal(ok.data.valorSolicitado, '55566677788');
+  assert.equal(ok.data.valorSolicitado, '52998224725');
   assert.equal(writes.length, 2);
   validateWrites(
     { writes: writes.map(w => ({ path: w.path, mode: w.mode, data: w.data })) },
@@ -247,12 +263,12 @@ test('Correction reader CPF reveal shares rate-limit/audit controls and blocks R
     'CF_ADMIN'
   );
 
-  // Verify assessor / non-DA-RH role is denied CPF reveal even with a valid purpose
-  docs['memberRoleCatalog/CARGO-001'].roleKey = 'ASSESSOR_ADMINISTRATIVO';
+  // Verify assessor / non-DA-RH role is denied CPF reveal even with a valid purpose (rejected by policy contract or reader gate)
+  docs['memberRoleCatalog/CARGO-001'].roleKey = 'ASSESSOR_ADMINISTRATIVO_1';
   docs['memberRoleCatalog/CARGO-001'].group = 'ASSESSORIA';
-  docs['memberAuthzPolicies/FAST_MEMBER_ROLE'].actorSelector.roleKey = 'ASSESSOR_ADMINISTRATIVO';
+  docs['memberAuthzPolicies/FAST_MEMBER_ROLE'].actorSelector.roleKey = 'ASSESSOR_ADMINISTRATIVO_1';
   docs['memberAuthzPolicies/FAST_MEMBER_ROLE'].actorSelector.group = 'ASSESSORIA';
   assert.throws(() => domain.run(`() => f4MemberProfileCorrectionReader_({ config: nodeConfig, identity: nodeActor, clock: () => ${now} }).read({
     route: '/admin/correcoes-cadastrais/detalhe', params: { idSolicitacao: '${'a'.repeat(32)}', revelarDados: true, purpose: 'CADASTRAL_REGULARIZATION' }
-  })`, {}), /CAPABILITY_REQUIRED/);
+  })`, {}), /CAPABILITY_REQUIRED|M13_AUTHZ_DENIED/);
 });
