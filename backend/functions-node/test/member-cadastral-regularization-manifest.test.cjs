@@ -147,16 +147,45 @@ test('cadastral CAS manifest applier: dry-run has zero writes, preserves titular
   assert.equal(db.docs['memberPrivateProfiles/PES-000001'].revision, 2);
   assert.equal(db.docs['memberPrivateProfiles/PES-000002'].phone, '+5566999112233');
 
-  // Replay with updated expected revision or existing value is idempotent / CAS protected
-  const casRun = await applyCadastralRegularization(db, 'geapa-convergencia-dev', {
+  // Idempotent replay of the already-applied manifest produces zero writes and zero conflicts
+  const replayRun = await applyCadastralRegularization(db, 'geapa-convergencia-dev', {
     approvedManifest: phoneManifest,
     approvedManifestSha256: digest,
     approvalRef: 'APR_DEV_CADASTRAL',
     now: now + 1000,
     Timestamp
   });
-  assert.equal(casRun.applied, 0);
-  assert.equal(casRun.conflicts, 1);
+  assert.equal(replayRun.applied, 0);
+  assert.equal(replayRun.conflicts, 0);
+  assert.equal(db.docs['memberPrivateProfiles/PES-000001'].revision, 2);
+
+  // Stale expectedProfileRevision under a new operation fails CAS without overwriting
+  const staleCasManifest = {
+    schemaVersion: MANIFEST_SCHEMA,
+    kind: 'PHONE_E164',
+    records: [
+      {
+        personId: 'PES-000001',
+        institutionalCode: 'GEAPA-000001',
+        state: 'MEMBRO_EFETIVO',
+        expectedProfileRevision: 99,
+        classification: 'REQUIRES_CONFIRMATION',
+        proposedPatch: { phone: '+5566999007777', phoneConfirmationStatus: 'HISTORICAL_UNCONFIRMED' }
+      }
+    ]
+  };
+  const staleDigest = computeCadastralManifestDigest(staleCasManifest);
+  const casConflictRun = await applyCadastralRegularization(db, 'geapa-convergencia-dev', {
+    approvedManifest: staleCasManifest,
+    approvedManifestSha256: staleDigest,
+    approvalRef: 'APR_DEV_CADASTRAL_STALE',
+    now: now + 1500,
+    Timestamp
+  });
+  assert.equal(casConflictRun.applied, 0);
+  assert.equal(casConflictRun.conflicts, 1);
+  assert.equal(db.docs['memberPrivateProfiles/PES-000001'].phone, '+5566999001122');
+  assert.equal(db.docs['memberPrivateProfiles/PES-000001'].revision, 2);
 
   const courseManifest = {
     schemaVersion: MANIFEST_SCHEMA,
