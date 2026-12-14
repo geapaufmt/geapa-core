@@ -473,7 +473,7 @@ test('Documentary-only course identification persists academicContext across PRE
   assert.equal(preRes.hasDoc, true);
   assert.equal(preRes.academicContext.identificationMethod, 'DOCUMENT_DECLARATION');
   assert.equal(preRes.academicContext.documentaryReference, 'DECL-MAT-2026-009');
-  assert.equal(preRes.noDocClassification, 'INVALID_FORMAT');
+  assert.equal(preRes.noDocClassification, 'UNKNOWN_COURSE');
   assert.equal(preRes.noDocNumericClassification, 'UNKNOWN_COURSE');
 
   // Verify E.validate rejects invalid documentary discriminator or short reference
