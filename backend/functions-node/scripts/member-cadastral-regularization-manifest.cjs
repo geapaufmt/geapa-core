@@ -359,9 +359,11 @@ function buildRecordWritesInDomain(docsMap, personId, patch, now, environment) {
         for (const p of head.paths) {
           aggDocs[p] = p === privPath ? nextPriv : get(p);
         }
+        const repo = f4MemberRepository_(control);
+        const dep = repo.planningHelpers().dependencies(aggDocs, get);
         const m13 = f4MemberModel_(true, control).derive(aggDocs, arg.personId, head.revision, arg.now);
         const portalDocs = typeof f4MemberPortalViews_ === 'function'
-          ? f4MemberPortalViews_().projectM13(aggDocs, arg.personId, head.revision, arg.now, { boards: [] }, control)
+          ? f4MemberPortalViews_().projectM13(aggDocs, arg.personId, head.revision, arg.now, dep, control)
           : {};
         const selfProf = typeof f4MemberReadViews_ === 'function'
           ? { ['memberSelfProfiles/' + arg.personId]: { schemaVersion: 'safe-contact-v1', idPessoa: arg.personId, contactEmail: nextPriv.contactEmail || '', revision: nextPriv.revision, sourceRevision: head.revision } }
@@ -484,13 +486,46 @@ async function applyCadastralRegularization(db, projectId, options = {}) {
       if (decision.action !== 'APPLY') return decision;
       if (!head || !Array.isArray(head.paths)) return { action: 'SKIP_MISSING_PROFILE', reason: 'MISSING_HEAD', patch: {} };
 
+      const fnPaths = head.paths.filter(p => p.startsWith('memberFunctions/'));
+      const fnSnaps = fnPaths.length ? await tx.getAll(...fnPaths.map(p => db.doc(p))) : [];
+      const depPaths = [];
+      const boardHeadPaths = [];
+      for (const s of fnSnaps) {
+        if (!s?.exists) continue;
+        const fn = s.data();
+        if (fn.idCargo) depPaths.push('memberRoleCatalog/' + fn.idCargo);
+        if (fn.idDiretoria) {
+          depPaths.push('memberGovernanceBoards/' + fn.idDiretoria);
+          boardHeadPaths.push('memberBoardHeads/' + fn.idDiretoria);
+        }
+        if (fn.idTermo) depPaths.push('memberGovernanceTerms/' + fn.idTermo);
+      }
+      const uniqueBhPaths = [...new Set(boardHeadPaths)];
+      const bhSnaps = uniqueBhPaths.length ? await tx.getAll(...uniqueBhPaths.map(p => db.doc(p))) : [];
+      const btPaths = [];
+      for (let i = 0; i < uniqueBhPaths.length; i++) {
+        depPaths.push(uniqueBhPaths[i]);
+        const bh = bhSnaps[i]?.exists ? bhSnaps[i].data() : null;
+        if (bh && Array.isArray(bh.paths)) {
+          for (const bp of bh.paths) {
+            depPaths.push(bp);
+            if (bp.startsWith('memberGovernanceBoardTerms/')) btPaths.push(bp);
+          }
+        }
+      }
+      const uniqueBtPaths = [...new Set(btPaths)];
+      const btSnaps = uniqueBtPaths.length ? await tx.getAll(...uniqueBtPaths.map(p => db.doc(p))) : [];
+      for (const bt of btSnaps) {
+        if (bt?.exists && bt.data().idTermo) depPaths.push('memberGovernanceTerms/' + bt.data().idTermo);
+      }
       const extraPaths = [
         'memberAuthorityControl/MEMBERS',
         'memberIdentities/' + rec.personId,
         'memberPortalProfiles/' + rec.personId,
         'portalReaderResourceFences/members_operations',
         'memberAudit/' + auditId,
-        ...head.paths.filter(p => p !== 'memberPrivateProfiles/' + rec.personId && p !== 'memberIdentities/' + rec.personId)
+        ...head.paths.filter(p => p !== 'memberPrivateProfiles/' + rec.personId && p !== 'memberIdentities/' + rec.personId),
+        ...depPaths
       ];
       if (decision.patch.courseId) extraPaths.push('memberCourseCatalog/' + decision.patch.courseId);
       const uniqueExtra = [...new Set(extraPaths)];

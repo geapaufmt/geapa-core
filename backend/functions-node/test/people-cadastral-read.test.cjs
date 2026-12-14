@@ -516,10 +516,13 @@ test('DIRETOR_ADMINISTRATIVO reads masked cadastral data, reveals CPF only on ex
   const rev3AuditPath = h.writes.find(w => w.path.startsWith('memberAudit/')).path;
   assert.notEqual(rev2AuditPath, rev3AuditPath);
 
-  // Naturalness returns only birthplace (birthCity) and does not borrow origin stateCode/countryCode
+  // Naturalness is gated behind includeDemographics + explicit purpose and preserves flat geo codes on birthCity fallback
   h.docs['memberPrivateProfiles/' + h.pes99].birthCity = 'Lisboa';
-  const natRes = h.readCadastral({ personId: h.pes99 });
-  assert.deepEqual(natRes.data.fields.naturalness, { city: 'Lisboa' });
+  const natHidden = h.readCadastral({ personId: h.pes99 });
+  assert.equal(natHidden.data.fields.naturalness, null);
+  assert.equal(natHidden.data.fields.demographicsAccess.disclosed, false);
+  const natRes = h.readCadastral({ personId: h.pes99, includeDemographics: true, purpose: 'CADASTRAL_REGULARIZATION' });
+  assert.deepEqual(natRes.data.fields.naturalness, { countryCode: 'BR', stateCode: 'MT', municipalityCode: null, city: 'Lisboa', legacySource: 'birthCity' });
 });
 
 test('DIRETOR_RECURSOS_HUMANOS receives masked CPF by default, can reveal for common purposes when policy includes cpfReveal, and is denied DA-only purpose', () => {

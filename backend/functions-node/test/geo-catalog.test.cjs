@@ -59,7 +59,8 @@ test('f4MemberGeo_: validates BR IBGE, BR custom fallback, foreign optional subd
     countryCode: 'BR',
     stateCode: 'MT',
     municipalityCode: '5107909',
-    city: 'Sinop'
+    city: 'Sinop',
+    birthCity: 'Sinop'
   });
   assert.equal(sinop.proj.city, 'Sinop');
   assert.equal(sinop.proj.regionCode, 'CO');

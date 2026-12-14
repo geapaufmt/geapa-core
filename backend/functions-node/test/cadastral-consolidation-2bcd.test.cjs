@@ -779,7 +779,7 @@ test('Stage 2B-2D closure adjustments: demographic gate, enriched course, legacy
     if (req.kind === 'get') return JSON.stringify(docs[req.path] ? encode(docs[req.path]) : null);
     if (req.kind === 'getAll') return JSON.stringify(req.paths.map(p => (docs[p] ? encode(docs[p]) : null)));
     if (req.kind === 'query') {
-      const col = req.query.collection;
+      const col = req.plan.collection;
       const rows = Object.entries(docs)
         .filter(([p]) => p.startsWith(col + '/'))
         .map(([path, data]) => ({ path, data }));
@@ -818,14 +818,15 @@ test('Stage 2B-2D closure adjustments: demographic gate, enriched course, legacy
   const presActor = { uid: 'UID_PRES', personId: 'PES-PRES', roleId: 'ROLE-PRES', roleKey: 'PRESIDENTE', group: 'DIRETORIA', scope: 'PRESIDENCIA', fnId: 'VIG-PRES' };
   const viceActor = { uid: 'UID_VICE', personId: 'PES-VICE', roleId: 'ROLE-VICE', roleKey: 'VICE_PRESIDENTE', group: 'DIRETORIA', scope: 'PRESIDENCIA', fnId: 'VIG-VICE' };
   for (const a of [presActor, viceActor]) {
-    docs['memberRoleCatalog/' + a.roleId] = { schemaVersion: 'm1-memberRoleCatalog-v2', id: a.roleId, revision: 1, origin: 'M13_COMMAND', roleKey: a.roleKey, group: a.group, eligibleStates: ['MEMBRO_EFETIVO'] };
-    docs['memberIdentities/' + a.personId] = { ...docs['memberIdentities/PES-000001'], idPessoa: a.personId, displayName: a.roleKey };
+    docs['memberRoleCatalog/' + a.roleId] = { ...docs['memberRoleCatalog/CARGO-001'], id: a.roleId, roleKey: a.roleKey, group: a.group };
+    docs['memberIdentities/' + a.personId] = { ...docs['memberIdentities/PES-000001'], idPessoa: a.personId, id: a.personId, displayName: a.roleKey };
     docs['memberPrivateProfiles/' + a.personId] = { schemaVersion: 'm1-memberPrivateProfiles-v2', id: a.personId, revision: 1, origin: 'M13_COMMAND', idPessoa: a.personId, contactEmail: a.uid + '@example.invalid', academicReference: '' };
-    docs['memberLinks/LNK-' + a.personId] = { ...docs['memberLinks/LNK-000001'], id: 'LNK-' + a.personId, idPessoa: a.personId };
-    docs['memberFunctions/' + a.fnId] = { ...docs['memberFunctions/VIG-001'], id: a.fnId, idPessoa: a.personId, idCargo: a.roleId, scopeKey: a.scope };
-    docs['memberAggregateHeads/' + a.personId] = { schemaVersion: 'member-aggregate-head-v13', id: a.personId, kind: 'PERSON', revision: 1, paths: ['memberIdentities/' + a.personId, 'memberPrivateProfiles/' + a.personId, 'memberLinks/LNK-' + a.personId, 'memberFunctions/' + a.fnId] };
-    docs['memberCurrentStates/' + a.personId] = { ...docs['memberCurrentStates/PES-000001'], id: a.personId, idPessoa: a.personId, sourceRevision: 1 };
-    docs['memberAuthBindings/' + a.uid] = { ...docs['memberAuthBindings/SYN_USER'], id: a.uid, uid: a.uid, idPessoa: a.personId };
+    docs['memberLinks/LNK-' + a.personId] = { ...docs['memberLinks/VINC-001'], id: 'LNK-' + a.personId, idPessoa: a.personId };
+    docs['memberFunctions/' + a.fnId] = { ...docs['memberFunctions/VIG-001'], id: a.fnId, idPessoa: a.personId, idVinculo: 'LNK-' + a.personId, idCargo: a.roleId, scopeKey: a.scope };
+    docs['memberAggregateHeads/' + a.personId] = { ...docs['memberAggregateHeads/PES-000001'], id: a.personId, revision: 1, paths: ['memberIdentities/' + a.personId, 'memberPrivateProfiles/' + a.personId, 'memberLinks/LNK-' + a.personId, 'memberFunctions/' + a.fnId] };
+    docs['memberCurrentStates/' + a.personId] = { ...docs['memberCurrentStates/PES-000001'], idPessoa: a.personId, sourceRevision: 1 };
+    docs['memberAuthBindings/' + a.uid] = { ...docs['memberAuthBindings/CF_ADMIN'], id: a.uid, uid: a.uid, idPessoa: a.personId };
+    docs['portalUsers/' + a.uid] = { ...docs['portalUsers/CF_ADMIN'], uid: a.uid, idPessoa: a.personId };
     docs['memberAuthzSubjects/' + a.personId] = { ...docs['memberAuthzSubjects/PES-000001'], idPessoa: a.personId };
   }
   const ts = Timestamp.fromMillis;
@@ -845,26 +846,28 @@ test('Stage 2B-2D closure adjustments: demographic gate, enriched course, legacy
     targets: { ownPerson: false, allowedTargetScopes: ['PRESIDENCIA'], allowedBoards: ['DIR-001'], allowedRoles: ['ROLE-VICE'], allowedPersons: ['PES-VICE'], allowedResources: ['institutionalIdentity/current'] },
     fieldMasks: { INSTITUTIONAL_CONTACT_EDIT: ['courses'] }
   };
-  docs['institutionalRegistryControl/current'] = { schemaVersion: 'institutional-registry-control-v1', projectId: 'demo-geapa-functions-local', executor: 'CANONICAL_READ_ONLY', commandType: 'institutional.registry.manage', enabled: true, browserEnabled: true, publicationEnabled: false, revision: 1, epoch: 1, startsAt: now - 60000, expiresAt: now + 86400000, appCheck: { mode: 'REQUIRED', appIds: ['SYN'] }, actorUids: ['UID_PRES', 'UID_VICE'], policyIds: ['POL_PRES_CAT', 'POL_VICE_CAT'], boardIds: ['DIR-001'], rateLimit: { windowMs: 3600000, maxAdmissions: 40 } };
+  docs['memberOperationalConfig/portal'] = { schemaVersion: 'member-operational-portal-v1', enabled: true, approvalRef: 'APR_2BCD', commands: ['members.ingress.execute', 'members.self.update'], policyIds: ['POL_PRES_CAT', 'POL_DA_CADASTRAL', 'POL_RH_CADASTRAL'] };
+  docs['institutionalRegistryControl/current'] = { schemaVersion: 'institutional-registry-control-v1', projectId: 'demo-geapa-m04-local', executor: 'CANONICAL_READ_ONLY', commandType: 'institutional.registry.manage', enabled: true, browserEnabled: true, publicationEnabled: false, revision: 1, epoch: 1, startsAt: now - 60000, expiresAt: now + 86400000, appCheck: { mode: 'REQUIRED', appIds: ['SYN'] }, actorUids: ['UID_PRES', 'UID_VICE'], policyIds: ['POL_PRES_CAT', 'POL_VICE_CAT'], boardIds: ['DIR-001'], rateLimit: { windowMs: 3600000, maxAdmissions: 40 } };
 
   // PRESIDENTE permitted via INSTITUTIONAL_CONTACT_EDIT['courses'] + V-P denied without substitution (PRESIDENTIAL_SUBSTITUTION_REQUIRED)
-  const presSummary = JSON.parse(domain.run(`() => f4MemberCourseCatalogCommands_().permissionsSummary(p => nodeTx.get(p).data(), { environment: 'SYNTHETIC_LOCAL', projectId: 'demo-geapa-functions-local', database: '(default)', host: '127.0.0.1', port: 8184 }, { uid: 'UID_PRES', expiresAt: ${now + 3600000} }, ${now})`, {}));
+  const presSummary = JSON.parse(domain.run(`() => f4MemberCourseCatalogCommands_().permissionsSummary(p => nodeTx.get(p).data(), { environment: 'SYNTHETIC_LOCAL', projectId: 'demo-geapa-m04-local', database: '(default)', host: '127.0.0.1', port: 8184 }, { uid: 'UID_PRES', expiresAt: ${now + 3600000} }, ${now})`, {}));
   assert.equal(presSummary.canManageCourses, true);
   assert.equal(presSummary.roleKey, 'PRESIDENTE');
 
-  const viceSummaryBlocked = JSON.parse(domain.run(`() => f4MemberCourseCatalogCommands_().permissionsSummary(p => nodeTx.get(p).data(), { environment: 'SYNTHETIC_LOCAL', projectId: 'demo-geapa-functions-local', database: '(default)', host: '127.0.0.1', port: 8184 }, { uid: 'UID_VICE', expiresAt: ${now + 3600000} }, ${now})`, {}));
+  const viceSummaryBlocked = JSON.parse(domain.run(`() => f4MemberCourseCatalogCommands_().permissionsSummary(p => nodeTx.get(p).data(), { environment: 'SYNTHETIC_LOCAL', projectId: 'demo-geapa-m04-local', database: '(default)', host: '127.0.0.1', port: 8184 }, { uid: 'UID_VICE', expiresAt: ${now + 3600000} }, ${now})`, {}));
   assert.equal(viceSummaryBlocked.canManageCourses, false);
   assert.equal(viceSummaryBlocked.substitutionRequiredHint, true);
 
   // RH denied course catalog even with MEMBERS_INGRESS_EXECUTE
-  docs['memberRoleCatalog/ROLE-RH'] = { schemaVersion: 'm1-memberRoleCatalog-v2', id: 'ROLE-RH', revision: 1, origin: 'M13_COMMAND', roleKey: 'DIRETOR_RECURSOS_HUMANOS', group: 'DIRETORIA', eligibleStates: ['MEMBRO_EFETIVO'] };
-  docs['memberIdentities/PES-RH'] = { ...docs['memberIdentities/PES-000001'], idPessoa: 'PES-RH', displayName: 'RH Actor' };
+  docs['memberRoleCatalog/ROLE-RH'] = { ...docs['memberRoleCatalog/CARGO-001'], id: 'ROLE-RH', roleKey: 'DIRETOR_RECURSOS_HUMANOS', group: 'DIRETORIA' };
+  docs['memberIdentities/PES-RH'] = { ...docs['memberIdentities/PES-000001'], idPessoa: 'PES-RH', id: 'PES-RH', displayName: 'RH Actor' };
   docs['memberPrivateProfiles/PES-RH'] = { schemaVersion: 'm1-memberPrivateProfiles-v2', id: 'PES-RH', revision: 1, origin: 'M13_COMMAND', idPessoa: 'PES-RH', contactEmail: 'rh@example.invalid', academicReference: '' };
-  docs['memberLinks/LNK-PES-RH'] = { ...docs['memberLinks/LNK-000001'], id: 'LNK-PES-RH', idPessoa: 'PES-RH' };
-  docs['memberFunctions/VIG-RH'] = { ...docs['memberFunctions/VIG-001'], id: 'VIG-RH', idPessoa: 'PES-RH', idCargo: 'ROLE-RH', scopeKey: 'RECURSOS_HUMANOS' };
-  docs['memberAggregateHeads/PES-RH'] = { schemaVersion: 'member-aggregate-head-v13', id: 'PES-RH', kind: 'PERSON', revision: 1, paths: ['memberIdentities/PES-RH', 'memberPrivateProfiles/PES-RH', 'memberLinks/LNK-PES-RH', 'memberFunctions/VIG-RH'] };
-  docs['memberCurrentStates/PES-RH'] = { ...docs['memberCurrentStates/PES-000001'], id: 'PES-RH', idPessoa: 'PES-RH', sourceRevision: 1 };
-  docs['memberAuthBindings/UID_RH'] = { ...docs['memberAuthBindings/SYN_USER'], id: 'UID_RH', uid: 'UID_RH', idPessoa: 'PES-RH' };
+  docs['memberLinks/LNK-PES-RH'] = { ...docs['memberLinks/VINC-001'], id: 'LNK-PES-RH', idPessoa: 'PES-RH' };
+  docs['memberFunctions/VIG-RH'] = { ...docs['memberFunctions/VIG-001'], id: 'VIG-RH', idPessoa: 'PES-RH', idVinculo: 'LNK-PES-RH', idCargo: 'ROLE-RH', scopeKey: 'RECURSOS_HUMANOS' };
+  docs['memberAggregateHeads/PES-RH'] = { ...docs['memberAggregateHeads/PES-000001'], id: 'PES-RH', revision: 1, paths: ['memberIdentities/PES-RH', 'memberPrivateProfiles/PES-RH', 'memberLinks/LNK-PES-RH', 'memberFunctions/VIG-RH'] };
+  docs['memberCurrentStates/PES-RH'] = { ...docs['memberCurrentStates/PES-000001'], idPessoa: 'PES-RH', sourceRevision: 1 };
+  docs['memberAuthBindings/UID_RH'] = { ...docs['memberAuthBindings/CF_ADMIN'], id: 'UID_RH', uid: 'UID_RH', idPessoa: 'PES-RH' };
+  docs['portalUsers/UID_RH'] = { ...docs['portalUsers/CF_ADMIN'], uid: 'UID_RH', idPessoa: 'PES-RH' };
   docs['memberAuthzSubjects/PES-RH'] = { ...docs['memberAuthzSubjects/PES-000001'], idPessoa: 'PES-RH' };
   docs['memberAuthzPolicies/POL_RH_ING'] = {
     schemaVersion: 'member-authz-policy-v13', id: 'POL_RH_ING', revision: 1, active: true, origin: 'F4_M621_INSTITUTIONAL',
@@ -875,20 +878,21 @@ test('Stage 2B-2D closure adjustments: demographic gate, enriched course, legacy
     fieldMasks: { MEMBERS_INGRESS_EXECUTE: [] }
   };
   docs['memberOperationalConfig/portal'] = { schemaVersion: 'member-operational-portal-v1', enabled: true, approvalRef: 'APR_2BCD', commands: ['members.ingress.execute', 'members.self.update'], policyIds: ['POL_RH_ING', 'POL_PRES_CAT'] };
-  const rhSummary = JSON.parse(domain.run(`() => f4MemberCourseCatalogCommands_().permissionsSummary(p => nodeTx.get(p).data(), { environment: 'SYNTHETIC_LOCAL', projectId: 'demo-geapa-functions-local', database: '(default)', host: '127.0.0.1', port: 8184 }, { uid: 'UID_RH', expiresAt: ${now + 3600000} }, ${now})`, {}));
+  const rhSummary = JSON.parse(domain.run(`() => f4MemberCourseCatalogCommands_().permissionsSummary(p => nodeTx.get(p).data(), { environment: 'SYNTHETIC_LOCAL', projectId: 'demo-geapa-m04-local', database: '(default)', host: '127.0.0.1', port: 8184 }, { uid: 'UID_RH', expiresAt: ${now + 3600000} }, ${now})`, {}));
   assert.equal(rhSummary.canManageCourses, false);
 
   // 4. Direct f4PeopleCadastralReader_() test: demographic gate, enriched course, cpfReveal for DA & RH
-  docs['memberRoleCatalog/ROLE-DA'] = { schemaVersion: 'm1-memberRoleCatalog-v2', id: 'ROLE-DA', revision: 1, origin: 'M13_COMMAND', roleKey: 'DIRETOR_ADMINISTRATIVO', group: 'DIRETORIA', eligibleStates: ['MEMBRO_EFETIVO'] };
-  docs['memberIdentities/PES-DA'] = { ...docs['memberIdentities/PES-000001'], idPessoa: 'PES-DA', displayName: 'DA Actor' };
+  docs['memberRoleCatalog/ROLE-DA'] = { ...docs['memberRoleCatalog/CARGO-001'], id: 'ROLE-DA', roleKey: 'DIRETOR_ADMINISTRATIVO', group: 'DIRETORIA' };
+  docs['memberIdentities/PES-DA'] = { ...docs['memberIdentities/PES-000001'], idPessoa: 'PES-DA', id: 'PES-DA', displayName: 'DA Actor' };
   docs['memberPrivateProfiles/PES-DA'] = { schemaVersion: 'm1-memberPrivateProfiles-v2', id: 'PES-DA', revision: 1, origin: 'M13_COMMAND', idPessoa: 'PES-DA', contactEmail: 'da@example.invalid', academicReference: '' };
-  docs['memberLinks/LNK-PES-DA'] = { ...docs['memberLinks/LNK-000001'], id: 'LNK-PES-DA', idPessoa: 'PES-DA' };
-  docs['memberFunctions/VIG-DA'] = { ...docs['memberFunctions/VIG-001'], id: 'VIG-DA', idPessoa: 'PES-DA', idCargo: 'ROLE-DA', scopeKey: 'ADMINISTRACAO' };
-  docs['memberAggregateHeads/PES-DA'] = { schemaVersion: 'member-aggregate-head-v13', id: 'PES-DA', kind: 'PERSON', revision: 1, paths: ['memberIdentities/PES-DA', 'memberPrivateProfiles/PES-DA', 'memberLinks/LNK-PES-DA', 'memberFunctions/VIG-DA'] };
-  docs['memberCurrentStates/PES-DA'] = { ...docs['memberCurrentStates/PES-000001'], id: 'PES-DA', idPessoa: 'PES-DA', sourceRevision: 1 };
-  docs['memberAuthBindings/UID_DA'] = { ...docs['memberAuthBindings/SYN_USER'], id: 'UID_DA', uid: 'UID_DA', idPessoa: 'PES-DA' };
+  docs['memberLinks/LNK-PES-DA'] = { ...docs['memberLinks/VINC-001'], id: 'LNK-PES-DA', idPessoa: 'PES-DA' };
+  docs['memberFunctions/VIG-DA'] = { ...docs['memberFunctions/VIG-001'], id: 'VIG-DA', idPessoa: 'PES-DA', idVinculo: 'LNK-PES-DA', idCargo: 'ROLE-DA', scopeKey: 'ADMINISTRACAO' };
+  docs['memberAggregateHeads/PES-DA'] = { ...docs['memberAggregateHeads/PES-000001'], id: 'PES-DA', revision: 1, paths: ['memberIdentities/PES-DA', 'memberPrivateProfiles/PES-DA', 'memberLinks/LNK-PES-DA', 'memberFunctions/VIG-DA'] };
+  docs['memberCurrentStates/PES-DA'] = { ...docs['memberCurrentStates/PES-000001'], idPessoa: 'PES-DA', sourceRevision: 1 };
+  docs['memberAuthBindings/UID_DA'] = { ...docs['memberAuthBindings/CF_ADMIN'], id: 'UID_DA', uid: 'UID_DA', idPessoa: 'PES-DA' };
+  docs['portalUsers/UID_DA'] = { ...docs['portalUsers/CF_ADMIN'], uid: 'UID_DA', idPessoa: 'PES-DA' };
   docs['memberAuthzSubjects/PES-DA'] = { ...docs['memberAuthzSubjects/PES-000001'], idPessoa: 'PES-DA' };
-  docs['memberIdentifiers/CPF_TARGET'] = { schemaVersion: 'm1-memberIdentifiers-v2', id: 'CPF_TARGET', revision: 1, origin: 'M13_COMMAND', idPessoa: 'PES-000001', kind: 'CPF', value: '12345678909', active: true };
+  docs['memberIdentifiers/CPF_TARGET'] = { schemaVersion: 'm1-memberIdentifiers-v1', id: 'CPF_TARGET', revision: 1, origin: 'M13_COMMAND', idPessoa: 'PES-000001', kind: 'CPF', value: '12345678909', active: true };
   docs['memberAggregateHeads/PES-000001'] = { ...docs['memberAggregateHeads/PES-000001'], paths: [...docs['memberAggregateHeads/PES-000001'].paths, 'memberIdentifiers/CPF_TARGET'] };
   docs['memberAuthzPolicies/POL_DA_CADASTRAL'] = {
     schemaVersion: 'member-authz-policy-v13', id: 'POL_DA_CADASTRAL', revision: 1, active: true, origin: 'F4_M621_INSTITUTIONAL',
@@ -907,7 +911,6 @@ test('Stage 2B-2D closure adjustments: demographic gate, enriched course, legacy
     fieldMasks: { PEOPLE_CADASTRAL_READ: ['displayName', 'course', 'cpfMasked', 'cpfReveal', 'birthDate', 'naturalness', 'sex', 'profileCompleteness'] }
   };
   docs['memberOperationalConfig/portal'] = { schemaVersion: 'member-operational-portal-v1', enabled: true, approvalRef: 'APR_2BCD', commands: ['members.ingress.execute', 'members.self.update'], policyIds: ['POL_DA_CADASTRAL', 'POL_RH_CADASTRAL'] };
-  docs['memberAuthorityControl/MEMBERS'] = { ...docs['memberAuthorityControl/MEMBERS'], selfReadPolicy: { policyId: 'POL_DA_CADASTRAL', policyRevision: 1 } };
 
   const readerDomain = createDomain(raw => {
     const req = JSON.parse(raw);
@@ -923,7 +926,7 @@ test('Stage 2B-2D closure adjustments: demographic gate, enriched course, legacy
   });
 
   // 4a. Default read hides individual demographics & enriches course
-  const resDefault = JSON.parse(readerDomain.run(`() => f4PeopleCadastralReader_({ config: { environment: 'SYNTHETIC_LOCAL', projectId: 'demo-geapa-functions-local', database: '(default)', host: '127.0.0.1', port: 8184 }, identity: { uid: 'UID_DA', expiresAt: ${now + 3600000} }, clock: () => ${now} }).read({ route: '/admin/pessoas/dados-cadastrais', params: { personId: 'PES-000001' } })`, {}));
+  const resDefault = JSON.parse(readerDomain.run(`() => f4PeopleCadastralReader_({ config: { environment: 'SYNTHETIC_LOCAL', projectId: 'demo-geapa-m04-local', database: '(default)', host: '127.0.0.1', port: 8184 }, identity: { uid: 'UID_DA', expiresAt: ${now + 3600000} }, clock: () => ${now} }).read({ route: '/admin/pessoas/dados-cadastrais', params: { personId: 'PES-000001' } })`, {}));
   assert.equal(resDefault.ok, true);
   assert.equal(resDefault.data.demographicsDisclosed, false);
   assert.equal(resDefault.data.fields.birthDate, null);
@@ -939,21 +942,21 @@ test('Stage 2B-2D closure adjustments: demographic gate, enriched course, legacy
   assert.equal(resDefault.data.fields.course.academicUnit, 'ICAA');
 
   // 4b. includeDemographics: true without explicit purpose rejected
-  assert.throws(() => readerDomain.run(`() => f4PeopleCadastralReader_({ config: { environment: 'SYNTHETIC_LOCAL', projectId: 'demo-geapa-functions-local', database: '(default)', host: '127.0.0.1', port: 8184 }, identity: { uid: 'UID_DA', expiresAt: ${now + 3600000} }, clock: () => ${now} }).read({ route: '/admin/pessoas/dados-cadastrais', params: { personId: 'PES-000001', includeDemographics: true } })`, {}), /COMMAND_PAYLOAD_INVALID/);
+  assert.throws(() => readerDomain.run(`() => f4PeopleCadastralReader_({ config: { environment: 'SYNTHETIC_LOCAL', projectId: 'demo-geapa-m04-local', database: '(default)', host: '127.0.0.1', port: 8184 }, identity: { uid: 'UID_DA', expiresAt: ${now + 3600000} }, clock: () => ${now} }).read({ route: '/admin/pessoas/dados-cadastrais', params: { personId: 'PES-000001', includeDemographics: true } })`, {}), /COMMAND_PAYLOAD_INVALID/);
 
   // 4c. includeDemographics: true with explicit purpose discloses demographics & audits includeDemographics: true
-  const resDemog = JSON.parse(readerDomain.run(`() => f4PeopleCadastralReader_({ config: { environment: 'SYNTHETIC_LOCAL', projectId: 'demo-geapa-functions-local', database: '(default)', host: '127.0.0.1', port: 8184 }, identity: { uid: 'UID_DA', expiresAt: ${now + 3600000} }, clock: () => ${now}, auditClock: () => ${now + 50} }).read({ route: '/admin/pessoas/dados-cadastrais', params: { personId: 'PES-000001', includeDemographics: true, purpose: 'CADASTRAL_REGULARIZATION' } })`, {}));
+  const resDemog = JSON.parse(readerDomain.run(`() => f4PeopleCadastralReader_({ config: { environment: 'SYNTHETIC_LOCAL', projectId: 'demo-geapa-m04-local', database: '(default)', host: '127.0.0.1', port: 8184 }, identity: { uid: 'UID_DA', expiresAt: ${now + 3600000} }, clock: () => ${now}, auditClock: () => ${now + 50} }).read({ route: '/admin/pessoas/dados-cadastrais', params: { personId: 'PES-000001', includeDemographics: true, purpose: 'CADASTRAL_REGULARIZATION' } })`, {}));
   assert.equal(resDemog.data.demographicsDisclosed, true);
   assert.equal(resDemog.data.fields.birthDate, '2001-04-12');
   assert.equal(resDemog.data.fields.naturalness.municipalityName, 'Sinop');
   assert.equal(resDemog.data.fields.demographicsAccess.disclosed, true);
 
   // 4d. cpfReveal preserved for both DA (6 purposes) and RH (5 common purposes, denied DA_ONLY)
-  const daReveal = JSON.parse(readerDomain.run(`() => f4PeopleCadastralReader_({ config: { environment: 'SYNTHETIC_LOCAL', projectId: 'demo-geapa-functions-local', database: '(default)', host: '127.0.0.1', port: 8184 }, identity: { uid: 'UID_DA', expiresAt: ${now + 3600000} }, clock: () => ${now}, auditClock: () => ${now + 60} }).read({ route: '/admin/pessoas/dados-cadastrais', params: { personId: 'PES-000001', revealCpf: true, purpose: 'DOCUMENT_AND_CERTIFICATE_ISSUANCE' } })`, {}));
+  const daReveal = JSON.parse(readerDomain.run(`() => f4PeopleCadastralReader_({ config: { environment: 'SYNTHETIC_LOCAL', projectId: 'demo-geapa-m04-local', database: '(default)', host: '127.0.0.1', port: 8184 }, identity: { uid: 'UID_DA', expiresAt: ${now + 3600000} }, clock: () => ${now}, auditClock: () => ${now + 60} }).read({ route: '/admin/pessoas/dados-cadastrais', params: { personId: 'PES-000001', revealCpf: true, purpose: 'DOCUMENT_AND_CERTIFICATE_ISSUANCE' } })`, {}));
   assert.equal(daReveal.data.fields.cpf, '12345678909');
 
-  const rhRevealCommon = JSON.parse(readerDomain.run(`() => f4PeopleCadastralReader_({ config: { environment: 'SYNTHETIC_LOCAL', projectId: 'demo-geapa-functions-local', database: '(default)', host: '127.0.0.1', port: 8184 }, identity: { uid: 'UID_RH', expiresAt: ${now + 3600000} }, clock: () => ${now}, auditClock: () => ${now + 70} }).read({ route: '/admin/pessoas/dados-cadastrais', params: { personId: 'PES-000001', revealCpf: true, purpose: 'CIVIL_IDENTITY_VERIFICATION' } })`, {}));
+  const rhRevealCommon = JSON.parse(readerDomain.run(`() => f4PeopleCadastralReader_({ config: { environment: 'SYNTHETIC_LOCAL', projectId: 'demo-geapa-m04-local', database: '(default)', host: '127.0.0.1', port: 8184 }, identity: { uid: 'UID_RH', expiresAt: ${now + 3600000} }, clock: () => ${now}, auditClock: () => ${now + 70} }).read({ route: '/admin/pessoas/dados-cadastrais', params: { personId: 'PES-000001', revealCpf: true, purpose: 'CIVIL_IDENTITY_VERIFICATION' } })`, {}));
   assert.equal(rhRevealCommon.data.fields.cpf, '12345678909');
 
-  assert.throws(() => readerDomain.run(`() => f4PeopleCadastralReader_({ config: { environment: 'SYNTHETIC_LOCAL', projectId: 'demo-geapa-functions-local', database: '(default)', host: '127.0.0.1', port: 8184 }, identity: { uid: 'UID_RH', expiresAt: ${now + 3600000} }, clock: () => ${now}, auditClock: () => ${now + 80} }).read({ route: '/admin/pessoas/dados-cadastrais', params: { personId: 'PES-000001', revealCpf: true, purpose: 'DOCUMENT_AND_CERTIFICATE_ISSUANCE' } })`, {}), /CAPABILITY_REQUIRED/);
+  assert.throws(() => readerDomain.run(`() => f4PeopleCadastralReader_({ config: { environment: 'SYNTHETIC_LOCAL', projectId: 'demo-geapa-m04-local', database: '(default)', host: '127.0.0.1', port: 8184 }, identity: { uid: 'UID_RH', expiresAt: ${now + 3600000} }, clock: () => ${now}, auditClock: () => ${now + 80} }).read({ route: '/admin/pessoas/dados-cadastrais', params: { personId: 'PES-000001', revealCpf: true, purpose: 'DOCUMENT_AND_CERTIFICATE_ISSUANCE' } })`, {}), /CAPABILITY_REQUIRED/);
 });
