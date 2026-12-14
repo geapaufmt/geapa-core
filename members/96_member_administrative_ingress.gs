@@ -19,8 +19,8 @@ function f4MemberAdministrativeIngress_(){
    nome=value(p.nomeCompleto,180).replace(/\s+/g,' ');
    N(nome.length>=5,'COMMAND_PAYLOAD_INVALID');
   }
-  const email=value(p.emailPrincipal,180).toLowerCase(),rga=value(p.rga,60).replace(/[.\s-]/g,'');
-  N(/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)&&/^[0-9]{5,30}$/.test(rga),'COMMAND_PAYLOAD_INVALID');
+  const email=value(p.emailPrincipal,180).toLowerCase(),rga=typeof f4MemberRga_==='function'?f4MemberRga_().clean(value(p.rga,60)):value(p.rga,60).toUpperCase().replace(/[.\s\/-]+/g,'');
+  N(/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)&&/^[A-Z0-9]{5,30}$/.test(rga),'COMMAND_PAYLOAD_INVALID');
   const reference=value(p.documentoReferencia),note=value(p.observacaoAdministrativa,1500);N(reference||note.length>=20,'COMMAND_PAYLOAD_INVALID');
   C.civilStart(p.dataIngresso);N(p.dataIngresso<=today&&C.id(p.cursoId)&&value(p.semestreEntrada,100).length>0,'COMMAND_PAYLOAD_INVALID');
   let phone=value(p.telefone,50).replace(/\D/g,'');if(phone){if((phone.length===12||phone.length===13)&&phone.startsWith('55'))phone=phone.slice(2);N(/^\d{10}$|^\d{2}9\d{8}$/.test(phone),'COMMAND_PAYLOAD_INVALID');phone='+55'+phone;}

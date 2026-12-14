@@ -48,6 +48,21 @@ function f4MemberEnrollmentCommands_(){
    if(p.action==='SAVE'){
     if(p.profile.courseId)E.eligibleCourse(get,s.policy,p.profile.courseId);
     if(s.approval?.courseId&&Object.hasOwn(p.profile,'courseId'))N(p.profile.courseId===s.approval.courseId,'COMMAND_PAYLOAD_INVALID');
+    if(typeof f4MemberRga_==='function'){
+     const knownId=old.profile?.courseId||s.approval?.courseId||null;
+     const knownCourse=knownId?get('memberCourseCatalog/'+knownId):null;
+     const docInsts=Array.isArray(s.policy?.documentaryInstitutions)?s.policy.documentaryInstitutions.map(f4MemberRga_().foldText):[];
+     const checkCourse=p.profile.courseId?get('memberCourseCatalog/'+p.profile.courseId):knownCourse;
+     const docAuthorized=checkCourse&&checkCourse.supportsDocumentaryIdentification===true&&docInsts.includes(f4MemberRga_().foldText(checkCourse.institution||''));
+     if(!docAuthorized){
+      const inspected=f4MemberRga_().inspect(get,old.registration.rga,{policy:s.policy,date:today,institution:knownCourse?.institution||'',campus:knownCourse?.campus||''});
+      if(inspected.classification!=='LEGACY_NO_COURSE_CODE'){
+       N(inspected.classification!=='AMBIGUOUS_COURSE','COURSE_AMBIGUOUS');
+       N(inspected.classification==='ELIGIBLE','COURSE_NOT_ELIGIBLE');
+       if(inspected.course&&Object.hasOwn(p.profile,'courseId')&&p.profile.courseId)N(p.profile.courseId===inspected.course.id,'COURSE_IDENTIFICATION_MISMATCH');
+      }
+     }
+    }
     for(const id of p.profile.interestAxisIds||[]){const axis=get('presentationPolicyReferences/'+id);N(axis?.id===id&&axis.approved===true&&axis.active===true,'COMMAND_PAYLOAD_INVALID');}
     next=E.save(old,revision,p.profile,verified,now,s.session.projectId,today);
    }
@@ -72,7 +87,23 @@ function f4MemberEnrollmentCommands_(){
   const approval=f4MemberPreRegistration_().snapshot(approved);
   if(old.approval!==null)N(K.equal(old.approval,approval),'REVISION_CONFLICT');
   const facts=E.ready(get,{...old,approval},U.revision(r,'memberEnrollments/'+old.id),verified,now,s.session.projectId,today,catalog.norms);
-  E.eligibleCourse(get,s.policy,facts.courseId);N(!s.approval.courseId||s.approval.courseId===facts.courseId,'REVISION_CONFLICT');
+  const completedCourse=E.eligibleCourse(get,s.policy,facts.courseId);N(!s.approval.courseId||s.approval.courseId===facts.courseId,'REVISION_CONFLICT');
+  let derivedSemester=null;
+  if(typeof f4MemberRga_==='function'){
+   const docInsts=Array.isArray(s.policy?.documentaryInstitutions)?s.policy.documentaryInstitutions.map(f4MemberRga_().foldText):[];
+   const docAuthorized=completedCourse.supportsDocumentaryIdentification===true&&docInsts.includes(f4MemberRga_().foldText(completedCourse.institution||''));
+   if(!docAuthorized){
+    const inspected=f4MemberRga_().inspect(get,old.registration.rga,{policy:s.policy,date:today,institution:completedCourse.institution||'',campus:completedCourse.campus||''});
+    if(inspected.classification!=='LEGACY_NO_COURSE_CODE'){
+     N(inspected.classification!=='AMBIGUOUS_COURSE','COURSE_AMBIGUOUS');
+     N(inspected.classification==='ELIGIBLE','COURSE_NOT_ELIGIBLE');
+     if(inspected.course)N(inspected.course.id===facts.courseId,'COURSE_IDENTIFICATION_MISMATCH');
+     derivedSemester=inspected.derivedEntrySemester||null;
+    }else{
+     derivedSemester=f4MemberRga_().extractEntrySemester(old.registration.rga,null);
+    }
+   }
+  }
   N(facts.normAcknowledgement.termVersion===catalog.configuration.normTermVersion,'NORMATIVE_VERSION_CONFLICT');
   // The canonical prior approval determines the type. Candidate input cannot
   // promote an incoming member or substitute the institutional decision.
@@ -84,8 +115,10 @@ function f4MemberEnrollmentCommands_(){
   A.account(id,r.ownerUid);
   const cpfs=M.rows(loaded.d,'memberIdentifiers').filter(v=>v.kind==='CPF'&&v.active);N(cpfs.length<=1&&cpfs.every(v=>v.value===facts.profile.cpf),'RECONCILIATION_REQUIRED');
   if(!cpfs.length){const key='I_CPF_'+r.operationId;N(!get('memberIdentifiers/'+key),'REVISION_CONFLICT');add('memberIdentifiers/'+key,entity('memberIdentifiers',key,{idPessoa:id,kind:'CPF',value:facts.profile.cpf,active:true}));}
-  const profilePath='memberPrivateProfiles/'+id,previousProfile=get(profilePath),profile={...(previousProfile||{id,idPessoa:id,origin:'M13_COMMAND',academicReference:''}),schemaVersion:'m1-memberPrivateProfiles-v2',revision:(previousProfile?.revision||0)+1,contactEmail:old.registration.email,phone:old.registration.phone};
+  const profilePath='memberPrivateProfiles/'+id,previousProfile=get(profilePath),profile={...(previousProfile||{id,idPessoa:id,origin:'M13_COMMAND',academicReference:''}),schemaVersion:'m1-memberPrivateProfiles-v2',revision:(previousProfile?.revision||0)+1,contactEmail:old.registration.email,phone:old.registration.phone,phoneConfirmationStatus:'CONFIRMED',phoneConfirmedAt:now};
   for(const [key,value]of Object.entries(facts.profile))if(key!=='cpf'&&(key!=='displayName'||String(value||'').trim()!==''))profile[key==='displayName'?'preferredName':key]=value;
+  if(derivedSemester&&!profile.entrySemester){profile.entrySemester=derivedSemester;profile.entrySemesterSource='RGA_DERIVED';}
+  else if(profile.entrySemester&&!profile.entrySemesterSource){profile.entrySemesterSource='DECLARED';}
   f4MemberProfileContract_().validate(profile);add(profilePath,profile);
   const linkId='V_'+old.id,eventId='EVT_'+r.operationId;
   N(!get('memberLinks/'+linkId)&&!get('memberEvents/'+eventId),'REVISION_CONFLICT');

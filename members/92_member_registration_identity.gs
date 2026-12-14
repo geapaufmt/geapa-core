@@ -7,8 +7,8 @@ function f4MemberRegistrationIdentity_(){
  function normalize(input){
   C.exact(input,['email','rga']);
   N(typeof input.email==='string'&&typeof input.rga==='string','COMMAND_PAYLOAD_INVALID');
-  const email=input.email.trim().toLowerCase(),rga=input.rga.replace(/[.\s-]/g,'');
-  N(email.length<=180&&/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)&&/^[0-9]{5,30}$/.test(rga),'COMMAND_PAYLOAD_INVALID');
+  const email=input.email.trim().toLowerCase(),rga=typeof f4MemberRga_==='function'?f4MemberRga_().clean(input.rga):input.rga.trim().toUpperCase().replace(/[.\s\/-]+/g,'');
+  N(email.length<=180&&/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)&&/^[A-Z0-9]{5,30}$/.test(rga),'COMMAND_PAYLOAD_INVALID');
   return {email,rga};
  }
  function resolve(get,input){

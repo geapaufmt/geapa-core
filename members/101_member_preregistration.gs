@@ -4,7 +4,8 @@ function f4MemberPreRegistration_(){
  const C=f4Core_(),N=C.need,U=f4MemberFamilyInputs_(),E=f4MemberEnrollmentContract_(),K=f4MemberCommandCatalog_();
  function validate(r){
   C.exact(r.target,['personId','linkId']);N(C.id(r.target.personId)&&r.target.linkId===null&&r.evidenceRefs.length>0,'COMMAND_PAYLOAD_INVALID');
-  C.exact(r.payload,['operation','identity','identifiers','registration','profile','approvalRef']);N(r.payload.operation==='PRE_REGISTER'&&(r.payload.approvalRef===null?r.decisionRef===null:C.id(r.payload.approvalRef)&&C.id(r.decisionRef))&&Array.isArray(r.payload.identifiers),'COMMAND_PAYLOAD_INVALID');
+  C.exact(r.payload,['operation','identity','identifiers','registration','profile','approvalRef',...(Object.hasOwn(r.payload,'academicContext')?['academicContext']:[])]);N(r.payload.operation==='PRE_REGISTER'&&(r.payload.approvalRef===null?r.decisionRef===null:C.id(r.payload.approvalRef)&&C.id(r.decisionRef))&&Array.isArray(r.payload.identifiers),'COMMAND_PAYLOAD_INVALID');
+  if(r.payload.academicContext!==undefined){N(r.payload.academicContext&&typeof r.payload.academicContext==='object'&&!Array.isArray(r.payload.academicContext),'COMMAND_PAYLOAD_INVALID');C.exact(r.payload.academicContext,['institution','campus','identificationMethod','documentaryReference']);}
   if(r.payload.identity!==null){const idKeys=['displayName',...(['givenNames','familyNames'].filter(k=>Object.hasOwn(r.payload.identity,k)))];C.exact(r.payload.identity,idKeys);N(typeof r.payload.identity.displayName==='string','COMMAND_PAYLOAD_INVALID');if(idKeys.length>1){N(idKeys.includes('givenNames')&&idKeys.includes('familyNames'),'COMMAND_PAYLOAD_INVALID');f4MemberNames_().validateStructured(r.payload.identity.givenNames,r.payload.identity.familyNames,r.payload.identity.displayName,'COMMAND_PAYLOAD_INVALID');}}
   for(const v of r.payload.identifiers){C.exact(v,['id','kind','value']);N(C.id(v.id)&&['EMAIL','RGA'].includes(v.kind),'COMMAND_PAYLOAD_INVALID');}
   E.quick(r.payload.registration);return true;
@@ -58,6 +59,19 @@ function f4MemberPreRegistration_(){
   enrollment.profile=E.profile(p.profile,today);
   const knownCourse=a?.courseId||get('memberPrivateProfiles/'+id)?.courseId;
   if(knownCourse&&(!enrollment.profile.courseId||a?.courseId))enrollment.profile.courseId=knownCourse;
+  if(typeof f4MemberRga_==='function'){
+   const ctx=p.academicContext||{};
+   const inspected=f4MemberRga_().inspect(get,registration.rga,{policy,date:today,institution:ctx.institution||'',campus:ctx.campus||'',identificationMethod:ctx.identificationMethod||undefined,referenceCourseId:enrollment.profile.courseId||undefined,documentaryReference:ctx.documentaryReference||undefined});
+   if(inspected.classification!=='LEGACY_NO_COURSE_CODE'){
+    N(inspected.classification!=='INVALID_FORMAT','COMMAND_PAYLOAD_INVALID');
+    N(inspected.classification!=='AMBIGUOUS_COURSE','COURSE_AMBIGUOUS');
+    N(inspected.classification==='ELIGIBLE','COURSE_NOT_ELIGIBLE');
+    if(inspected.course){
+     N(!enrollment.profile.courseId||enrollment.profile.courseId===inspected.course.id,'COURSE_IDENTIFICATION_MISMATCH');
+     enrollment.profile.courseId=enrollment.profile.courseId||inspected.course.id;
+    }
+   }
+  }
   if(enrollment.profile.courseId)E.eligibleCourse(get,policy,enrollment.profile.courseId);N(!get('memberEnrollments/'+r.operationId),'OPERATION_CONFLICT');add('memberEnrollments/'+r.operationId,enrollment);
   add(indexPath,{schemaVersion:'member-enrollment-index-v1',personId:id,revision:(index?.revision||0)+1,activeEnrollmentId:r.operationId});
   const overlay=Object.fromEntries(changes.map(v=>[v.path,v.data])),paths=[...new Set([...(h?.paths||[]),...changes.filter(v=>/^member(Identities|Identifiers)\//.test(v.path)).map(v=>v.path)])].sort();

@@ -2,7 +2,7 @@
 // fenced direct projections. Private decision dossiers stay in the Core.
 function f4MemberOperationalReader_({config,identity,clock=Date.now}){
  const C=f4Core_(),N=C.need,F=f4Firestore_(),A=f4MemberAuthz_(),K=f4MemberAuthzContracts_(),W=f4MemberVoluntaryWorkflow_(),db=F.connect(config);
- const routes=['/admin/frequencia-rh/providencias','/members/operational-context','/admin/membros','/admin/ingressos-membros','/admin/ingressos-membros/catalogos','/meu-vinculo/acompanhamento','/meu-vinculo/opcoes','/meu-vinculo/solicitacoes','/admin/solicitacoes-vinculo','/admin/solicitacoes-vinculo/detalhe','/meu-vinculo/notificacoes','/meu-vinculo/notificacoes/leitura'];
+ const routes=['/admin/frequencia-rh/providencias','/members/operational-context','/admin/membros','/admin/ingressos-membros','/admin/ingressos-membros/catalogos','/admin/ingressos-membros/cursos','/meu-vinculo/acompanhamento','/meu-vinculo/opcoes','/meu-vinculo/solicitacoes','/admin/solicitacoes-vinculo','/admin/solicitacoes-vinculo/detalhe','/meu-vinculo/notificacoes','/meu-vinculo/notificacoes/leitura'];
  const iso=v=>new Date(C.ms(v)).toISOString(),today=n=>Utilities.formatDate(new Date(n),'America/Cuiaba','yyyy-MM-dd');
  function access(get,now){
   C.exact(identity,['uid','expiresAt']);
@@ -65,7 +65,9 @@ function f4MemberOperationalReader_({config,identity,clock=Date.now}){
  }
  function catalog(get){
   const p=get('memberOperationalConfig/registration');N(p?.schemaVersion==='member-registration-policy-v1'&&p.enabled&&Array.isArray(p.courseIds)&&p.courseIds.length<=100&&p.courseIds.every(C.id),'ACCESS_REVOKED');
-  return {ok:true,data:{cursos:p.courseIds.map(id=>get('memberCourseCatalog/'+id)).filter(v=>v?.active).map(v=>({cursoId:v.id,nomeCurso:v.name,instituicao:v.institution||'',campus:v.campus||''})),semestres:(p.semesterIds||[]).map(id=>get('academicSemesters/'+id)).filter(Boolean).map(s=>({id:s.id,label:s.label})),emailEnabled:false}};
+  const courses=p.courseIds.map(id=>get('memberCourseCatalog/'+id)).filter(v=>typeof f4MemberRga_==='function'?f4MemberRga_().isEligibleForIngress(v,p):v?.active);
+  const institutions=[...new Set(courses.map(v=>String(v.institution||'UFMT').trim()).filter(Boolean))];
+  return {ok:true,data:{cursos:courses.map(v=>({cursoId:v.id,nomeCurso:v.name,nomeAbreviado:v.shortName||'',instituicao:v.institution||'',campus:v.campus||'',unidadeAcademica:v.academicUnit||'',vinculacaoPrincipal:v.isPrimaryAffiliation===true,permiteDeclaracaoDocumental:v.supportsDocumentaryIdentification===true,padroes:typeof f4MemberRga_==='function'?f4MemberRga_().derivePatternsFromCourse(v).filter(x=>x.active!==false).map(x=>({id:x.id,mask:x.mask,institution:x.institution,campus:x.campus})):[]})),instituicoesDisponiveis:institutions,multiplasInstituicoes:institutions.length>1,semestres:(p.semesterIds||[]).map(id=>get('academicSemesters/'+id)).filter(Boolean).map(s=>({id:s.id,label:s.label})),emailEnabled:false}};
  }
  function project(tx,view,now){
   // Reuse the canonical identity prefetch in this same transaction, before access().
@@ -74,7 +76,7 @@ function f4MemberOperationalReader_({config,identity,clock=Date.now}){
   let data,expires=f4ServiceAvailability_().bound(gate,Math.min(status.validUntil,identity.expiresAt));
   if(view==='members_self')data=selfData(get,a,now);
   else if(view==='members_catalog')data=catalog(get);
-  else {N(view==='members_context','COMMAND_PAYLOAD_INVALID');const regPolicy=get('memberOperationalConfig/registration'),notifPolicy=get('memberOperationalConfig/notifications'),presidencyReviewRequired=regPolicy?.presidencyReview?.required===true,canConfirmAdmission=!!(a.ingress&&a.ingress.kind==='ROLE'&&f4MemberInvitation_().rh(a.actor)),canSendInvitation=!!a.ingress&&!presidencyReviewRequired;data={canRegister:!!a.ingress,canConfirmAdmission,canSendInvitation,presidencyReviewRequired,notificationMode:notifPolicy?.mode==='DRY_RUN'?'DRY_RUN':'DISABLED',canSuperviseEnrollment:!!a.supervision,canReview:!!a.review,canReadDirectory:!!a.directory,canReadPeople:false,canReviewCorrections:false};try{const people=f4PeopleDirectory_({config,identity,clock}).access(get,now);data.canReadPeople=true;data.canReadDirectory=true;expires=Math.min(expires,people.expiresAt);}catch(e){if(!['M13_AUTHZ_DENIED','ACCESS_REVOKED','SCOPE_TOO_LARGE'].includes(e.code||e.message))throw e;}try{const correction=f4MemberProfileCorrectionReader_({config,identity,clock}).access(get,now,false);data.canReviewCorrections=correction.mask.length>0;expires=Math.min(expires,correction.expires);}catch{};for(const v of [a.ingress,a.supervision,a.review,a.directory])if(v)expires=Math.min(expires,v.expiresAt);}
+  else {N(view==='members_context','COMMAND_PAYLOAD_INVALID');const regPolicy=get('memberOperationalConfig/registration'),notifPolicy=get('memberOperationalConfig/notifications'),presidencyReviewRequired=regPolicy?.presidencyReview?.required===true,canConfirmAdmission=!!(a.ingress&&a.ingress.kind==='ROLE'&&f4MemberInvitation_().rh(a.actor)),canSendInvitation=!!a.ingress&&!presidencyReviewRequired,coursePerms=typeof f4MemberCourseCatalogCommands_==='function'?f4MemberCourseCatalogCommands_().permissionsSummary(get,config,identity,now):{canManageCourses:false};data={canRegister:!!a.ingress,canManageCourses:coursePerms.canManageCourses,canConfirmAdmission,canSendInvitation,presidencyReviewRequired,notificationMode:notifPolicy?.mode==='DRY_RUN'?'DRY_RUN':'DISABLED',canSuperviseEnrollment:!!a.supervision,canReview:!!a.review,canReadDirectory:!!a.directory,canReadPeople:false,canReviewCorrections:false};try{const people=f4PeopleDirectory_({config,identity,clock}).access(get,now);data.canReadPeople=true;data.canReadDirectory=true;expires=Math.min(expires,people.expiresAt);}catch(e){if(!['M13_AUTHZ_DENIED','ACCESS_REVOKED','SCOPE_TOO_LARGE'].includes(e.code||e.message))throw e;}try{const correction=f4MemberProfileCorrectionReader_({config,identity,clock}).access(get,now,false);data.canReviewCorrections=correction.mask.length>0;expires=Math.min(expires,correction.expires);}catch{};for(const v of [a.ingress,a.supervision,a.review,a.directory])if(v)expires=Math.min(expires,v.expiresAt);}
   const sp=actor.control.selfReadPolicy,p=a.technical||get('memberAuthzPolicies/'+sp.policyId),fence=get('portalReaderResourceFences/members_operations');
   const basis={generation:gate.generation,ownerUid:identity.uid,personId:actor.binding.idPessoa,bindingVersion:actor.binding.bindingVersion,personRevision:actor.actor.h.revision,authorityEpoch:actor.control.epoch,kind:a.technical?'DEV_ADMIN':'SELF',capability:'MEMBERS_SELF_READ',issuedAt:F.Timestamp.fromMillis(now),expiresAt:F.Timestamp.fromMillis(expires),dataFence:{id:'members_operations',revision:fence?.revision||0}};
   if(a.technical)basis.profileRevision=p.revision;else Object.assign(basis,{subjectEpoch:actor.subject.authzEpoch,policyEpoch:actor.control.policyEpoch,readAuthzEpoch:actor.control.readAuthzEpoch,policyId:p.id,policyRevision:p.revision,state:actor.state.state});
@@ -102,6 +104,14 @@ function f4MemberOperationalReader_({config,identity,clock=Date.now}){
   if(route==='/meu-vinculo/notificacoes/leitura')return db.transaction(tx=>({ok:true,data:f4MemberNotifications_().mark(tx,identity,params,clock())}));
   if(route==='/admin/membros')return directory(params);
   if(route==='/admin/ingressos-membros')return enrollments(params);
+  if(route==='/admin/ingressos-membros/cursos'){
+   C.exact(params,[]);
+   return db.transaction(tx=>{
+    const get=p=>tx.get(p).data(),now=clock();
+    const qFn=q=>{try{return db.query(q);}catch(e){if(/query|UNEXPECTED|MEMORY|NOT_SUPPORTED/i.test(String(e?.message||e?.code)))return [];throw e;}};
+    return {ok:true,data:f4MemberCourseCatalogCommands_().readView(get,qFn,{config,identity,clock},now)};
+   });
+  }
   if(!route.startsWith('/admin/solicitacoes-vinculo')){C.exact(params,[]);const view=route==='/members/operational-context'?'members_context':route==='/admin/ingressos-membros/catalogos'?'members_catalog':'members_self';const v=db.transaction(tx=>project(tx,view,clock()));return view==='members_self'?route.endsWith('/opcoes')?v.options:v.requests:view==='members_context'?{ok:true,data:v}:v;}
   if(route.endsWith('/detalhe')){C.exact(params,['payload']);let p;try{p=JSON.parse(params.payload);}catch{N(false,'COMMAND_PAYLOAD_INVALID');}C.exact(p,['idSolicitacao']);return db.transaction(tx=>{const get=p=>tx.get(p).data();return dossier(get,p.idSolicitacao,access(get,clock()),clock());});}
   return requestPage(params);
@@ -248,7 +258,25 @@ function f4MemberOperationalReader_({config,identity,clock=Date.now}){
    return {ok:true,data:{status:'APPROVED',active:true,membershipType:approval.membershipType,approvedOn:approval.approvedOn,revision:approval.revision}};
   });
  }
- return {read,access,routes,registrationApproval};
+ function inspectRga(params){
+  N(params&&typeof params==='object'&&!Array.isArray(params),'COMMAND_PAYLOAD_INVALID');
+  return db.transaction(tx=>{
+   const get=p=>tx.get(p).data(),now=clock(),a=access(get,now);
+   const coursePerms=typeof f4MemberCourseCatalogCommands_==='function'?f4MemberCourseCatalogCommands_().permissionsSummary(get,config,identity,now):{canManageCourses:false};
+   N(a.ingress||a.technical||coursePerms.canManageCourses,'AUTHORIZATION_DENIED');
+   const queryFn=q=>{try{return db.query(q);}catch(e){if(/query|UNEXPECTED|MEMORY|NOT_SUPPORTED/i.test(String(e?.message||e?.code)))return [];throw e;}};
+   if(Object.hasOwn(params,'testMask')){
+    C.exact(params,['testMask']);
+    N(coursePerms.canManageCourses||a.technical,'AUTHORIZATION_DENIED');
+    return {ok:true,data:f4MemberRga_().testMask(get,queryFn,params.testMask,now)};
+   }
+   C.exact(params,['rga',...(Object.hasOwn(params,'institution')?['institution']:[]),...(Object.hasOwn(params,'campus')?['campus']:[]),...(Object.hasOwn(params,'identificationMethod')?['identificationMethod']:[]),...(Object.hasOwn(params,'referenceCourseId')?['referenceCourseId']:[]),...(Object.hasOwn(params,'documentaryReference')?['documentaryReference']:[]),...(Object.hasOwn(params,'includeHistorical')?['includeHistorical']:[])]);
+   N(typeof params.rga==='string','COMMAND_PAYLOAD_INVALID');
+   const res=f4MemberRga_().inspect(get,params.rga,{queryFn,institution:params.institution||'',campus:params.campus||'',identificationMethod:params.identificationMethod||undefined,referenceCourseId:params.referenceCourseId||undefined,documentaryReference:params.documentaryReference||undefined,includeHistorical:params.includeHistorical===true,date:today(now)});
+   return {ok:true,data:res};
+  });
+ }
+ return {read,access,routes,registrationApproval,inspectRga};
 }
 
 function f4MemberDirectorySort_(items,order){

@@ -74,7 +74,7 @@ class MemberStore extends Store{
 async function executeMember({db,auth,appCheck,token,appCheckToken,origin,body,hooks={},bindingAdmin=null,telemetry=null}){
  const acceptedTypes=bindingAdmin?[...types,'members.binding.associate']:types;
  const started=performance.now(),env=fence(),phases={authCalls:0,authMs:0};if(!env.emulator&&Object.keys(hooks).length)fail('DESTINATION_INVALID');
- if(!body||Object.keys(body).sort().join()!=='action,request'||!['memberPrepare','memberExecute','memberStatus','memberRecover','memberEnrollmentOpen','memberEnrollmentRead','memberEnrollmentPrepare','memberLegacyRegistrationStatus','memberRegistrationApproval'].includes(body.action))fail('COMMAND_TYPE_INVALID');
+ if(!body||Object.keys(body).sort().join()!=='action,request'||!['memberPrepare','memberExecute','memberStatus','memberRecover','memberEnrollmentOpen','memberEnrollmentRead','memberEnrollmentPrepare','memberLegacyRegistrationStatus','memberRegistrationApproval','memberInspectRga'].includes(body.action))fail('COMMAND_TYPE_INVALID');
  const phase=async(name,fn)=>{const t=performance.now();try{return await fn();}finally{phases[name]=(phases[name]||0)+performance.now()-t;}};
  const verifyActor=async()=>{phases.authCalls++;return phase('authMs',()=>authenticate(auth,token));};
  let store=null,key=null,result=null,validatedOperationId=null,validatedCommandType=null,validatedRoute=null;
@@ -108,6 +108,12 @@ async function executeMember({db,auth,appCheck,token,appCheckToken,origin,body,h
   if(store.selfMemberOnly||!commandEnabled('members.ingress.execute')||store.control.portalRoutes&&!store.control.portalRoutes.includes('/admin/ingressos-membros/cadastrar'))fail('PILOT_RESOURCE_DENIED');
   store.terminalStatus=true;
   const result=await store.transaction(()=>{store.guard();return run('(q)=>f4MemberOperationalReader_({config:nodeConfig,identity:nodeActor,clock:Date.now}).registrationApproval(q)',body.request);});
+  return {result,metrics:{...store.metrics,...phases,totalMs:performance.now()-started}};
+ }
+ if(body.action==='memberInspectRga'){
+  if(store.selfMemberOnly||!commandEnabled('members.ingress.execute'))fail('PILOT_RESOURCE_DENIED');
+  store.terminalStatus=true;
+  const result=await store.transaction(()=>{store.guard();return run('(q)=>f4MemberOperationalReader_({config:nodeConfig,identity:nodeActor,clock:Date.now}).inspectRga(q)',body.request);});
   return {result,metrics:{...store.metrics,...phases,totalMs:performance.now()-started}};
  }
  if(body.action.startsWith('memberEnrollment')&&!commandEnabled('members.onboarding.complete'))fail('PILOT_DISABLED');
