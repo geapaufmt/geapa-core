@@ -348,6 +348,9 @@ function buildRecordWritesInDomain(docsMap, personId, patch, now, environment) {
         C.need(head && head.id === arg.personId && head.kind === 'PERSON', 'RECONCILIATION_REQUIRED');
         const today = Utilities.formatDate(new Date(arg.now), 'America/Cuiaba', 'yyyy-MM-dd');
         const sanitized = P.patch(arg.patch, false, today);
+        if (Object.hasOwn(sanitized, 'birthplace') && typeof f4MemberGeo_ === 'function') {
+          Object.assign(sanitized, f4MemberGeo_().syncFlatFields(sanitized.birthplace));
+        }
         const nextPriv = P.validate({ ...oldPriv, ...sanitized, revision: oldPriv.revision + 1 });
         const ident = get('memberIdentities/' + arg.personId);
         C.need(ident && ident.idPessoa === arg.personId, 'UNRESOLVED_DEPENDENCY');
