@@ -139,7 +139,30 @@ test('Course catalog CRUD command lifecycle works for DIRETOR_ADMINISTRATIVO and
   docs['memberAuthzPolicies/FAST_MEMBER_ROLE'].actorSelector.roleKey = 'DIRETOR_ADMINISTRATIVO';
   docs['memberAuthzPolicies/FAST_MEMBER_ROLE'].actorSelector.actorScope = 'ADMINISTRACAO';
 
-  const db = database(docs);
+  const baseDb = database(docs);
+  const db = {
+    ...baseDb,
+    collection(name) {
+      if (name === 'memberCourseCatalog') {
+        return {
+          orderBy() { return this; },
+          limit(n) {
+            return {
+              async get() {
+                const rows = Object.keys(docs)
+                  .filter(p => p.startsWith('memberCourseCatalog/'))
+                  .sort()
+                  .slice(0, n)
+                  .map(p => ({ exists: true, ref: { path: p }, data: () => docs[p] }));
+                return { docs: rows, size: rows.length, empty: !rows.length };
+              }
+            };
+          }
+        };
+      }
+      return baseDb.collection(name);
+    }
+  };
   const iat = Math.floor(Date.now() / 1000);
   const tokenProject = fence().projectId;
   const auth = {

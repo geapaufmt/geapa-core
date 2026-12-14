@@ -63,7 +63,12 @@ function f4MemberEnrollmentContract_(){
    // Optional private historical facts. Birthplace is distinct from the broader city-of-origin field;
    // country of origin is not inferred from a Brazilian state or nationality.
    if(key==='sex'&&s)N(s.length<=60,'COMMAND_PAYLOAD_INVALID');
-   if(key==='stateCode'&&s)N(['AC','AL','AP','AM','BA','CE','DF','ES','GO','MA','MT','MS','MG','PA','PB','PR','PE','PI','RJ','RN','RS','RO','RR','SC','SP','SE','TO'].includes(s),'COMMAND_PAYLOAD_INVALID');
+   if(key==='stateCode'&&s){
+    const rawCc=String(p.countryCode||p.birthplace?.countryCode||'').trim().toUpperCase();
+    const isBr=rawCc==='BR'||(!rawCc&&!/^[A-Z]{2}-[A-Z0-9]{1,6}$/.test(s));
+    if(isBr)N(['AC','AL','AP','AM','BA','CE','DF','ES','GO','MA','MT','MS','MG','PA','PB','PR','PE','PI','RJ','RN','RS','RO','RR','SC','SP','SE','TO'].includes(s),'COMMAND_PAYLOAD_INVALID');
+    else N(/^[A-Z0-9-]{1,16}$/.test(s),'COMMAND_PAYLOAD_INVALID');
+   }
    if(key==='municipalityCode'&&s)N(/^\d{7}$/.test(s),'COMMAND_PAYLOAD_INVALID');
    if(key==='courseId'&&s)N(C.id(s),'COMMAND_PAYLOAD_INVALID');
    if(['lattes','linkedin','website','photoUrl'].includes(key)&&s)N(/^https:\/\/[^\s/@]+(?:\/[^\s]*)?$/.test(s),'COMMAND_PAYLOAD_INVALID');

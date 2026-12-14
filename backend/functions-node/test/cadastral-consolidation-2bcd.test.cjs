@@ -272,3 +272,92 @@ test('Correction reader CPF reveal shares rate-limit/audit controls and blocks R
     route: '/admin/correcoes-cadastrais/detalhe', params: { idSolicitacao: '${'a'.repeat(32)}', revelarDados: true, purpose: 'CADASTRAL_REGULARIZATION' }
   })`, {}), /CAPABILITY_REQUIRED|M13_AUTHZ_DENIED/);
 });
+
+test('Review fixes: readerQuery allows memberCourseCatalog, foreign subdivision persists, stale portal projection still masks socialName, and PEOPLE_DIRECTORY_READ cannot write courses', () => {
+  const { readerQuery } = require('../src/reader-query.cjs');
+  const fakeDb = {
+    collection(col) {
+      const state = { col, order: [], limitVal: null };
+      const q = {
+        orderBy(f, d) { state.order.push([f, d]); return q; },
+        limit(n) { state.limitVal = n; return q; },
+        getState() { return state; }
+      };
+      return q;
+    }
+  };
+  const q = readerQuery(fakeDb, {
+    collection: 'memberCourseCatalog',
+    filters: [],
+    limit: 100,
+    order: [{ field: '__name__', direction: 'ASCENDING' }]
+  }, decode);
+  assert.equal(q.getState().limitVal, 100);
+
+  const { docs, domain, now } = createHarness();
+  docs['memberPrivateProfiles/PERSON_000'] = {
+    schemaVersion: 'm1-memberPrivateProfiles-v2',
+    id: 'PERSON_000',
+    idPessoa: 'PERSON_000',
+    revision: 2,
+    origin: 'M13_COMMAND',
+    contactEmail: 'member@example.invalid',
+    academicReference: '202411801001',
+    socialName: 'Luna Clara Silva',
+    birthplace: {
+      countryCode: 'PT',
+      stateCode: 'PT-11',
+      subdivisionName: 'Lisboa',
+      municipalityCode: null,
+      municipalityName: 'Lisboa',
+      regionCode: null,
+      isCustom: false
+    },
+    countryCode: 'PT',
+    stateCode: 'PT-11',
+    city: 'Lisboa'
+  };
+  docs['memberPortalProfiles/PERSON_000'] = {
+    schemaVersion: 'member-portal-profile-v1',
+    idPessoa: 'PERSON_000',
+    sourceRevision: 999, // Stale mismatch vs head revision
+    socialName: 'Luna Clara Silva',
+    everydayName: 'Luna Silva',
+    greetingName: 'Luna'
+  };
+  // Ensure profile validation allows foreign subdivision PT-11
+  const profValid = JSON.parse(domain.run(`(doc) => f4MemberProfileContract_().validate(doc)`, docs['memberPrivateProfiles/PERSON_000']));
+  assert.equal(profValid.stateCode, 'PT-11');
+
+  // Ensure stale memberPortalProfiles does NOT leak civil displayName in people directory
+  docs['memberIdentities/PERSON_000'].displayName = 'Civil Secreto Rodrigues';
+  docs['memberIdentities/PERSON_000'].givenNames = 'Civil Secreto';
+  docs['memberIdentities/PERSON_000'].familyNames = 'Rodrigues';
+  docs['memberIdentities/PERSON_000'].institutionalCode = 'GEAPA-000010';
+  docs['memberRoleCatalog/CARGO-001'].roleKey = 'DIRETOR_ADMINISTRATIVO';
+  docs['memberFunctions/VIG-001'].scopeKey = 'ADMINISTRACAO';
+  docs['memberAuthzPolicies/FAST_MEMBER_ROLE'].actorSelector.roleKey = 'DIRETOR_ADMINISTRATIVO';
+  docs['memberAuthzPolicies/FAST_MEMBER_ROLE'].actorSelector.actorScope = 'ADMINISTRACAO';
+  docs['memberAuthzPolicies/FAST_MEMBER_ROLE'].capabilities = ['PEOPLE_DIRECTORY_READ'];
+  docs['memberAuthzPolicies/FAST_MEMBER_ROLE'].fieldMasks = { PEOPLE_DIRECTORY_READ: ['idPessoa', 'displayLabel', 'state', 'everydayName'] };
+  docs['memberAuthzPolicies/FAST_MEMBER_ROLE'].targets.allowedPersons = ['PERSON_000'];
+  docs['memberAuthzPolicies/FAST_MEMBER_ROLE'].targets.allowedResources = ['memberIdentities/PERSON_000', 'memberCurrentStates/PERSON_000'];
+  docs['memberOperationalConfig/portal'] = {
+    schemaVersion: 'member-operational-portal-v1',
+    id: 'portal',
+    revision: 1,
+    approvalRef: 'SYN_APP',
+    enabled: true,
+    commands: ['members.self.update'],
+    policyIds: ['FAST_MEMBER_ROLE']
+  };
+  const dirOut = JSON.parse(domain.run(`() => f4PeopleDirectoryReader_({ config: nodeConfig, identity: nodeActor, clock: () => ${now} }).read({
+    route: '/admin/pessoas', params: { query: '', category: '', state: '', role: '', order: 'name-asc', page: 1, pageSize: 25 }
+  })`, {}));
+  assert.equal(dirOut.data.items[0].displayLabel, 'Luna Clara Silva');
+  assert.equal(dirOut.data.items[0].givenNames, undefined);
+
+  // Read-only PEOPLE_DIRECTORY_READ policy must be denied manageCourses capability
+  const courseAccess = JSON.parse(domain.run(`() => f4MemberCourseCatalogCommands_().permissionsSummary(p => f4Firestore_().connect(nodeConfig).get(p), nodeConfig, nodeActor, ${now})`, {}));
+  assert.equal(courseAccess.canManageCourses, false);
+});

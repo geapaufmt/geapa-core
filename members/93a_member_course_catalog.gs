@@ -41,7 +41,7 @@ function f4MemberCourseCatalogCommands_() {
       if (!ALLOWED_ROLES.has(p.actorSelector.roleKey)) return false;
       if (p.actorSelector.roleKey === 'DIRETOR_ADMINISTRATIVO' && p.actorSelector.actorScope !== 'ADMINISTRACAO') return false;
       if (p.actorSelector.roleKey === 'PRESIDENTE' && p.actorSelector.actorScope !== 'PRESIDENCIA') return false;
-      if (!p.capabilities.some(c => ['MEMBERS_INGRESS_EXECUTE', 'PEOPLE_DIRECTORY_READ', 'INSTITUTIONAL_CONTACT_EDIT'].includes(c))) return false;
+      if (!p.capabilities.some(c => ['MEMBERS_INGRESS_EXECUTE', 'INSTITUTIONAL_CONTACT_EDIT'].includes(c))) return false;
       return actor.derived.currentFunctions.some(f =>
         f.roleKey === p.actorSelector.roleKey &&
         f.group === p.actorSelector.group &&

@@ -264,7 +264,7 @@ function f4MemberOperationalReader_({config,identity,clock=Date.now}){
    const get=p=>tx.get(p).data(),now=clock(),a=access(get,now);
    const coursePerms=typeof f4MemberCourseCatalogCommands_==='function'?f4MemberCourseCatalogCommands_().permissionsSummary(get,config,identity,now):{canManageCourses:false};
    N(a.ingress||a.technical||coursePerms.canManageCourses,'AUTHORIZATION_DENIED');
-   const queryFn=q=>{try{return db.query(q);}catch(e){if(/query|UNEXPECTED|MEMORY|NOT_SUPPORTED/i.test(String(e?.message||e?.code)))return [];throw e;}};
+   const queryFn=q=>{try{return db.query(q);}catch(e){if(!/QUERY_NOT_IN_PILOT/.test(String(e?.code||e?.message))&&/UNEXPECTED|MEMORY|NOT_SUPPORTED/i.test(String(e?.message||e?.code)))return [];throw e;}};
    if(Object.hasOwn(params,'testMask')){
     C.exact(params,['testMask']);
     N(coursePerms.canManageCourses||a.technical,'AUTHORIZATION_DENIED');

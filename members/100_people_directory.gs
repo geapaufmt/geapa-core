@@ -78,10 +78,11 @@ function f4PeopleDirectory_({config,identity,clock=Date.now}) {
   const ident=target.d['memberIdentities/'+id]||person;
   const rawPortal=get('memberPortalProfiles/'+id);
   const portalProf=rawPortal&&rawPortal.sourceRevision===h.revision?rawPortal:null;
-  const social=typeof portalProf?.socialName==='string'?portalProf.socialName.trim():'';
+  const social=typeof rawPortal?.socialName==='string'?rawPortal.socialName.trim():'';
   const nick=typeof portalProf?.nickname==='string'?portalProf.nickname.trim():'';
   const includeExtendedNames=mask.includes('everydayName')||mask.some(f=>['state','functions','relations','history'].includes(f));
-  const nom=includeExtendedNames?f4MemberNames_().present(ident,portalProf):null;
+  const presentProfile=portalProf||(social?{socialName:social}:null);
+  const nom=includeExtendedNames?f4MemberNames_().present(ident,presentProfile):null;
   const dto={idPessoa:id,displayLabel:social||person.displayName,...(nom?{everydayName:nom.everydayName}:{}),...(social?{socialName:social}:{}),...(nick?{nickname:nick}:{}),...(!social&&includeExtendedNames&&Object.hasOwn(person,'givenNames')?{givenNames:person.givenNames,familyNames:person.familyNames}:{}),...(person.institutionalCode?{institutionalCode:person.institutionalCode}:{})};
   if(mask.includes('state'))dto.state=d.state.state;
   if(mask.includes('categories'))dto.categories=categories;
@@ -118,8 +119,9 @@ function f4PeopleDirectory_({config,identity,clock=Date.now}) {
       if(r?.kind!=='BOARD_PROCEDURE'||r.procedure?.type!=='ADVISOR_APPOINTMENT'||r.procedure?.enactment?.state!=='ENACTED')continue;
       const fnId=r.procedure.enactment.functionId,rfId=r.procedure.enactment.responsibleFunctionId;
       if(!fnId||!rfId||!x.derived.currentFunctions.some(f=>f.idVigencia===fnId))continue;
-      const rf=get('memberFunctions/'+rfId),dirId=rf?get('memberIdentities/'+rf.idPessoa):null;
-      if(dirId?.displayName)responsibleByFnId[fnId]=dirId.displayName;
+      const rf=get('memberFunctions/'+rfId),dirId=rf?get('memberIdentities/'+rf.idPessoa):null,dirPortal=rf?get('memberPortalProfiles/'+rf.idPessoa):null;
+      const dirSocial=typeof dirPortal?.socialName==='string'?dirPortal.socialName.trim():'';
+      if(dirSocial||dirId?.displayName)responsibleByFnId[fnId]=dirSocial||dirId.displayName;
      }
     }
     if(detail.functions){

@@ -115,7 +115,7 @@ async function manageMemberCourseCatalog({ db, auth, appCheck, token, appCheckTo
   const result = await store.transaction(() => run(
     `(x)=>{
       const M=f4MemberCourseCatalogCommands_(),o={config:nodeConfig,identity:nodeActor,clock:Date.now};
-      const qFn=q=>{try{return f4Firestore_().connect(nodeConfig).query(q);}catch(e){if(/query|UNEXPECTED|MEMORY|NOT_SUPPORTED/i.test(String(e?.message||e?.code)))return [];throw e;}};
+      const qFn=q=>{try{return f4Firestore_().connect(nodeConfig).query(q);}catch(e){if(!/QUERY_NOT_IN_PILOT/.test(String(e?.code||e?.message))&&/UNEXPECTED|MEMORY|NOT_SUPPORTED/i.test(String(e?.message||e?.code)))return [];throw e;}};
       if(x.action==="memberCourseCatalogPreview"){
         f4Core_().exact(x.request,["operationId","input"]);
         f4Core_().need(f4Core_().op(x.request.operationId),"COMMAND_PAYLOAD_INVALID");
