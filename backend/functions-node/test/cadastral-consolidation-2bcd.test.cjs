@@ -492,3 +492,258 @@ test('Documentary-only course identification persists academicContext across PRE
     E.validate(enr);
   }`, {}), /SCHEMA_INVALID/);
 });
+
+test('planMutation M13 allows derived memberPrivateProfiles fields while blocking tampered values with M13_AUTHZ_DENIED', () => {
+  const { docs: baseDocs, now } = createHarness();
+  const docs = { ...baseDocs };
+  const touched = new Set();
+  const domain = createDomain((msg) => {
+    const req = JSON.parse(msg);
+    if (req.kind === 'guard') return 'null';
+    if (req.kind === 'inspect') {
+      return JSON.stringify({
+        environment: 'SYNTHETIC_LOCAL',
+        projectId: 'demo-geapa-functions-local',
+        database: '(default)',
+        readSet: [...touched].map((p) => ({ path: p, exists: docs[p] !== undefined, updateTime: null, revision: docs[p]?.revision ?? docs[p]?.sourceRevision ?? null }))
+      });
+    }
+    if (req.kind === 'preview') return JSON.stringify({ transaction: 'NODE_SDK', writes: (req.effects || []).map((w) => ({ update: { name: w.path, fields: {} } })) });
+    if (req.kind === 'pilotConfig') return JSON.stringify({ root: '', shared: true, executor: 'CANONICAL_READ_ONLY', settings: { enabled: true, commands: ['members.self.update', 'members.profile.correct'], policyIds: ['FAST_MEMBER_ROLE', docs['memberAuthorityControl/MEMBERS'].selfReadPolicy.policyId], jobs: [] } });
+    if (req.kind === 'auditClock') return JSON.stringify(now + 100);
+    if (req.kind === 'get') {
+      touched.add(req.path);
+      return JSON.stringify(docs[req.path] === undefined ? null : encode(docs[req.path]));
+    }
+    if (req.kind === 'getAll') {
+      req.paths.forEach((p) => touched.add(p));
+      return JSON.stringify(req.paths.map((p) => (docs[p] === undefined ? null : encode(docs[p]))));
+    }
+    if (req.kind === 'write') {
+      const decoded = req.mode === 'delete' ? null : decode(req.data);
+      if (req.mode === 'delete') delete docs[req.path];
+      else docs[req.path] = decoded;
+      return JSON.stringify({ ok: true });
+    }
+    if (req.kind === 'query') return JSON.stringify([]);
+    throw new Error('UNEXPECTED_IO_' + req.kind);
+  });
+  domain.run('(x)=>nodeIdentity(x)', { uid: 'CF_ADMIN', expiresAt: now + 60000 });
+  const pid = 'PES-000001';
+  const uid = 'CF_ADMIN';
+  docs['memberPrivateProfiles/' + pid] = {
+    schemaVersion: 'm1-memberPrivateProfiles-v2',
+    id: pid,
+    idPessoa: pid,
+    revision: 1,
+    origin: 'SYNTHETIC_M1',
+    contactEmail: 'ana@example.invalid',
+    academicReference: '202411801001',
+    phone: '+5566999887766',
+    phoneConfirmationStatus: 'HISTORICAL_UNCONFIRMED',
+    sex: '',
+    birthDate: '',
+    countryCode: '',
+    stateCode: '',
+    city: '',
+    municipalityCode: '',
+    birthplace: null,
+    declinedComplementary: ['sex'],
+    socialName: ''
+  };
+  if (!docs['memberAggregateHeads/' + pid].paths.includes('memberPrivateProfiles/' + pid)) {
+    docs['memberAggregateHeads/' + pid].paths.push('memberPrivateProfiles/' + pid);
+  }
+  const sp = docs['memberAuthorityControl/MEMBERS'].selfReadPolicy;
+  docs['memberAuthzPolicies/' + sp.policyId] = {
+    ...docs['memberAuthzPolicies/' + sp.policyId],
+    capabilities: ['MEMBERS_SELF_UPDATE'],
+    fieldMasks: {
+      MEMBERS_SELF_UPDATE: ['socialName', 'sex', 'birthplace', 'phone', 'phoneConfirmationStatus', 'stateCode', 'city', 'municipalityCode', 'declinedComplementary']
+    }
+  };
+  docs['memberRoleCatalog/CARGO-001'].roleKey = 'DIRETOR_ADMINISTRATIVO';
+  docs['memberFunctions/VIG-001'].scopeKey = 'ADMINISTRACAO';
+  docs['memberAuthzPolicies/FAST_MEMBER_ROLE'] = {
+    ...docs['memberAuthzPolicies/FAST_MEMBER_ROLE'],
+    capabilities: ['MEMBERS_PROFILE_CORRECT'],
+    actorSelector: { kind: 'ROLE', roleKey: 'DIRETOR_ADMINISTRATIVO', group: 'DIRETORIA', actorScope: 'ADMINISTRACAO' },
+    targets: {
+      ownPerson: false,
+      allowedTargetScopes: ['ADMINISTRACAO'],
+      allowedBoards: [],
+      allowedRoles: [],
+      allowedPersons: [pid],
+      allowedResources: ['memberPrivateProfiles/' + pid],
+      commandScopes: ['PROFILE_CORRECTION']
+    },
+    fieldMasks: {
+      MEMBERS_PROFILE_CORRECT: ['entrySemester', 'phone']
+    }
+  };
+  docs['memberEvidenceAttestations/EV_001'] = {
+    schemaVersion: 'member-evidence-attestation-v13',
+    id: 'EV_001',
+    revision: 1,
+    active: true,
+    kind: 'CADASTRAL_EVIDENCE',
+    holderId: pid,
+    linkId: null,
+    targetResourceIds: ['memberPrivateProfiles/' + pid],
+    effect: 'PROFILE_CORRECTION',
+    effectiveDate: '2026-12-14',
+    issuerRef: 'ADM_001',
+    approvalRef: 'APP_001',
+    contentHash: 'a'.repeat(64),
+    verifiedAt: sp.issuedAt,
+    expiresAt: sp.expiresAt
+  };
+
+  // Contract patch preserves explicit flat geo fields while omitting unrequested countryCode
+  const patchOut = JSON.parse(domain.run(`() => {
+    const p = f4MemberProfileContract_().patch({
+      socialName: 'Luna Sintética',
+      sex: 'Feminino',
+      birthplace: { countryCode: 'BR', stateCode: 'MT', municipalityCode: '5107909' },
+      stateCode: 'MT',
+      city: 'Sinop',
+      municipalityCode: '5107909'
+    }, true, '2026-12-14');
+    return Object.keys(p).sort();
+  }`, {}));
+  assert.deepEqual(patchOut, ['birthplace', 'city', 'municipalityCode', 'sex', 'socialName', 'stateCode']);
+
+  const runPlan = (kind, cap, sourceId, fnId, actorScope, fieldMask, mutatedData) => {
+    touched.clear();
+    return domain.run(`(inp) => {
+    const F = f4Firestore_(), P = f4MemberMutationPlan_(), K = f4MemberAuthzContracts_();
+    const db = F.connect(nodeConfig);
+    return db.transaction(tx => {
+      const get = p => tx.get(p).data();
+      const head = get('memberAggregateHeads/${pid}');
+      const ctrl = get('memberAuthorityControl/MEMBERS');
+      const sub = get('memberAuthzSubjects/${pid}');
+      const bnd = get('memberAuthBindings/${uid}');
+      const authDoc = get('memberAuthzPolicies/' + inp.sourceId);
+      const req = {
+        schemaVersion: 'member-authz-request-v13',
+        uid: '${uid}',
+        kind: inp.kind,
+        capability: inp.cap,
+        sourceId: inp.sourceId,
+        functionId: inp.fnId,
+        actorScope: inp.actorScope,
+        expected: {
+          authorityEpoch: ctrl.epoch,
+          policyEpoch: ctrl.policyEpoch,
+          readAuthzEpoch: ctrl.readAuthzEpoch,
+          subjectEpoch: sub.authzEpoch,
+          bindingVersion: bnd.bindingVersion,
+          personRevision: head.revision,
+          authorizationRevision: authDoc.revision
+        },
+        tokenExpiresAt: authDoc.expiresAt,
+        admissionExpiresAt: authDoc.expiresAt,
+        target: {
+          personId: '${pid}',
+          scopeKey: inp.actorScope,
+          boardId: null,
+          roleKey: null,
+          resources: ['memberPrivateProfiles/${pid}'],
+          caseId: inp.kind === 'ROLE' ? 'CORR_001' : null,
+          purpose: inp.kind === 'ROLE' ? 'PROFILE_CORRECTION' : null,
+          fieldMask: inp.fieldMask,
+          linkId: null,
+          effect: inp.kind === 'ROLE' ? 'PROFILE_CORRECTION' : null,
+          effectiveDate: inp.kind === 'ROLE' ? '2026-12-14' : null
+        },
+        evidenceRefs: inp.kind === 'ROLE' ? ['EV_001'] : []
+      };
+      const proof = f4MemberAuthz_().authorize(get, req, ${now + 50}).proof;
+      return P.planMutation(tx, {
+        id: '${pid}',
+        expected: head.revision,
+        changes: [{ path: 'memberPrivateProfiles/${pid}', expectedRevision: 1, data: inp.mutatedData }],
+        now: ${now + 50},
+        boardExpected: {},
+        mode: 'M13',
+        authorization: { request: req, proof },
+        deadline: ${now + 60000}
+      }).kind;
+    });
+  }`, { kind, cap, sourceId, fnId, actorScope, fieldMask, mutatedData });
+  };
+
+  const base = { ...docs['memberPrivateProfiles/' + pid], revision: 2 };
+  // Positive 1: birthplace + sex with derived countryCode/stateCode/municipalityCode/city & auto-pruned declinedComplementary
+  const bpBr = JSON.parse(domain.run(`() => f4MemberGeo_().normalizeBirthplace({ countryCode: 'BR', stateCode: 'MT', municipalityCode: '5107909' })`, {}));
+  assert.equal(JSON.parse(runPlan('SELF', 'MEMBERS_SELF_UPDATE', sp.policyId, null, null, ['birthplace', 'sex', 'socialName'], {
+    ...base,
+    socialName: 'Luna Sintética',
+    sex: 'Feminino',
+    birthplace: bpBr,
+    countryCode: 'BR',
+    stateCode: 'MT',
+    municipalityCode: '5107909',
+    city: 'Sinop',
+    declinedComplementary: []
+  })), 'TP');
+
+  // Positive 2: foreign PT-11 birthplace synced flat fields
+  const bpPt = JSON.parse(domain.run(`() => f4MemberGeo_().normalizeBirthplace({ countryCode: 'PT', stateCode: 'PT-11', municipalityName: 'Lisboa' })`, {}));
+  assert.equal(JSON.parse(runPlan('SELF', 'MEMBERS_SELF_UPDATE', sp.policyId, null, null, ['birthplace'], {
+    ...base,
+    birthplace: bpPt,
+    countryCode: 'PT',
+    stateCode: 'PT-11',
+    municipalityCode: '',
+    city: 'Lisboa'
+  })), 'TP');
+
+  // Positive 3: 1-click phone confirm deriving phoneConfirmedAt === now
+  assert.equal(JSON.parse(runPlan('SELF', 'MEMBERS_SELF_UPDATE', sp.policyId, null, null, ['phoneConfirmationStatus'], {
+    ...base,
+    phoneConfirmationStatus: 'CONFIRMED',
+    phoneConfirmedAt: now + 50
+  })), 'TP');
+
+  // Positive 4: entrySemester correction deriving entrySemesterSource === 'DECLARED'
+  assert.equal(JSON.parse(runPlan('ROLE', 'MEMBERS_PROFILE_CORRECT', 'FAST_MEMBER_ROLE', 'VIG-001', 'ADMINISTRACAO', ['entrySemester'], {
+    ...base,
+    entrySemester: '2025/1',
+    entrySemesterSource: 'DECLARED'
+  })), 'TP');
+
+  // Negative 1: tampered countryCode mismatched with birthplace -> M13_AUTHZ_DENIED
+  assert.throws(() => runPlan('SELF', 'MEMBERS_SELF_UPDATE', sp.policyId, null, null, ['birthplace'], {
+    ...base,
+    birthplace: bpBr,
+    countryCode: 'AR',
+    stateCode: 'MT',
+    municipalityCode: '5107909',
+    city: 'Sinop'
+  }), /M13_AUTHZ_DENIED/);
+
+  // Negative 2: tampered phoneConfirmedAt !== x.now -> M13_AUTHZ_DENIED
+  assert.throws(() => runPlan('SELF', 'MEMBERS_SELF_UPDATE', sp.policyId, null, null, ['phoneConfirmationStatus'], {
+    ...base,
+    phoneConfirmationStatus: 'CONFIRMED',
+    phoneConfirmedAt: now + 999
+  }), /M13_AUTHZ_DENIED/);
+
+  // Negative 3: entrySemesterSource without entrySemester in fieldMask -> M13_AUTHZ_DENIED
+  assert.throws(() => runPlan('ROLE', 'MEMBERS_PROFILE_CORRECT', 'FAST_MEMBER_ROLE', 'VIG-001', 'ADMINISTRACAO', ['phone'], {
+    ...base,
+    phone: '+5566999887700',
+    phoneConfirmationStatus: 'CONFIRMED',
+    phoneConfirmedAt: now + 50,
+    entrySemesterSource: 'DECLARED'
+  }), /M13_AUTHZ_DENIED/);
+
+  // Negative 4: unrequested declinedComplementary addition -> M13_AUTHZ_DENIED
+  assert.throws(() => runPlan('SELF', 'MEMBERS_SELF_UPDATE', sp.policyId, null, null, ['sex'], {
+    ...base,
+    sex: 'Feminino',
+    declinedComplementary: ['birthDate']
+  }), /M13_AUTHZ_DENIED/);
+});

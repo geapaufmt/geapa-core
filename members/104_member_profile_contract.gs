@@ -72,11 +72,11 @@ function f4MemberProfileContract_() {
     }
     const rawBp = Object.hasOwn(enrollment, 'birthplace') ? enrollment.birthplace : undefined;
     Object.assign(out, E.profile(enrollment, today));
-    if (rawBp !== undefined && !Object.hasOwn(raw, 'countryCode')) {
-      delete out.countryCode;
-      delete out.stateCode;
-      delete out.municipalityCode;
-      delete out.city;
+    if (rawBp !== undefined) {
+      if (!Object.hasOwn(raw, 'countryCode')) delete out.countryCode;
+      if (!Object.hasOwn(raw, 'stateCode')) delete out.stateCode;
+      if (!Object.hasOwn(raw, 'municipalityCode')) delete out.municipalityCode;
+      if (!Object.hasOwn(raw, 'city')) delete out.city;
     }
     if (self && Object.hasOwn(out, 'phoneConfirmationStatus') && out.phoneConfirmationStatus !== 'CONFIRMED') {
       N(false, 'COMMAND_PAYLOAD_INVALID');
