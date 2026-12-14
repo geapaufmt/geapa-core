@@ -10,6 +10,7 @@ Object.assign(process.env, {
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const { Timestamp } = require('firebase-admin/firestore');
 const { seed } = require('./fixtures.cjs');
 const { decode } = require('../src/firestore.cjs');
 const { createDomain } = require('../src/domain.cjs');
@@ -153,7 +154,7 @@ test('Course catalog CRUD command lifecycle works for DIRETOR_ADMINISTRATIVO and
                   .filter(p => p.startsWith('memberCourseCatalog/'))
                   .sort()
                   .slice(0, n)
-                  .map(p => ({ exists: true, ref: { path: p }, data: () => docs[p] }));
+                  .map(p => ({ exists: true, ref: { path: p }, updateTime: Timestamp.fromMillis(now), data: () => docs[p] }));
                 return { docs: rows, size: rows.length, empty: !rows.length };
               }
             };

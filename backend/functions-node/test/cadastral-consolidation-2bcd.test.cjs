@@ -295,11 +295,13 @@ test('Review fixes: readerQuery allows memberCourseCatalog, foreign subdivision 
   assert.equal(q.getState().limitVal, 100);
 
   const { docs, domain, now } = createHarness();
-  docs['memberPrivateProfiles/PERSON_000'] = {
+  const pid = docs['memberAuthBindings/CF_ADMIN'].idPessoa;
+  const headRev = (docs['memberAggregateHeads/' + pid] && docs['memberAggregateHeads/' + pid].revision) || 1;
+  docs['memberPrivateProfiles/' + pid] = {
     schemaVersion: 'm1-memberPrivateProfiles-v2',
-    id: 'PERSON_000',
-    idPessoa: 'PERSON_000',
-    revision: 2,
+    id: pid,
+    idPessoa: pid,
+    revision: headRev,
     origin: 'M13_COMMAND',
     contactEmail: 'member@example.invalid',
     academicReference: '202411801001',
@@ -317,31 +319,31 @@ test('Review fixes: readerQuery allows memberCourseCatalog, foreign subdivision 
     stateCode: 'PT-11',
     city: 'Lisboa'
   };
-  docs['memberPortalProfiles/PERSON_000'] = {
+  docs['memberPortalProfiles/' + pid] = {
     schemaVersion: 'member-portal-profile-v1',
-    idPessoa: 'PERSON_000',
-    sourceRevision: 999, // Stale mismatch vs head revision
+    idPessoa: pid,
+    sourceRevision: headRev + 999, // Stale mismatch vs head revision
     socialName: 'Luna Clara Silva',
     everydayName: 'Luna Silva',
     greetingName: 'Luna'
   };
   // Ensure profile validation allows foreign subdivision PT-11
-  const profValid = JSON.parse(domain.run(`(doc) => f4MemberProfileContract_().validate(doc)`, docs['memberPrivateProfiles/PERSON_000']));
+  const profValid = JSON.parse(domain.run(`(doc) => f4MemberProfileContract_().validate(doc)`, docs['memberPrivateProfiles/' + pid]));
   assert.equal(profValid.stateCode, 'PT-11');
 
   // Ensure stale memberPortalProfiles does NOT leak civil displayName in people directory
-  docs['memberIdentities/PERSON_000'].displayName = 'Civil Secreto Rodrigues';
-  docs['memberIdentities/PERSON_000'].givenNames = 'Civil Secreto';
-  docs['memberIdentities/PERSON_000'].familyNames = 'Rodrigues';
-  docs['memberIdentities/PERSON_000'].institutionalCode = 'GEAPA-000010';
+  docs['memberIdentities/' + pid].displayName = 'Civil Secreto Rodrigues';
+  docs['memberIdentities/' + pid].givenNames = 'Civil Secreto';
+  docs['memberIdentities/' + pid].familyNames = 'Rodrigues';
+  docs['memberIdentities/' + pid].institutionalCode = 'GEAPA-000010';
   docs['memberRoleCatalog/CARGO-001'].roleKey = 'DIRETOR_ADMINISTRATIVO';
   docs['memberFunctions/VIG-001'].scopeKey = 'ADMINISTRACAO';
   docs['memberAuthzPolicies/FAST_MEMBER_ROLE'].actorSelector.roleKey = 'DIRETOR_ADMINISTRATIVO';
   docs['memberAuthzPolicies/FAST_MEMBER_ROLE'].actorSelector.actorScope = 'ADMINISTRACAO';
   docs['memberAuthzPolicies/FAST_MEMBER_ROLE'].capabilities = ['PEOPLE_DIRECTORY_READ'];
   docs['memberAuthzPolicies/FAST_MEMBER_ROLE'].fieldMasks = { PEOPLE_DIRECTORY_READ: ['idPessoa', 'displayLabel', 'state', 'everydayName'] };
-  docs['memberAuthzPolicies/FAST_MEMBER_ROLE'].targets.allowedPersons = ['PERSON_000'];
-  docs['memberAuthzPolicies/FAST_MEMBER_ROLE'].targets.allowedResources = ['memberIdentities/PERSON_000', 'memberCurrentStates/PERSON_000'];
+  docs['memberAuthzPolicies/FAST_MEMBER_ROLE'].targets.allowedPersons = [pid];
+  docs['memberAuthzPolicies/FAST_MEMBER_ROLE'].targets.allowedResources = ['memberIdentities/' + pid, 'memberCurrentStates/' + pid];
   docs['memberOperationalConfig/portal'] = {
     schemaVersion: 'member-operational-portal-v1',
     id: 'portal',
@@ -354,8 +356,10 @@ test('Review fixes: readerQuery allows memberCourseCatalog, foreign subdivision 
   const dirOut = JSON.parse(domain.run(`() => f4PeopleDirectoryReader_({ config: nodeConfig, identity: nodeActor, clock: () => ${now} }).read({
     route: '/admin/pessoas', params: { query: '', category: '', state: '', role: '', order: 'name-asc', page: 1, pageSize: 25 }
   })`, {}));
-  assert.equal(dirOut.data.items[0].displayLabel, 'Luna Clara Silva');
-  assert.equal(dirOut.data.items[0].givenNames, undefined);
+  const dirItem = dirOut.data.items.find(x => x.idPessoa === pid);
+  assert.ok(dirItem);
+  assert.equal(dirItem.displayLabel, 'Luna Clara Silva');
+  assert.equal(dirItem.givenNames, undefined);
 
   // Read-only PEOPLE_DIRECTORY_READ policy must be denied manageCourses capability
   const courseAccess = JSON.parse(domain.run(`() => f4MemberCourseCatalogCommands_().permissionsSummary(p => f4Firestore_().connect(nodeConfig).get(p), nodeConfig, nodeActor, ${now})`, {}));
