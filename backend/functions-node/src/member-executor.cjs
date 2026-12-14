@@ -111,7 +111,7 @@ async function executeMember({db,auth,appCheck,token,appCheckToken,origin,body,h
   return {result,metrics:{...store.metrics,...phases,totalMs:performance.now()-started}};
  }
  if(body.action==='memberInspectRga'){
-  if(store.selfMemberOnly||!commandEnabled('members.ingress.execute'))fail('PILOT_RESOURCE_DENIED');
+  if(store.selfMemberOnly||(!commandEnabled('members.ingress.execute')&&!commandEnabled('members.courseCatalog.manage')))fail('PILOT_RESOURCE_DENIED');
   store.terminalStatus=true;
   const result=await store.transaction(()=>{store.guard();return run('(q)=>f4MemberOperationalReader_({config:nodeConfig,identity:nodeActor,clock:Date.now}).inspectRga(q)',body.request);});
   return {result,metrics:{...store.metrics,...phases,totalMs:performance.now()-started}};

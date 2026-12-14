@@ -5,9 +5,29 @@ function f4MemberCourseCatalogCommands_() {
   const COURSE_INDEX_PATH = 'institutionalCourseIndex/current';
   const TYPE = 'members.courseCatalog.manage';
   const ACTIONS = ['COURSE_UPSERT', 'COURSE_SET_ELIGIBILITY', 'COURSE_SET_PRIMARY', 'COURSE_DEACTIVATE'];
-  const ALLOWED_ROLES = new Set(['DIRETOR_ADMINISTRATIVO', 'PRESIDENTE']);
+  const ALLOWED_ROLES = new Set(['DIRETOR_ADMINISTRATIVO', 'PRESIDENTE', 'VICE_PRESIDENTE']);
+  const Cal = typeof f4ActivitiesDate_ === 'function'
+    ? f4ActivitiesDate_()
+    : { civilDate: n => Utilities.formatDate(new Date(n), 'America/Cuiaba', 'yyyy-MM-dd') };
   const hash = v => C.hash(F.encode(v));
   const hex = x => typeof x === 'string' && /^[a-f0-9]{64}$/.test(x);
+
+  function hasActiveSubstitution(get, boardId, personId, functionId, now) {
+    const sub = get('institutionalPresidentialSubstitutions/current') || get('institutionalRegistryControl/current')?.presidentialSubstitution || null;
+    return !!(
+      sub &&
+      sub.active === true &&
+      sub.boardId === boardId &&
+      sub.personId === personId &&
+      sub.functionId === functionId &&
+      Number.isSafeInteger(sub.startsAt) &&
+      Number.isSafeInteger(sub.endsAt) &&
+      sub.startsAt <= now &&
+      now < sub.endsAt &&
+      typeof sub.reason === 'string' &&
+      sub.reason.trim().length >= 5
+    );
+  }
 
   function cleanText(v, max = 500, min = 0) {
     N(typeof v === 'string', 'COMMAND_PAYLOAD_INVALID');
@@ -31,38 +51,67 @@ function f4MemberCourseCatalogCommands_() {
         validUntil: Math.min(identity.expiresAt, C.ms(technical.expiresAt), now + 60000)
       };
     }
-    N(settings?.enabled === true && Array.isArray(settings.policyIds), 'ACCESS_REVOKED');
+    const regControl = get('institutionalRegistryControl/current');
+    const candidatePolicyIds = [...new Set([
+      ...(Array.isArray(settings?.policyIds) ? settings.policyIds : []),
+      ...(Array.isArray(regControl?.policyIds) ? regControl.policyIds : [])
+    ])];
+    N(settings?.enabled === true && candidatePolicyIds.length > 0, 'ACCESS_REVOKED');
     const actor = f4MemberAuthz_().identify(get, identity.uid, now);
     const K = f4MemberAuthzContracts_();
-    const matchedPolicies = settings.policyIds.map(id => get('memberAuthzPolicies/' + id)).filter(p => {
-      if (!p || !p.active || p.proofKind !== 'ROLE' || p.targets?.ownPerson) return false;
+    const matched = [];
+    for (const id of candidatePolicyIds) {
+      const p = get('memberAuthzPolicies/' + id);
+      if (!p || !p.active || p.proofKind !== 'ROLE' || p.targets?.ownPerson) continue;
       K.policy(p);
-      if (!(C.ms(p.issuedAt) <= now && now < C.ms(p.expiresAt))) return false;
-      if (!ALLOWED_ROLES.has(p.actorSelector.roleKey)) return false;
-      if (p.actorSelector.roleKey === 'DIRETOR_ADMINISTRATIVO' && p.actorSelector.actorScope !== 'ADMINISTRACAO') return false;
-      if (p.actorSelector.roleKey === 'PRESIDENTE' && p.actorSelector.actorScope !== 'PRESIDENCIA') return false;
-      if (!p.capabilities.some(c => ['MEMBERS_INGRESS_EXECUTE', 'INSTITUTIONAL_CONTACT_EDIT'].includes(c))) return false;
-      return actor.derived.currentFunctions.some(f =>
-        f.roleKey === p.actorSelector.roleKey &&
+      if (!(C.ms(p.issuedAt) <= now && now < C.ms(p.expiresAt))) continue;
+      const roleKey = p.actorSelector.roleKey;
+      if (!ALLOWED_ROLES.has(roleKey)) continue;
+      if (roleKey === 'DIRETOR_ADMINISTRATIVO' && p.actorSelector.actorScope !== 'ADMINISTRACAO') continue;
+      if (['PRESIDENTE', 'VICE_PRESIDENTE'].includes(roleKey) && p.actorSelector.actorScope !== 'PRESIDENCIA') continue;
+      const hasCap = p.capabilities.includes('MEMBERS_INGRESS_EXECUTE') ||
+        (p.capabilities.includes('INSTITUTIONAL_CONTACT_EDIT') && p.fieldMasks?.INSTITUTIONAL_CONTACT_EDIT?.includes('courses'));
+      if (!hasCap) continue;
+      const fn = actor.derived.currentFunctions.find(f =>
+        f.roleKey === roleKey &&
         f.group === p.actorSelector.group &&
         f.scopeKey === p.actorSelector.actorScope &&
         actor.actor.M.functionEligible(actor.derived.state.state, actor.actor.d['memberRoleCatalog/' + f.idCargo])
       );
-    });
-    N(matchedPolicies.length > 0, 'AUTHORIZATION_DENIED');
-    const roleKey = matchedPolicies.some(p => p.actorSelector.roleKey === 'PRESIDENTE') ? 'PRESIDENTE' : 'DIRETOR_ADMINISTRATIVO';
+      if (fn) matched.push({ policy: p, fn });
+    }
+    N(matched.length > 0, 'AUTHORIZATION_DENIED');
+
+    let selected = matched.find(m => m.fn.roleKey === 'PRESIDENTE') ||
+      matched.find(m => m.fn.roleKey === 'DIRETOR_ADMINISTRATIVO') ||
+      null;
+    let substitutionKind = null;
+    if (!selected) {
+      const viceMatch = matched.find(m => m.fn.roleKey === 'VICE_PRESIDENTE');
+      N(viceMatch, 'AUTHORIZATION_DENIED');
+      const boardIds = Array.isArray(regControl?.boardIds) && regControl.boardIds.length ? regControl.boardIds : [viceMatch.fn.idDiretoria];
+      N(boardIds.includes(viceMatch.fn.idDiretoria), 'AUTHORIZATION_DENIED');
+      const comp = f4InstitutionalMinutes_().composition(get, config, viceMatch.fn.idDiretoria, Cal.civilDate(now));
+      N(comp.people.some(person => person.personId === actor.binding.idPessoa), 'AUTHORIZATION_DENIED');
+      const boardHasPresident = comp.people.some(person => person.functions.some(f => f.roleKey === 'PRESIDENTE'));
+      const explicitSub = hasActiveSubstitution(get, viceMatch.fn.idDiretoria, actor.binding.idPessoa, viceMatch.fn.idVigencia, now);
+      N(!boardHasPresident || explicitSub, 'PRESIDENTIAL_SUBSTITUTION_REQUIRED');
+      selected = viceMatch;
+      substitutionKind = !boardHasPresident ? 'PRESIDENTIAL_VACANCY' : 'EXPLICIT_SUBSTITUTION';
+    }
     const validUntil = Math.min(
       identity.expiresAt,
       C.ms(actor.state.validUntil),
       C.ms(actor.derived.state.validUntil),
-      ...matchedPolicies.map(p => C.ms(p.expiresAt)),
+      ...matched.map(m => C.ms(m.policy.expiresAt)),
       now + 60000
     );
     return {
       technical: false,
       personId: actor.binding.idPessoa,
-      roleKey,
-      policyRefs: matchedPolicies.map(p => ({ id: p.id, revision: p.revision })),
+      roleKey: selected.fn.roleKey,
+      substitutionKind,
+      policyRefs: matched.map(m => ({ id: m.policy.id, revision: m.policy.revision })),
       validUntil
     };
   }
@@ -70,10 +119,13 @@ function f4MemberCourseCatalogCommands_() {
   function permissionsSummary(get, config, identity, now) {
     try {
       const a = resolveAccess(get, config, identity, now);
-      return { canManageCourses: true, roleKey: a.roleKey };
+      return { canManageCourses: true, roleKey: a.roleKey, substitutionKind: a.substitutionKind || null, substitutionRequiredHint: false };
     } catch (e) {
-      if (['ACCESS_REVOKED', 'AUTHORIZATION_DENIED', 'AUTH_BINDING_INVALID', 'M13_AUTHZ_DENIED'].includes(e?.code)) {
-        return { canManageCourses: false, roleKey: null };
+      if (e?.code === 'PRESIDENTIAL_SUBSTITUTION_REQUIRED') {
+        return { canManageCourses: false, roleKey: null, substitutionKind: null, substitutionRequiredHint: true };
+      }
+      if (['ACCESS_REVOKED', 'AUTHORIZATION_DENIED', 'AUTH_BINDING_INVALID', 'M13_AUTHZ_DENIED', 'MEETING_OUTSIDE_BOARD', 'BOARD_COMPOSITION_UNAVAILABLE'].includes(e?.code)) {
+        return { canManageCourses: false, roleKey: null, substitutionKind: null, substitutionRequiredHint: false };
       }
       throw e;
     }
@@ -196,7 +248,8 @@ function f4MemberCourseCatalogCommands_() {
         writes.push({ path: regPath, data: { ...reg, revision: reg.revision + 1, courseIds: nextCourseIds } });
       }
       const nextIndexIds = [...new Set([...cIdx.courseIds, raw.id])].sort();
-      writes.push({ path: COURSE_INDEX_PATH, data: { schemaVersion: 'institutional-course-index-v1', revision: (cIdx.revision || 0) + 1, courseIds: nextIndexIds, updatedAt: now } });
+      const nextPrimaryCourseId = isPrimary ? raw.id : (courseList.find(c => c.id !== raw.id && c.isPrimaryAffiliation === true)?.id || cIdx.primaryCourseId || null);
+      writes.push({ path: COURSE_INDEX_PATH, data: { schemaVersion: 'institutional-course-index-v1', revision: (cIdx.revision || 0) + 1, courseIds: nextIndexIds, primaryCourseId: nextPrimaryCourseId, updatedAt: now } });
     } else {
       C.exact(input, ['action', 'courseId', 'expectedCourseRevision', 'expectedPolicyRevision', ...(input.action === 'COURSE_SET_ELIGIBILITY' ? ['eligibleForIngress'] : []), 'basis']);
       N(C.id(input.courseId) && C.rev(input.expectedCourseRevision) && C.rev(input.expectedPolicyRevision) && input.expectedPolicyRevision === reg.revision, 'REVISION_CONFLICT');
@@ -223,6 +276,7 @@ function f4MemberCourseCatalogCommands_() {
             writes.push({ path: 'memberCourseCatalog/' + other.id, data: { ...other, revision: (other.revision || 1) + 1, isPrimaryAffiliation: false, updatedAt: now, updatedByPersonId: access.personId } });
           }
         }
+        writes.push({ path: COURSE_INDEX_PATH, data: { schemaVersion: 'institutional-course-index-v1', revision: (cIdx.revision || 0) + 1, courseIds: [...new Set([...cIdx.courseIds, old.id])].sort(), primaryCourseId: old.id, updatedAt: now } });
       } else {
         N(old.active === true, 'DOMAIN_STATE_INVALID');
         N(old.isPrimaryAffiliation !== true, 'COURSE_PRIMARY_REQUIRED');

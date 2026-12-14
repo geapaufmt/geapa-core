@@ -60,17 +60,73 @@ function f4MemberNotifications_(){
   const addresses=[...new Set(h.paths.filter(p=>p.startsWith('memberIdentifiers/')).map(get).filter(v=>v?.idPessoa===o.personId&&v.active&&v.kind==='EMAIL').map(v=>v.value))];
   N(addresses.length===1,'RECONCILIATION_REQUIRED');return {outbox:o,recipient:addresses[0]};
  }
+ function brand(get){
+  const resolved=typeof f4InstitutionalRegistry_==='function'?f4InstitutionalRegistry_().mailBrandValues(get):get('memberOperationalConfig/mailBrand');
+  N(resolved?.schemaVersion==='member-mail-brand-v1'&&C.rev(resolved.revision)&&resolved.revision>0&&C.id(resolved.approvalRef),'SCHEMA_INVALID');
+  const b=resolved.values;
+  N(b&&['orgName','shortName','quote'].every(k=>typeof b[k]==='string'&&b[k].trim().length>0&&b[k].length<=500),'SCHEMA_INVALID');
+  N(['officialEmail','universityName','universityShortName','instituteName','instituteShortName','courseName'].every(k=>typeof b[k]==='string'&&b[k].length<=200)&&['greenColor','brownColor','blackColor'].every(k=>/^#[0-9a-f]{6}$/i.test(b[k])),'SCHEMA_INVALID');
+  return resolved;
+ }
+ function message(id){return Object.hasOwn(messages,id)?messages[id]:null;}
+ function welcomeContext(get,personId,membershipType,now){
+  const rawDoc=get('institutionalIdentity/current');
+  const R=typeof f4InstitutionalRegistry_==='function'?f4InstitutionalRegistry_():null;
+  const doc=rawDoc&&R?R.validate(JSON.parse(JSON.stringify(rawDoc))):null;
+  const pub=(doc&&R)?R.projectPublic(get,doc,now):get('publicInstitutional/current');
+  const portalUrl='https://geapa-convergencia-dev.web.app/#/app/minha-situacao';
+  const normsUrl='https://geapa-convergencia-dev.web.app/#/documentos';
+  const guidance=membershipType==='MEMBRO_EFETIVO'
+   ?'Você integra o GEAPA como Membro Efetivo, com direitos plenos de participação, apresentação de temas e exercício de funções nos termos do Regimento Interno vigente.'
+   :'Você ingressa como Membro Ingressante. Acompanhe suas atividades, prazos e orientações de integração no Portal para futura efetivação conforme o Regimento Interno vigente.';
+  const publicChannels=(pub?.channels||[]).filter(c=>c.purpose==='PRINCIPAL_CONTACT'||c.purpose==='PUBLIC_SOCIAL'||c.purpose==='PUBLIC_SITE').map(c=>({label:c.label,value:c.value,purpose:c.purpose}));
+  const whatsappChannels=doc&&R&&membershipType?['WHATSAPP_GENERAL_GROUP','WHATSAPP_MEMBERS_GROUP'].flatMap(purpose=>R.resolveByPurpose(doc,purpose,{visibility:['MEMBERS'],membershipType,forCommunications:true,all:true})).map(c=>({label:c.label,value:c.value,purpose:c.purpose})):[];
+  return {
+   personId,membershipType:membershipType||null,portalUrl,normsUrl,guidance,
+   orgName:doc?.identity?.officialName||pub?.identity?.officialName||'Grupo de Estudos e Apoio à Produção Agrícola',
+   shortName:doc?.identity?.officialAcronym||pub?.identity?.officialAcronym||'GEAPA',
+   slogan:doc?.identity?.slogan||pub?.identity?.slogan||'',
+   publicChannels,whatsappChannels
+  };
+ }
  function render(get,id){
   const {outbox:o,recipient,superseded}=source(get,id),p=policy(get);N(p.revision===o.policyRevision,'REVISION_CONFLICT');
   if(superseded)return {recipient,policyRevision:p.revision,suppressed:true,reason:'ENROLLMENT_STATE_CHANGED'};
-  const brand=get('memberOperationalConfig/mailBrand');
-  N(brand?.schemaVersion==='member-mail-brand-v1'&&C.rev(brand.revision)&&brand.revision>0&&C.id(brand.approvalRef),'SCHEMA_INVALID');
-  const b=brand.values;N(b&&['orgName','shortName','quote'].every(k=>typeof b[k]==='string'&&b[k].trim().length>0&&b[k].length<=500),'SCHEMA_INVALID');
-  N(['officialEmail','universityName','universityShortName','instituteName','instituteShortName','courseName'].every(k=>typeof b[k]==='string'&&b[k].length<=200)&&['greenColor','brownColor','blackColor'].every(k=>/^#[0-9a-f]{6}$/i.test(b[k])),'SCHEMA_INVALID');
+  const mailBrand=brand(get),b=mailBrand.values;
   const [subject,text,route]=messages[o.event],url='https://geapa-convergencia-dev.web.app/#'+route;
-  const rendered=coreMailRenderEmailTemplate_(o.event==='ENROLLMENT_INVITATION'?'GEAPA_CONVITE':'GEAPA_OPERACIONAL','[DEV — SIMULAÇÃO] '+subject,{introText:text,cta:{label:'Acessar o Portal DEV',url},footerNote:'Mensagem de teste. Nenhum e-mail foi enviado.'},b);
+  let rendered;
+  if(o.event==='ENROLLMENT_COMPLETED'&&o.enrollmentId){
+   const enrollment=f4MemberEnrollmentContract_().validate(get('memberEnrollments/'+o.enrollmentId));
+   N(enrollment.personId===o.personId&&enrollment.status==='COMPLETED','ENROLLMENT_NOT_COMPLETED');
+   const membershipType=enrollment.approval?.membershipType||'MEMBRO_INGRESSANTE';
+   const wc=welcomeContext(get,o.personId,membershipType,Date.now());
+   const blocks=[
+    {title:'Orientações da categoria ('+(membershipType==='MEMBRO_EFETIVO'?'Membro Efetivo':'Membro Ingressante')+')',text:wc.guidance},
+    {title:'Normas e acesso inicial',items:[
+     {label:'Acesso ao Portal do Membro',value:wc.portalUrl},
+     {label:'Regimento Interno e Normas vigentes',value:wc.normsUrl}
+    ]}
+   ];
+   if(wc.whatsappChannels.length){
+    blocks.push({title:'Grupos de comunicação para membros',items:wc.whatsappChannels.map(c=>({label:c.label,value:c.value}))});
+   }
+   if(wc.publicChannels.length){
+    blocks.push({title:'Canais oficiais institucionais',items:wc.publicChannels.map(c=>({label:c.label,value:c.value}))});
+   }
+   rendered=coreMailRenderEmailTemplate_('GEAPA_OPERACIONAL','[DEV — SIMULAÇÃO] Boas-vindas ao '+wc.shortName,{
+    eyebrow:'Boas-vindas institucionais',
+    title:'Ingresso confirmado no '+wc.shortName,
+    subtitle:wc.orgName,
+    introText:text,
+    blocks,
+    cta:{label:'Acessar o Portal DEV',url:wc.portalUrl},
+    footerNote:'Mensagem de teste. Nenhum e-mail foi enviado.'
+   },b);
+  }else{
+   rendered=coreMailRenderEmailTemplate_(o.event==='ENROLLMENT_INVITATION'?'GEAPA_CONVITE':'GEAPA_OPERACIONAL','[DEV — SIMULAÇÃO] '+subject,{introText:text,cta:{label:'Acessar o Portal DEV',url},footerNote:'Mensagem de teste. Nenhum e-mail foi enviado.'},b);
+  }
   N(typeof recipient==='string'&&/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipient),'SCHEMA_INVALID');
-  return {recipient,rendered,policyRevision:p.revision,brandRevision:brand.revision};
+  return {recipient,rendered,policyRevision:p.revision,brandRevision:mailBrand.revision};
  }
  function consumer({config,identity,clock=Date.now}){
   N(config.projectId==='geapa-convergencia-dev'&&f4DevBoundary_().permit(config),'ACCESS_REVOKED');const db=f4Firestore_().connect(config);
@@ -239,5 +295,5 @@ function f4MemberNotifications_(){
   if(changed)tx.set('memberNotificationIndexes/'+person,{...ix,revision:ix.revision+1,updatedAt:now,unreadCount:unreadCount-count});
   return view(updated,person,now,ix.revision+(changed?1:0),notices);
  }
- return {plan,source,render,consumer,delivery,emit,readAuthorized,mark,normAckId};
+ return {plan,source,render,consumer,delivery,emit,readAuthorized,mark,normAckId,brand,message,welcomeContext};
 }

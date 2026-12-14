@@ -364,6 +364,16 @@ function f4MemberNames_() {
     };
   }
 
+  function everydayLabel(source, personId, fallback = '') {
+    const read = typeof source === 'function' ? source : (source && typeof source.get === 'function' ? p => source.get(p) : null);
+    if (!read || !personId) return collapse(fallback) || '';
+    const portal = read('memberPortalProfiles/' + personId);
+    const social = collapse(portal?.socialName);
+    if (social) return social;
+    const person = read('memberIdentities/' + personId);
+    return collapse(person?.displayName) || collapse(fallback) || '';
+  }
+
   return Object.freeze({
     PARTICLES,
     AGNOMES,
@@ -377,6 +387,7 @@ function f4MemberNames_() {
     validateStructured,
     principalSurnameTokens,
     everydayName,
+    everydayLabel,
     greetingName,
     disambiguateEverydayNames,
     adminOptionLabel,

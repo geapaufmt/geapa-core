@@ -12,7 +12,8 @@ function f4MemberDirectory_(){
   const eligible=person.active&&!person.technicalAccount&&derived.state.state==='MEMBRO_EFETIVO'&&!derived.state.blocked&&!p.hidden&&!derived.currentFunctions.some(f=>f.group==='CONSELHO');
   if(!eligible)return {documents:{},deletePaths:[path,proofPath]};
   const functions=derived.currentFunctions,category=derived.currentDirectors.length?'DIRETOR':'MEMBRO';
-  const dto={schemaVersion:'public-member-directory-v1',displayName:person.displayName,photoUrl:p.photoRevoked?null:p.photoUrl,category,functions:[...new Set(functions.map(f=>f.roleKey.replaceAll('_',' ')))]};
+  const safeDisplay=typeof f4MemberNames_==='function'?f4MemberNames_().everydayLabel(get,id,person.displayName):(person.displayName||'');
+  const dto={schemaVersion:'public-member-directory-v1',displayName:safeDisplay,photoUrl:p.photoRevoked?null:p.photoUrl,category,functions:[...new Set(functions.map(f=>f.roleKey.replaceAll('_',' ')))]};
   N(typeof dto.displayName==='string'&&dto.displayName.length>0&&dto.displayName.length<=200&&dto.functions.length<=23,'SCHEMA_INVALID');
   const bounds=Object.values(loaded.docs).filter(v=>v.startDate&&/^m1-member(Functions|Governance)/.test(v.schemaVersion)).flatMap(v=>{const i=M.interval(v.startDate,v.endDateReal||v.endDatePlanned||v.endDate);return [i.a,i.z].filter(t=>t>now);});
   const proof={schemaVersion:'member-directory-proof-v1',idPessoa:id,sourceRevision:loaded.reg.revision,authorityEpoch:control.epoch,readAuthzEpoch:control.readAuthzEpoch,preferencesRevision:p.revision,asOf:F.Timestamp.fromMillis(now),validUntil:F.Timestamp.fromMillis(Math.min(C.ms(derived.state.validUntil),...bounds)),dto};

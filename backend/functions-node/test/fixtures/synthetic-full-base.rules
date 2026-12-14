@@ -46,6 +46,14 @@ service cloud.firestore {
       allow write: if false;
     }
 
+    match /publicInstitutional/{id} {
+      allow get: if id == 'current'
+        && resource.data.schemaVersion == 'geapa-public-institutional-v1'
+        && resource.data.published == true
+        && resource.data.sanitized == true;
+      allow list, write: if false;
+    }
+
     // B02: synthetic representation of canonical/member protected collections (all fail-closed to client).
     match /canonicalEditorial/{document=**} { allow read, write: if false; }
     match /canonicalEditorialMedia/{document=**} { allow read, write: if false; }
@@ -56,6 +64,14 @@ service cloud.firestore {
     match /editorialAudit/{document=**} { allow read, write: if false; }
     match /editorialRate/{document=**} { allow read, write: if false; }
     match /editorialControl/{document=**} { allow read, write: if false; }
+    match /institutionalIdentity/{document=**} { allow read, write: if false; }
+    match /institutionalIdentityHistory/{document=**} { allow read, write: if false; }
+    match /institutionalRegistryControl/{document=**} { allow read, write: if false; }
+    match /institutionalRegistryReceipts/{document=**} { allow read, write: if false; }
+    match /institutionalRegistryRate/{document=**} { allow read, write: if false; }
+    match /institutionalIdentityAudit/{document=**} { allow read, write: if false; }
+    match /institutionalCourseIndex/{document=**} { allow read, write: if false; }
+    match /institutionalPresidentialSubstitutions/{document=**} { allow read, write: if false; }
     match /commandExecutorOwners/{document=**} { allow read, write: if false; }
     match /commandLeases/{document=**} { allow read, write: if false; }
     match /memberAuthzPolicies/{document=**} { allow read, write: if false; }

@@ -23,5 +23,9 @@ service cloud.firestore {
     match /publicEditorialMedia/{id} {
       allow get: if publicProjection('public-editorial-media-v1') && resource.data.id == id;
     }
+    match /publicInstitutional/{id} {
+      allow get: if id == 'current' && publicProjection('geapa-public-institutional-v1');
+      allow list, write: if false;
+    }
   }
 }
