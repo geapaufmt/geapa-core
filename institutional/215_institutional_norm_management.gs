@@ -348,8 +348,8 @@ function f4InstitutionalNormManagement_(){
   if(!primary)return null;
   const primaryUrl=primary.v.publicUrl||primary.v.pdfUrl||'';
   const cat=Cat?Cat.instrumentCategory(instrument):'NORMATIVE';
-  const hasStructured=cat!=='NORMATIVE'&&!!(primary.v.structuredContent&&Array.isArray(primary.v.structuredContent.sections)&&primary.v.structuredContent.sections.length);
-  if(!primaryUrl&&!hasStructured)return null;
+  const hasPublicBody=v=>!!(v&&(v.publicUrl||v.pdfUrl||(cat!=='NORMATIVE'&&v.structuredContent&&Array.isArray(v.structuredContent.sections)&&v.structuredContent.sections.length)));
+  if(!hasPublicBody(primary.v))return null;
   const isArchivedNow=instrument.lifecycleState==='ARCHIVED';
   const isRevokedNow=!!(instrument.revocation?.effectiveFrom&&instrument.revocation.effectiveFrom<=todayDate)||(instrument.lifecycleState==='REVOKED'&&!instrument.revocation?.effectiveFrom);
   const isReplacedNow=!!(instrument.replacement?.effectiveFrom&&instrument.replacement.effectiveFrom<=todayDate)||(instrument.lifecycleState==='REPLACED'&&!instrument.replacement?.effectiveFrom);
@@ -447,7 +447,7 @@ function f4InstitutionalNormManagement_(){
    officialSha256:primarySha,
    officialFileIntegrity:versionIntegrity(primary.v),
    pendingEffectiveUpdate,
-   upcomingVersion:vigente&&upcoming&&(upcoming.v.publicUrl||upcoming.v.pdfUrl)?{
+   upcomingVersion:vigente&&upcoming&&hasPublicBody(upcoming.v)?{
     versionId:upcoming.v.id,
     versionLabel:upcoming.v.version,
     officialDenomination:upcoming.v.officialDenomination||upcoming.v.version,
@@ -456,11 +456,12 @@ function f4InstitutionalNormManagement_(){
     approvedOn:upcoming.v.approvedOn||null,
     effectiveFrom:upcoming.v.effectiveFrom,
     publishedAt:resolvePublishedAt(upcoming.v,existingPub?.upcomingVersion||null),
-    publicUrl:upcoming.v.publicUrl||upcoming.v.pdfUrl,
+    publicUrl:cat!=='NORMATIVE'?(upcoming.v.publicUrl||upcoming.v.pdfUrl||null):(upcoming.v.publicUrl||upcoming.v.pdfUrl),
     officialSha256:custodiedSha(upcoming.v),
+    ...(cat!=='NORMATIVE'&&upcoming.v.versionNumber?{versionNumber:upcoming.v.versionNumber}:{}),
     status:'VIGENCIA_FUTURA'
    }:null,
-   historicalVersions:historical.filter(x=>x.v.publicUrl||x.v.pdfUrl).map(x=>({
+   historicalVersions:historical.filter(x=>hasPublicBody(x.v)).map(x=>({
     versionId:x.v.id,
     versionLabel:x.v.version,
     officialDenomination:x.v.officialDenomination||x.v.version,
@@ -469,8 +470,9 @@ function f4InstitutionalNormManagement_(){
     effectiveFrom:x.v.effectiveFrom,
     publishedAt:x.v.publishedAt||0,
     summary:x.v.publicSummary||x.v.summary||'',
-    publicUrl:x.v.publicUrl||x.v.pdfUrl,
+    publicUrl:cat!=='NORMATIVE'?(x.v.publicUrl||x.v.pdfUrl||null):(x.v.publicUrl||x.v.pdfUrl),
     officialSha256:custodiedSha(x.v),
+    ...(cat!=='NORMATIVE'&&x.v.versionNumber?{versionNumber:x.v.versionNumber}:{}),
     status:'HISTORICA'
    })),
    ...(replacedInstruments.length?{replacedInstruments}:{})
