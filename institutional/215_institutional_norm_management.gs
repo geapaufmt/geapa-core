@@ -462,13 +462,17 @@ function f4InstitutionalNormManagement_(){
   }).filter(Boolean);
 
   let safeParentId=null,safeAnnexLabel=null;
-  if(cat!=='NORMATIVE'&&instrument.parentDocumentId){
-   const par=get('institutionalNormInstruments/'+instrument.parentDocumentId);
+  const candParentId=Object.hasOwn(primary.v,'parentDocumentId')?(primary.v.parentDocumentId||null):(instrument.parentDocumentId||null);
+  const candAnnexLabel=Object.hasOwn(primary.v,'annexLabel')?(primary.v.annexLabel||null):(instrument.annexLabel||null);
+  const candOrder=Number.isInteger(primary.v.publicOrder)?primary.v.publicOrder:(Number.isInteger(instrument.publicOrder)?instrument.publicOrder:100);
+  const candTitle=primary.state==='VIGENCIA_FUTURA'?(primary.v.shortName||primary.v.officialDenomination||instrumentDisplayLabel(instrument)):instrumentDisplayLabel(instrument);
+  if(cat!=='NORMATIVE'&&candParentId){
+   const par=get('institutionalNormInstruments/'+candParentId);
    if(par&&!['REVOKED','ARCHIVED'].includes(par.lifecycleState)){
     const parVers=instrumentVersions(get,par);
     const parVig=parVers.find(pv=>versionValidityState(pv,parVers,par,todayDate)==='VIGENTE');
     const parHasPublic=parVig?versionAccessLevel(parVig,par)==='PUBLIC':parVers.some(pv=>versionAccessLevel(pv,par)==='PUBLIC'&&versionValidityState(pv,parVers,par,todayDate)==='VIGENCIA_FUTURA');
-    if(parHasPublic){safeParentId=instrument.parentDocumentId;safeAnnexLabel=instrument.annexLabel||null;}
+    if(parHasPublic){safeParentId=candParentId;safeAnnexLabel=candAnnexLabel;}
    }
   }
 
@@ -481,13 +485,13 @@ function f4InstitutionalNormManagement_(){
    sanitized:true,
    type:typeLabel,
    code:instrument.code,
-   title:primary.state==='VIGENCIA_FUTURA'?(primary.v.officialDenomination||instrumentDisplayLabel(instrument)):instrumentDisplayLabel(instrument),
+   title:candTitle,
    summary:primary.v.publicSummary||primary.v.summary||instrument.description||'',
    status,
    validityState:status,
    year:Number(primary.v.effectiveFrom.slice(0,4)),
    publicUrl:primaryUrl||null,
-   order:Number.isInteger(instrument.publicOrder)?instrument.publicOrder:100,
+   order:candOrder,
    ...(cat!=='NORMATIVE'?{
     documentCategory:cat,
     documentSubtype:subtype,
@@ -1526,17 +1530,25 @@ function f4InstitutionalNormAutomation_(){
    ...(vigente&&isCatDoc?{
     title:vigente.officialDenomination||instrument.title,
     officialDenomination:vigente.officialDenomination||instrument.officialDenomination,
+    ...(Object.hasOwn(vigente,'description')&&vigente.description?{description:vigente.description}:{}),
+    ...(Number.isInteger(vigente.publicOrder)?{publicOrder:vigente.publicOrder}:{}),
+    ...(Object.hasOwn(vigente,'canonicalFormat')&&vigente.canonicalFormat?{canonicalFormat:vigente.canonicalFormat}:{}),
+    ...(Object.hasOwn(vigente,'annexLabel')?{annexLabel:vigente.annexLabel||null}:{}),
     versionNumber:vigente.versionNumber||instrument.versionNumber||null,
     manifestationConfig:vigente.manifestationConfig||instrument.manifestationConfig,
     parentDocumentId:Object.hasOwn(vigente,'parentDocumentId')?(vigente.parentDocumentId||null):(instrument.parentDocumentId||null)
    }:{})
   };
+  if(vigente&&isCatDoc&&Object.hasOwn(vigente,'shortName')){
+   if(vigente.shortName===null||vigente.shortName==='')delete nextInst.shortName;
+   else nextInst.shortName=vigente.shortName;
+  }
   const currentPub=get('publicDocuments/'+instrument.id)||null;
   const expectedPub=c.publicProjectionEnabled!==false?M.publicDocumentProjection(p=>p==='institutionalNormInstruments/'+instrument.id?nextInst:get(p),nextInst,now):null;
   const hiddenPub=!expectedPub&&currentPub&&currentPub.published===true?M.hiddenPublicProjection(currentPub,nextInst,'RESTRITO'):null;
   const desiredPub=expectedPub||hiddenPub;
   const pubChanged=desiredPub?(!currentPub||C.hash(currentPub)!==C.hash(desiredPub)):false;
-  const changed=instrument.lifecycleState!==expectedLifecycle||instrument.currentVersionId!==expectedCurrentVersionId||instrument.publicAccess!==expectedPublicAccess||nextInst.title!==instrument.title||pubChanged;
+  const changed=instrument.lifecycleState!==expectedLifecycle||instrument.currentVersionId!==expectedCurrentVersionId||instrument.publicAccess!==expectedPublicAccess||C.hash(nextInst)!==C.hash(instrument)||pubChanged;
   return {changed,expectedLifecycle,expectedCurrentVersionId,nextInst,expectedPub:desiredPub,currentPub,todayDate};
  }
 

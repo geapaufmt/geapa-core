@@ -510,12 +510,12 @@ test('Per-version visibility transitions, mixed history, linked documents, attac
   const f = setupCatalogFixture();
   const db = makeMemoryDb(f.docs);
 
-  // 1) Restricted (MEMBERS_ONLY) current version followed by PUBLIC future-effective version
+  // 1) Restricted (MEMBERS_ONLY) current version (with parent + annexLabel) followed by PUBLIC future-effective version removing parent linkage & updating deferred metadata
   await execDoc(db, 'UID_ADMIN', {
     action: 'DOC_REGISTER', boardId: f.boardId, instrumentId: 'DOC_MIXED_A',
     documentCategory: 'GUIDANCE', documentSubtype: 'MANUAL', code: 'MIX-A',
-    title: 'Manual Interno V1 Secreto', description: 'Versão interna v1.', accessLevel: 'MEMBERS_ONLY', publicOrder: 10,
-    canonicalFormat: 'STRUCTURED_TEXT',
+    title: 'Manual Interno V1 Secreto', shortName: 'Manual V1 Priv', description: 'Versão interna v1.', accessLevel: 'MEMBERS_ONLY', publicOrder: 10,
+    canonicalFormat: 'STRUCTURED_TEXT', parentDocumentId: 'REGIMENTO_GEAPA', annexLabel: 'Anexo Privado V1',
     initialDraft: {
       summary: 'Resumo interno confidencial v1.',
       effectiveFrom: '2026-12-15',
@@ -525,11 +525,11 @@ test('Per-version visibility transitions, mixed history, linked documents, attac
   await execDoc(db, 'UID_ADMIN', { action: 'DOC_PUBLISH', boardId: f.boardId, instrumentId: 'DOC_MIXED_A', expectedInstrumentRevision: 1 }, f.now + 1000, f.provider);
   a.equal(f.docs['publicDocuments/DOC_MIXED_A'], undefined);
 
-  // Draft v2 PUBLIC effective in future (2026-12-22)
+  // Draft v2 PUBLIC effective in future (2026-12-22), clearing parentDocumentId and changing shortName/description/publicOrder/canonicalFormat
   await execDoc(db, 'UID_ADMIN', {
     action: 'DOC_DRAFT_SAVE', boardId: f.boardId, instrumentId: 'DOC_MIXED_A', expectedInstrumentRevision: 2,
-    title: 'Manual Público V2 Futuro', description: 'Versão pública programada v2.', accessLevel: 'PUBLIC',
-    publicSlug: 'manual-publico-futuro', changeNature: 'MATERIAL',
+    title: 'Manual Público V2 Futuro', shortName: 'Manual V2 Pub', description: 'Versão pública programada v2.', accessLevel: 'PUBLIC',
+    publicOrder: 7, publicSlug: 'manual-publico-futuro', parentDocumentId: null, annexLabel: null, changeNature: 'MATERIAL',
     summary: 'Nova edição pública futura v2.', effectiveFrom: '2026-12-22',
     structuredContent: { schemaVersion: 'institutional-doc-content-v1', format: 'SECTIONS_V1', sections: [{ id: 'pub2', heading: 'Seção Pública', body: 'Conteúdo aprovado apenas para v2.' }] }
   }, f.now + 2000, f.provider);
@@ -538,22 +538,35 @@ test('Per-version visibility transitions, mixed history, linked documents, attac
   const pubFutureOnly = f.docs['publicDocuments/DOC_MIXED_A'];
   a.ok(pubFutureOnly, 'Future PUBLIC version may be announced without exposing restricted v1');
   a.equal(pubFutureOnly.status, 'VIGENCIA_FUTURA');
-  a.equal(pubFutureOnly.title, 'Manual Público V2 Futuro');
+  a.equal(pubFutureOnly.title, 'Manual V2 Pub');
+  a.equal(pubFutureOnly.order, 7);
+  a.equal(pubFutureOnly.parentDocumentId, undefined);
+  a.equal(pubFutureOnly.annexLabel, undefined);
   a.equal(pubFutureOnly.summary, 'Nova edição pública futura v2.');
   a.equal(pubFutureOnly.historicalVersions.length, 0);
   a(!JSON.stringify(pubFutureOnly).includes('Conteúdo restrito aos membros'));
   a(!JSON.stringify(pubFutureOnly).includes('Resumo interno confidencial v1'));
+  a(!JSON.stringify(pubFutureOnly).includes('Anexo Privado V1'));
   a.equal(f.docs['institutionalNormInstruments/DOC_MIXED_A'].publicAccess, 'MEMBERS_ONLY');
+  a.equal(f.docs['institutionalNormInstruments/DOC_MIXED_A'].shortName, 'Manual V1 Priv');
 
-  // When 2026-12-22 arrives, reconcileValidity promotes v2 to VIGENTE without leaking v1 in historicalVersions
+  // When 2026-12-22 arrives, reconcileValidity promotes v2 to VIGENTE, restores deferred metadata, and avoids leaking v1
   const futureClock = Date.parse('2026-12-22T14:00:00-04:00');
   await runDue({ db, hooks: { clock: () => futureClock } });
   const pubPromoted = f.docs['publicDocuments/DOC_MIXED_A'];
   a.equal(pubPromoted.status, 'VIGENTE');
   a.equal(pubPromoted.published, true);
   a.equal(pubPromoted.versionNumber, '2.0');
+  a.equal(pubPromoted.title, 'Manual V2 Pub');
+  a.equal(pubPromoted.order, 7);
+  a.equal(pubPromoted.parentDocumentId, undefined);
   a.equal(pubPromoted.historicalVersions.length, 0);
   a.equal(f.docs['institutionalNormInstruments/DOC_MIXED_A'].publicAccess, 'PUBLIC');
+  a.equal(f.docs['institutionalNormInstruments/DOC_MIXED_A'].shortName, 'Manual V2 Pub');
+  a.equal(f.docs['institutionalNormInstruments/DOC_MIXED_A'].description, 'Versão pública programada v2.');
+  a.equal(f.docs['institutionalNormInstruments/DOC_MIXED_A'].publicOrder, 7);
+  a.equal(f.docs['institutionalNormInstruments/DOC_MIXED_A'].parentDocumentId, null);
+  a.equal(f.docs['institutionalNormInstruments/DOC_MIXED_A'].annexLabel, null);
 
   // 2) PUBLIC current followed by MEMBERS_ONLY future-effective -> must NOT leak future restricted in upcomingVersion, and MUST hide on effectiveFrom
   await execDoc(db, 'UID_ADMIN', {
