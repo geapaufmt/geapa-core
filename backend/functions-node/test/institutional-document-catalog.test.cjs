@@ -38,7 +38,7 @@ const sha = b => crypto.createHash('sha256').update(b).digest('hex');
 
 function makePdf(tag) {
   const buf = Buffer.from(`%PDF-1.4\n% doc catalog fixture ${tag}\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n`, 'utf8');
-  return { name: tag + '.pdf', mime: 'application/pdf', base64: buf.toString('base64'), sha256: sha(buf), origin: 'LOCAL_UPLOAD', caption: tag, bytes: buf };
+  return { name: tag + '.pdf', mime: 'application/pdf', base64: buf.toString('base64'), sha256: sha(buf), origin: 'LOCAL_UPLOAD', caption: tag };
 }
 
 function memoryProvider() {
