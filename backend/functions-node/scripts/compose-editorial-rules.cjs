@@ -8,11 +8,13 @@ const hash = value => crypto.createHash('sha256').update(value).digest('hex');
 const EXPECTED_RELEASES = Object.freeze({
   'projects/geapa-convergencia-dev/releases/cloud.firestore': [
     'f157666bdd77d961406fa6a7e99c5736bde4acd7591cb08c756eaf3e253c64dc',
-    '72c2d44d929ee15f077a7e896051f57d2e55988ed2277fd0acc28a009346f388'
+    '72c2d44d929ee15f077a7e896051f57d2e55988ed2277fd0acc28a009346f388',
+    '011e7d4584f46728a93d1787d7c8443b419f0e687e0154fba79cac28236f6889'
   ],
   'projects/portal-geapa/releases/cloud.firestore': [
     'f9efe7f017be45c9b3c27128bca10b961b2b13f2e39548f04619cdeb796fd4fe',
-    'e32f902aaa11434b87d82fa3f3dbf9a7044a9b5104f7979d6e37a547c7839608'
+    'e32f902aaa11434b87d82fa3f3dbf9a7044a9b5104f7979d6e37a547c7839608',
+    '11682dd59ae8eb3d1326b0014f00c315e137ee963c8da6be008d66870013eda4'
   ]
 });
 function transformEditorialRules(source, meta = {}) {
@@ -47,7 +49,7 @@ function transformEditorialRules(source, meta = {}) {
     .replaceAll('allow get: if resource.data.id == id', "allow get: if database == '(default)' && resource.data.id == id")
     .replace("['id','schemaVersion','published','sanitized','year','date','title','description','imageUrl','order','sourceHash','updatedAt','revision']", "['id','schemaVersion','published','sanitized','year','date','title','description','imageUrl','imageMediaId','imageAlt','order','sourceHash','updatedAt','revision']")
     .replaceAll("resource.data.status == 'VIGENTE'", "resource.data.status in ['VIGENTE','VIGENCIA_FUTURA']")
-    .replace("published(resource.data,'geapa-public-document-v1',['id','schemaVersion','published','sanitized','type','title','summary','status','year','publicUrl','order'])", "published(resource.data,'geapa-public-document-v1',['id','schemaVersion','published','sanitized','type','code','title','summary','status','validityState','year','publicUrl','order','versionId','versionLabel','officialDenomination','editorialRevision','approvedOn','effectiveFrom','publishedAt','officialSha256','officialFileIntegrity','pendingEffectiveUpdate','upcomingVersion','historicalVersions','replacedInstruments','documentCategory','documentSubtype','publicSlug','canonicalFormat','structuredContent','manifestationMode','parentDocumentId','annexLabel','versionNumber'])")
+    .replace(/published\(resource\.data,'geapa-public-document-v1',\[[^\]]+\]\)/, "published(resource.data,'geapa-public-document-v1',['id','schemaVersion','published','sanitized','type','code','title','summary','status','validityState','year','publicUrl','order','versionId','versionLabel','officialDenomination','editorialRevision','approvedOn','effectiveFrom','publishedAt','officialSha256','officialFileIntegrity','pendingEffectiveUpdate','upcomingVersion','historicalVersions','replacedInstruments','documentCategory','documentSubtype','publicSlug','canonicalFormat','structuredContent','manifestationMode','parentDocumentId','annexLabel','versionNumber'])")
     .replaceAll('boundedQuery(100)', "database == '(default)' && boundedQuery(101)") + mediaRule + institutionalRule;
   assert.notEqual(after, before);
   const result = source.slice(0, start) + after + source.slice(end);

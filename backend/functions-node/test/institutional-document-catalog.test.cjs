@@ -495,4 +495,13 @@ test('compose-editorial-rules admits new publicDocuments optional fields without
   const res = transformEditorialRules(baseWithLegacyDoc, { release: 'synthetic-base', ruleset: 'synthetic-composed' });
   a(res.rules.includes("'documentCategory','documentSubtype','publicSlug','canonicalFormat','structuredContent','manifestationMode','parentDocumentId','annexLabel','versionNumber'"));
   a(res.rules.includes("status in ['VIGENTE','VIGENCIA_FUTURA']"));
+
+  const baseWith26KeyDoc = sample.replace(
+    /match \/publicDocuments\/\{id\} \{[\s\S]*?\n    \}/,
+    "match /publicDocuments/{id} {\n      allow get: if database == '(default)' && resource.data.id == id && resource.data.status in ['VIGENTE','VIGENCIA_FUTURA']\n        && published(resource.data,'geapa-public-document-v1',['id','schemaVersion','published','sanitized','type','code','title','summary','status','validityState','year','publicUrl','order','versionId','versionLabel','officialDenomination','editorialRevision','approvedOn','effectiveFrom','publishedAt','officialSha256','officialFileIntegrity','pendingEffectiveUpdate','upcomingVersion','historicalVersions','replacedInstruments']);\n      allow list: if database == '(default)' && boundedQuery(101) && resource.data.status in ['VIGENTE','VIGENCIA_FUTURA'] && resource.data.published == true && resource.data.sanitized == true && resource.data.schemaVersion == 'geapa-public-document-v1';\n      allow write: if false;\n    }"
+  );
+  const res26 = transformEditorialRules(baseWith26KeyDoc, { release: 'synthetic-2b2d', ruleset: 'synthetic-composed-2b2d' });
+  a(res26.rules.includes("'documentCategory','documentSubtype','publicSlug','canonicalFormat','structuredContent','manifestationMode','parentDocumentId','annexLabel','versionNumber'"));
+  a.equal(res26.manifest.unchangedPrefixSha256, res.manifest.unchangedPrefixSha256);
+  a.equal(res26.manifest.unchangedSuffixSha256, res.manifest.unchangedSuffixSha256);
 });
