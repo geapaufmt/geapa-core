@@ -220,9 +220,9 @@ function f4InstitutionalDocumentCatalog_(){
    const opt=['title','shortName','description','accessLevel','publicOrder','publicSlug','parentDocumentId','annexLabel','canonicalFormat','changeNature','summary','effectiveFrom','approvalReference','publicUrl','structuredContent','officialPdf','clearDraftPdf','manifestationConfig'];
    C.exact(input,['action','boardId','instrumentId','expectedInstrumentRevision',...opt.filter(k=>Object.hasOwn(input,k))]);
    const curDraft=instrument.activeDraft||{};
-   const nextTitle=Object.hasOwn(input,'title')?input.title:instrument.title;
+   const nextTitle=Object.hasOwn(input,'title')?input.title:(curDraft.title||instrument.title);
    N(text(nextTitle,5,240)&&!hasUnsafeMarkup(nextTitle),'COMMAND_PAYLOAD_INVALID');
-   const nextDesc=Object.hasOwn(input,'description')?input.description:instrument.description;
+   const nextDesc=Object.hasOwn(input,'description')?input.description:(curDraft.description||instrument.description);
    N(text(nextDesc,5,1000)&&!hasUnsafeMarkup(nextDesc),'COMMAND_PAYLOAD_INVALID');
    const nextShortName=Object.hasOwn(input,'shortName')?(input.shortName===null||input.shortName===''?null:input.shortName):(curDraft.shortName!==undefined?curDraft.shortName:(instrument.shortName||null));
    if(nextShortName!==null)N(text(nextShortName,2,120)&&!hasUnsafeMarkup(nextShortName),'COMMAND_PAYLOAD_INVALID');
@@ -305,8 +305,9 @@ function f4InstitutionalDocumentCatalog_(){
    const hasStructured=!!(draft.structuredContent&&Array.isArray(draft.structuredContent.sections)&&draft.structuredContent.sections.length>=1);
    const effectivePdf=draft.officialFile||prevVer?.officialFile||null;
    const effectiveUrl=draft.publicUrl||(draft.officialFile?'':(prevVer?.publicUrl||''));
+   const effectiveAccess=draft.accessLevel||instrument.publicAccess;
    if(format==='STRUCTURED_TEXT')N(hasStructured,'COMMAND_PAYLOAD_INVALID');
-   else if(format==='OFFICIAL_PDF')N(!!effectivePdf||!!effectiveUrl,'DOCUMENT_FILE_INVALID');
+   else if(format==='OFFICIAL_PDF')N(effectiveAccess==='PUBLIC'?!!effectiveUrl:(!!effectivePdf||!!effectiveUrl),'DOCUMENT_FILE_INVALID');
    else N(hasStructured&&(!!effectivePdf||!!effectiveUrl),'COMMAND_PAYLOAD_INVALID');
 
    if(prevVer&&effectiveUrl&&effectivePdf){

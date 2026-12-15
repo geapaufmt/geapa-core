@@ -452,6 +452,35 @@ test('GUIDANCE & REFERENCE proportional publishing, MEMBERS_ONLY isolation, nega
       action: 'DOC_DRAFT_SAVE', boardId: f.boardId, instrumentId: 'DOC_GUIA_USO', expectedInstrumentRevision: 2, description: 'Tentativa não autorizada.'
     }, f.now + 5800, f.provider), rx);
   }
+
+  // Codex P2 regressions:
+  // (a) Partial DOC_DRAFT_SAVE preserves previously saved draft title/description
+  await execDoc(db, 'UID_ADMIN', {
+    action: 'DOC_REGISTER', boardId: f.boardId, instrumentId: 'DOC_DRAFT_KEEP', documentCategory: 'GUIDANCE', documentSubtype: 'MANUAL',
+    code: 'MAN-KEEP', title: 'Título Original Publicado', description: 'Descrição Original Publicada', accessLevel: 'MEMBERS_ONLY', publicOrder: 50,
+    canonicalFormat: 'OFFICIAL_PDF', initialDraft: { summary: 'Rascunho inicial sem publicação.', officialPdf: makePdf('MAN_KEEP_V1') }
+  }, f.now + 6000, f.provider);
+  await execDoc(db, 'UID_ADMIN', {
+    action: 'DOC_DRAFT_SAVE', boardId: f.boardId, instrumentId: 'DOC_DRAFT_KEEP', expectedInstrumentRevision: 1,
+    title: 'Título Editado em Rascunho', description: 'Descrição Editada em Rascunho'
+  }, f.now + 6100, f.provider);
+  const partialSave = await execDoc(db, 'UID_ADMIN', {
+    action: 'DOC_DRAFT_SAVE', boardId: f.boardId, instrumentId: 'DOC_DRAFT_KEEP', expectedInstrumentRevision: 2,
+    summary: 'Salvamento parcial mantendo título e descrição do rascunho.'
+  }, f.now + 6200, f.provider);
+  a.equal(partialSave.execute.state, 'COMPLETED');
+  a.equal(f.docs['institutionalNormInstruments/DOC_DRAFT_KEEP'].activeDraft.title, 'Título Editado em Rascunho');
+  a.equal(f.docs['institutionalNormInstruments/DOC_DRAFT_KEEP'].activeDraft.description, 'Descrição Editada em Rascunho');
+
+  // (b) PUBLIC OFFICIAL_PDF without publicUrl is rejected at publish time
+  await execDoc(db, 'UID_ADMIN', {
+    action: 'DOC_REGISTER', boardId: f.boardId, instrumentId: 'DOC_PUB_NO_URL', documentCategory: 'GUIDANCE', documentSubtype: 'MANUAL',
+    code: 'MAN-PUB', title: 'Manual Público PDF', description: 'Sem publicUrl definida ainda.', accessLevel: 'PUBLIC', publicOrder: 51,
+    canonicalFormat: 'OFFICIAL_PDF', initialDraft: { summary: 'Rascunho PDF sem link público.', officialPdf: makePdf('MAN_PUB_V1') }
+  }, f.now + 6300, f.provider);
+  await a.rejects(execDoc(db, 'UID_ADMIN', {
+    action: 'DOC_PUBLISH', boardId: f.boardId, instrumentId: 'DOC_PUB_NO_URL', expectedInstrumentRevision: 1
+  }, f.now + 6400, f.provider), /DOCUMENT_FILE_INVALID/);
 });
 
 test('compose-editorial-rules admits new publicDocuments optional fields without touching prefix/suffix', () => {
