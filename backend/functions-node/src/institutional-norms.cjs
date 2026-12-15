@@ -35,6 +35,8 @@ class NormManagementStore extends Store{
    if(!e||w.mode!=='set'||JSON.stringify(w.data)!==JSON.stringify(e.data))fail('PILOT_WRITE_DENIED');
    const allowed=w.path===ratePath||
     /^institutionalNormInstruments\/[A-Za-z0-9_-]{1,48}$/.test(w.path)||
+    /^institutionalNormVersions\/[A-Za-z0-9_-]{1,48}$/.test(w.path)||
+    /^institutionalNormApprovals\/[A-Za-z0-9_-]{1,48}$/.test(w.path)||
     /^institutionalNormUpdates\/[A-Za-z0-9_-]{1,48}$/.test(w.path)||
     /^publicDocuments\/[A-Za-z0-9_-]{1,48}$/.test(w.path)||
     /^memberNotifications\/[a-f0-9]{32}$/.test(w.path)||

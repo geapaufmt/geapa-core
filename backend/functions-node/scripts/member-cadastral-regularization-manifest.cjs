@@ -562,8 +562,35 @@ function buildRecordWritesInDomain(docsMap, personId, patch, now, environment) {
   );
 }
 
+function computeCadastralAuditId(projectId, manifestKind, approvalRef, manifestDigest) {
+  return crypto
+    .createHash('sha256')
+    .update(JSON.stringify({
+      kind: 'CADASTRAL_REGULARIZATION_APPLY',
+      manifestKind,
+      projectId,
+      approvalRef: approvalRef || 'DEV_RUN',
+      manifestDigest
+    }))
+    .digest('hex')
+    .slice(0, 32);
+}
+
 async function planCadastralDryRun(db, manifest, options = {}) {
   validateManifestContract(manifest);
+  const manifestDigest = computeCadastralManifestDigest(manifest);
+  let priorAppliedSet = new Set(Array.isArray(options.previouslyAppliedPersonIds) ? options.previouslyAppliedPersonIds : []);
+  let auditIdChecked = null;
+  if (!priorAppliedSet.size && options.projectId) {
+    auditIdChecked = computeCadastralAuditId(options.projectId, manifest.kind, options.approvalRef, manifestDigest);
+    const auditSnap = await db.doc('memberAudit/' + auditIdChecked).get();
+    if (auditSnap?.exists) {
+      const auditData = auditSnap.data();
+      if (Array.isArray(auditData?.appliedPersonIds)) {
+        priorAppliedSet = new Set(auditData.appliedPersonIds);
+      }
+    }
+  }
   const paths = [];
   for (const r of manifest.records) {
     paths.push('memberPrivateProfiles/' + r.personId);
@@ -583,7 +610,7 @@ async function planCadastralDryRun(db, manifest, options = {}) {
   const items = [];
   for (const rec of manifest.records) {
     const currentPriv = cache.get('memberPrivateProfiles/' + rec.personId) || null;
-    const decision = evaluateRecordAction(manifest.kind, rec, currentPriv);
+    const decision = evaluateRecordAction(manifest.kind, rec, currentPriv, { previouslyApplied: priorAppliedSet.has(rec.personId) });
     if (decision.action === 'APPLY') {
       counts.apply++;
       for (const fk of (decision.appliedKinds || [manifest.kind])) {
@@ -607,7 +634,8 @@ async function planCadastralDryRun(db, manifest, options = {}) {
   return {
     schemaVersion: 'geapa-cadastral-dry-run-v1',
     kind: manifest.kind,
-    manifestDigestSha256: computeCadastralManifestDigest(manifest),
+    manifestDigestSha256: manifestDigest,
+    ...(auditIdChecked ? { auditIdChecked, previouslyAppliedCount: priorAppliedSet.size } : {}),
     counts,
     ...(manifest.kind === 'CONSOLIDATED_MULTI_FIELD' ? { appliedFieldCounts } : {}),
     items
@@ -622,11 +650,7 @@ async function applyCadastralRegularization(db, projectId, options = {}) {
   const sNow = Math.floor(now / 1000);
   const stampNow = new TsCtor(sNow, (now - sNow * 1000) * 1e6);
 
-  const auditId = crypto
-    .createHash('sha256')
-    .update(JSON.stringify({ kind: 'CADASTRAL_REGULARIZATION_APPLY', manifestKind: manifest.kind, projectId, approvalRef: options.approvalRef || 'DEV_RUN', manifestDigest }))
-    .digest('hex')
-    .slice(0, 32);
+  const auditId = computeCadastralAuditId(projectId, manifest.kind, options.approvalRef, manifestDigest);
 
   const initialPriorApplied = await db.runTransaction(async tx => {
     const [authSnap, auditSnap] = await Promise.all([
@@ -1068,7 +1092,10 @@ async function main() {
       results.push({ manifestFile: path.basename(mPath), ...res });
       continue;
     }
-    const dryRun = await planCadastralDryRun(db, manifest);
+    const dryRun = await planCadastralDryRun(db, manifest, {
+      projectId: args.project,
+      approvalRef: args.approvalRef
+    });
     let applyResult = null;
     if (args.apply) {
       applyResult = await applyCadastralRegularization(db, args.project, {
@@ -1103,6 +1130,7 @@ module.exports = {
   SUPPORTED_KINDS,
   ALLOWED_PATCH_KEYS,
   computeCadastralManifestDigest,
+  computeCadastralAuditId,
   validateManifestContract,
   evaluateRecordAction,
   validateApplyOptions,
