@@ -22,3 +22,9 @@
 - Priorizar simplicidade, reutilização, eliminação de redundâncias e manutenção de uma única fonte de autoridade.
 - Carregar contexto complementar progressivamente, conforme a necessidade da tarefa.
 - Preservar os controles de segurança, integridade, autorização, testes e rastreabilidade existentes.
+
+## Governança de convergência
+
+- A coordenação transversal permanente fica em `docs/governance/` (`README.md`, `convergence-registry.json`, `ROADMAP-GERAL-PORTAL-GEAPA.md`, `INVENTARIO-FUNCIONAL-GEAPA.md`, `REGISTRO-DECISOES-GEAPA.md`, `ESTADO-OPERACIONAL-GEAPA.md` e `PROTOCOLO-CONVERGENCIA-GEAPA.md`).
+- Campanhas funcionais relevantes devem: (1) consultar as decisões aplicáveis; (2) identificar trabalhos anteriores aproveitáveis; (3) verificar dependências e conflitos; (4) iniciar sempre a partir da baseline oficial atual; e (5) atualizar os registros transversais efetivamente afetados ao concluir entregas materiais (executando `node scripts/governance/generate-convergence-artifacts.cjs` e `node scripts/governance/verify-convergence.cjs`).
+- Correções cosméticas, ajustes editoriais ou refatorações internas sem impacto funcional, arquitetural ou de baseline não exigem atualização do roadmap nem do registro. Não há etapas intermediárias adicionais de aprovação para decisões técnicas ordinárias.

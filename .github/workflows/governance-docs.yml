@@ -1,0 +1,29 @@
+name: Convergence governance validation
+
+on:
+  pull_request:
+    paths:
+      - 'docs/governance/**'
+      - 'scripts/governance/**'
+      - '.github/workflows/governance-docs.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'docs/governance/**'
+      - 'scripts/governance/**'
+      - '.github/workflows/governance-docs.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify-governance:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Validate convergence registry, schema, derived summary and OOXML output
+        run: node scripts/governance/verify-convergence.cjs
