@@ -393,6 +393,7 @@
           "lastVerifiedAt": { "$ref": "#/$defs/isoDate" },
           "verificationSource": { "$ref": "#/$defs/verificationSource" },
           "provenance": { "type": "string", "minLength": 1 },
+          "supersededBy": { "type": "string", "pattern": "^DEC-SIS-[0-9]{2,}$" },
           "blockers": { "type": "array", "items": { "type": "string" } },
           "governanceDimensions": {
             "type": "object",

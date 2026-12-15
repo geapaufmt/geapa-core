@@ -199,21 +199,11 @@ function tryReadOriginMainRegistry() {
   }
 }
 
-function main() {
+function validateRegistry(reg, schema, prevOriginReg = null) {
   const errors = [];
   const check = (cond, msg) => {
     if (!cond) errors.push(msg);
   };
-
-  check(fs.existsSync(SCHEMA_PATH), 'Missing convergence-registry.schema.json');
-  check(fs.existsSync(REGISTRY_PATH), 'Missing convergence-registry.json');
-  if (errors.length) {
-    console.error('VERIFY_CONVERGENCE_FAIL:\n' + errors.map((e) => ` - ${e}`).join('\n'));
-    process.exit(1);
-  }
-
-  const schema = JSON.parse(fs.readFileSync(SCHEMA_PATH, 'utf8'));
-  const reg = JSON.parse(fs.readFileSync(REGISTRY_PATH, 'utf8'));
 
   // 1. Full recursive JSON Schema Draft 2020-12 structural validation
   validateAgainstSchema(reg, schema, schema, '$', errors);
@@ -245,9 +235,6 @@ function main() {
   for (const f of reg.funcionalidades || []) {
     registerId(f.id, 'funcionalidade');
     funcIds.add(f.id);
-    if (f.state === 'OPERATIONAL') {
-      check(f.deploymentAndEnablement?.enabledInProd === true, `${f.id}: cannot be OPERATIONAL when enabledInProd is false`);
-    }
     if (f.campaignId !== null) {
       check(campaignIds.has(f.campaignId), `${f.id}: unknown campaignId "${f.campaignId}"`);
     }
@@ -277,11 +264,10 @@ function main() {
       check(campaignIds.has(cid), `${cf.id}: unknown campaign ref "${cid}"`);
     }
   }
+  const decIds = new Set();
   for (const dec of reg.decisoes || []) {
     registerId(dec.id, 'decisao');
-    if (dec.status === 'APPROVED') {
-      check((dec.evidence || []).every((e) => typeof e === 'string' && e.trim().length > 2), `${dec.id}: APPROVED decision must have concrete evidence`);
-    }
+    decIds.add(dec.id);
   }
   for (const b of reg.baselines || []) registerId(b.id, 'baseline');
   for (const p of reg.pendencias || []) registerId(p.id, 'pendencia');
@@ -294,7 +280,6 @@ function main() {
       check(actualSet.has(reqId), `Historical ID missing/removed in ${colName}: ${reqId}`);
     }
   }
-  const prevOriginReg = tryReadOriginMainRegistry();
   if (prevOriginReg) {
     for (const colName of ['campanhas', 'funcionalidades', 'dependencias', 'conflitos', 'decisoes']) {
       const actualSet = new Set((reg[colName] || []).map((x) => x.id));
@@ -304,33 +289,61 @@ function main() {
     }
   }
 
-  // 4. Mission 02 Semantic & Normative Invariants
-  const byId = (arr, id) => (arr || []).find((x) => x.id === id);
-  const dec04 = byId(reg.decisoes, 'DEC-SIS-04');
-  check(Boolean(dec04 && dec04.status === 'APPROVED'), 'DEC-SIS-04 must remain APPROVED (closed 102/102 in PROD)');
-  const dec08 = byId(reg.decisoes, 'DEC-SIS-08');
-  check(Boolean(dec08 && dec08.status === 'PENDING' && dec08.governanceDimensions), 'DEC-SIS-08 must remain PENDING with governanceDimensions');
-  const dec15 = byId(reg.decisoes, 'DEC-SIS-15');
-  check(Boolean(dec15 && dec15.status === 'UNAPPROVED_PROPOSAL'), 'DEC-SIS-15 must remain UNAPPROVED_PROPOSAL');
-  const dec20 = byId(reg.decisoes, 'DEC-SIS-20');
-  check(Boolean(dec20 && dec20.status === 'APPROVED'), 'DEC-SIS-20 (canonical institutional identity authority) must be APPROVED');
+  // 4. Sustainable Cross-Field Consistency & Traceable Decision Transitions
+  for (const f of reg.funcionalidades || []) {
+    if (f.state === 'OPERATIONAL') {
+      check(f.deploymentAndEnablement?.enabledInProd === true, `${f.id}: OPERATIONAL requires enabledInProd=true`);
+      check(f.deploymentAndEnablement?.prod !== 'DISABLED_IN_PROD', `${f.id}: OPERATIONAL cannot have prod=DISABLED_IN_PROD`);
+      check(f.axes?.repoIntegration?.state === 'INTEGRATED', `${f.id}: OPERATIONAL requires axes.repoIntegration=INTEGRATED`);
+      check(f.axes?.artifactDeployment?.state === 'PROD_DEPLOYED', `${f.id}: OPERATIONAL requires axes.artifactDeployment=PROD_DEPLOYED`);
+    }
+    if (f.deploymentAndEnablement?.prod === 'DISABLED_IN_PROD') {
+      check(f.deploymentAndEnablement?.enabledInProd === false, `${f.id}: DISABLED_IN_PROD requires enabledInProd=false`);
+      check(f.state !== 'OPERATIONAL', `${f.id}: cannot be OPERATIONAL when prod=DISABLED_IN_PROD`);
+    }
+    if (f.state === 'DEV_VALIDATED') {
+      const homState = f.axes?.homologation?.state;
+      check(homState !== 'PLANNED' && homState !== 'NOT_APPLICABLE', `${f.id}: DEV_VALIDATED requires homologation evidence beyond ${homState}`);
+    }
+  }
 
-  const confl01 = byId(reg.conflitos, 'CONFL-01');
-  check(Boolean(confl01 && confl01.status === 'RESOLVED_IN_DIRECTIVE'), 'CONFL-01 must remain RESOLVED_IN_DIRECTIVE');
-  const camp09 = byId(reg.campanhas, 'CAMP-09');
-  check(Boolean(camp09 && camp09.state === 'SUPERSEDED'), 'CAMP-09 must remain SUPERSEDED');
-  const funcB02 = byId(reg.funcionalidades, 'FUNC-B02');
-  check(Boolean(funcB02 && funcB02.state === 'DEV_VALIDATED' && funcB02.deploymentAndEnablement?.enabledInProd === false), 'FUNC-B02 must remain DEV_VALIDATED with enabledInProd=false');
-  const funcF04 = byId(reg.funcionalidades, 'FUNC-F04');
-  check(
-    Boolean(funcF04 && funcF04.state === 'PLANNED' && !funcF04.blockers.some((b) => /minuta|nc\s*01|aprova[cç][aã]o/i.test(b))),
-    'FUNC-F04 (RH/freq under current norms) must not be blocked by unapproved minutes'
-  );
-  const funcE07 = byId(reg.funcionalidades, 'FUNC-E07');
-  check(
-    Boolean(funcE07 && funcE07.state === 'PLANNED' && !funcE07.blockers.some((b) => /nc\s*02/i.test(b))),
-    'FUNC-E07 (activities adjustments) must not be blocked by unapproved NC 02 minute'
-  );
+  for (const dec of reg.decisoes || []) {
+    const hasConcreteEvidence = Array.isArray(dec.evidence) && dec.evidence.length > 0 && dec.evidence.every((e) => typeof e === 'string' && e.trim().length > 2);
+    if (dec.status === 'APPROVED') {
+      check(hasConcreteEvidence, `${dec.id}: APPROVED decision must have concrete evidence`);
+    }
+    if (dec.supersededBy !== undefined) {
+      check(dec.status === 'SUPERSEDED', `${dec.id}: supersededBy requires status=SUPERSEDED`);
+      check(decIds.has(dec.supersededBy), `${dec.id}: supersededBy target "${dec.supersededBy}" not found`);
+      check(dec.supersededBy !== dec.id, `${dec.id}: supersededBy cannot reference itself`);
+    }
+    if (dec.status === 'SUPERSEDED') {
+      const hasReplacementRef = typeof dec.supersededBy === 'string' && decIds.has(dec.supersededBy) && dec.supersededBy !== dec.id;
+      const hasTraceableReplacement = hasConcreteEvidence && typeof dec.resumo === 'string' && dec.resumo.trim().length > 10;
+      check(hasReplacementRef || hasTraceableReplacement, `${dec.id}: SUPERSEDED decision must cite supersededBy or concrete replacement evidence`);
+    }
+  }
+
+  return errors;
+}
+
+function main() {
+  const errors = [];
+  const check = (cond, msg) => {
+    if (!cond) errors.push(msg);
+  };
+
+  check(fs.existsSync(SCHEMA_PATH), 'Missing convergence-registry.schema.json');
+  check(fs.existsSync(REGISTRY_PATH), 'Missing convergence-registry.json');
+  if (errors.length) {
+    console.error('VERIFY_CONVERGENCE_FAIL:\n' + errors.map((e) => ` - ${e}`).join('\n'));
+    process.exit(1);
+  }
+
+  const schema = JSON.parse(fs.readFileSync(SCHEMA_PATH, 'utf8'));
+  const reg = JSON.parse(fs.readFileSync(REGISTRY_PATH, 'utf8'));
+  const prevOriginReg = tryReadOriginMainRegistry();
+  errors.push(...validateRegistry(reg, schema, prevOriginReg));
 
   // 5. Derived Markdown Exact Parity Check
   check(fs.existsSync(DERIVED_MD_PATH), 'Missing docs/governance/derived/RESUMO-CONVERGENCIA-DERIVADO.md');
@@ -410,4 +423,11 @@ function main() {
   });
 }
 
-main();
+if (require.main === module) {
+  main();
+}
+
+module.exports = {
+  validateRegistry,
+  main
+};

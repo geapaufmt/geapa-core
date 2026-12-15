@@ -30,10 +30,10 @@ Os quantitativos exatos por status e domínio estão mantidos automaticamente em
 - **Homologadas em DEV / Pendentes de PROD (`DEV_VALIDATED`):** nome social autodeclarado (`FUNC-A04`), perfil editável em 6 seções com 3 categorias e opt-out (`FUNC-A05`), catálogo geográfico IBGE + divisões estrangeiras (`FUNC-A06`), catálogo acadêmico/RGA Grupo A (`FUNC-A07`).
 - **Desenhada (`DESIGNED`):** autoclassificação única futura de `preferredName` legado e hub "Privacidade e Meus Dados" (`FUNC-A09`).
 
-### B. Identidade Institucional (`FUNC-B01`–`FUNC-B05`)
+### B. Identidade Institucional (`FUNC-B01`–`FUNC-B06`)
 - **Operacionais em PROD (`OPERATIONAL`):** diretório estático legado (`FUNC-B01`), Área Pública V2 e Mídia Editorial V1 (`FUNC-B03`, pendência menor `SF-002-R01`), Parâmetros Institucionais (`FUNC-B05`, 8 parâmetros).
-- **Homologada em DEV / Pendente pré-PROD (`DEV_VALIDATED`):** registro institucional canônico `institutionalIdentity/current`, canais oficiais, afiliação UFMT e página `#/contato` (`FUNC-B02`, convergida via PRs `#93–#95` Core e `#96–#97` Portal). **Não** é `OPERATIONAL` enquanto penderem composição de `match /publicInstitutional/{id}` em `compose-editorial-rules.cjs`, trava PROD em `incorporate-institutional-identity.cjs` e deploy PROD.
-- **Planejada (`PLANNED`):** páginas públicas futuras `#/processo-seletivo`, `#/interesse`, `#/producao-cientifica` (`FUNC-B04`).
+- **Homologada em DEV / Pendente portão PROD (`DEV_VALIDATED`):** registro institucional canônico `institutionalIdentity/current`, canais oficiais, afiliação UFMT e página `#/contato` (`FUNC-B02`, convergida via PRs `#93–#96/#98` Core e `#96–#98` Portal). Pré-requisitos técnicos (regras `11682dd5...` e trava PROD em `incorporate-institutional-identity.cjs`) foram resolvidos no PR `#96`; **não** é `OPERATIONAL` enquanto não autorizada a execução em PROD (`prodWritesPerformed: 0`).
+- **Planejadas (`PLANNED`):** páginas públicas futuras `#/processo-seletivo`, `#/interesse`, `#/producao-cientifica` (`FUNC-B04`), e **rodapé institucional público + rodapé simplificado da área autenticada (`FUNC-B06`)** (aprovado conceitualmente em `DEC-SIS-21`; contratos e detalhes pendentes em `DEC-SIS-22`; integrado à identidade, privacidade e changelog sem duplicar módulos existentes).
 
 ### C. Governança de Acesso (`FUNC-C01`–`FUNC-C07`)
 - **Operacionais em PROD (`OPERATIONAL`):** autorização por função/políticas + CAS (`72` capabilities / `87` operações), `SELF` dinâmico (`19` docs / `14` rotas), vinculação assistida (`Account Binding`), assessorias para ingressantes.
@@ -41,7 +41,7 @@ Os quantitativos exatos por status e domínio estão mantidos automaticamente em
 
 ### D. Recursos Humanos (`FUNC-D01`–`FUNC-D05`)
 - **Operacionais em PROD (`OPERATIONAL`):** pré-cadastro/admissão `SF-001` (`FUNC-D01`), Diretório de Pessoas em 3 abas (`FUNC-D02`), solicitações de vínculo / saída voluntária / egressos (`FUNC-D03`), atribuições disciplinares correntes (`FUNC-D04`).
-- **Planejada (`PLANNED`):** regularização cadastral histórica PROD `Lotes H1–H4` (`FUNC-D05`, 6 manifestos verificados com `casConflict: 0` em `--dry-run`).
+- **Planejada com escopo aprovado (`PLANNED`):** regularização cadastral histórica PROD — Cenário B (`FUNC-D05`, aprovado funcionalmente em `DEC-SIS-19`: `91/102` perfis elegíveis, `242` ocorrências, `85` `PHONE_E164` em `HISTORICAL_UNCONFIRMED`, digest `6805906d...`, `--dry-run casConflict: 0`), aguardando autorização operacional da janela PROD.
 
 ### E. Atividades Acadêmicas (`FUNC-E01`–`FUNC-E07`)
 - **Operacionais em PROD (`OPERATIONAL`):** gestão em 5 dimensões + edição L1–L4 (`FUNC-E01`), fluxo de apresentações + Storage B1 (`FUNC-E02`), Eixos Temáticos V1 (`FUNC-E03`).
@@ -53,10 +53,10 @@ Os quantitativos exatos por status e domínio estão mantidos automaticamente em
 - **Isolada (`ISOLATED`):** fluxo disciplinar futuro de excesso de faltas, recurso à Diretoria e abono individual sob `NC 01/2025 Minuta Revisada` (`FUNC-F02` / `CAMP-12`).
 - **Planejadas (`PLANNED`):** certificação (`FUNC-F03`) e **melhorias operacionais de RH e frequência compatíveis com as normas vigentes (`FUNC-F04`)**, explicitamente não bloqueadas por `FUNC-F02`.
 
-### G. Governança Institucional (`FUNC-G01`–`FUNC-G04`)
+### G. Governança Institucional (`FUNC-G01`–`FUNC-G05`)
 - **Operacionais em PROD (`OPERATIONAL`):** diretorias, procedimentos, atas, deliberações e worker (`FUNC-G01`), gestão normativa V1 + calendário (`FUNC-G02`, DEV defasado em custódia/flag normativa).
 - **Isolada (`ISOLATED`):** regime v4 de mandatos, relógio calendário virtual 18/24m, correção `DIV-19` e planejamento de transição `2026–2027` (`FUNC-G03` / `CAMP-11`).
-- **Planejada (`PLANNED`):** eleições e chapas (`FUNC-G04`).
+- **Planejadas (`PLANNED`):** eleições e chapas (`FUNC-G04`) e **gestão documental institucional (`FUNC-G05`)** — ampliação conceitual aprovada em `DEC-SIS-21` com 4 subabas em *Normas e documentos* (`1. Instrumentos normativos` preservando regras próprias de `FUNC-G02`, `2. Políticas institucionais`, `3. Documentos orientativos`, `4. Documentos de referência`), versionamento, publicação dinâmica de políticas, aceite/ciência conforme aplicabilidade e disponibilização pública em HTML/PDF, com contratos técnicos e competências de aprovação pendentes em `DEC-SIS-22`.
 
 ### H. Comunicações (`FUNC-H01`–`FUNC-H03`)
 - **Operacional em PROD (`OPERATIONAL`):** Central de Notificações V1 / sininho (`FUNC-H01`, `8+` inboxes legados próximos ao `SCOPE_TOO_LARGE`).

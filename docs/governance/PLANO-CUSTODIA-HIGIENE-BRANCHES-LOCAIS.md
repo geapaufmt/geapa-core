@@ -26,10 +26,12 @@ As 4 frentes abaixo (8 worktrees/branches pareadas Core + Portal) possuem implem
 
 ## 2. Estratégia de Custódia e Recuperação Segura
 
-1. **Mecanismo local escolhido (`git bundle`):**
-   - Cada bundle contém o histórico completo alcançável da branch (`git bundle create <arquivo>.bundle <branch>`) e é validado com `git bundle verify`.
-   - Permanece fora do Git junto ao manifesto `CUSTODY-MANIFEST.json` (com SHA-256 de cada `.bundle` e confirmação de ausência de PII/segredos).
-   - **Recuperação determinística em qualquer momento:** `git clone <bundle> <nova-pasta>` ou `git fetch <bundle> <branch>:refs/heads/recuperada/<nome>`.
+1. **Mecanismo local escolhido (`git bundle`) e teste de recuperabilidade (`2026-12-15`):**
+   - Todos os **8 bundles** foram verificados em diretório isolado e descartável com: (a) conferência integral de `SHA-256`; (b) `git bundle verify`; (c) `git clone --branch <branch> <bundle>`; (d) confirmação exata do SHA de `HEAD` (40 caracteres); e (e) **`git fsck --full --strict` com saída `0`** e árvore de trabalho íntegra (`538`–`572` arquivos Core; `439`–`464` Portal), removendo o diretório temporário ao término.
+   - Permanece fora do Git junto ao manifesto `CUSTODY-MANIFEST.json` (incluindo SHA-256, `recoveryVerifiedAt`, `fsckExitCode: 0`, `checkedOutFilesCount` e ausência de padrões de CPF/segredos nos diffs).
+   - **Limitação explícita:** bundles `.bundle` capturam **exclusivamente commits Git alcançáveis pela branch**; **não preservam** alterações não commitadas da árvore de trabalho, stashes locais (`stash@{0}`) nem evidências ou manifestos armazenados fora do Git.
+   - **Armazenamento redundante e protegido recomendado:** manter pelo menos duas cópias offline/localmente segregadas em mídia ou diretório protegido com controle de acesso e cópia de segurança institucional restrita (sem publicar em repositórios públicos ou anexar PII sem higienização), verificando `sha256` após qualquer cópia de backup.
+   - **Recuperação determinística em qualquer momento:** `git clone --branch <branch> <bundle> <nova-pasta>` ou `git fetch <bundle> <branch>:refs/heads/recuperada/<nome>`.
 2. **Revisão obrigatória de privacidade antes de eventual publicação remota:**
    - Caso futuramente alguma dessas branches venha a ser enviada ao GitHub, executar obrigatoriamente inspeção de todo o range `baseSha..sha` quanto a ausência de dados pessoais reais, URLs/convites privados, dumps ou overlays antes de qualquer `git push`.
 

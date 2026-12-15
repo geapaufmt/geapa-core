@@ -7,7 +7,9 @@
 
 ---
 
-## 1. Catálogo de Decisões (`DEC-SIS-01` a `DEC-SIS-20`)
+## 1. Catálogo de Decisões (`DEC-SIS-01` a `DEC-SIS-22`)
+
+> **Mecanismo de substituição legítima:** decisões anteriores podem ser legitimamente substituídas por nova deliberação (`status: SUPERSEDED` + campo opcional `supersededBy` apontando para a decisão substituta e evidência de origem), sem que validadores automáticos congelem o estado histórico anterior.
 
 | ID | Tema | Status | Síntese Atualizada (`2026-12-15`) |
 |---|---|---|---|
@@ -27,10 +29,12 @@
 | `DEC-SIS-14` | Aplicação do Regimento Interno 26/11/2026 e Mandatos (`M1–M7`) | `PENDING` | Regimento 3ª versão vigente e custodiado em PROD (pendente DEV); decisões `M1–M7` e executor de transição `2026–2027` seguem pendentes. |
 | `DEC-SIS-15` | `NC 01/2025` vigente vs minutas não aprovadas (`NC 01 rev.` / `NC 02`) | `UNAPPROVED_PROPOSAL` | `NC 01/2025` original segue vigente para `GEAPA_2026`; minutas não têm vigência. Melhorias compatíveis com normas vigentes (`FUNC-F04`, `FUNC-E07`) **não** estão bloqueadas por esta pendência. |
 | `DEC-SIS-16` | Regras operacionais de Comunicações V2 (provedor real, audiência, templates) | `PENDING` | 5 decisões abertas de `CAMP-10` (competências, classificação de eventos, segmentos, templates, saída de `DRY_RUN`). |
-| `DEC-SIS-17` | Proposta antiga de suprimir `sex` e postergar `CPF` (`Etapa 1 DEC-04`) | `SUPERSEDED` | Substituída pelo modelo em 3 categorias da Etapa 2B–2D (`DEC-SIS-06`). |
+| `DEC-SIS-17` | Proposta antiga de suprimir `sex` e postergar `CPF` (`Etapa 1 DEC-04`) | `SUPERSEDED` | Substituída pelo modelo em 3 categorias da Etapa 2B–2D (`supersededBy: DEC-SIS-06`). |
 | `DEC-SIS-18` | Nome social vs nome civil em documentos formais | `PENDING` | Consolidar diretriz institucional/UFMT para certificados, atas e integrações acadêmicas antes de alterar contratos documentais formais. |
-| `DEC-SIS-19` | Escopo da regularização histórica PROD (`H1–H4`) e política `PHONE_E164` | `PENDING` | Definir se regularização inicial cobre todos os `102` vínculos ou apenas `23` ativos, e escolher Opção A (pré-gravar histórico para confirmação) vs Opção B (solicitar no próximo login; tratar 1 conflitante ativo) para `PHONE_E164`. |
+| `DEC-SIS-19` | **Aprovação funcional do Cenário B na regularização histórica PROD (`6805906d...`)** | `APPROVED` *(escopo)* | **Aprovação funcional do Cenário B:** `102` identidades avaliadas, `91` perfis elegíveis (`10` inelegíveis, `1` sem perfil não criado, `casConflict: 0`), `242` ocorrências cadastrais, mantendo os `85` telefones históricos sob `HISTORICAL_UNCONFIRMED` e preservando conflitos (`1` ativo intocado), recusas e valores atuais dos titulares. **Distinção obrigatória:** a autorização operacional da janela PROD permanece pendente no portão único (`prodWritesPerformed: 0`). |
 | `DEC-SIS-20` | **Autoridade canônica de identidade institucional para Comunicações V2** | `APPROVED` | O contrato integrado `institutionalIdentity/current` (`institutional-identity-v1`, `channels[]`, `PUBLIC\|MEMBERS\|BOARD\|RESTRICTED`) é a autoridade única. Comunicações V2 deve adaptar-se a ele (evoluindo-o canonicamente se preciso), sem criar segunda autoridade. |
+| `DEC-SIS-21` | **Aprovação conceitual: Gestão Documental Institucional e Rodapés (`FUNC-G05` / `FUNC-B06`)** | `APPROVED` *(conceitual)* | Aprovada conceitualmente a ampliação da infraestrutura normativa para Gestão Documental Institucional preservando as regras próprias dos instrumentos normativos, com 4 subabas em *Normas e documentos* (`1. Instrumentos normativos`, `2. Políticas institucionais`, `3. Documentos orientativos`, `4. Documentos de referência`), versionamento, publicação dinâmica de políticas, aceite/ciência, HTML/PDF público, rodapé institucional público e rodapé simplificado autenticado integrados à identidade, privacidade e changelog. |
+| `DEC-SIS-22` | **Detalhes técnicos, competências de aprovação e contratos de Gestão Documental e Rodapés** | `UNAPPROVED_PROPOSAL` | Contratos Core/Portal, matriz de competências por subaba, fluxos detalhados de aceite/versionamento e especificação de rodapé permanecem como proposta aguardando deliberação técnica em campanha própria (sem implementação na Missão 02). |
 
 ---
 
