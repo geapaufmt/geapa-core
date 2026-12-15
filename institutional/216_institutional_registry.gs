@@ -287,10 +287,21 @@ function f4InstitutionalRegistryCommands_(){
   N(false,'AUTHORIZATION_DENIED');
  }
 
+ function actorAdmitted(get,c,uid,now){
+  const listOk=Array.isArray(c?.actorUids)&&c.actorUids.length<=32;
+  if(listOk&&c.actorUids.includes(uid))return true;
+  if(c?.selfMembersEnabled!==true)return false;
+  try{
+   const a=f4MemberAuthz_().identify(get,uid,now);
+   return Boolean(a?.binding?.active&&a?.derived?.state&&['MEMBRO_EFETIVO','MEMBRO_INGRESSANTE'].includes(a.derived.state.state)&&!a.derived.state.blocked);
+  }catch{return false;}
+ }
+
  function control(get,config,identity,now,admit,maskKey,input,inspection=false){
   C.destination(config);const c=get(CONTROL);
   const actual=f4CommandExecutorId_(),expected=inspection&&actual==='CANONICAL_READ_ONLY'?(f4ExecutionEnvironment_().production?'CF_GEN2_PROD_V1':'CF_GEN2_DEV_EDIT_V1'):actual;
-  N(c?.schemaVersion==='institutional-registry-control-v1'&&c.projectId===config.projectId&&c.executor===expected&&c.commandType===TYPE&&c.appCheck?.mode==='REQUIRED'&&C.rev(c.revision)&&c.revision>0&&C.rev(c.epoch)&&c.epoch>0&&Array.isArray(c.actorUids)&&c.actorUids.length>0&&c.actorUids.length<=32&&c.actorUids.includes(identity.uid),'ACCESS_REVOKED');
+  const validActors=(Array.isArray(c?.actorUids)&&c.actorUids.length>0&&c.actorUids.length<=32)||(c?.selfMembersEnabled===true&&(!c.actorUids||(Array.isArray(c.actorUids)&&c.actorUids.length<=32)));
+  N(c?.schemaVersion==='institutional-registry-control-v1'&&c.projectId===config.projectId&&c.executor===expected&&c.commandType===TYPE&&c.appCheck?.mode==='REQUIRED'&&C.rev(c.revision)&&c.revision>0&&C.rev(c.epoch)&&c.epoch>0&&validActors&&actorAdmitted(get,c,identity.uid,now),'ACCESS_REVOKED');
   N(c.rateLimit?.windowMs===3600000&&Number.isInteger(c.rateLimit.maxAdmissions)&&c.rateLimit.maxAdmissions>0&&c.rateLimit.maxAdmissions<=120,'ACCESS_REVOKED');
   if(admit)N(c.enabled===true&&f4ServiceAvailability_().live(c,now),'PILOT_DISABLED');
   const auth=f4InstitutionalPolicies_(get,identity,now,c.policyIds,CAP,R.PATH);
@@ -305,7 +316,7 @@ function f4InstitutionalRegistryCommands_(){
   out.canManageCourses=coursePerms.canManageCourses===true;
   if(coursePerms.substitutionRequiredHint)out.substitutionRequiredHint=true;
   const c=get(CONTROL);
-  if(c&&c.enabled===true&&f4ServiceAvailability_().live(c,now)&&c.actorUids?.includes(identity.uid)){
+  if(c&&c.enabled===true&&f4ServiceAvailability_().live(c,now)&&actorAdmitted(get,c,identity.uid,now)){
    const check=(mask,key,sample={})=>{try{const r=control(get,config,identity,now,true,mask,sample,true);out.effectiveRoleKey=out.effectiveRoleKey||r.competence.roleKey;out.substitutionKind=out.substitutionKind||r.competence.substitutionKind;return r.competence;}catch(e){if(e.code==='PRESIDENTIAL_SUBSTITUTION_REQUIRED')out.substitutionRequiredHint=true;if(!['AUTHORIZATION_DENIED','ACCESS_REVOKED','PILOT_DISABLED','M13_AUTHZ_DENIED','PRESIDENTIAL_SUBSTITUTION_REQUIRED','MEETING_OUTSIDE_BOARD','BOARD_COMPOSITION_UNAVAILABLE'].includes(e.code))throw e;return null;}};
    if(check('editorialIdentity'))out.canEditEditorialIdentity=true;
    if(check('constitutiveIdentity'))out.canEditConstitutiveIdentity=true;

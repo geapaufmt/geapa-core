@@ -6,8 +6,14 @@ const crypto = require('node:crypto');
 const assert = require('node:assert/strict');
 const hash = value => crypto.createHash('sha256').update(value).digest('hex');
 const EXPECTED_RELEASES = Object.freeze({
-  'projects/geapa-convergencia-dev/releases/cloud.firestore': 'f157666bdd77d961406fa6a7e99c5736bde4acd7591cb08c756eaf3e253c64dc',
-  'projects/portal-geapa/releases/cloud.firestore': 'f9efe7f017be45c9b3c27128bca10b961b2b13f2e39548f04619cdeb796fd4fe'
+  'projects/geapa-convergencia-dev/releases/cloud.firestore': [
+    'f157666bdd77d961406fa6a7e99c5736bde4acd7591cb08c756eaf3e253c64dc',
+    '72c2d44d929ee15f077a7e896051f57d2e55988ed2277fd0acc28a009346f388'
+  ],
+  'projects/portal-geapa/releases/cloud.firestore': [
+    'f9efe7f017be45c9b3c27128bca10b961b2b13f2e39548f04619cdeb796fd4fe',
+    'e32f902aaa11434b87d82fa3f3dbf9a7044a9b5104f7979d6e37a547c7839608'
+  ]
 });
 function transformEditorialRules(source, meta = {}) {
   const start = source.indexOf('    match /publicPages/{id} {');
@@ -26,6 +32,15 @@ function transformEditorialRules(source, meta = {}) {
       "        && resource.data.sanitized == true;\n" +
       "      allow list, write: if false;\n" +
       "    }\n";
+  const institutionalRule = source.includes('match /publicInstitutional/')
+    ? ''
+    : "    match /publicInstitutional/current {\n" +
+      "      allow get: if database == '(default)'\n" +
+      "        && resource.data.schemaVersion == 'geapa-public-institutional-v1'\n" +
+      "        && resource.data.published == true\n" +
+      "        && resource.data.sanitized == true;\n" +
+      "      allow list, write: if false;\n" +
+      "    }\n";
   const after = before
     .replace("allow get: if resource.data.id == id && published(resource.data,'geapa-public-v2.1',", "allow get: if database == '(default)'\n        && (id in ['home','about','eixos-tematicos'] || id.matches('EIXOS_[0-9A-Za-z_-]{1,32}_EIXO_[A-Z0-9_]{1,27}'))\n        && (resource == null || (resource.data.id == id && published(resource.data,'geapa-public-v2.1',")
     .replace('resource.data.sections.size() <= 30;', 'resource.data.sections.size() <= 30));')
@@ -33,14 +48,14 @@ function transformEditorialRules(source, meta = {}) {
     .replace("['id','schemaVersion','published','sanitized','year','date','title','description','imageUrl','order','sourceHash','updatedAt','revision']", "['id','schemaVersion','published','sanitized','year','date','title','description','imageUrl','imageMediaId','imageAlt','order','sourceHash','updatedAt','revision']")
     .replaceAll("resource.data.status == 'VIGENTE'", "resource.data.status in ['VIGENTE','VIGENCIA_FUTURA']")
     .replace("published(resource.data,'geapa-public-document-v1',['id','schemaVersion','published','sanitized','type','title','summary','status','year','publicUrl','order'])", "published(resource.data,'geapa-public-document-v1',['id','schemaVersion','published','sanitized','type','code','title','summary','status','validityState','year','publicUrl','order','versionId','versionLabel','officialDenomination','editorialRevision','approvedOn','effectiveFrom','publishedAt','officialSha256','officialFileIntegrity','pendingEffectiveUpdate','upcomingVersion','historicalVersions','replacedInstruments'])")
-    .replaceAll('boundedQuery(100)', "database == '(default)' && boundedQuery(101)") + mediaRule;
+    .replaceAll('boundedQuery(100)', "database == '(default)' && boundedQuery(101)") + mediaRule + institutionalRule;
   assert.notEqual(after, before);
   const result = source.slice(0, start) + after + source.slice(end);
-  assert.equal(result.replace(after, before), source, 'Unexpected changes outside the three root public matches');
+  assert.equal(result.replace(after, before), source, 'Unexpected changes outside the root public matches');
   return {rules: result, manifest: {schemaVersion: 1, remoteActionsAuthorized: false,
     release: meta.release || 'synthetic-local', ruleset: meta.ruleset || 'synthetic-local', readAt: meta.readAt || null,
     sourceSha256: hash(source), composedSha256: hash(result),
-    changedScope: ['publicPages/{id}', 'publicTimeline/{id}', 'publicDocuments/{id}', 'publicEditorialMedia/{id}'],
+    changedScope: ['publicPages/{id}', 'publicTimeline/{id}', 'publicDocuments/{id}', 'publicEditorialMedia/{id}', 'publicInstitutional/current'],
     unchangedPrefixSha256: hash(source.slice(0, start)), unchangedSuffixSha256: hash(source.slice(end))}};
 }
 function compose(snapshot) {
@@ -48,7 +63,8 @@ function compose(snapshot) {
   assert.ok(expected, 'Unexpected rules release: ' + snapshot?.release);
   assert.equal(snapshot.files.length, 1);
   const source = snapshot.files[0].content;
-  assert.equal(hash(source), expected, 'Rules source changed: review the new full ruleset before composing');
+  const accepted = Array.isArray(expected) ? expected : [expected];
+  assert.ok(accepted.includes(hash(source)), 'Rules source changed: review the new full ruleset before composing');
   return transformEditorialRules(source, {release: snapshot.release, ruleset: snapshot.ruleset, readAt: snapshot.readAt});
 }
 if (require.main === module) {
