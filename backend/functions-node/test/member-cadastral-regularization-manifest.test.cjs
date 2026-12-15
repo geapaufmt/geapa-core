@@ -265,8 +265,14 @@ test('cadastral CAS manifest applier: dry-run has zero writes, preserves titular
   }), /M13_AUTHORITY_DENIED/);
 });
 
-test('cadastral regularization preserves technicalAccount on memberCurrentStates and supports idempotent forward-fix repair', async () => {
+test('cadastral regularization preserves technicalAccount on memberCurrentStates, syncs portalAccessStatus, and supports idempotent forward-fix repair', async () => {
   const { docs, now } = makeSyntheticBase();
+  docs['portalAccessStatus/PES-000001/state/current'] = {
+    schemaVersion: 'portal-access-status-v1',
+    status: 'ACTIVE',
+    updatedAt: Timestamp.fromMillis(now - 5000),
+    validUntil: Timestamp.fromMillis(now + 86400000)
+  };
   const db = makeMemoryDb(docs);
 
   const semManifest = {
@@ -293,14 +299,23 @@ test('cadastral regularization preserves technicalAccount on memberCurrentStates
   });
   assert.equal(run1.applied, 1);
   assert.equal(db.docs['memberCurrentStates/PES-000001'].technicalAccount, false);
+  const syncedPas = db.docs['portalAccessStatus/PES-000001/state/current'];
+  assert.equal(syncedPas.status, 'ACTIVE');
+  assert.equal(syncedPas.updatedAt.toMillis(), db.docs['memberCurrentStates/PES-000001'].asOf.toMillis());
 
-  // Simulate historical missing technicalAccount regression and verify dry-run + repair + idempotent replay
+  // Simulate historical missing technicalAccount + stale portalAccessStatus.updatedAt regression
   delete db.docs['memberCurrentStates/PES-000001'].technicalAccount;
+  db.docs['portalAccessStatus/PES-000001/state/current'] = {
+    ...syncedPas,
+    updatedAt: Timestamp.fromMillis(now - 9000)
+  };
   const repairDry = await repairCurrentStateTechnicalAccount(db, 'geapa-convergencia-dev', {
     approvedManifest: semManifest,
     apply: false
   });
   assert.equal(repairDry.toRepair, 1);
+  assert.equal(repairDry.toRepairTechnicalAccount, 1);
+  assert.equal(repairDry.toRepairAccessStatus, 1);
   assert.equal(repairDry.repaired, 0);
   assert.equal('technicalAccount' in db.docs['memberCurrentStates/PES-000001'], false);
 
@@ -319,7 +334,13 @@ test('cadastral regularization preserves technicalAccount on memberCurrentStates
     Timestamp
   });
   assert.equal(repairApply.repaired, 1);
+  assert.equal(repairApply.repairedTechnicalAccount, 1);
+  assert.equal(repairApply.repairedAccessStatus, 1);
   assert.equal(db.docs['memberCurrentStates/PES-000001'].technicalAccount, false);
+  assert.equal(
+    db.docs['portalAccessStatus/PES-000001/state/current'].updatedAt.toMillis(),
+    db.docs['memberCurrentStates/PES-000001'].asOf.toMillis()
+  );
   assert.equal(db.docs['memberAudit/' + repairApply.auditId].repaired, 1);
 
   const repairReplay = await repairCurrentStateTechnicalAccount(db, 'geapa-convergencia-dev', {
