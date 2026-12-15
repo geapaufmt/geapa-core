@@ -1,14 +1,14 @@
 # Estado Operacional do Ecossistema GEAPA
 
-**Campanha:** `GEAPA-SYSTEM-CONVERGENCE-2026` · **Data de verificação:** `2026-12-15`  
-**Regra de evidência:** Separação explícita entre **Verificação Direta** (comandos em Git, GitHub, Cloud Run e HTTP) e **Informação Reportada** por entregáveis de campanhas ativas. Nenhuma alteração em DEV ou PROD foi executada nesta missão.
+**Campanha:** `GEAPA-SYSTEM-CONVERGENCE-2026` · **Data de verificação:** `2026-12-15` (atualizado após publicação Etapa 2B–2D PROD `GEAPA-DATA-PRIVACY-2BCD-PROD-20261215`)  
+**Regra de evidência:** Separação explícita entre **Verificação Direta** (comandos em Git, GitHub, Cloud Run e HTTP) e **Informação Reportada** por entregáveis de campanhas ativas.
 
 ---
 
 ## 1. Repositórios Oficiais (`main` em `2026-12-15` — Verificação Direta)
 
-- **`geapaufmt/geapa-core`:** `b019479239c19c0560104e885fdc330dfd5a8282` (`origin/main` após PR `#98`, `272` fontes `.gs`; runtime `.gs`/`src/*.cjs` igual a `d57597e5` `#96`). *(Nota: o clone principal local mantém 4 commits anteriores locais à frente de `origin/main` preservados sem sobrescrita).*
-  - Integrações pós-Missão 01: PR `#93` (Grupo B + applier CAS), PR `#94` (fallback vazio em incorporação), PR `#95` (`demographicsAccess`), PR `#96` (`d57597e5` — composição de regras `publicInstitutional`, trava PROD em incorporação, applier consolidado com upgrade `v1->v2` e teste de rollback contra `e720d96b`) e PR `#98` (`b0194792` — validação semântica pré-aplicação de OpConfig e trava `16/48` caracteres).
+- **`geapaufmt/geapa-core`:** `87312fe...` (`origin/main` após PR `#97` governança + PR `#99` forward-fix `.cjs`; runtime `.gs` de PROD igual a `b019479239c19c0560104e885fdc330dfd5a8282` `#98`, `272` fontes `.gs`). *(Nota: o clone principal local mantém 4 commits anteriores locais à frente de `origin/main` preservados sem sobrescrita).*
+  - Integrações pós-Missão 01: PR `#93` (Grupo B + applier CAS), PR `#94` (fallback vazio em incorporação), PR `#95` (`demographicsAccess`), PR `#96` (`d57597e5` — composição de regras `publicInstitutional`, trava PROD em incorporação, applier consolidado com upgrade `v1->v2` e teste de rollback contra `e720d96b`), PR `#98` (`b0194792` — validação semântica pré-aplicação de OpConfig e trava `16/48` caracteres), PR `#97` (`6c1a0e62` — governança de convergência M02) e PR `#99` (`87312fe` — preservação/reparo idempotente de `technicalAccount` em `memberCurrentStates` no script cadastral).
   - `backend/functions-node/config/paired-portal-fixture.json` permanece apontando para `48714e72137cec72dae52b12824cd76593467e6a` (registrado como pendência `PEND-08`).
 - **`geapaufmt/geapa-portal`:** `09c04ca3985179ed6130bb4282745e923f0eea79` (`main` e `origin/main` sincronizados após PR `#99` somente governança sobre código `#98` `89b5a12e`, `CLEAN`, `1` Draft PR legado `#27` aberto, `1` stash local `stash@{0}`, `public/changelog.json` em `currentEditorialId: "2026.12.14.1"`).
   - Integrações pós-Missão 01: PR `#96` (Grupo B + UI 2B–2D), PR `#97` (admissão pública de `#/contato`), PR `#98` (`89b5a12e` — escape de hífen no atributo HTML `pattern` para modo RegExp `v`) e PR `#99` (`09c04ca3` — referência documental de governança).
@@ -28,21 +28,22 @@ As tabelas comparativas atualizadas constam em [`derived/RESUMO-CONVERGENCIA-DER
   - Rules DEV: ruleset `0e024539-2167-4b68-b401-97d5f5cfe6d8` com leitura anônima `GET publicInstitutional/current` comprovada em `HTTP 200`.
   - Homologação pós-PR `#98`: paridade estrutural `14+4` aprovada em Chrome DEV (`allPassed: true`, `consoleErrorCount: 0`, `restoreVerified: true`).
 
-### Ambiente PROD (`portal-geapa`) — Intocado (`prodWritesPerformed: 0` desde 14/12)
-- **Cloud Run / Functions:** *(Informação Reportada / Verificada na janela Etapa 2A; conta local `geapadev` sem leitura direta `run.services.get` em `portal-geapa`)*
-  - API `geapacommand`: revisão **`geapacommand-00072-wox`** (`2026-12-14T02:47:17Z`, build `e720d96b8330` — Etapa 2A).
-  - Worker `geapacommandboardconsequences`: revisão **`geapacommandboardconsequences-00014-vuj`** (`2026-12-14T02:48:07Z`, `BOARD` + `NORM` habilitados, Scheduler `ENABLED`).
-- **Portal Hosting PROD:** `versionId=6c5f08f980e7e42a` (`releaseId=a6fbed4485e9`, `editorial=2026.12.12.1`, build `d183ff0bc722` — Etapa 2A; usar sempre `versionId` para eventual rollback de Hosting).
-- **Dados e Políticas PROD:**
-  - *(Informação Reportada — `MATRIZ-CONVERGENCIA-IDENTIDADE-CADASTROS-V1-GEAPA.md` e `Core PR #88`)* Códigos institucionais (`102/102`, faixa até `GEAPA-000104`) e migração nominal consolidada (`102/102` após deliberação dos 4 casos em `DEC-SIS-04`) constam como ativos e encerrados em PROD.
-  - *(Informação Reportada — `PENDENCIAS-MATERIAIS-DECISAO-ETAPA-2BCD-GEAPA.md` e `PLANO-CONSOLIDADO-PUBLICACAO-REGULARIZACAO-PROD-GEAPA.md`)* Consulta cadastral privada (`PEOPLE_CADASTRAL_READ` / `Lote C` / `cpfReveal`) **deliberadamente desativada em PROD** (`cadastralRouteEnabledInPrc: false`, `cadastralPoliciesCount: 0`, `prodWritesPerformed: 0`).
-  - *(Verificação Direta — `origin/main:members/98_member_portal_prepare.gs:8`; e Informação Reportada — `PLANO-CONSOLIDADO`)* O limite estrutural `s.policyIds.length <= 16` **continua ativo em `members/98_member_portal_prepare.gs`**. O manifesto operacional anterior de 10 docs (`4279cee5...`, que elevava `portal.policyIds` de `14 -> 18` e excedia `48` chars em 2 IDs) foi expressamente invalidado pelo PR `#98` em favor do manifesto de 9 docs (`29415f0d...`, `casConflict: 0`), mantendo `portal.policyIds` intocado em `14 <= 16` e vinculando as 4 políticas `PROD_INST_REG_*` exclusivamente a `institutionalRegistryControl/current` (`4 <= 16`). O teto `<= 16` permanece como bloqueador crítico aberto para futuras expansões (`CAMP-08` / `Lote C`).
-  - *(Informação Reportada — `PLANO-CONSOLIDADO` e `Core PR #96`)* **Regularização histórica Cenário B (`6805906d...`):** aprovado funcionalmente (`DEC-SIS-19`, `91/102` perfis, `242` ocorrências, `85` `PHONE_E164` em `HISTORICAL_UNCONFIRMED`, `--dry-run casConflict: 0`, promoção legada `v1 -> v2` validada e plano de recuperação proibindo downgrade direto para `e720d96b` após a primeira escrita de campo novo). Aguarda exclusivamente o portão único operacional PROD.
+### Ambiente PROD (`portal-geapa`) — Publicado Etapa 2B–2D + Cenário B (`GEAPA-DATA-PRIVACY-2BCD-PROD-20261215`)
+- **Cloud Run / Functions (Verificação Direta):**
+  - API `geapacommand`: revisão **`geapacommand-00073-saf`** (build `b019479239c1-prod`, paridade `65/65` ZIP).
+  - Worker `geapacommandboardconsequences`: revisão **`geapacommandboardconsequences-00015-kes`** (build `b019479239c1-prod`, `BOARD` + `NORM` habilitados, Scheduler `ENABLED`).
+- **Portal Hosting & Firestore Rules PROD (Verificação Direta):**
+  - Portal Hosting PROD: `versionId=e1d7d01823fc2beb`, `release=1797355925294000`, `releaseId=e5aa8cfc9196` (`editorial=2026.12.14.1`, build `09c04ca3` / código `89b5a12e`; usar sempre `versionId` para eventual rollback de Hosting).
+  - Rules PROD: `projects/portal-geapa/rulesets/1ca23356-4b70-401b-9b0a-ffcdfdb372c2` (`composedSha256=11682dd59ae8eb3d1326b0014f00c315e137ee963c8da6be008d66870013eda4`); `GET publicInstitutional/current` anônimo em `HTTP 200` (sanitizado, sem WhatsApp) e listagem/privados em `HTTP 403`.
+- **Dados, Configurações e Políticas PROD (Verificação Direta):**
+  - Códigos institucionais (`102/102`, faixa até `GEAPA-000104`), migração nominal consolidada (`102/102`), incorporação institucional Grupo B (`1c414ce7...`, op `b9182a0bef7f8488554d2d31b3ef0764`, 5 documentos) e regularização histórica **Cenário B (`6805906d...`, audit `1ea32d631a2ff727ec065469b49978ce`, `91/102` perfis, `242` ocorrências, `85` telefones em `HISTORICAL_UNCONFIRMED`, `101/101 v2`)** + reparo versionado de `technicalAccount` via PR `#99` (`audit b8d4e6e457306d4de3896c111963cb24`, `102/102 memberCurrentStates` íntegros) aplicados e verificados sem dados sintéticos.
+  - Consulta cadastral privada (`PEOPLE_CADASTRAL_READ` / `Lote C` / `cpfReveal`) **deliberadamente desativada em PROD** (`cadastralRouteEnabledInPrc: false`, `cadastralPoliciesCount: 0`) e notificações mantidas em **`DRY_RUN`**.
+  - Manifesto OpConfig 9 docs (`29415f0d...`, audit `809ace00255e204f857ba48ab313e8d1`) aplicado com validação semântica aprovada, mantendo `portal.policyIds` em `14 <= 16` e as 4 políticas `PROD_INST_REG_*` exclusivamente em `institutionalRegistryControl/current` (`4 <= 16`). O teto estrutural `s.policyIds.length <= 16` em `members/98_member_portal_prepare.gs` continua ativo e aberto (`CONFL-04`) para futuras expansões (`CAMP-08` / `Lote C`). Downgrade direto de API/Worker para `e720d96b` é PROIBIDO após as escritas `v2`/2B–2D.
 
 ---
 
-## 3. Divergências e Pré-requisitos Atuais para PROD
+## 3. Divergências e Pré-requisitos Remanescentes
 
-1. **Delta `main`/DEV vs PROD (`Etapa 2B–2D` + `Grupo B`):** `b0194792` / `09c04ca3` (`89b5a12e`) têm todos os pré-requisitos técnicos resolvidos e homologados em DEV; aguardam **exclusivamente autorização explícita no portão único PROD** (`Rules 11682dd5...`, `OpConfig 29415f0d...`, `Incorp. 1c414ce7...` e `Cenário B 6805906d...`).
-2. **Bloqueador estrutural persistente (`<= 16` políticas):** a trava `s.policyIds.length <= 16` em `members/98_member_portal_prepare.gs` não foi removida; não assumir resolução antes de entrega específica de `CAMP-08`.
+1. **Delta `main`/DEV vs PROD (`Etapa 2B–2D` + `Grupo B` + `Cenário B`):** Publicados e verificados em PROD sob `GEAPA-DATA-PRIVACY-2BCD-PROD-20261215`. Frentes de privacidade LGPD (`DEC-SIS-08/11/18`) e Lote C cadastral permanecem em etapas próprias.
+2. **Bloqueador estrutural persistente (`<= 16` políticas):** a trava `s.policyIds.length <= 16` em `members/98_member_portal_prepare.gs` não foi removida; refatoração planejada para `CAMP-08`.
 3. **Diferenças operacionais residuais:** `paired-portal-fixture.json` no Core desatualizado (`48714e7`), custódia do Regimento em DEV reportada em `20260514` (vs `20261126` em PROD) e divergência de flags/Scheduler entre workers DEV e PROD.
