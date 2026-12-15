@@ -519,25 +519,27 @@ function buildRecordWritesInDomain(docsMap, personId, patch, now, environment) {
         const get = p => nodeTx.get(p).data();
         const privPath = 'memberPrivateProfiles/' + arg.personId;
         const headPath = 'memberAggregateHeads/' + arg.personId;
-        const oldPriv = P.validate(get(privPath));
+        const rawPriv = get(privPath);
         const head = get(headPath);
         C.need(head && head.id === arg.personId && head.kind === 'PERSON', 'RECONCILIATION_REQUIRED');
+        const control = f4MemberAuthority_().validate(get('memberAuthorityControl/MEMBERS'));
+        const model = f4MemberModel_(true, control);
+        const oldPriv = model.validate('memberPrivateProfiles', rawPriv);
         const today = Utilities.formatDate(new Date(arg.now), 'America/Cuiaba', 'yyyy-MM-dd');
         const sanitized = P.patch(arg.patch, false, today);
         if (Object.hasOwn(sanitized, 'birthplace') && typeof f4MemberGeo_ === 'function') {
           Object.assign(sanitized, f4MemberGeo_().syncFlatFields(sanitized.birthplace));
         }
-        const nextPriv = P.validate({ ...oldPriv, ...sanitized, revision: oldPriv.revision + 1 });
+        const nextPriv = P.validate({ ...oldPriv, ...sanitized, schemaVersion: 'm1-memberPrivateProfiles-v2', revision: oldPriv.revision + 1 });
         const ident = get('memberIdentities/' + arg.personId);
         C.need(ident && ident.idPessoa === arg.personId, 'UNRESOLVED_DEPENDENCY');
-        const control = f4MemberAuthority_().validate(get('memberAuthorityControl/MEMBERS'));
         const aggDocs = {};
         for (const p of head.paths) {
           aggDocs[p] = p === privPath ? nextPriv : get(p);
         }
         const repo = f4MemberRepository_(control);
         const dep = repo.planningHelpers().dependencies(aggDocs, get);
-        const m13 = f4MemberModel_(true, control).derive(aggDocs, arg.personId, head.revision, arg.now);
+        const m13 = model.derive(aggDocs, arg.personId, head.revision, arg.now);
         const writes = {};
         writes[privPath] = F.encode(nextPriv);
         if (m13?.state) {
