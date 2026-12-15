@@ -627,6 +627,7 @@ async function applyCadastralRegularization(db, projectId, options = {}) {
     }
     const oldAudit = auditSnap?.exists ? auditSnap.data() : null;
     const prevIds = Array.isArray(oldAudit?.appliedPersonIds) ? oldAudit.appliedPersonIds : [];
+    const prevFieldCounts = (oldAudit?.appliedFieldCounts && typeof oldAudit.appliedFieldCounts === 'object') ? oldAudit.appliedFieldCounts : {};
     tx.set(db.doc('memberAudit/' + auditId), {
       schemaVersion: 'member-cadastral-regularization-audit-v1',
       kind: 'CADASTRAL_REGULARIZATION_APPLY',
@@ -640,6 +641,7 @@ async function applyCadastralRegularization(db, projectId, options = {}) {
       noop: oldAudit?.noop || 0,
       conflicts: oldAudit?.conflicts || 0,
       skippedPreserved: oldAudit?.skippedPreserved || 0,
+      appliedFieldCounts: { ...prevFieldCounts },
       appliedPersonIds: prevIds,
       startedAt: oldAudit?.startedAt || stampNow,
       updatedAt: stampNow
@@ -730,17 +732,23 @@ async function applyCadastralRegularization(db, projectId, options = {}) {
         });
       }
       const curAudit = docsMap.get('memberAudit/' + auditId);
+      const recordKinds = decision.appliedKinds || [manifest.kind];
       if (curAudit) {
         const prevIds = Array.isArray(curAudit.appliedPersonIds) ? curAudit.appliedPersonIds : [];
         const nextIds = prevIds.includes(rec.personId) ? prevIds : [...prevIds, rec.personId];
+        const nextFieldCounts = { ...(curAudit.appliedFieldCounts || {}) };
+        if (!prevIds.includes(rec.personId)) {
+          for (const fk of recordKinds) nextFieldCounts[fk] = (nextFieldCounts[fk] || 0) + 1;
+        }
         tx.set(db.doc('memberAudit/' + auditId), {
           ...curAudit,
           applied: (curAudit.applied || 0) + 1,
+          appliedFieldCounts: nextFieldCounts,
           appliedPersonIds: nextIds,
           updatedAt: stampNow
         });
       }
-      return { action: 'APPLIED', reason: 'COMMITTED', patch: decision.patch, appliedKinds: decision.appliedKinds || [manifest.kind] };
+      return { action: 'APPLIED', reason: 'COMMITTED', patch: decision.patch, appliedKinds: recordKinds };
     });
 
     if (candidate.action === 'APPLIED') {
@@ -764,6 +772,9 @@ async function applyCadastralRegularization(db, projectId, options = {}) {
     const oldAudit = auditSnap?.exists ? auditSnap.data() : null;
     const prevIds = Array.isArray(oldAudit?.appliedPersonIds) ? oldAudit.appliedPersonIds : [];
     const cumulativeIds = [...new Set([...prevIds, ...appliedPersonIds])];
+    const preservedFieldCounts = (oldAudit?.appliedFieldCounts && Object.keys(oldAudit.appliedFieldCounts).length > 0)
+      ? { ...oldAudit.appliedFieldCounts }
+      : { ...appliedFieldCounts };
     tx.set(db.doc('memberAudit/' + auditId), {
       ...(oldAudit || {}),
       schemaVersion: 'member-cadastral-regularization-audit-v1',
@@ -776,10 +787,11 @@ async function applyCadastralRegularization(db, projectId, options = {}) {
       manifestDigestSha256: manifestDigest,
       applied: Math.max(oldAudit?.applied || 0, cumulativeIds.length),
       lastRunApplied: applied,
+      lastRunAppliedFieldCounts: appliedFieldCounts,
       noop,
       conflicts,
       skippedPreserved,
-      appliedFieldCounts,
+      appliedFieldCounts: preservedFieldCounts,
       appliedPersonIds: cumulativeIds,
       updatedAt: stampNow
     });

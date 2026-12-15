@@ -52,6 +52,14 @@ function hydrateTimestamps(v, TsCtor = Timestamp) {
     if (keys.length === 1 && keys[0] === '__timestampMs' && Number.isSafeInteger(v.__timestampMs)) {
       return TsCtor.fromMillis(v.__timestampMs);
     }
+    if (
+      keys.length === 2 &&
+      Number.isSafeInteger(v._seconds) &&
+      Number.isSafeInteger(v._nanoseconds) &&
+      keys.every(k => k === '_seconds' || k === '_nanoseconds')
+    ) {
+      return new TsCtor(v._seconds, v._nanoseconds);
+    }
     return Object.fromEntries(keys.map(k => [k, hydrateTimestamps(v[k], TsCtor)]));
   }
   return v;

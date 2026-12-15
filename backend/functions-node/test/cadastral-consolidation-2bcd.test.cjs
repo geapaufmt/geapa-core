@@ -1133,6 +1133,12 @@ test('Chained individual manifests collide on CAS while CONSOLIDATED_MULTI_FIELD
   assert.equal(replay.applied, 0);
   assert.equal(replay.conflicts, 0);
   assert.equal(replay.noop, 2);
+  assert.deepEqual(docs['memberAudit/' + applied.auditId].appliedFieldCounts, {
+    COURSE_RGA: 2,
+    ENTRY_SEMESTER: 1,
+    BIRTHPLACE_IBGE: 1,
+    PHONE_E164: 1
+  });
 });
 
 test('apply-operational-config-manifest enforces guardrails, CAS, PROD gates, fence bump and idempotency', async () => {
@@ -1209,7 +1215,7 @@ test('apply-operational-config-manifest enforces guardrails, CAS, PROD gates, fe
           revision: 1,
           active: true,
           issuedAt: { __timestampMs: 1767225600000 },
-          expiresAt: { __timestampMs: 1893456000000 },
+          expiresAt: { _seconds: 1893456, _nanoseconds: 0 },
           capabilities: ['INSTITUTIONAL_CONTACT_EDIT']
         }
       },
@@ -1267,6 +1273,8 @@ test('apply-operational-config-manifest enforces guardrails, CAS, PROD gates, fe
     assert.equal(applied.applied, true);
     assert.equal(typeof store['memberAuthzPolicies/PROD_INSTITUTIONAL_REGISTRY_PRESIDENTE'].issuedAt.toMillis, 'function');
     assert.equal(store['memberAuthzPolicies/PROD_INSTITUTIONAL_REGISTRY_PRESIDENTE'].issuedAt.toMillis(), 1767225600000);
+    assert.equal(typeof store['memberAuthzPolicies/PROD_INSTITUTIONAL_REGISTRY_PRESIDENTE'].expiresAt.toMillis, 'function');
+    assert.equal(store['memberAuthzPolicies/PROD_INSTITUTIONAL_REGISTRY_PRESIDENTE'].expiresAt.toMillis(), 1893456000);
     assert.equal(store['memberOperationalConfig/portal'].revision, 9);
     assert.equal(store['portalReaderResourceFences/members_operations'].revision, 267);
     assert.ok(store['memberAudit/' + applied.auditId]);
