@@ -5,8 +5,8 @@
 
 - **Campanha / Missão:** `GEAPA-SYSTEM-CONVERGENCE-2026` · `MISSAO-02`
 - **Última verificação registrada:** `2026-12-15` (`schemaVersion: 2.0.0`)
-- **HEAD Core `main`:** `d263a7918ee6a13f1578a31083e54647839bd9b1`
-- **HEAD Portal `main`:** `590cc9b3353bf917b777dbcbdf4317355e3f3717`
+- **HEAD Core `main`:** `5cda4e348dbe61051da5c0e28e0913656cc89197`
+- **HEAD Portal `main`:** `e23cebc21b24880190f7c6dc1cd9263abf933c68`
 
 ## 1. Totais Canônicos
 
@@ -101,11 +101,11 @@
 
 | ID | Componente | `main` | DEV Live | PROD Live |
 |---|---|---|---|---|
-| `BASE-01` | Repositório geapa-core (main) | d263a7918ee6a13f1578a31083e54647839bd9b1 (Core #102 7b989227 + #103 d263a791 sobre #101; 273 .gs em core-sources.json) | 7b98922783c121f93bdae1a869568e19fd5a9be9 (PR #102 runtime DEV; #103 apenas scripts/test) | b019479239c19c0560104e885fdc330dfd5a8282 (Etapa 2B-2D, GEAPA-DATA-PRIVACY-2BCD-PROD-20261215; prodWritesPerformed: 0 nesta etapa) |
-| `BASE-02` | Repositório geapa-portal (main) | 590cc9b3353bf917b777dbcbdf4317355e3f3717 (Portal PR #101 Etapa 3A-3B) | 590cc9b3353bf917b777dbcbdf4317355e3f3717 (changelog 2026.12.15.1, DEV Hosting 4440baaddcc61982) | 09c04ca3985179ed6130bb4282745e923f0eea79 (código #98 89b5a12e, changelog 2026.12.14.1; PROD intocado) |
-| `BASE-03` | Cloud Run / Functions API | backend/functions-node/src/index.cjs | geapacommanddevpilot-00228-sel (Verificação Direta gcloud, release/7b98922783c1, 65/65 SHA) | geapacommand-00073-saf (Verificação Direta gcloud/REST, build b019479239c1-prod, 65/65 paridade ZIP) |
-| `BASE-04` | Cloud Run / Worker Consequências | board/norm automation | geapacommanddevpilotboardconsequences-00018-zuz (Verificação Direta gcloud, release/7b98922783c1, 65/65 SHA) | geapacommandboardconsequences-00015-kes (Verificação Direta gcloud/REST, build b019479239c1-prod, BOARD+NORM) |
-| `BASE-05` | Firebase Hosting | dist/<ambiente> | versionId 4440baaddcc61982 / release 1797367968400000 / releaseId 25ab52ab95ec / editorial 2026.12.15.1 (590cc9b3) | versionId e1d7d01823fc2beb / release 1797355925294000 / releaseId e5aa8cfc9196 (editorial 2026.12.14.1) |
+| `BASE-01` | Repositório geapa-core (main) | 5cda4e348dbe61051da5c0e28e0913656cc89197 (Core #105 sobre #102-#104; 273 .gs em core-sources.json) | 5cda4e348dbe61051da5c0e28e0913656cc89197 (implantado em DEV 00229-loh / 00019-puq) | b019479239c19c0560104e885fdc330dfd5a8282 (Etapa 2B-2D, GEAPA-DATA-PRIVACY-2BCD-PROD-20261215; prodWritesPerformed: 0 nesta etapa) |
+| `BASE-02` | Repositório geapa-portal (main) | e23cebc21b24880190f7c6dc1cd9263abf933c68 (Portal PR #102 sobre #101) | e23cebc21b24880190f7c6dc1cd9263abf933c68 (changelog 2026.12.15.1, releaseId 14361b429d38, DEV Hosting 6e7e5649f2d793e6) | 09c04ca3985179ed6130bb4282745e923f0eea79 (código #98 89b5a12e, changelog 2026.12.14.1; PROD intocado) |
+| `BASE-03` | Cloud Run / Functions API | backend/functions-node/src/index.cjs | geapacommanddevpilot-00229-loh (Verificação Direta gcloud, release/5cda4e348dbe, 65/65 SHA) | geapacommand-00073-saf (Verificação Direta gcloud/REST, build b019479239c1-prod, 65/65 paridade ZIP) |
+| `BASE-04` | Cloud Run / Worker Consequências | board/norm automation | geapacommanddevpilotboardconsequences-00019-puq (Verificação Direta gcloud, release/5cda4e348dbe, 65/65 SHA) | geapacommandboardconsequences-00015-kes (Verificação Direta gcloud/REST, build b019479239c1-prod, BOARD+NORM) |
+| `BASE-05` | Firebase Hosting | dist/<ambiente> | versionId 6e7e5649f2d793e6 / release 1797373205840000 / releaseId 14361b429d38 / editorial 2026.12.15.1 (e23cebc2) | versionId e1d7d01823fc2beb / release 1797355925294000 / releaseId e5aa8cfc9196 (editorial 2026.12.14.1) |
 | `BASE-06` | Regras Firestore & Incorporação Grupo B | backend/functions-node/scripts/compose-editorial-rules.cjs + incorporate-institutional-identity.cjs (#96) | Rules DEV rulesets/553f8813-78c0-4dbd-ac3f-441f29e89adb (composed sha256 2053e991fc29df0bca7c62bfdbb21c1a6cf69a229306f41f1337fad7a47c6a05; 35 chaves publicDocuments) | Rules PROD rulesets/1ca23356-4b70-401b-9b0a-ffcdfdb372c2 (composed sha256 11682dd5...; candidato 3A-3B d96042d09ecf74686b622345bd91d66abe2f82877bf7f999ccb7ded3a5dcfb09 calculado somente leitura) |
 | `BASE-07` | Capacidades Desativadas e Consulta Cadastral | GEAPA_* flags & Control Docs | GEAPA_ACT_WORKSPACE_ENABLED=false; consulta cadastral homologada em DEV | GEAPA_ACT_WORKSPACE_ENABLED=false; PEOPLE_CADASTRAL_READ desativada (cadastralRouteEnabledInPrc: false, cadastralPoliciesCount: 0); notifications.mode=DRY_RUN; cotas/incidencia bloqueadas |
 | `BASE-08` | Paired Portal Fixture (Core CI) | 48714e72137cec72dae52b12824cd76593467e6a (09/12) | N/A | N/A |
