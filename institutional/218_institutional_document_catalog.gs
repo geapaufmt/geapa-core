@@ -153,7 +153,7 @@ function f4InstitutionalDocumentCatalog_(){
  }
 
  function prepareDocAction(get,o,input,deps){
-  const {c,auth,competence,idx,Cal,now,validatePdfUpload,validatePublicUrl,assertUrlCorrespondence,effectiveVersion,versionDocId}=deps;
+  const {c,auth,competence,idx,Cal,now,validatePdfUpload,validatePublicUrl,assertUrlCorrespondence,effectiveVersion,versionDocId,versionAccessLevel}=deps;
   N(DOC_ACTIONS.includes(input.action),'COMMAND_TYPE_INVALID');
 
   if(input.action==='DOC_REGISTER'){
@@ -315,13 +315,23 @@ function f4InstitutionalDocumentCatalog_(){
    }
    assertUniqueSlug(get,idx,draft.publicSlug||instrument.publicSlug||null,instrument.id);
    const manifestationConfig=validateManifestationConfig(draft.manifestationConfig||instrument.manifestationConfig);
+   const nextParent=draft.parentDocumentId!==undefined?(draft.parentDocumentId||null):(instrument.parentDocumentId||null);
+   if(cat==='POLICY'&&prevVer&&changeNature==='EDITORIAL'){
+    const prevAccess=versionAccessLevel(prevVer,instrument);
+    const prevManifestCfg=validateManifestationConfig(prevVerRaw?.manifestationConfig||instrument.manifestationConfig);
+    const prevParent=prevVerRaw&&Object.hasOwn(prevVerRaw,'parentDocumentId')?(prevVerRaw.parentDocumentId||null):(instrument.parentDocumentId||null);
+    const prevAud=[...prevManifestCfg.targetAudiences].sort().join(',');
+    const curAud=[...manifestationConfig.targetAudiences].sort().join(',');
+    const structuralChanged=effectiveAccess!==prevAccess||manifestationConfig.mode!==prevManifestCfg.mode||curAud!==prevAud||nextParent!==prevParent;
+    N(!structuralChanged,'BASIS_REQUIRED');
+   }
 
    return {
     c,auth,competence,idx,instrument,draft,prevVer,prevVerRaw,format,changeNature,targetSemver,
-    effectivePdf,effectiveUrl,manifestationConfig,uploads:{official:null,minutes:null},
+    effectiveAccess,nextParent,effectivePdf,effectiveUrl,manifestationConfig,uploads:{official:null,minutes:null},
     beforeValue:instrument.title+' · '+(prevVer?'v'+(prevVer.versionNumber||'1.0'):'Rascunho sem publicação'),
-    value:instrument.title+' · Publicar versão v'+targetSemver+' ('+changeNature+') · acesso '+(draft.accessLevel||instrument.publicAccess),
-    documentHash:hash({instrumentHash:hash(instrument),action:input.action,draftRevision:draft.draftRevision,targetSemver,changeNature,format,contentSha256:draft.contentSha256||null,officialSha256:effectivePdf?.sha256||null,effectiveUrl,effectiveFrom:draft.effectiveFrom})
+    value:instrument.title+' · Publicar versão v'+targetSemver+' ('+changeNature+') · acesso '+effectiveAccess,
+    documentHash:hash({instrumentHash:hash(instrument),action:input.action,draftRevision:draft.draftRevision,targetSemver,changeNature,format,effectiveAccess,nextParent,manifestationConfig,contentSha256:draft.contentSha256||null,officialSha256:effectivePdf?.sha256||null,effectiveUrl,effectiveFrom:draft.effectiveFrom})
    };
   }
 
@@ -338,7 +348,7 @@ function f4InstitutionalDocumentCatalog_(){
  }
 
  function executeDocAction(get,o,r,p,now,deps){
-  const {Cal,publicDocumentProjection,versionDocId,instrumentDisplayLabel,INDEX}=deps;
+  const {Cal,publicDocumentProjection,hiddenPublicProjection,versionDocId,instrumentDisplayLabel,INDEX}=deps;
   const sourceWrites=[],projectionWrites=[];
   const todayDate=Cal.civilDate(now);
   let before=null,after=null,result=null;
@@ -468,6 +478,8 @@ function f4InstitutionalDocumentCatalog_(){
     supersedesVersionId:p.prevVer?versionDocId(p.prevVer):null,supersededByVersionId:null,
     summary:d.summary,publicSummary:d.summary,
     canonicalFormat:p.format,
+    accessLevel:p.effectiveAccess,
+    parentDocumentId:p.nextParent,
     structuredContent:d.structuredContent||null,
     contentSha256,
     pairedContentSha256:p.format==='HYBRID'?contentSha256:null,
@@ -498,25 +510,30 @@ function f4InstitutionalDocumentCatalog_(){
     nextInst.supersededVersions[versionDocId(p.prevVerRaw)]={supersededByVersionId:versionId,effectiveFrom:d.effectiveFrom,operationId:r.operationId};
    }
    nextInst.revision+=1;
-   nextInst.title=d.title||nextInst.title;
-   nextInst.officialDenomination=nextInst.title;
-   nextInst.shortName=d.shortName!==undefined?d.shortName:nextInst.shortName;
-   if(nextInst.shortName===null)delete nextInst.shortName;
-   nextInst.description=d.description||nextInst.description;
-   nextInst.publicAccess=d.accessLevel||nextInst.publicAccess;
-   nextInst.publicOrder=Number.isInteger(d.publicOrder)?d.publicOrder:nextInst.publicOrder;
-   nextInst.publicSlug=d.publicSlug!==undefined?d.publicSlug:(nextInst.publicSlug||null);
-   nextInst.parentDocumentId=d.parentDocumentId!==undefined?d.parentDocumentId:(nextInst.parentDocumentId||null);
-   nextInst.annexLabel=d.annexLabel!==undefined?d.annexLabel:(nextInst.annexLabel||null);
-   nextInst.canonicalFormat=p.format;
-   nextInst.manifestationConfig=p.manifestationConfig;
-   nextInst.versionNumber=p.targetSemver;
+   const effectiveNow=d.effectiveFrom<=todayDate;
+   if(effectiveNow||!p.prevVer){
+    nextInst.title=d.title||nextInst.title;
+    nextInst.officialDenomination=nextInst.title;
+    nextInst.shortName=d.shortName!==undefined?d.shortName:nextInst.shortName;
+    if(nextInst.shortName===null)delete nextInst.shortName;
+    nextInst.description=d.description||nextInst.description;
+    nextInst.publicAccess=p.effectiveAccess;
+    nextInst.publicOrder=Number.isInteger(d.publicOrder)?d.publicOrder:nextInst.publicOrder;
+    nextInst.parentDocumentId=p.nextParent;
+    nextInst.annexLabel=d.annexLabel!==undefined?d.annexLabel:(nextInst.annexLabel||null);
+    nextInst.canonicalFormat=p.format;
+    nextInst.manifestationConfig=p.manifestationConfig;
+    nextInst.versionNumber=p.targetSemver;
+   }
+   if(effectiveNow){
+    nextInst.currentVersionId=versionId;
+   }
+   if(effectiveNow||p.effectiveAccess==='PUBLIC'){
+    nextInst.publicSlug=d.publicSlug!==undefined?d.publicSlug:(nextInst.publicSlug||null);
+   }
    nextInst.versionIds=[...(nextInst.versionIds||[]),versionId];
    nextInst.latestPublishedVersionId=versionId;
-   if(d.effectiveFrom<=todayDate){
-    nextInst.lifecycleState='ACTIVE';
-    nextInst.currentVersionId=versionId;
-   }else if(nextInst.lifecycleState==='DRAFT'){
+   if(effectiveNow||nextInst.lifecycleState==='DRAFT'){
     nextInst.lifecycleState='ACTIVE';
    }
    nextInst.activeDraft=null;
@@ -528,12 +545,12 @@ function f4InstitutionalDocumentCatalog_(){
     const overlay=new Map(sourceWrites.map(w=>[w.path,w.data]));
     const postGet=path=>overlay.has(path)?overlay.get(path):get(path);
     const existingPub=get('publicDocuments/'+nextInst.id);
-    const pubDoc=nextInst.publicAccess==='PUBLIC'?publicDocumentProjection(postGet,nextInst,now):null;
+    const pubDoc=publicDocumentProjection(postGet,nextInst,now);
     if(pubDoc){
      projectionWrites.push({path:'publicDocuments/'+nextInst.id,kind:'set',data:pubDoc});
      publicUpdate=true;
-    }else if(existingPub){
-     projectionWrites.push({path:'publicDocuments/'+nextInst.id,kind:'set',data:{...existingPub,published:false,status:'RESTRITO',validityState:'RESTRITO'}});
+    }else if(existingPub&&existingPub.published===true){
+     projectionWrites.push({path:'publicDocuments/'+nextInst.id,kind:'set',data:hiddenPublicProjection(existingPub,nextInst,'RESTRITO')});
      publicUpdate=true;
     }
    }
@@ -557,7 +574,7 @@ function f4InstitutionalDocumentCatalog_(){
    const existingPub=get('publicDocuments/'+nextInst.id);
    if(existingPub){
     const hiddenStatus=p.outcome==='ARCHIVED'?'ARQUIVADA':'REVOGADA';
-    projectionWrites.push({path:'publicDocuments/'+nextInst.id,kind:'set',data:{...existingPub,published:false,status:hiddenStatus,validityState:hiddenStatus}});
+    projectionWrites.push({path:'publicDocuments/'+nextInst.id,kind:'set',data:hiddenPublicProjection(existingPub,nextInst,hiddenStatus)});
     publicUpdate=true;
    }
    before=p.instrument;after=nextInst;

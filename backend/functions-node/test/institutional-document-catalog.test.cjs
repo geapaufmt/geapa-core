@@ -505,3 +505,192 @@ test('compose-editorial-rules admits new publicDocuments optional fields without
   a.equal(res26.manifest.unchangedPrefixSha256, res.manifest.unchangedPrefixSha256);
   a.equal(res26.manifest.unchangedSuffixSha256, res.manifest.unchangedSuffixSha256);
 });
+
+test('Per-version visibility transitions, mixed history, linked documents, attachments & policy editorial guard', async () => {
+  const f = setupCatalogFixture();
+  const db = makeMemoryDb(f.docs);
+
+  // 1) Restricted (MEMBERS_ONLY) current version followed by PUBLIC future-effective version
+  await execDoc(db, 'UID_ADMIN', {
+    action: 'DOC_REGISTER', boardId: f.boardId, instrumentId: 'DOC_MIXED_A',
+    documentCategory: 'GUIDANCE', documentSubtype: 'MANUAL', code: 'MIX-A',
+    title: 'Manual Interno V1 Secreto', description: 'Versão interna v1.', accessLevel: 'MEMBERS_ONLY', publicOrder: 10,
+    canonicalFormat: 'STRUCTURED_TEXT',
+    initialDraft: {
+      summary: 'Resumo interno confidencial v1.',
+      effectiveFrom: '2026-12-15',
+      structuredContent: { schemaVersion: 'institutional-doc-content-v1', format: 'SECTIONS_V1', sections: [{ id: 'priv1', heading: 'Uso Interno', body: 'Conteúdo restrito aos membros.' }] }
+    }
+  }, f.now, f.provider);
+  await execDoc(db, 'UID_ADMIN', { action: 'DOC_PUBLISH', boardId: f.boardId, instrumentId: 'DOC_MIXED_A', expectedInstrumentRevision: 1 }, f.now + 1000, f.provider);
+  a.equal(f.docs['publicDocuments/DOC_MIXED_A'], undefined);
+
+  // Draft v2 PUBLIC effective in future (2026-12-22)
+  await execDoc(db, 'UID_ADMIN', {
+    action: 'DOC_DRAFT_SAVE', boardId: f.boardId, instrumentId: 'DOC_MIXED_A', expectedInstrumentRevision: 2,
+    title: 'Manual Público V2 Futuro', description: 'Versão pública programada v2.', accessLevel: 'PUBLIC',
+    publicSlug: 'manual-publico-futuro', changeNature: 'MATERIAL',
+    summary: 'Nova edição pública futura v2.', effectiveFrom: '2026-12-22',
+    structuredContent: { schemaVersion: 'institutional-doc-content-v1', format: 'SECTIONS_V1', sections: [{ id: 'pub2', heading: 'Seção Pública', body: 'Conteúdo aprovado apenas para v2.' }] }
+  }, f.now + 2000, f.provider);
+  await execDoc(db, 'UID_ADMIN', { action: 'DOC_PUBLISH', boardId: f.boardId, instrumentId: 'DOC_MIXED_A', expectedInstrumentRevision: 3 }, f.now + 3000, f.provider);
+
+  const pubFutureOnly = f.docs['publicDocuments/DOC_MIXED_A'];
+  a.ok(pubFutureOnly, 'Future PUBLIC version may be announced without exposing restricted v1');
+  a.equal(pubFutureOnly.status, 'VIGENCIA_FUTURA');
+  a.equal(pubFutureOnly.title, 'Manual Público V2 Futuro');
+  a.equal(pubFutureOnly.summary, 'Nova edição pública futura v2.');
+  a.equal(pubFutureOnly.historicalVersions.length, 0);
+  a(!JSON.stringify(pubFutureOnly).includes('Conteúdo restrito aos membros'));
+  a(!JSON.stringify(pubFutureOnly).includes('Resumo interno confidencial v1'));
+  a.equal(f.docs['institutionalNormInstruments/DOC_MIXED_A'].publicAccess, 'MEMBERS_ONLY');
+
+  // When 2026-12-22 arrives, reconcileValidity promotes v2 to VIGENTE without leaking v1 in historicalVersions
+  const futureClock = Date.parse('2026-12-22T14:00:00-04:00');
+  await runDue({ db, hooks: { clock: () => futureClock } });
+  const pubPromoted = f.docs['publicDocuments/DOC_MIXED_A'];
+  a.equal(pubPromoted.status, 'VIGENTE');
+  a.equal(pubPromoted.published, true);
+  a.equal(pubPromoted.versionNumber, '2.0');
+  a.equal(pubPromoted.historicalVersions.length, 0);
+  a.equal(f.docs['institutionalNormInstruments/DOC_MIXED_A'].publicAccess, 'PUBLIC');
+
+  // 2) PUBLIC current followed by MEMBERS_ONLY future-effective -> must NOT leak future restricted in upcomingVersion, and MUST hide on effectiveFrom
+  await execDoc(db, 'UID_ADMIN', {
+    action: 'DOC_DRAFT_SAVE', boardId: f.boardId, instrumentId: 'DOC_MIXED_A', expectedInstrumentRevision: 5,
+    title: 'Manual Fechado V3 Restrito', accessLevel: 'MEMBERS_ONLY', changeNature: 'MATERIAL',
+    summary: 'Edição restrita secreta v3.', effectiveFrom: '2026-12-28',
+    structuredContent: { schemaVersion: 'institutional-doc-content-v1', format: 'SECTIONS_V1', sections: [{ id: 'priv3', heading: 'Restrito V3', body: 'Texto confidencial v3.' }] }
+  }, futureClock + 1000, f.provider);
+  await execDoc(db, 'UID_ADMIN', { action: 'DOC_PUBLISH', boardId: f.boardId, instrumentId: 'DOC_MIXED_A', expectedInstrumentRevision: 6 }, futureClock + 2000, f.provider);
+
+  const pubDuringPendingRestricted = f.docs['publicDocuments/DOC_MIXED_A'];
+  a.equal(pubDuringPendingRestricted.status, 'VIGENTE');
+  a.equal(pubDuringPendingRestricted.versionNumber, '2.0');
+  a.equal(pubDuringPendingRestricted.upcomingVersion, null);
+  a(!JSON.stringify(pubDuringPendingRestricted).includes('Restrito V3'));
+  a(!JSON.stringify(pubDuringPendingRestricted).includes('Edição restrita secreta v3'));
+
+  // Advance clock to 2026-12-28 -> reconcileValidity unpublishes & clears publicDocuments
+  const hideClock = Date.parse('2026-12-28T14:00:00-04:00');
+  await runDue({ db, hooks: { clock: () => hideClock } });
+  const pubHidden = f.docs['publicDocuments/DOC_MIXED_A'];
+  a.equal(pubHidden.published, false);
+  a.equal(pubHidden.status, 'RESTRITO');
+  a.equal(pubHidden.summary, '');
+  a.equal(pubHidden.structuredContent, undefined);
+  a.deepEqual(pubHidden.historicalVersions, []);
+  a.equal(f.docs['institutionalNormInstruments/DOC_MIXED_A'].publicAccess, 'MEMBERS_ONLY');
+
+  // Publish v4 PUBLIC immediately -> historicalVersions includes ONLY v2 (PUBLIC), omitting v1 and v3 (MEMBERS_ONLY)
+  await execDoc(db, 'UID_ADMIN', {
+    action: 'DOC_DRAFT_SAVE', boardId: f.boardId, instrumentId: 'DOC_MIXED_A', expectedInstrumentRevision: 8,
+    title: 'Manual Público V4 Consolidado', accessLevel: 'PUBLIC', changeNature: 'MATERIAL',
+    summary: 'Retorno ao público v4.', effectiveFrom: '2026-12-28',
+    structuredContent: { schemaVersion: 'institutional-doc-content-v1', format: 'SECTIONS_V1', sections: [{ id: 'pub4', heading: 'V4 Pública', body: 'Conteúdo público v4.' }] }
+  }, hideClock + 1000, f.provider);
+  await execDoc(db, 'UID_ADMIN', { action: 'DOC_PUBLISH', boardId: f.boardId, instrumentId: 'DOC_MIXED_A', expectedInstrumentRevision: 9 }, hideClock + 2000, f.provider);
+
+  const pubV4 = f.docs['publicDocuments/DOC_MIXED_A'];
+  a.equal(pubV4.status, 'VIGENTE');
+  a.equal(pubV4.versionNumber, '4.0');
+  a.equal(pubV4.historicalVersions.length, 1);
+  a.equal(pubV4.historicalVersions[0].versionNumber, '2.0');
+  a(!JSON.stringify(pubV4).includes('confidencial v1'));
+  a(!JSON.stringify(pubV4).includes('confidencial v3'));
+
+  // Immediate PUBLIC -> MEMBERS_ONLY hides immediately
+  await execDoc(db, 'UID_ADMIN', {
+    action: 'DOC_DRAFT_SAVE', boardId: f.boardId, instrumentId: 'DOC_MIXED_A', expectedInstrumentRevision: 10,
+    title: 'Manual Recolhido V5', accessLevel: 'MEMBERS_ONLY', changeNature: 'MATERIAL',
+    summary: 'Recolhimento imediato.', effectiveFrom: '2026-12-28',
+    structuredContent: { schemaVersion: 'institutional-doc-content-v1', format: 'SECTIONS_V1', sections: [{ id: 'priv5', heading: 'V5', body: 'Recolhido.' }] }
+  }, hideClock + 3000, f.provider);
+  await execDoc(db, 'UID_ADMIN', { action: 'DOC_PUBLISH', boardId: f.boardId, instrumentId: 'DOC_MIXED_A', expectedInstrumentRevision: 11 }, hideClock + 4000, f.provider);
+  a.equal(f.docs['publicDocuments/DOC_MIXED_A'].published, false);
+  a.equal(f.docs['publicDocuments/DOC_MIXED_A'].status, 'RESTRITO');
+
+  // 3) Linked child document omits parentDocumentId if parent is not currently public, and BOARD_ONLY PDF blocks non-director
+  const boardPdf = makePdf('ANEXO_BOARD');
+  await execDoc(db, 'UID_ADMIN', {
+    action: 'DOC_REGISTER', boardId: f.boardId, instrumentId: 'DOC_LINKED_PRIV',
+    documentCategory: 'REFERENCE', documentSubtype: 'DOCUMENTO_INSTITUCIONAL'.includes('X') ? 'X' : 'REFERENCIA_INSTITUCIONAL',
+    code: 'ANX-PRIV', title: 'Anexo Público de Pai Restrito', description: 'Teste vínculo.', accessLevel: 'PUBLIC', publicOrder: 11,
+    canonicalFormat: 'STRUCTURED_TEXT', parentDocumentId: 'DOC_MIXED_A', annexLabel: 'Anexo I',
+    initialDraft: { summary: 'Anexo público v1.', effectiveFrom: '2026-12-15', structuredContent: { schemaVersion: 'institutional-doc-content-v1', format: 'SECTIONS_V1', sections: [{ id: 'a1', heading: 'Anexo', body: 'Texto público do anexo.' }] } }
+  }, f.now + 7000, f.provider);
+  await execDoc(db, 'UID_ADMIN', { action: 'DOC_PUBLISH', boardId: f.boardId, instrumentId: 'DOC_LINKED_PRIV', expectedInstrumentRevision: 1 }, f.now + 7100, f.provider);
+  a.equal(f.docs['publicDocuments/DOC_LINKED_PRIV'].parentDocumentId, undefined);
+  a.equal(f.docs['publicDocuments/DOC_LINKED_PRIV'].annexLabel, undefined);
+
+  await execDoc(db, 'UID_ADMIN', {
+    action: 'DOC_REGISTER', boardId: f.boardId, instrumentId: 'DOC_BOARD_PDF',
+    documentCategory: 'REFERENCE', documentSubtype: 'DOCUMENTO_HISTORICO', code: 'BRD-PDF',
+    title: 'Dossiê Diretoria PDF', description: 'Acesso restrito diretoria.', accessLevel: 'BOARD_ONLY', publicOrder: 12,
+    canonicalFormat: 'OFFICIAL_PDF',
+    initialDraft: { summary: 'Somente diretoria.', effectiveFrom: '2026-12-15', officialPdf: boardPdf }
+  }, f.now + 7200, f.provider);
+  const pubBoard = await execDoc(db, 'UID_ADMIN', { action: 'DOC_PUBLISH', boardId: f.boardId, instrumentId: 'DOC_BOARD_PDF', expectedInstrumentRevision: 1 }, f.now + 7300, f.provider);
+  const boardVer = f.docs['institutionalNormVersions/' + pubBoard.execute.publishedVersionId];
+  await a.rejects(manageNorms({
+    db, auth: makeAuth('UID_MEM', f.now + 7400), appCheck, token: 'syn', appCheckToken: 'syn', origin: ORIGIN,
+    body: { action: 'institutionalNormAttachment', request: { sourceKind: 'VERSION', id: boardVer.id, fileId: boardVer.officialFile.fileId } },
+    hooks: { clock: () => f.now + 7400, pdfProvider: f.provider }
+  }), /AUTHORIZATION_DENIED|M13_AUTHZ_DENIED/);
+  await a.rejects(manageNorms({
+    db, auth: makeAuth('UID_ASS', f.now + 7400), appCheck, token: 'syn', appCheckToken: 'syn', origin: ORIGIN,
+    body: { action: 'institutionalNormAttachment', request: { sourceKind: 'VERSION', id: boardVer.id, fileId: boardVer.officialFile.fileId } },
+    hooks: { clock: () => f.now + 7400, pdfProvider: f.provider }
+  }), /AUTHORIZATION_DENIED|M13_AUTHZ_DENIED/);
+  const dirDl = await manageNorms({
+    db, auth: makeAuth('UID_ADMIN', f.now + 7400), appCheck, token: 'syn', appCheckToken: 'syn', origin: ORIGIN,
+    body: { action: 'institutionalNormAttachment', request: { sourceKind: 'VERSION', id: boardVer.id, fileId: boardVer.officialFile.fileId } },
+    hooks: { clock: () => f.now + 7400, pdfProvider: f.provider }
+  });
+  a.equal(dirDl.result.mime, 'application/pdf');
+  a(Buffer.from(dirDl.result.contentBase64, 'base64').toString('utf8').includes('ANEXO_BOARD'));
+
+  // 4) Policy structural safeguard: changing visibility, manifestation mode, targetAudiences, or parentDocumentId under EDITORIAL is rejected with BASIS_REQUIRED
+  await execDoc(db, 'UID_ADMIN', {
+    action: 'DOC_REGISTER', boardId: f.boardId, instrumentId: 'DOC_POL_GUARD',
+    documentCategory: 'POLICY', documentSubtype: 'POLITICA_PRIVACIDADE', code: 'POL-GRD',
+    title: 'Política de Privacidade Teste', description: 'Política protegida.', accessLevel: 'PUBLIC', publicOrder: 15,
+    canonicalFormat: 'STRUCTURED_TEXT', publicSlug: 'privacidade-teste',
+    manifestationConfig: { mode: 'ACCEPTANCE', targetAudiences: ['ACTIVE_MEMBER'], blockingEnforced: false },
+    initialDraft: {
+      summary: 'Aprovada pela diretoria v1.', effectiveFrom: '2026-12-15', approvalReference: 'ATA-POL-01',
+      structuredContent: { schemaVersion: 'institutional-doc-content-v1', format: 'SECTIONS_V1', sections: [{ id: 'p1', heading: 'Dados', body: 'Tratamento autorizado.' }] }
+    }
+  }, f.now + 7500, f.provider);
+  await execDoc(db, 'UID_PRES', { action: 'DOC_PUBLISH', boardId: f.boardId, instrumentId: 'DOC_POL_GUARD', expectedInstrumentRevision: 1 }, f.now + 7600, f.provider);
+
+  const polBaseSc = { schemaVersion: 'institutional-doc-content-v1', format: 'SECTIONS_V1', sections: [{ id: 'p1', heading: 'Dados', body: 'Tratamento autorizado.' }] };
+  const structuralAttempts = [
+    { accessLevel: 'MEMBERS_ONLY', structuredContent: polBaseSc, summary: 'Mudando visibilidade sem aprovação material.' },
+    { accessLevel: 'PUBLIC', manifestationConfig: { mode: 'NONE', targetAudiences: [], blockingEnforced: false }, structuredContent: polBaseSc, summary: 'Removendo modalidade sem aprovação.' },
+    { accessLevel: 'PUBLIC', manifestationConfig: { mode: 'ACCEPTANCE', targetAudiences: ['ACTIVE_MEMBER', 'CANDIDATE'], blockingEnforced: false }, structuredContent: polBaseSc, summary: 'Mudando público-alvo sem aprovação.' },
+    { accessLevel: 'PUBLIC', manifestationConfig: { mode: 'ACCEPTANCE', targetAudiences: ['ACTIVE_MEMBER'], blockingEnforced: false }, parentDocumentId: 'DOC_LINKED_PRIV', structuredContent: polBaseSc, summary: 'Mudando vínculo sem aprovação.' }
+  ];
+  let rev = 2;
+  for (const patch of structuralAttempts) {
+    await execDoc(db, 'UID_ADMIN', {
+      action: 'DOC_DRAFT_SAVE', boardId: f.boardId, instrumentId: 'DOC_POL_GUARD', expectedInstrumentRevision: rev,
+      changeNature: 'EDITORIAL', ...patch
+    }, f.now + 7700 + rev * 100, f.provider);
+    rev += 1;
+    await a.rejects(execDoc(db, 'UID_ADMIN', {
+      action: 'DOC_PUBLISH', boardId: f.boardId, instrumentId: 'DOC_POL_GUARD', expectedInstrumentRevision: rev
+    }, f.now + 7750 + rev * 100, f.provider), /BASIS_REQUIRED/);
+  }
+
+  // Purely textual edit under EDITORIAL without structural change STILL works without new approvalReference
+  await execDoc(db, 'UID_ADMIN', {
+    action: 'DOC_DRAFT_SAVE', boardId: f.boardId, instrumentId: 'DOC_POL_GUARD', expectedInstrumentRevision: rev,
+    accessLevel: 'PUBLIC', manifestationConfig: { mode: 'ACCEPTANCE', targetAudiences: ['ACTIVE_MEMBER'], blockingEnforced: false },
+    parentDocumentId: null, changeNature: 'EDITORIAL', summary: 'Ajuste puramente textual mantendo estrutura.',
+    structuredContent: { schemaVersion: 'institutional-doc-content-v1', format: 'SECTIONS_V1', sections: [{ id: 'p1', heading: 'Dados', body: 'Tratamento autorizado (texto revisado).' }] }
+  }, f.now + 8500, f.provider);
+  rev += 1;
+  const polEd = await execDoc(db, 'UID_ADMIN', { action: 'DOC_PUBLISH', boardId: f.boardId, instrumentId: 'DOC_POL_GUARD', expectedInstrumentRevision: rev }, f.now + 8600, f.provider);
+  a.equal(polEd.execute.versionNumber, '1.1');
+});
