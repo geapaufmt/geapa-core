@@ -24,8 +24,9 @@
 6. **Reconciliar continuamente:** atualizar contra `origin/main` antes do PR, sem sobrescrever entregas concorrentes legítimas.
 7. **Executar testes e revisões:** suítes completas do Core (`npm ci`, `npm run build`, `npm test`, `node --test ../../tests/*.test.cjs`, emulador quando aplicável) e Portal (`npm ci`, `npm run verify`, `node scripts/check-reproducible.cjs`).
 8. **Homologar em DEV:** validar na versão publicada em `geapa-convergencia-dev` com Auth/App Check reais e fixtures sintéticas.
-9. **Preparar autorização consolidada de PROD:** gerar pacote reproduzível a partir do SHA integrado, manifesto e plano de rollback antes de qualquer efeito em `portal-geapa`. *(PR/merge nunca autorizam deploy.)*
-10. **Atualizar registro transversal (quando aplicável):** atualizar [`convergence-registry.json`](./convergence-registry.json), rodar `generate-convergence-artifacts.cjs` e validar com `node scripts/governance/verify-convergence.cjs`.
+9. **Validar projeções derivadas, regras e fluxos autenticados após aplicação sintética integral:** em futuras migrações ou evoluções de contratos/esquemas cadastrais, validar explicitamente as projeções derivadas (`memberCurrentStates`, `portalAccessStatus`, `portalReaderViews`), as regras Firestore aplicáveis (`m12AccessState`) e os fluxos autenticados completos após simulação sintética integral, sem considerar `--dry-run` isolado ou atualização parcial como prova suficiente.
+10. **Preparar autorização consolidada de PROD:** gerar pacote reproduzível a partir do SHA integrado, manifesto e plano de rollback antes de qualquer efeito em `portal-geapa`. *(PR/merge nunca autorizam deploy.)*
+11. **Atualizar registro transversal (quando aplicável):** atualizar [`convergence-registry.json`](./convergence-registry.json), rodar `generate-convergence-artifacts.cjs` e validar com `node scripts/governance/verify-convergence.cjs`.
 
 ---
 

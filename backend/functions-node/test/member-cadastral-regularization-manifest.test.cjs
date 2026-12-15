@@ -355,3 +355,58 @@ test('cadastral regularization preserves technicalAccount on memberCurrentStates
   assert.equal(repairReplay.alreadyConsistent, 1);
   assert.equal(db.docs['memberAudit/' + repairApply.auditId].repaired, 1);
 });
+
+test('dry-run distinguishes idempotent replay after prior apply from real concurrent CAS conflicts', async () => {
+  const { docs, now } = makeSyntheticBase();
+  const db = makeMemoryDb(docs);
+  const manifest = {
+    schemaVersion: MANIFEST_SCHEMA,
+    kind: 'CONSOLIDATED_MULTI_FIELD',
+    records: [
+      {
+        personId: 'PES-000001',
+        institutionalCode: 'GEAPA-000001',
+        state: 'MEMBRO_EFETIVO',
+        expectedProfileRevision: 1,
+        fields: [
+          {
+            kind: 'PHONE_E164',
+            classification: 'REQUIRES_CONFIRMATION',
+            proposedPatch: { phone: '+5566999001122', phoneConfirmationStatus: 'HISTORICAL_UNCONFIRMED' }
+          },
+          {
+            kind: 'COURSE_RGA',
+            classification: 'RECOVERABLE',
+            proposedPatch: { courseId: 'AGRONOMIA_UFMT_SINOP' }
+          }
+        ]
+      }
+    ]
+  };
+  const digest = computeCadastralManifestDigest(manifest);
+  await applyCadastralRegularization(db, 'geapa-convergencia-dev', {
+    approvedManifest: manifest,
+    approvedManifestSha256: digest,
+    approvalRef: 'APR_DRY_REPLAY',
+    now,
+    Timestamp
+  });
+
+  // Dry-run with projectId + approvalRef recognizes prior apply -> ALREADY_CONSISTENT, 0 conflicts
+  const dryReplay = await planCadastralDryRun(db, manifest, {
+    projectId: 'geapa-convergencia-dev',
+    approvalRef: 'APR_DRY_REPLAY'
+  });
+  assert.equal(dryReplay.counts.casConflict, 0);
+  assert.equal(dryReplay.counts.alreadyConsistent, 1);
+  assert.equal(dryReplay.previouslyAppliedCount, 1);
+
+  // Real concurrent drift (revision 2 -> 3 by another mutation) MUST still report CAS_REVISION_CONFLICT
+  db.docs['memberPrivateProfiles/PES-000001'].revision = 3;
+  const dryRealConflict = await planCadastralDryRun(db, manifest, {
+    projectId: 'geapa-convergencia-dev',
+    approvalRef: 'APR_DRY_REPLAY'
+  });
+  assert.equal(dryRealConflict.counts.casConflict, 1);
+  assert.equal(dryRealConflict.counts.alreadyConsistent, 0);
+});

@@ -1,0 +1,469 @@
+'use strict';
+const { test, after } = require('node:test');
+const a = require('node:assert/strict');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const savedEnv = {};
+const emuEnv = {
+  GEAPA_RUNTIME: 'EMULATOR',
+  GEAPA_PILOT_MODE: 'SHARED_DEV',
+  GCLOUD_PROJECT: 'demo-geapa-functions-local',
+  FUNCTIONS_EMULATOR: 'true',
+  FIRESTORE_EMULATOR_HOST: '127.0.0.1:8187',
+  FIREBASE_AUTH_EMULATOR_HOST: '127.0.0.1:9197'
+};
+for (const [k, v] of Object.entries(emuEnv)) {
+  savedEnv[k] = process.env[k];
+  if (!process.env[k]) process.env[k] = v;
+}
+after(() => {
+  for (const [k, v] of Object.entries(savedEnv)) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+});
+
+const { Timestamp } = require('firebase-admin/firestore');
+const { manageNorms } = require('../src/institutional-norms.cjs');
+const { runDue } = require('../src/norm-automation.cjs');
+const { readAct } = require('../src/act-readers.cjs');
+const { transformEditorialRules } = require('../scripts/compose-editorial-rules.cjs');
+const { PROJECT, DEMO, EXECUTOR } = require('../src/environment.cjs');
+const { decode } = require('../src/firestore.cjs');
+
+const ORIGIN = 'https://geapa-convergencia-dev.web.app';
+const sha = b => crypto.createHash('sha256').update(b).digest('hex');
+
+function makePdf(tag) {
+  const buf = Buffer.from(`%PDF-1.4\n% doc catalog fixture ${tag}\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n`, 'utf8');
+  return { name: tag + '.pdf', mime: 'application/pdf', base64: buf.toString('base64'), sha256: sha(buf), origin: 'LOCAL_UPLOAD', caption: tag, bytes: buf };
+}
+
+function memoryProvider() {
+  const objects = new Map();
+  return {
+    objects,
+    async inspect(p) {
+      const item = objects.get(p.objectName);
+      return item ? { outcome: 'CONFIRMED', sha256: item.sha256, versionId: item.versionId } : { outcome: 'MISSING' };
+    },
+    async initiate(p) { return { sessionUri: 'mem://' + p.objectName }; },
+    async chunk(p, _uri, _offset, bytes) {
+      objects.set(p.objectName, { bytes: Buffer.from(bytes), sha256: sha(bytes), versionId: '1' });
+      return { outcome: 'CONFIRMED' };
+    },
+    async downloadRange(p, _v, start, end) {
+      const item = objects.get(p.objectName);
+      if (!item) throw Object.assign(Error('NOT_FOUND'), { code: 'NOT_FOUND' });
+      return item.bytes.subarray(start, end);
+    }
+  };
+}
+
+function setupCatalogFixture(opts = {}) {
+  const { seed } = require('./fixtures.cjs');
+  const seeded = seed();
+  const baseDocs = Object.fromEntries(Object.entries(seeded.docs).map(([k, v]) => [k, decode({ mapValue: v })]));
+  for (const k of Object.keys(baseDocs)) if (k.startsWith('coreDevAdmins/')) delete baseDocs[k];
+  const now = opts.now ?? Date.parse('2026-12-15T14:00:00-04:00');
+  const ts = ms => Timestamp.fromMillis(ms);
+  const boardId = 'DIR-001';
+  const termId = baseDocs['memberFunctions/VIG-001'].idTermo;
+  const docs = {};
+  for (const k of Object.keys(baseDocs)) {
+    if (/^(memberAuthorityControl\/|memberGovernance|memberBoardHeads\/)/.test(k)) docs[k] = { ...baseDocs[k] };
+  }
+  docs['memberAuthorityControl/MEMBERS'] = { ...docs['memberAuthorityControl/MEMBERS'], selfReadPolicy: { ...docs['memberAuthorityControl/MEMBERS'].selfReadPolicy } };
+  docs['memberGovernanceBoards/' + boardId] = { ...docs['memberGovernanceBoards/' + boardId], startDate: '2026-01-01', endDate: '2027-12-31' };
+  docs['memberGovernanceTerms/' + termId] = { ...docs['memberGovernanceTerms/' + termId], startDate: '2026-01-01', endDate: '2027-12-31' };
+  for (const k of Object.keys(docs)) if (k.startsWith('memberGovernanceBoardTerms/')) docs[k] = { ...docs[k], startDate: '2026-01-01', endDate: '2027-12-31' };
+  const selfPolicy = docs['memberAuthorityControl/MEMBERS'].selfReadPolicy;
+  selfPolicy.issuedAt = ts(now - 86400000); selfPolicy.expiresAt = ts(now + 30 * 86400000);
+  docs['memberAuthorityControl/MEMBERS'].updatedAt = ts(now - 10000);
+  docs['memberAuthzPolicies/' + selfPolicy.policyId] = { schemaVersion: 'member-authz-policy-v13', id: selfPolicy.policyId, revision: selfPolicy.policyRevision, active: true, origin: 'F4_M621_INSTITUTIONAL', approvalRef: 'SYN_SELF', issuedAt: selfPolicy.issuedAt, expiresAt: selfPolicy.expiresAt, proofKind: 'SELF', capabilities: ['MEMBERS_SELF_READ'], actorSelector: { kind: 'SELF' }, targets: { ownPerson: true, allowedTargetScopes: [], allowedBoards: [], allowedRoles: [], allowedPersons: [], allowedResources: ['memberCurrentStates/PES_MEM'], commandScopes: ['OWN_MEMBER_RESOURCES'] }, fieldMasks: selfPolicy.fieldMasks };
+
+  const roleTemplate = baseDocs['memberRoleCatalog/CARGO-001'];
+  const roles = [
+    ['ROLE_PRES', 'PRESIDENTE', 'DIRETORIA', 'PRESIDENCIA'],
+    ['ROLE_VICE', 'VICE_PRESIDENTE', 'DIRETORIA', 'PRESIDENCIA'],
+    ['ROLE_ADMIN', 'DIRETOR_ADMINISTRATIVO', 'DIRETORIA', 'ADMINISTRACAO'],
+    ['ROLE_COM', 'DIRETOR_COMUNICACAO', 'DIRETORIA', 'COMUNICACAO'],
+    ['ROLE_ASS_COM', 'ASSESSOR_COMUNICACAO_1', 'ASSESSORIA', 'COMUNICACAO']
+  ];
+  for (const [id, roleKey, group] of roles) {
+    docs['memberRoleCatalog/' + id] = { ...roleTemplate, id, roleKey, group, active: true };
+  }
+
+  const idTpl = baseDocs['memberIdentities/PES-000001'];
+  const linkTpl = baseDocs['memberLinks/VINC-001'];
+  const fnTpl = baseDocs['memberFunctions/VIG-001'];
+  const bindTpl = baseDocs['memberAuthBindings/CF_ADMIN'];
+  const subjTpl = baseDocs['memberAuthzSubjects/PES-000001'];
+  const stateTpl = baseDocs['memberCurrentStates/PES-000001'];
+  const headTpl = baseDocs['memberAggregateHeads/PES-000001'];
+
+  const people = [
+    { uid: 'UID_PRES', pid: 'PES_PRES', name: 'Presidente Syn', roleId: 'ROLE_PRES', roleKey: 'PRESIDENTE', group: 'DIRETORIA', scope: 'PRESIDENCIA', activeFn: !opts.presidentVacant },
+    { uid: 'UID_VICE', pid: 'PES_VICE', name: 'Vice Syn', roleId: 'ROLE_VICE', roleKey: 'VICE_PRESIDENTE', group: 'DIRETORIA', scope: 'PRESIDENCIA', activeFn: true },
+    { uid: 'UID_ADMIN', pid: 'PES_ADMIN', name: 'Admin Syn', roleId: 'ROLE_ADMIN', roleKey: 'DIRETOR_ADMINISTRATIVO', group: 'DIRETORIA', scope: 'ADMINISTRACAO', activeFn: true },
+    { uid: 'UID_COM', pid: 'PES_COM', name: 'Com Syn', roleId: 'ROLE_COM', roleKey: 'DIRETOR_COMUNICACAO', group: 'DIRETORIA', scope: 'COMUNICACAO', activeFn: true },
+    { uid: 'UID_ASS', pid: 'PES_ASS', name: 'Assessor Syn', roleId: 'ROLE_ASS_COM', roleKey: 'ASSESSOR_COMUNICACAO_1', group: 'ASSESSORIA', scope: 'COMUNICACAO', activeFn: true },
+    { uid: 'UID_MEM', pid: 'PES_MEM', name: 'Membro Syn', roleId: null, roleKey: null, group: null, scope: null, activeFn: false }
+  ];
+
+  const policyIds = [], dirPolicyIds = [];
+  for (const p of people) {
+    const linkPath = 'memberLinks/LNK_' + p.pid;
+    const fnPath = p.roleId ? 'memberFunctions/FN_' + p.pid : null;
+    docs['memberIdentities/' + p.pid] = { ...idTpl, id: p.pid, idPessoa: p.pid, displayName: p.name, technicalAccount: false };
+    docs[linkPath] = { ...linkTpl, id: 'LNK_' + p.pid, idPessoa: p.pid, type: 'MEMBRO_EFETIVO', startDate: '2025-01-01', endDate: null };
+    if (fnPath) {
+      docs[fnPath] = { ...fnTpl, id: 'FN_' + p.pid, idPessoa: p.pid, idVinculo: 'LNK_' + p.pid, idCargo: p.roleId, scopeKey: p.scope, idDiretoria: boardId, idTermo: termId, startDate: '2026-01-01', endDatePlanned: '2027-12-31', endDateReal: p.activeFn ? null : '2026-10-01' };
+    }
+    docs['memberAggregateHeads/' + p.pid] = { ...headTpl, id: p.pid, kind: 'PERSON', revision: 1, paths: ['memberIdentities/' + p.pid, linkPath, ...(fnPath ? [fnPath] : [])] };
+    docs['memberAuthBindings/' + p.uid] = { ...bindTpl, id: p.uid, uid: p.uid, idPessoa: p.pid, active: true, createdAt: now - 20000, updatedAt: now - 10000 };
+    docs['portalUsers/' + p.uid] = { schemaVersion: 'portal-binding-v11', uid: p.uid, idPessoa: p.pid, active: true, bindingVersion: 1, sourceRevision: 1, policyVersion: 1, technicalAccount: false };
+    docs['memberAuthzSubjects/' + p.pid] = { ...subjTpl, idPessoa: p.pid, active: true, updatedAt: ts(now - 10000) };
+    docs['memberCurrentStates/' + p.pid] = { ...stateTpl, idPessoa: p.pid, state: 'MEMBRO_EFETIVO', blocked: false, asOf: ts(now - 1000), startsAt: ts(now - 86400000), validUntil: ts(now + 30 * 86400000) };
+
+    if (p.group === 'DIRETORIA') {
+      const caps = ['INSTITUTIONAL_NORM_CONTEST'];
+      const fieldMasks = { INSTITUTIONAL_NORM_CONTEST: ['norms'] };
+      if (['PRESIDENTE', 'VICE_PRESIDENTE', 'DIRETOR_ADMINISTRATIVO'].includes(p.roleKey)) {
+        caps.push('INSTITUTIONAL_NORM_MANAGE');
+        fieldMasks.INSTITUTIONAL_NORM_MANAGE = ['norms'];
+      }
+      const polId = 'POL_NORM_' + p.pid;
+      policyIds.push(polId);
+      docs['memberAuthzPolicies/' + polId] = { schemaVersion: 'member-authz-policy-v13', id: polId, revision: 1, active: true, origin: 'F4_M621_INSTITUTIONAL', approvalRef: 'APR_SYN', issuedAt: ts(now - 86400000), expiresAt: ts(now + 30 * 86400000), proofKind: 'ROLE', capabilities: caps, actorSelector: { kind: 'ROLE', roleKey: p.roleKey, group: p.group, actorScope: p.scope }, targets: { ownPerson: false, allowedTargetScopes: [p.scope], allowedBoards: [boardId], allowedRoles: [p.roleId], allowedPersons: [p.pid], allowedResources: ['institutionalNormUpdates/current'] }, fieldMasks };
+
+      const dPolId = 'POL_DIR_' + p.pid;
+      dirPolicyIds.push(dPolId);
+      docs['memberAuthzPolicies/' + dPolId] = { schemaVersion: 'member-authz-policy-v13', id: dPolId, revision: 1, active: true, origin: 'F4_M621_INSTITUTIONAL', approvalRef: 'APR_SYN', issuedAt: ts(now - 86400000), expiresAt: ts(now + 30 * 86400000), proofKind: 'ROLE', capabilities: ['INSTITUTIONAL_DIRECTORY_READ'], actorSelector: { kind: 'ROLE', roleKey: p.roleKey, group: p.group, actorScope: p.scope }, targets: { ownPerson: false, allowedTargetScopes: [p.scope], allowedBoards: [boardId], allowedRoles: [p.roleId], allowedPersons: [p.pid], allowedResources: ['institutionalDirectory/norms', 'institutionalDirectory/governance'] }, fieldMasks: { INSTITUTIONAL_DIRECTORY_READ: ['summary', 'fields', 'canonical'] } };
+    }
+  }
+
+  docs['institutionalNormVersions/REG_SYN_V1'] = {
+    schemaVersion: 'institutional-norm-version-v2', id: 'REG_SYN_V1', instrumentId: 'REGIMENTO_GEAPA', revision: 1,
+    version: 'V1', editorialRevision: 1, status: 'CURRENT', approvedOn: '2026-05-14', effectiveFrom: '2026-05-14',
+    submittedAt: now - 86400000, publishedAt: now - 86400000, approvalRef: 'APR_REG_V1', immutableVersionRef: 'REF_REG_V1',
+    summary: 'Regimento V1.', publicSummary: 'Regimento V1.', publicUrl: 'https://drive.google.com/file/d/REG_SYN_V1/view',
+    authorPersonId: 'PES_ADMIN', authorRoleKey: 'DIRETOR_ADMINISTRATIVO', authorActingAsPresident: false
+  };
+  docs['institutionalNormApprovals/APR_REG_V1'] = { schemaVersion: 'institutional-norm-approval-v2', id: 'APR_REG_V1', normId: 'REG_SYN_V1', instrumentId: 'REGIMENTO_GEAPA', version: 'V1', active: true, immutableVersionRef: 'REF_REG_V1', approvedOn: '2026-05-14' };
+  docs['institutionalNormInstruments/REGIMENTO_GEAPA'] = {
+    schemaVersion: 'institutional-norm-instrument-v1', id: 'REGIMENTO_GEAPA', revision: 1,
+    kind: 'REGIMENTO', code: 'REGIMENTO', title: 'Regimento Interno do GEAPA', description: 'Regimento vigente.',
+    publicAccess: 'PUBLIC', publicOrder: 1, lifecycleState: 'ACTIVE',
+    currentVersionId: 'REG_SYN_V1', latestPublishedVersionId: 'REG_SYN_V1', versionIds: ['REG_SYN_V1'],
+    activeUpdateId: null, createdAt: now - 86400000, updatedAt: now - 86400000
+  };
+  docs['institutionalNormInstruments/index'] = { schemaVersion: 'institutional-norm-instrument-index-v1', revision: 1, instrumentIds: ['REGIMENTO_GEAPA'], updateIds: [] };
+  docs['institutionalDirectoryControl/current'] = { schemaVersion: 'institutional-directory-control-v1', enabled: true, policyIds: dirPolicyIds };
+  docs['institutionalDirectory/norms'] = { schemaVersion: 'institutional-directory-v1', id: 'norms', revision: 1, section: 'norms', nature: 'DOCUMENTARY_ONLY', sourceHash: '0'.repeat(64), records: [] };
+  docs['institutionalNormUpdateControl/current'] = {
+    schemaVersion: 'institutional-norm-update-control-v1', projectId: PROJECT, executor: EXECUTOR, commandType: 'institutional.norm.manage',
+    enabled: true, browserEnabled: true, revision: 1, epoch: 1, startsAt: now - 86400000, expiresAt: now + 30 * 86400000,
+    appCheck: { mode: 'REQUIRED', appIds: ['SYN_APP'] }, actorUids: people.map(p => p.uid), policyIds, boardIds: [boardId],
+    rateLimit: { windowMs: 3600000, maxAdmissions: 40 }, conferenceBusinessDays: 3, holidays: [],
+    autoPublicationEnabled: true, publicProjectionEnabled: true, memberNotificationsEnabled: true, documentFilesEnabled: true,
+    memberNoticePersonIds: ['PES_MEM']
+  };
+  const realNow = Math.max(now, Date.now());
+  docs['projectionRecoveryControl/current'] = {
+    schemaVersion: 'activity-projection-recovery-v1', projectId: PROJECT, namespace: '', mode: 'DEV_READERS_OPERATIONAL',
+    enabled: true, revision: 1, startsAt: realNow - 1000, expiresAt: realNow + 3600000,
+    actorUids: people.map(p => p.uid), policyIds: [selfPolicy.policyId, ...dirPolicyIds], readModelCommands: [], browserEnabled: true,
+    appCheck: { mode: 'REQUIRED', appIds: ['SYN_APP'] },
+    specializedReaders: { enabled: true, actorUids: people.map(p => p.uid), routes: ['/admin/gestao-institucional'] }
+  };
+  return { docs, now, boardId, provider: memoryProvider() };
+}
+
+function makeMemoryDb(docs) {
+  let stamp = 1;
+  const snap = p => {
+    const exists = Object.prototype.hasOwnProperty.call(docs, p);
+    return { exists, id: p.split('/').pop(), ref: { path: p }, data: () => (exists ? docs[p] : undefined), updateTime: Timestamp.fromMillis(1700000000000 + stamp * 1000) };
+  };
+  const makeQuery = (col, filters = [], lim = 100) => ({
+    where(field, op, val) { return makeQuery(col, [...filters, { field, op, val }], lim); },
+    orderBy() { return makeQuery(col, filters, lim); },
+    limit(n) { return makeQuery(col, filters, n); },
+    async get() {
+      const matched = Object.keys(docs).filter(k => k.startsWith(col + '/') && !k.slice(col.length + 1).includes('/')).sort().filter(k => filters.every(f => f.op === '==' ? docs[k]?.[f.field] === f.val : true)).slice(0, lim);
+      const list = matched.map(snap);
+      return { empty: !list.length, size: list.length, docs: list };
+    }
+  });
+  return {
+    projectId: DEMO,
+    doc: p => ({ path: p, async get() { return snap(p); } }),
+    collection: col => makeQuery(col),
+    async getAll(...refs) { return refs.map(r => snap(r.path)); },
+    async runTransaction(fn) {
+      const pending = [];
+      const tx = {
+        async get(x) { return typeof x.get === 'function' && !x.path ? x.get() : snap(x.path); },
+        async getAll(...refs) { return refs.map(r => snap(r.path)); },
+        set(ref, data) { pending.push({ mode: 'set', path: ref.path, data }); },
+        delete(ref) { pending.push({ mode: 'delete', path: ref.path }); }
+      };
+      const res = await fn(tx);
+      stamp++;
+      for (const w of pending) { if (w.mode === 'delete') delete docs[w.path]; else docs[w.path] = w.data; }
+      return res;
+    }
+  };
+}
+
+function makeAuth(uid, now) {
+  const sec = Math.floor(Math.min(now, Date.now()) / 1000);
+  const exp = Math.floor(Math.max(now, Date.now()) / 1000) + 3600;
+  return { verifyIdToken: async () => ({ uid, sub: uid, aud: DEMO, iss: 'https://securetoken.google.com/' + DEMO, iat: sec, exp, auth_time: sec }) };
+}
+const appCheck = { verifyToken: async () => ({ appId: 'SYN_APP' }) };
+
+async function execDoc(db, uid, input, now, provider) {
+  const opId = crypto.randomUUID().replaceAll('-', '');
+  const auth = makeAuth(uid, now);
+  const prev = await manageNorms({ db, auth, appCheck, token: 'syn', appCheckToken: 'syn', origin: ORIGIN, body: { action: 'institutionalNormPreview', request: { operationId: opId, input } }, hooks: { clock: () => now, pdfProvider: provider } });
+  const exec = await manageNorms({ db, auth, appCheck, token: 'syn', appCheckToken: 'syn', origin: ORIGIN, body: { action: 'institutionalNormExecute', request: prev.result.request }, hooks: { clock: () => now, pdfProvider: provider } });
+  return { preview: prev.result, execute: exec.result };
+}
+
+test('POLICY hybrid lifecycle: register draft -> save draft -> require approval for material publish -> draft isolation -> editorial 1.1 -> archive preserves history and closes public access', async () => {
+  const f = setupCatalogFixture();
+  const db = makeMemoryDb(f.docs);
+
+  const structuredV1 = {
+    schemaVersion: 'institutional-doc-content-v1',
+    format: 'SECTIONS_V1',
+    preamble: 'Regras gerais de uso do Portal GEAPA.',
+    sections: [
+      { id: 'sec-1', heading: '1. Objeto', body: 'Este documento define condições de uso do Portal institucional.', items: ['Respeitar finalidade acadêmica'] }
+    ]
+  };
+  const reg = await execDoc(db, 'UID_ADMIN', {
+    action: 'DOC_REGISTER',
+    boardId: f.boardId,
+    instrumentId: 'DOC_TERMOS_USO',
+    documentCategory: 'POLICY',
+    documentSubtype: 'TERMOS_DE_USO',
+    code: 'TERMOS-USO',
+    title: 'Termos de Uso do Portal GEAPA',
+    description: 'Condições aplicáveis a visitantes e membros.',
+    accessLevel: 'PUBLIC',
+    publicOrder: 10,
+    canonicalFormat: 'HYBRID',
+    publicSlug: 'termos-de-uso',
+    manifestationConfig: { mode: 'ACCEPTANCE', targetAudiences: ['ACTIVE_MEMBER'], blockingEnforced: false, note: 'Preparado para Bloco 3C' },
+    initialDraft: {
+      summary: 'Versão inicial dos Termos de Uso.',
+      structuredContent: structuredV1,
+      effectiveFrom: '2026-12-15',
+      officialPdf: makePdf('TERMOS_V1')
+    }
+  }, f.now, f.provider);
+
+  a.equal(reg.execute.state, 'COMPLETED');
+  a.equal(reg.execute.lifecycleState, 'DRAFT');
+  a.equal(f.docs['publicDocuments/DOC_TERMOS_USO'], undefined);
+
+  // Material POLICY publish MUST fail without approvalReference
+  await a.rejects(
+    execDoc(db, 'UID_ADMIN', { action: 'DOC_PUBLISH', boardId: f.boardId, instrumentId: 'DOC_TERMOS_USO', expectedInstrumentRevision: 1 }, f.now + 1000, f.provider),
+    /BASIS_REQUIRED/
+  );
+
+  // Save draft with approval reference, keeping DRAFT isolated from publicDocuments
+  const save1 = await execDoc(db, 'UID_ADMIN', {
+    action: 'DOC_DRAFT_SAVE',
+    boardId: f.boardId,
+    instrumentId: 'DOC_TERMOS_USO',
+    expectedInstrumentRevision: 1,
+    approvalReference: 'ATA-DIR-2026-12'
+  }, f.now + 2000, f.provider);
+  a.equal(save1.execute.draftRevision, 2);
+  a.equal(f.docs['publicDocuments/DOC_TERMOS_USO'], undefined);
+
+  // Material publish creates immutable v1.0 and sanitized publicDocuments projection
+  const pub1 = await execDoc(db, 'UID_PRES', {
+    action: 'DOC_PUBLISH',
+    boardId: f.boardId,
+    instrumentId: 'DOC_TERMOS_USO',
+    expectedInstrumentRevision: 2,
+    expectedDraftRevision: 2
+  }, f.now + 3000, f.provider);
+  a.equal(pub1.execute.versionNumber, '1.0');
+  a.equal(pub1.execute.publicUpdate, true);
+
+  const v1Id = pub1.execute.publishedVersionId;
+  const sealedV1Snapshot = JSON.stringify(f.docs['institutionalNormVersions/' + v1Id]);
+  const pubV1 = f.docs['publicDocuments/DOC_TERMOS_USO'];
+  a.equal(pubV1.published, true);
+  a.equal(pubV1.documentCategory, 'POLICY');
+  a.equal(pubV1.publicSlug, 'termos-de-uso');
+  a.equal(pubV1.versionNumber, '1.0');
+  a.equal(pubV1.publicUrl, null);
+  a.equal(pubV1.manifestationMode, 'ACCEPTANCE');
+
+  // New editorial draft does NOT alter published v1.0 in publicDocuments
+  const save2 = await execDoc(db, 'UID_ADMIN', {
+    action: 'DOC_DRAFT_SAVE',
+    boardId: f.boardId,
+    instrumentId: 'DOC_TERMOS_USO',
+    expectedInstrumentRevision: 3,
+    changeNature: 'EDITORIAL',
+    summary: 'Ajuste ortográfico de redação.',
+    structuredContent: { ...structuredV1, preamble: 'Texto revisado em rascunho ainda não publicado.' }
+  }, f.now + 4000, f.provider);
+  a.equal(save2.execute.draftRevision, 1);
+  a.equal(f.docs['publicDocuments/DOC_TERMOS_USO'].structuredContent.preamble, structuredV1.preamble);
+
+  // Discard and re-save draft works safely, then editorial publish creates v1.1 without mutating v1.0
+  await execDoc(db, 'UID_ADMIN', { action: 'DOC_DRAFT_DISCARD', boardId: f.boardId, instrumentId: 'DOC_TERMOS_USO', expectedInstrumentRevision: 4 }, f.now + 4500, f.provider);
+  a.equal(f.docs['institutionalNormInstruments/DOC_TERMOS_USO'].activeDraft, null);
+
+  await execDoc(db, 'UID_ADMIN', {
+    action: 'DOC_DRAFT_SAVE',
+    boardId: f.boardId,
+    instrumentId: 'DOC_TERMOS_USO',
+    expectedInstrumentRevision: 5,
+    changeNature: 'EDITORIAL',
+    summary: 'Correção ortográfica publicada.',
+    structuredContent: { ...structuredV1, preamble: 'Texto revisado publicado na versão 1.1.' }
+  }, f.now + 5000, f.provider);
+  const pub2 = await execDoc(db, 'UID_ADMIN', { action: 'DOC_PUBLISH', boardId: f.boardId, instrumentId: 'DOC_TERMOS_USO', expectedInstrumentRevision: 6 }, f.now + 6000, f.provider);
+  a.equal(pub2.execute.versionNumber, '1.1');
+  a.equal(JSON.stringify(f.docs['institutionalNormVersions/' + v1Id]), sealedV1Snapshot);
+  a.equal(f.docs['publicDocuments/DOC_TERMOS_USO'].versionNumber, '1.1');
+  a.equal(f.docs['publicDocuments/DOC_TERMOS_USO'].historicalVersions.length, 1);
+
+  // Scheduled automation worker preserves ACTIVE / ARCHIVED without resetting non-normative status
+  const arch = await execDoc(db, 'UID_PRES', {
+    action: 'DOC_ARCHIVE_OR_REVOKE',
+    boardId: f.boardId,
+    instrumentId: 'DOC_TERMOS_USO',
+    expectedInstrumentRevision: 7,
+    outcome: 'ARCHIVED',
+    summary: 'Substituído por nova política consolidada.'
+  }, f.now + 7000, f.provider);
+  a.equal(arch.execute.lifecycleState, 'ARCHIVED');
+  a.equal(f.docs['publicDocuments/DOC_TERMOS_USO'].published, false);
+  a.equal(f.docs['publicDocuments/DOC_TERMOS_USO'].status, 'ARQUIVADA');
+
+  const dueRes = await runDue({ db, now: f.now + 8000 });
+  a.equal(f.docs['institutionalNormInstruments/DOC_TERMOS_USO'].lifecycleState, 'ARCHIVED');
+  a(Array.isArray(dueRes));
+});
+
+test('GUIDANCE & REFERENCE proportional publishing, MEMBERS_ONLY isolation, negative authz, XSS & blocking guard', async () => {
+  const f = setupCatalogFixture();
+  const db = makeMemoryDb(f.docs);
+
+  // GUIDANCE can publish MATERIAL directly without approvalReference; STRUCTURED_TEXT with link works
+  await execDoc(db, 'UID_ADMIN', {
+    action: 'DOC_REGISTER',
+    boardId: f.boardId,
+    instrumentId: 'DOC_GUIA_USO',
+    documentCategory: 'GUIDANCE',
+    documentSubtype: 'GUIA_EIXOS_REF',
+    code: 'GUIA-USO',
+    title: 'Guia de Uso e Eixos',
+    description: 'Orientação sobre recursos e referência aos eixos.',
+    accessLevel: 'PUBLIC',
+    publicOrder: 20,
+    canonicalFormat: 'STRUCTURED_TEXT',
+    publicSlug: 'guia-de-uso',
+    externalAuthorityRef: { kind: 'THEMATIC_AXES', route: 'eixos-tematicos' },
+    initialDraft: {
+      summary: 'Guia orientativo inicial.',
+      structuredContent: {
+        schemaVersion: 'institutional-doc-content-v1',
+        format: 'SECTIONS_V1',
+        sections: [{ id: 's1', heading: 'Introdução', body: 'Consulte o guia oficial de eixos.', links: [{ label: 'Abrir Eixos', href: '#/eixos-tematicos' }] }]
+      },
+      effectiveFrom: '2026-12-15'
+    }
+  }, f.now, f.provider);
+  const pubG = await execDoc(db, 'UID_ADMIN', { action: 'DOC_PUBLISH', boardId: f.boardId, instrumentId: 'DOC_GUIA_USO', expectedInstrumentRevision: 1 }, f.now + 1000, f.provider);
+  a.equal(pubG.execute.versionNumber, '1.0');
+  a.equal(f.docs['publicDocuments/DOC_GUIA_USO'].documentCategory, 'GUIDANCE');
+
+  // MEMBERS_ONLY REFERENCE never creates a publicDocuments entry
+  await execDoc(db, 'UID_ADMIN', {
+    action: 'DOC_REGISTER',
+    boardId: f.boardId,
+    instrumentId: 'DOC_ATA_MODELO',
+    documentCategory: 'REFERENCE',
+    documentSubtype: 'MODELO',
+    code: 'MOD-01',
+    title: 'Modelo Interno de Ata',
+    description: 'Modelo restrito aos membros.',
+    accessLevel: 'MEMBERS_ONLY',
+    publicOrder: 30,
+    canonicalFormat: 'STRUCTURED_TEXT',
+    initialDraft: {
+      summary: 'Modelo interno.',
+      structuredContent: { schemaVersion: 'institutional-doc-content-v1', format: 'SECTIONS_V1', sections: [{ id: 's1', heading: 'Estrutura', body: 'Cabeçalho institucional padrão.' }] },
+      effectiveFrom: '2026-12-15'
+    }
+  }, f.now + 2000, f.provider);
+  const pubR = await execDoc(db, 'UID_ADMIN', { action: 'DOC_PUBLISH', boardId: f.boardId, instrumentId: 'DOC_ATA_MODELO', expectedInstrumentRevision: 1 }, f.now + 3000, f.provider);
+  a.equal(pubR.execute.publicUpdate, false);
+  a.equal(f.docs['publicDocuments/DOC_ATA_MODELO'], undefined);
+
+  // Reader view returns all categories cleanly including REGIMENTO_GEAPA as NORMATIVE
+  const readRes = await readAct({
+    db, auth: makeAuth('UID_ADMIN', f.now + 4000), appCheck, token: 'syn', appCheckToken: 'syn', origin: ORIGIN,
+    body: { action: 'actRead', request: { route: '/admin/gestao-institucional', params: { section: 'norms', view: 'instruments', instrument: '', query: '', visibility: 'VISIBLE', page: 1 } } }
+  });
+  const instruments = readRes.result.data.normManagement.instruments;
+  a.equal(instruments.find(x => x.id === 'REGIMENTO_GEAPA').documentCategory, 'NORMATIVE');
+  a.equal(instruments.find(x => x.id === 'DOC_GUIA_USO').documentCategory, 'GUIDANCE');
+  a.equal(instruments.find(x => x.id === 'DOC_ATA_MODELO').documentCategory, 'REFERENCE');
+
+  // Normative workflow refused on GUIDANCE; DOC_* refused on NORMATIVE
+  await a.rejects(execDoc(db, 'UID_ADMIN', { action: 'NORM_INSTRUMENT_REVOKE', boardId: f.boardId, instrumentId: 'DOC_GUIA_USO', expectedInstrumentRevision: 2, summary: 'Tentativa indevida via fluxo normativo.', approvedOn: '2026-12-15', effectiveFrom: '2026-12-15', minutesEvidence: { mode: 'UPLOADED_ATTACHMENT', accessLevel: 'BOARD_RESTRICTED', file: makePdf('ATA') } }, f.now + 5000, f.provider), /PROCEDURE_STATE_INVALID/);
+  await a.rejects(execDoc(db, 'UID_ADMIN', { action: 'DOC_DRAFT_SAVE', boardId: f.boardId, instrumentId: 'REGIMENTO_GEAPA', expectedInstrumentRevision: 1, title: 'Tentativa indevida em norma.' }, f.now + 5000, f.provider), /PROCEDURE_STATE_INVALID/);
+
+  // Negative security: blockingEnforced: true and unsafe XSS/javascript: links rejected
+  await a.rejects(execDoc(db, 'UID_ADMIN', {
+    action: 'DOC_DRAFT_SAVE', boardId: f.boardId, instrumentId: 'DOC_GUIA_USO', expectedInstrumentRevision: 2,
+    manifestationConfig: { mode: 'ACCEPTANCE', targetAudiences: ['ACTIVE_MEMBER'], blockingEnforced: true }
+  }, f.now + 5500, f.provider), /COMMAND_PAYLOAD_INVALID/);
+
+  await a.rejects(execDoc(db, 'UID_ADMIN', {
+    action: 'DOC_DRAFT_SAVE', boardId: f.boardId, instrumentId: 'DOC_GUIA_USO', expectedInstrumentRevision: 2,
+    structuredContent: { schemaVersion: 'institutional-doc-content-v1', format: 'SECTIONS_V1', sections: [{ id: 's1', heading: 'XSS', body: '<script>alert(1)</script>' }] }
+  }, f.now + 5600, f.provider), /COMMAND_PAYLOAD_INVALID/);
+
+  await a.rejects(execDoc(db, 'UID_ADMIN', {
+    action: 'DOC_DRAFT_SAVE', boardId: f.boardId, instrumentId: 'DOC_GUIA_USO', expectedInstrumentRevision: 2,
+    structuredContent: { schemaVersion: 'institutional-doc-content-v1', format: 'SECTIONS_V1', sections: [{ id: 's1', heading: 'Link', body: 'Texto', links: [{ label: 'Bad', href: 'javascript:alert(1)' }] }] }
+  }, f.now + 5700, f.provider), /COMMAND_PAYLOAD_INVALID/);
+
+  // Unauthorized roles: Diretor de Comunicação, Assessor, Membro, and Vice without vacancy are denied
+  for (const [uid, rx] of [['UID_COM', /AUTHORIZATION_DENIED/], ['UID_ASS', /AUTHORIZATION_DENIED/], ['UID_MEM', /AUTHORIZATION_DENIED/], ['UID_VICE', /PRESIDENTIAL_SUBSTITUTION_REQUIRED/]]) {
+    await a.rejects(execDoc(db, uid, {
+      action: 'DOC_DRAFT_SAVE', boardId: f.boardId, instrumentId: 'DOC_GUIA_USO', expectedInstrumentRevision: 2, description: 'Tentativa não autorizada.'
+    }, f.now + 5800, f.provider), rx);
+  }
+});
+
+test('compose-editorial-rules admits new publicDocuments optional fields without touching prefix/suffix', () => {
+  const sample = fs.readFileSync(path.join(__dirname, 'fixtures/synthetic-full-base.rules'), 'utf8');
+  const legacySample = sample
+    .replace("['id','schemaVersion','published','sanitized','year','date','title','description','imageUrl','order','sourceHash','updatedAt','revision']", "['id','schemaVersion','published','sanitized','year','date','title','description','imageUrl','order','sourceHash','updatedAt','revision']")
+    .replace("published(resource.data,'geapa-public-document-v1',\n        ['id','schemaVersion','published','sanitized','type','title','summary','status','year','publicUrl','order'])", "published(resource.data,'geapa-public-document-v1',['id','schemaVersion','published','sanitized','type','title','summary','status','year','publicUrl','order'])");
+  const baseWithLegacyDoc = sample.replace(
+    /match \/publicDocuments\/\{id\} \{[\s\S]*?\n    \}/,
+    "match /publicDocuments/{id} {\n      allow get: if resource.data.id == id && resource.data.status == 'VIGENTE' && published(resource.data,'geapa-public-document-v1',['id','schemaVersion','published','sanitized','type','title','summary','status','year','publicUrl','order']);\n    }"
+  );
+  const res = transformEditorialRules(baseWithLegacyDoc, { release: 'synthetic-base', ruleset: 'synthetic-composed' });
+  a(res.rules.includes("'documentCategory','documentSubtype','publicSlug','canonicalFormat','structuredContent','manifestationMode','parentDocumentId','annexLabel','versionNumber'"));
+  a(res.rules.includes("status in ['VIGENTE','VIGENCIA_FUTURA']"));
+});
