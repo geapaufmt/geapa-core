@@ -5,7 +5,8 @@ const crypto = require('node:crypto');
 // into institutionalIdentity/current, memberCourseCatalog, institutionalCourseIndex/current,
 // and (optionally) publicInstitutional/current. Zero fabricated courses or links.
 function normalizeText(value, fallback = '') {
-  return typeof value === 'string' ? value.trim() : fallback;
+  const trimmed = typeof value === 'string' ? value.trim() : '';
+  return trimmed || fallback;
 }
 
 function stableProjectionEqual(a, b) {
@@ -170,7 +171,7 @@ function planInstitutionalIncorporation({ docs = {}, now = Date.now(), actorPers
       publicVisibility: { showAddress: true, showUniversity: true, showInstitute: true, showPrimaryCourse: !!agro }
     },
     channels: existingIdentity?.channels?.length ? existingIdentity.channels : [
-      {
+      ...(/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(officialEmail) ? [{
         id: 'CH_PRINCIPAL_EMAIL',
         purpose: 'PRINCIPAL_CONTACT',
         type: 'EMAIL',
@@ -187,7 +188,7 @@ function planInstitutionalIncorporation({ docs = {}, now = Date.now(), actorPers
         audienceTypes: ['MEMBRO_EFETIVO', 'MEMBRO_INGRESSANTE'],
         updatedAt: now,
         updatedByPersonId: actorPersonId
-      },
+      }] : []),
       {
         id: 'CH_INSTAGRAM_OFICIAL',
         purpose: 'PUBLIC_SOCIAL',
@@ -231,63 +232,85 @@ function planInstitutionalIncorporation({ docs = {}, now = Date.now(), actorPers
     lastOperationId: null
   };
 
-  const identityChanged = !alreadyCanonical;
+  const validOfficialEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(officialEmail);
+  let repairedChannels = false;
+  let finalIdentity = nextIdentity;
+  if (alreadyCanonical && validOfficialEmail && Array.isArray(existingIdentity.channels)) {
+    const updatedChannels = existingIdentity.channels.map(c => {
+      if (c && c.type === 'EMAIL' && !String(c.value || '').trim() && c.updatedByPersonId === 'SYSTEM_INCORPORATION') {
+        repairedChannels = true;
+        return { ...c, value: officialEmail, updatedAt: now };
+      }
+      return c;
+    });
+    if (repairedChannels) {
+      finalIdentity = {
+        ...existingIdentity,
+        revision: (existingIdentity.revision || 0) + 1,
+        channels: updatedChannels,
+        updatedAt: now,
+        updatedByPersonId: actorPersonId
+      };
+    }
+  }
+
+  const identityChanged = !alreadyCanonical || repairedChannels;
   const needsPublicSync = publishPublic;
-  const primaryCourseId = resolvedPrimaryCourseId || nextIdentity.affiliation?.primaryCourseId;
+  const primaryCourseId = resolvedPrimaryCourseId || finalIdentity.affiliation?.primaryCourseId;
   const primaryCourseObj = primaryCourseId
     ? (extraCourseWrites.find(w => w.path === 'memberCourseCatalog/' + primaryCourseId)?.data || docs['memberCourseCatalog/' + primaryCourseId] || null)
     : null;
-  const pv = nextIdentity.affiliation?.publicVisibility || { showAddress: true, showUniversity: true, showInstitute: true, showPrimaryCourse: true };
+  const pv = finalIdentity.affiliation?.publicVisibility || { showAddress: true, showUniversity: true, showInstitute: true, showPrimaryCourse: true };
   const nextPublic = needsPublicSync ? {
     schemaVersion: 'geapa-public-institutional-v1',
     id: 'current',
     published: true,
     sanitized: true,
-    sourceRevision: nextIdentity.revision,
-    sourceHash: hashIdentity(nextIdentity),
+    sourceRevision: finalIdentity.revision,
+    sourceHash: hashIdentity(finalIdentity),
     publishedAt: now,
     identity: {
-      officialName: nextIdentity.identity.officialName,
-      officialAcronym: nextIdentity.identity.officialAcronym,
-      foundedAt: nextIdentity.identity.foundedAt,
-      institutionalNature: nextIdentity.identity.institutionalNature,
-      purposes: nextIdentity.identity.purposes,
-      mission: nextIdentity.identity.mission,
-      vision: nextIdentity.identity.vision,
-      values: nextIdentity.identity.values,
-      slogan: nextIdentity.identity.slogan,
-      shortDescription: nextIdentity.identity.shortDescription,
-      institutionalDescription: nextIdentity.identity.institutionalDescription,
-      logoUrl: nextIdentity.identity.logoUrl,
-      logoAlt: nextIdentity.identity.logoAlt,
-      signatureText: nextIdentity.identity.brandIdentity.signatureText || ''
+      officialName: finalIdentity.identity.officialName,
+      officialAcronym: finalIdentity.identity.officialAcronym,
+      foundedAt: finalIdentity.identity.foundedAt,
+      institutionalNature: finalIdentity.identity.institutionalNature,
+      purposes: finalIdentity.identity.purposes,
+      mission: finalIdentity.identity.mission,
+      vision: finalIdentity.identity.vision,
+      values: finalIdentity.identity.values,
+      slogan: finalIdentity.identity.slogan,
+      shortDescription: finalIdentity.identity.shortDescription,
+      institutionalDescription: finalIdentity.identity.institutionalDescription,
+      logoUrl: finalIdentity.identity.logoUrl,
+      logoAlt: finalIdentity.identity.logoAlt,
+      signatureText: finalIdentity.identity.brandIdentity.signatureText || ''
     },
     affiliation: {
-      university: pv.showUniversity !== false ? nextIdentity.affiliation.university : '',
-      universityAcronym: pv.showUniversity !== false ? nextIdentity.affiliation.universityAcronym : '',
-      campus: pv.showUniversity !== false ? nextIdentity.affiliation.campus : '',
-      institute: pv.showInstitute !== false ? nextIdentity.affiliation.institute : '',
-      instituteAcronym: pv.showInstitute !== false ? nextIdentity.affiliation.instituteAcronym : '',
-      municipality: nextIdentity.affiliation.municipality,
-      stateCode: nextIdentity.affiliation.stateCode,
-      address: pv.showAddress !== false ? nextIdentity.affiliation.address : '',
-      meetingPlace: pv.showAddress !== false ? nextIdentity.affiliation.meetingPlace : '',
+      university: pv.showUniversity !== false ? finalIdentity.affiliation.university : '',
+      universityAcronym: pv.showUniversity !== false ? finalIdentity.affiliation.universityAcronym : '',
+      campus: pv.showUniversity !== false ? finalIdentity.affiliation.campus : '',
+      institute: pv.showInstitute !== false ? finalIdentity.affiliation.institute : '',
+      instituteAcronym: pv.showInstitute !== false ? finalIdentity.affiliation.instituteAcronym : '',
+      municipality: finalIdentity.affiliation.municipality,
+      stateCode: finalIdentity.affiliation.stateCode,
+      address: pv.showAddress !== false ? finalIdentity.affiliation.address : '',
+      meetingPlace: pv.showAddress !== false ? finalIdentity.affiliation.meetingPlace : '',
       primaryCourse: (pv.showPrimaryCourse !== false && primaryCourseObj)
         ? { id: primaryCourseObj.id, name: primaryCourseObj.name, shortName: primaryCourseObj.shortName || '' }
         : null,
-      otherAffiliations: nextIdentity.affiliation.otherAffiliations,
-      institutionalLinks: nextIdentity.affiliation.institutionalLinks
+      otherAffiliations: finalIdentity.affiliation.otherAffiliations,
+      institutionalLinks: finalIdentity.affiliation.institutionalLinks
     },
-    channels: nextIdentity.channels
+    channels: finalIdentity.channels
       .filter(c => c.active && c.visibility === 'PUBLIC' && c.showInPublic && c.type !== 'WHATSAPP_GROUP' && !c.purpose.startsWith('WHATSAPP_'))
       .map(c => ({ id: c.id, purpose: c.purpose, type: c.type, label: c.label, value: c.value, description: c.description, order: c.order })),
-    customFields: nextIdentity.customFields
+    customFields: finalIdentity.customFields
       .filter(f => f.active && f.visibility === 'PUBLIC')
       .map(f => ({ id: f.id, key: f.key, label: f.label, type: f.type, value: f.value, scope: f.scope, description: f.description, order: f.order }))
   } : null;
 
   const writes = [];
-  if (identityChanged) writes.push({ path: 'institutionalIdentity/current', data: nextIdentity });
+  if (identityChanged) writes.push({ path: 'institutionalIdentity/current', data: finalIdentity });
   for (const w of extraCourseWrites) writes.push(w);
   const indexChanged = !existingCourseIndex
     || JSON.stringify(existingCourseIndex.courseIds || []) !== JSON.stringify(sortedCourseIds)
@@ -316,7 +339,7 @@ function planInstitutionalIncorporation({ docs = {}, now = Date.now(), actorPers
     before: null,
     after: { courseCount: sortedCourseIds.length, publicPublished: publishPublic },
     revisionBefore: existingIdentity?.revision || 0,
-    revisionAfter: identityChanged ? nextIdentity.revision : (existingIdentity?.revision || 1)
+    revisionAfter: identityChanged ? finalIdentity.revision : (existingIdentity?.revision || 1)
   });
   writes.push({
     path: 'institutionalIdentityHistory/current',
