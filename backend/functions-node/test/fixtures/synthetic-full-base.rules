@@ -46,8 +46,8 @@ service cloud.firestore {
       allow write: if false;
     }
 
-    match /publicInstitutional/{id} {
-      allow get: if id == 'current'
+    match /publicInstitutional/current {
+      allow get: if database == '(default)'
         && resource.data.schemaVersion == 'geapa-public-institutional-v1'
         && resource.data.published == true
         && resource.data.sanitized == true;

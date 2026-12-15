@@ -734,3 +734,148 @@ test('institutional incorporation falls back on empty strings and repairs empty 
  const replay = planInstitutionalIncorporation({ docs: f.docs, now: f.now + 2000, publishPublic: true });
  assert.equal(replay.noop, true);
 });
+
+test('compose-editorial-rules adds publicInstitutional/current safely and validates expected baselines', () => {
+ const fs = require('node:fs');
+ const pathMod = require('node:path');
+ const { compose, transformEditorialRules } = require('../scripts/compose-editorial-rules.cjs');
+ const rawWithPublicInst = fs.readFileSync(pathMod.join(__dirname, 'fixtures', 'synthetic-full-base.rules'), 'utf8');
+ const syntheticLive = rawWithPublicInst.replace(/    match \/publicInstitutional\/[\s\S]*?\n    \}\n\n/, '');
+ const composed = transformEditorialRules(syntheticLive, { release: 'projects/portal-geapa/releases/cloud.firestore' });
+ assert.ok(composed.rules.includes('match /publicInstitutional/current {'));
+ assert.ok(composed.manifest.changedScope.includes('publicInstitutional/current'));
+ assert.equal(composed.rules.includes('match /publicInstitutional/{id}'), false);
+
+ // Tampered rules hash rejected by compose()
+ assert.throws(() => compose({
+  release: 'projects/portal-geapa/releases/cloud.firestore',
+  files: [{ content: syntheticLive }]
+ }), /Rules source changed/);
+});
+
+test('incorporate-institutional-identity enforces PROD gates, CAS, snapshot completeness, audit and idempotency', async () => {
+ const fs = require('node:fs');
+ const os = require('node:os');
+ const pathMod = require('node:path');
+ const {
+  computeIncorporationManifestDigest,
+  planAndApplyInstitutionalIncorporation
+ } = require('../scripts/incorporate-institutional-identity.cjs');
+ const f = makeRegistryFixture();
+ delete f.docs['institutionalIdentity/current'];
+ delete f.docs['publicInstitutional/current'];
+ const db = makeMemoryDb(f.docs);
+
+ const preview = await planAndApplyInstitutionalIncorporation(db, 'portal-geapa', {
+  apply: false,
+  publishPublic: true,
+  now: f.now
+ });
+ const previewLater = await planAndApplyInstitutionalIncorporation(db, 'portal-geapa', {
+  apply: false,
+  publishPublic: true,
+  now: f.now + 1234567
+ });
+ assert.equal(preview.manifestDigestSha256, previewLater.manifestDigestSha256, 'Manifest digest must stay invariant across preview timestamps T1/T2');
+ assert.equal(preview.mode, 'preview');
+ assert.equal(preview.applied, false);
+ assert.equal(preview.noop, false);
+ assert.match(preview.manifestDigestSha256, /^[a-f0-9]{64}$/);
+ assert.ok(preview.paths.includes('institutionalIdentity/current'));
+ assert.ok(preview.paths.includes('publicInstitutional/current'));
+
+ // Missing authorization flags blocked in PROD
+ await assert.rejects(
+  () => planAndApplyInstitutionalIncorporation(db, 'portal-geapa', { apply: true, publishPublic: true, now: f.now }),
+  /PROD_INCORPORATION_BLOCKED_MISSING_AUTHORIZATION/
+ );
+ // Missing digest blocked
+ await assert.rejects(
+  () => planAndApplyInstitutionalIncorporation(db, 'portal-geapa', {
+   apply: true, publishPublic: true, now: f.now,
+   authorizeProd: true, confirmEnvironment: 'PROD', approvalRef: 'APR_2BCD_TEST'
+  }),
+  /PROD_INCORPORATION_MANIFEST_DIGEST_MISMATCH/
+ );
+ // Incomplete snapshot blocked
+ const snapFile = pathMod.join(os.tmpdir(), 'inc-snap-' + crypto.randomBytes(4).toString('hex') + '.json');
+ const incompleteSnap = { 'institutionalIdentity/current': null };
+ fs.writeFileSync(snapFile, JSON.stringify(incompleteSnap));
+ await assert.rejects(
+  () => planAndApplyInstitutionalIncorporation(db, 'portal-geapa', {
+   apply: true, publishPublic: true, now: f.now,
+   authorizeProd: true, confirmEnvironment: 'PROD', approvalRef: 'APR_2BCD_TEST',
+   approvedManifestSha256: preview.manifestDigestSha256,
+   snapshotFile: snapFile
+  }),
+  /PROD_INCORPORATION_SNAPSHOT_INCOMPLETE/
+ );
+
+ // Stale null snapshot for existing document blocked cleanly before any write
+ const staleSnap = Object.fromEntries(preview.paths.map(p => [p, null]));
+ fs.writeFileSync(snapFile, JSON.stringify(staleSnap));
+ await assert.rejects(
+  () => planAndApplyInstitutionalIncorporation(db, 'portal-geapa', {
+   apply: true, publishPublic: true, now: f.now,
+   authorizeProd: true, confirmEnvironment: 'PROD', approvalRef: 'APR_2BCD_TEST',
+   approvedManifestSha256: preview.manifestDigestSha256,
+   snapshotFile: snapFile
+  }),
+  /PROD_INCORPORATION_SNAPSHOT_MISMATCH/
+ );
+
+ // Full snapshot -> applies cleanly with atomic audit
+ const fullSnap = Object.fromEntries(preview.paths.map(p => [p, f.docs[p] || null]));
+ fs.writeFileSync(snapFile, JSON.stringify(fullSnap));
+ try {
+  const applied = await planAndApplyInstitutionalIncorporation(db, 'portal-geapa', {
+   apply: true, publishPublic: true, now: f.now,
+   authorizeProd: true, confirmEnvironment: 'PROD', approvalRef: 'APR_2BCD_TEST',
+   approvedManifestSha256: preview.manifestDigestSha256,
+   snapshotFile: snapFile
+  });
+  assert.equal(applied.applied, true);
+  assert.equal(applied.noop, false);
+  assert.ok(f.docs['institutionalIdentityAudit/' + applied.operationId]);
+  assert.equal(f.docs['publicInstitutional/current'].published, true);
+  assert.equal(f.docs['publicInstitutional/current'].sanitized, true);
+
+  // Replay is idempotent noop
+  const replay = await planAndApplyInstitutionalIncorporation(db, 'portal-geapa', {
+   apply: true, publishPublic: true, now: f.now + 1000,
+   authorizeProd: true, confirmEnvironment: 'PROD', approvalRef: 'APR_2BCD_TEST',
+   approvedManifestSha256: computeIncorporationManifestDigest({
+    projectId: 'portal-geapa', publishPublic: true, expectedRevisions: {}, writes: []
+   }),
+   snapshotFile: snapFile
+  });
+  assert.equal(replay.noop, true);
+  assert.equal(replay.applied, false);
+ } finally {
+  fs.rmSync(snapFile, { force: true });
+ }
+});
+
+test('f4InstitutionalRegistryCommands_ admits dynamic directors when selfMembersEnabled is true without actorUids while denying non-directors', async () => {
+ const f = makeRegistryFixture();
+ f.docs['institutionalRegistryControl/current'] = {
+  ...f.docs['institutionalRegistryControl/current'],
+  actorUids: [],
+  selfMembersEnabled: true
+ };
+ const db = makeMemoryDb(f.docs);
+ // Active DA UID_ADMIN succeeds dynamically without actorUids entry
+ const prev = await manageInstitutionalRegistry({
+  db, auth: makeAuth('UID_ADMIN', f.now), appCheck, token: 'syn', appCheckToken: 'syn', origin: ORIGIN,
+  body: { action: 'institutionalRegistryPreview', request: { operationId: crypto.randomBytes(16).toString('hex'), input: { action: 'IDENTITY_EDITORIAL_UPDATE', expectedRevision: 1, patch: { mission: 'Missão dinâmica', vision: 'Visão', values: 'Valores', slogan: 'Slogan', shortDescription: 'Desc', institutionalDescription: 'Texto', logoUrl: '', logoAlt: '', brandIdentity: { primaryColor: '#167d0a', secondaryColor: '#5c371a', accentColor: '#183f32', darkColor: '#163226', signatureText: 'GEAPA' } } } } },
+  hooks: { clock: () => f.now }
+ });
+ assert.equal(prev.result.preview.action, 'IDENTITY_EDITORIAL_UPDATE');
+
+ // Plain member UID_MEM passes store guard (selfMembersEnabled) but is denied by canonical role policy
+ await assert.rejects(() => manageInstitutionalRegistry({
+  db, auth: makeAuth('UID_MEM', f.now), appCheck, token: 'syn', appCheckToken: 'syn', origin: ORIGIN,
+  body: { action: 'institutionalRegistryPreview', request: { operationId: crypto.randomBytes(16).toString('hex'), input: { action: 'IDENTITY_EDITORIAL_UPDATE', expectedRevision: 1, patch: { mission: 'Blocked', vision: 'Visão', values: 'Valores', slogan: 'Slogan', shortDescription: 'Desc', institutionalDescription: 'Texto', logoUrl: '', logoAlt: '', brandIdentity: { primaryColor: '#167d0a', secondaryColor: '#5c371a', accentColor: '#183f32', darkColor: '#163226', signatureText: 'GEAPA' } } } } },
+  hooks: { clock: () => f.now }
+ }), /AUTHORIZATION_DENIED|ACCESS_REVOKED/);
+});

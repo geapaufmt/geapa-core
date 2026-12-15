@@ -966,3 +966,433 @@ test('Stage 2B-2D closure adjustments: demographic gate, enriched course, legacy
 
   assert.throws(() => readerDomain.run(`() => f4PeopleCadastralReader_({ config: { environment: 'SYNTHETIC_LOCAL', projectId: 'demo-geapa-m04-local', database: '(default)', host: '127.0.0.1', port: 8184 }, identity: { uid: 'UID_RH', expiresAt: ${now + 3600000} }, clock: () => ${now}, auditClock: () => ${now + 80} }).read({ route: '/admin/pessoas/dados-cadastrais', params: { personId: 'PES-000001', revealCpf: true, purpose: 'DOCUMENT_AND_CERTIFICATE_ISSUANCE' } })`, {}), /CAPABILITY_REQUIRED/);
 });
+
+test('Chained individual manifests collide on CAS while CONSOLIDATED_MULTI_FIELD commits atomically preserving declinedComplementary and HISTORICAL_UNCONFIRMED', async () => {
+  const { Timestamp } = require('@google-cloud/firestore');
+  const { docs, now } = createHarness();
+  docs['memberPrivateProfiles/PES-000001'] = {
+    schemaVersion: 'm1-memberPrivateProfiles-v2',
+    id: 'PES-000001',
+    revision: 1,
+    origin: 'M13_COMMAND',
+    idPessoa: 'PES-000001',
+    contactEmail: 'pes1@example.invalid',
+    academicReference: ''
+  };
+  docs['memberPrivateProfiles/PES-DECLINED'] = {
+    schemaVersion: 'm1-memberPrivateProfiles-v2',
+    id: 'PES-DECLINED',
+    revision: 1,
+    origin: 'M13_COMMAND',
+    idPessoa: 'PES-DECLINED',
+    contactEmail: 'declined@example.invalid',
+    academicReference: '',
+    declinedComplementary: ['birthplace']
+  };
+  docs['memberIdentities/PES-DECLINED'] = {
+    ...docs['memberIdentities/PES-000001'],
+    id: 'PES-DECLINED',
+    idPessoa: 'PES-DECLINED',
+    institutionalCode: 'GEAPA-000002'
+  };
+  docs['memberAggregateHeads/PES-DECLINED'] = {
+    ...docs['memberAggregateHeads/PES-000001'],
+    id: 'PES-DECLINED',
+    revision: 1,
+    paths: ['memberIdentities/PES-DECLINED', 'memberPrivateProfiles/PES-DECLINED']
+  };
+  docs['memberCurrentStates/PES-DECLINED'] = {
+    ...docs['memberCurrentStates/PES-000001'],
+    idPessoa: 'PES-DECLINED'
+  };
+
+  function makeFakeDb() {
+    const ref = docPath => ({
+      path: docPath,
+      async get() {
+        const d = docs[docPath];
+        return d ? { exists: true, id: docPath.split('/').pop(), data: () => d } : { exists: false };
+      }
+    });
+    return {
+      doc: ref,
+      async getAll(...refs) {
+        return Promise.all(refs.map(r => r.get()));
+      },
+      async runTransaction(fn) {
+        const staged = [];
+        const tx = {
+          get: r => r.get(),
+          getAll: (...rs) => Promise.all(rs.map(r => r.get())),
+          set: (r, val) => staged.push([r.path, val])
+        };
+        const out = await fn(tx);
+        for (const [p, v] of staged) docs[p] = v;
+        return out;
+      }
+    };
+  }
+
+  const db = makeFakeDb();
+  const {
+    computeCadastralManifestDigest,
+    validateManifestContract,
+    planCadastralDryRun,
+    applyCadastralRegularization
+  } = require('../scripts/member-cadastral-regularization-manifest.cjs');
+
+  // Guardrail rejects CONFIRMED in historical manifest
+  assert.throws(() => validateManifestContract({
+    schemaVersion: 'geapa-historical-regularization-manifest-v1',
+    kind: 'CONSOLIDATED_MULTI_FIELD',
+    records: [{
+      personId: 'PES-000001',
+      expectedProfileRevision: 1,
+      fields: [{ kind: 'PHONE_E164', classification: 'REQUIRES_CONFIRMATION', proposedPatch: { phone: '+5566999990001', phoneConfirmationStatus: 'CONFIRMED' } }]
+    }]
+  }), /CADASTRAL_MANIFEST_CONFIRMED_PHONE_FORBIDDEN/);
+
+  // Guardrail catches CAS_REVISION_CONFLICT if running individual COURSE_RGA then ENTRY_SEMESTER at stale revision 1
+  const mCourse = {
+    schemaVersion: 'geapa-historical-regularization-manifest-v1',
+    kind: 'COURSE_RGA',
+    records: [{ personId: 'PES-000001', expectedProfileRevision: 1, classification: 'RECOVERABLE', proposedPatch: { courseId: 'AGRONOMIA_UFMT_SINOP' } }]
+  };
+  const mSem = {
+    schemaVersion: 'geapa-historical-regularization-manifest-v1',
+    kind: 'ENTRY_SEMESTER',
+    records: [{ personId: 'PES-000001', expectedProfileRevision: 1, classification: 'RECOVERABLE', proposedPatch: { entrySemester: '2025/1', entrySemesterSource: 'MIGRATED' } }]
+  };
+  await applyCadastralRegularization(db, 'geapa-convergencia-dev', { approvedManifest: mCourse, now, Timestamp });
+  assert.equal(docs['memberPrivateProfiles/PES-000001'].revision, 2);
+  const chainedConflict = await applyCadastralRegularization(db, 'geapa-convergencia-dev', { approvedManifest: mSem, now: now + 100, Timestamp });
+  assert.equal(chainedConflict.conflicts, 1);
+
+  // Now reset PES-000001 to rev 1 and run CONSOLIDATED_MULTI_FIELD atomically (4 fields at once + PES-DECLINED protecting birthplace)
+  docs['memberPrivateProfiles/PES-000001'] = {
+    schemaVersion: 'm1-memberPrivateProfiles-v2',
+    id: 'PES-000001',
+    revision: 1,
+    origin: 'M13_COMMAND',
+    idPessoa: 'PES-000001',
+    contactEmail: 'pes1@example.invalid',
+    academicReference: ''
+  };
+  const consolidated = {
+    schemaVersion: 'geapa-historical-regularization-manifest-v1',
+    kind: 'CONSOLIDATED_MULTI_FIELD',
+    records: [
+      {
+        personId: 'PES-000001',
+        expectedProfileRevision: 1,
+        fields: [
+          { kind: 'COURSE_RGA', classification: 'RECOVERABLE', proposedPatch: { courseId: 'AGRONOMIA_UFMT_SINOP' } },
+          { kind: 'ENTRY_SEMESTER', classification: 'RECOVERABLE', proposedPatch: { entrySemester: '2025/1', entrySemesterSource: 'MIGRATED' } },
+          { kind: 'BIRTHPLACE_IBGE', classification: 'RECOVERABLE', proposedPatch: { birthplace: { countryCode: 'BR', stateCode: 'MT', municipalityCode: '5107909', municipalityName: 'Sinop' } } },
+          { kind: 'PHONE_E164', classification: 'REQUIRES_CONFIRMATION', proposedPatch: { phone: '+5566999990001', phoneConfirmationStatus: 'HISTORICAL_UNCONFIRMED' } }
+        ]
+      },
+      {
+        personId: 'PES-DECLINED',
+        expectedProfileRevision: 1,
+        fields: [
+          { kind: 'COURSE_RGA', classification: 'RECOVERABLE', proposedPatch: { courseId: 'AGRONOMIA_UFMT_SINOP' } },
+          { kind: 'BIRTHPLACE_IBGE', classification: 'RECOVERABLE', proposedPatch: { birthplace: { countryCode: 'BR', stateCode: 'MT', municipalityCode: '5107909', municipalityName: 'Sinop' } } }
+        ]
+      }
+    ]
+  };
+  const dry = await planCadastralDryRun(db, consolidated);
+  assert.equal(dry.counts.apply, 2);
+  assert.equal(dry.counts.casConflict, 0);
+  assert.deepEqual(dry.appliedFieldCounts, { COURSE_RGA: 2, ENTRY_SEMESTER: 1, BIRTHPLACE_IBGE: 1, PHONE_E164: 1 });
+
+  const applied = await applyCadastralRegularization(db, 'geapa-convergencia-dev', {
+    approvedManifest: consolidated,
+    approvedManifestSha256: computeCadastralManifestDigest(consolidated),
+    now: now + 500,
+    Timestamp
+  });
+  assert.equal(applied.applied, 2);
+  assert.equal(applied.conflicts, 0);
+  assert.equal(docs['memberPrivateProfiles/PES-000001'].revision, 2);
+  assert.equal(docs['memberPrivateProfiles/PES-000001'].phoneConfirmationStatus, 'HISTORICAL_UNCONFIRMED');
+  assert.equal(docs['memberPrivateProfiles/PES-000001'].phoneConfirmedAt, undefined);
+  assert.equal(docs['memberPrivateProfiles/PES-000001'].birthplace.municipalityCode, '5107909');
+  assert.equal(docs['memberPrivateProfiles/PES-DECLINED'].revision, 2);
+  assert.equal(docs['memberPrivateProfiles/PES-DECLINED'].courseId, 'AGRONOMIA_UFMT_SINOP');
+  assert.equal(docs['memberPrivateProfiles/PES-DECLINED'].birthplace, undefined);
+
+  // Idempotent replay
+  const replay = await applyCadastralRegularization(db, 'geapa-convergencia-dev', {
+    approvedManifest: consolidated,
+    approvedManifestSha256: computeCadastralManifestDigest(consolidated),
+    now: now + 900,
+    Timestamp
+  });
+  assert.equal(replay.applied, 0);
+  assert.equal(replay.conflicts, 0);
+  assert.equal(replay.noop, 2);
+  assert.deepEqual(docs['memberAudit/' + applied.auditId].appliedFieldCounts, {
+    COURSE_RGA: 2,
+    ENTRY_SEMESTER: 1,
+    BIRTHPLACE_IBGE: 1,
+    PHONE_E164: 1
+  });
+});
+
+test('apply-operational-config-manifest enforces guardrails, CAS, PROD gates, fence bump and idempotency', async () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const pathMod = require('node:path');
+  const crypto = require('node:crypto');
+  const { Timestamp } = require('@google-cloud/firestore');
+  const {
+    MANIFEST_SCHEMA,
+    computeOperationalConfigManifestDigest,
+    validateOperationalConfigManifest,
+    applyOperationalConfigManifest
+  } = require('../scripts/apply-operational-config-manifest.cjs');
+
+  assert.throws(() => validateOperationalConfigManifest({
+    schemaVersion: MANIFEST_SCHEMA,
+    projectId: 'portal-geapa',
+    docs: [{ path: 'memberAuthzPolicies/PEOPLE_CADASTRAL_ADMIN', expectedRevision: 0, after: { revision: 1, capabilities: ['PEOPLE_CADASTRAL_READ'] } }]
+  }, 'portal-geapa'), /OP_CONFIG_FORBIDDEN_CADASTRAL_POLICY/);
+
+  assert.throws(() => validateOperationalConfigManifest({
+    schemaVersion: MANIFEST_SCHEMA,
+    projectId: 'portal-geapa',
+    docs: [{ path: 'projectionRecoveryControl/current', expectedRevision: 25, after: { revision: 26, specializedReaders: { routes: ['/admin/pessoas/dados-cadastrais'] } } }]
+  }, 'portal-geapa'), /OP_CONFIG_FORBIDDEN_CADASTRAL_ROUTE/);
+
+  // Reject omitted after.revision
+  const missingAfterRevManifest = {
+    schemaVersion: MANIFEST_SCHEMA,
+    projectId: 'portal-geapa',
+    docs: [{ path: 'memberOperationalConfig/portal', expectedRevision: 8, after: { policyIds: ['PROD_MEMBERS_PROFILE_SELF'] } }]
+  };
+  await assert.rejects(
+    () => applyOperationalConfigManifest(
+      { doc: p => ({ path: p, async get() { return { exists: true, data: () => ({ revision: 8, policyIds: [] }) }; } }), getAll: () => Promise.resolve([{ exists: true, data: () => ({ revision: 8, policyIds: [] }) }]) },
+      'portal-geapa',
+      { approvedManifest: missingAfterRevManifest, apply: false }
+    ),
+    /CAS_REVISION_CONFLICT/
+  );
+
+  const store = {
+    'memberOperationalConfig/portal': { revision: 8, policyIds: ['PROD_MEMBERS_PROFILE_SELF'] },
+    'portalReaderResourceFences/members_operations': { schemaVersion: 'portal-reader-resource-fence-v1', id: 'members_operations', revision: 266 }
+  };
+  const ref = p => ({
+    path: p,
+    async get() {
+      return store[p] ? { exists: true, data: () => store[p] } : { exists: false };
+    }
+  });
+  const db = {
+    doc: ref,
+    getAll: (...rs) => Promise.all(rs.map(r => r.get())),
+    async runTransaction(fn) {
+      const writes = [];
+      const tx = { get: r => r.get(), set: (r, v) => writes.push([r.path, v]) };
+      const res = await fn(tx);
+      for (const [p, v] of writes) store[p] = v;
+      return res;
+    }
+  };
+  const manifest = {
+    schemaVersion: MANIFEST_SCHEMA,
+    projectId: 'portal-geapa',
+    docs: [
+      {
+        path: 'memberAuthzPolicies/PROD_INSTITUTIONAL_REGISTRY_PRESIDENTE',
+        expectedRevision: 0,
+        after: {
+          schemaVersion: 'member-authz-policy-v13',
+          id: 'PROD_INSTITUTIONAL_REGISTRY_PRESIDENTE',
+          revision: 1,
+          active: true,
+          issuedAt: { __timestampMs: 1767225600000 },
+          expiresAt: { _seconds: 1893456, _nanoseconds: 0 },
+          capabilities: ['INSTITUTIONAL_CONTACT_EDIT']
+        }
+      },
+      { path: 'memberOperationalConfig/portal', expectedRevision: 8, after: { revision: 9, policyIds: ['PROD_MEMBERS_PROFILE_SELF', 'PROD_INSTITUTIONAL_REGISTRY_PRESIDENTE'] } },
+      { path: 'institutionalRegistryControl/current', expectedRevision: 0, after: { schemaVersion: 'institutional-registry-control-v1', revision: 1, publicationEnabled: true } }
+    ]
+  };
+  const digest = computeOperationalConfigManifestDigest(manifest);
+  const dry = await applyOperationalConfigManifest(db, 'portal-geapa', { approvedManifest: manifest, apply: false });
+  assert.equal(dry.counts.apply, 3);
+  assert.equal(dry.counts.casConflict, 0);
+
+  await assert.rejects(
+    () => applyOperationalConfigManifest(db, 'portal-geapa', { approvedManifest: manifest, apply: true }),
+    /PROD_OP_CONFIG_BLOCKED_MISSING_AUTHORIZATION/
+  );
+
+  const snapPath = pathMod.join(os.tmpdir(), 'inc-op-snap-' + crypto.randomBytes(4).toString('hex') + '.json');
+  fs.writeFileSync(snapPath, JSON.stringify({
+    'memberAuthzPolicies/PROD_INSTITUTIONAL_REGISTRY_PRESIDENTE': { revision: 99 },
+    'memberOperationalConfig/portal': store['memberOperationalConfig/portal'],
+    'institutionalRegistryControl/current': null
+  }));
+  await assert.rejects(
+    () => applyOperationalConfigManifest(db, 'portal-geapa', {
+      approvedManifest: manifest,
+      apply: true,
+      authorizeProd: true,
+      confirmEnvironment: 'PROD',
+      approvalRef: 'APR_2BCD_CONFIG',
+      approvedManifestSha256: digest,
+      snapshotFile: snapPath,
+      now: Date.now(),
+      Timestamp
+    }),
+    /PROD_OP_CONFIG_SNAPSHOT_MISMATCH/
+  );
+  fs.writeFileSync(snapPath, JSON.stringify({
+    'memberAuthzPolicies/PROD_INSTITUTIONAL_REGISTRY_PRESIDENTE': null,
+    'memberOperationalConfig/portal': store['memberOperationalConfig/portal'],
+    'institutionalRegistryControl/current': null
+  }));
+  try {
+    const applied = await applyOperationalConfigManifest(db, 'portal-geapa', {
+      approvedManifest: manifest,
+      apply: true,
+      authorizeProd: true,
+      confirmEnvironment: 'PROD',
+      approvalRef: 'APR_2BCD_CONFIG',
+      approvedManifestSha256: digest,
+      snapshotFile: snapPath,
+      now: Date.now(),
+      Timestamp
+    });
+    assert.equal(applied.applied, true);
+    assert.equal(typeof store['memberAuthzPolicies/PROD_INSTITUTIONAL_REGISTRY_PRESIDENTE'].issuedAt.toMillis, 'function');
+    assert.equal(store['memberAuthzPolicies/PROD_INSTITUTIONAL_REGISTRY_PRESIDENTE'].issuedAt.toMillis(), 1767225600000);
+    assert.equal(typeof store['memberAuthzPolicies/PROD_INSTITUTIONAL_REGISTRY_PRESIDENTE'].expiresAt.toMillis, 'function');
+    assert.equal(store['memberAuthzPolicies/PROD_INSTITUTIONAL_REGISTRY_PRESIDENTE'].expiresAt.toMillis(), 1893456000);
+    assert.equal(store['memberOperationalConfig/portal'].revision, 9);
+    assert.equal(store['portalReaderResourceFences/members_operations'].revision, 267);
+    assert.ok(store['memberAudit/' + applied.auditId]);
+
+    const replay = await applyOperationalConfigManifest(db, 'portal-geapa', {
+      approvedManifest: manifest, apply: true, authorizeProd: true, confirmEnvironment: 'PROD',
+      approvalRef: 'APR_2BCD_CONFIG', approvedManifestSha256: digest, snapshotFile: snapPath, Timestamp
+    });
+    assert.equal(replay.noop, true);
+    assert.equal(replay.applied, false);
+    assert.equal(store['portalReaderResourceFences/members_operations'].revision, 267);
+  } finally {
+    fs.rmSync(snapPath, { force: true });
+  }
+});
+
+test('CONSOLIDATED_MULTI_FIELD cleanly upgrades legacy m1-memberPrivateProfiles-v1 profile to v2 with CAS and idempotency', async () => {
+  const { Timestamp } = require('@google-cloud/firestore');
+  const { docs, now } = createHarness();
+  docs['memberPrivateProfiles/PES-V1'] = {
+    schemaVersion: 'm1-memberPrivateProfiles-v1',
+    id: 'PES-V1',
+    revision: 1,
+    origin: 'PESSOAS_BASE',
+    idPessoa: 'PES-V1',
+    contactEmail: 'v1@example.invalid',
+    academicReference: ''
+  };
+  docs['memberIdentities/PES-V1'] = {
+    ...docs['memberIdentities/PES-000001'],
+    id: 'PES-V1',
+    idPessoa: 'PES-V1',
+    institutionalCode: 'GEAPA-000099'
+  };
+  docs['memberAggregateHeads/PES-V1'] = {
+    ...docs['memberAggregateHeads/PES-000001'],
+    id: 'PES-V1',
+    revision: 1,
+    paths: ['memberIdentities/PES-V1', 'memberPrivateProfiles/PES-V1']
+  };
+  docs['memberCurrentStates/PES-V1'] = {
+    ...docs['memberCurrentStates/PES-000001'],
+    idPessoa: 'PES-V1'
+  };
+
+  const db = {
+    doc: docPath => ({
+      path: docPath,
+      async get() {
+        const d = docs[docPath];
+        return d ? { exists: true, id: docPath.split('/').pop(), data: () => d } : { exists: false };
+      }
+    }),
+    async getAll(...refs) {
+      return Promise.all(refs.map(r => r.get()));
+    },
+    async runTransaction(fn) {
+      const staged = [];
+      const tx = {
+        get: r => r.get(),
+        getAll: (...rs) => Promise.all(rs.map(r => r.get())),
+        set: (r, val) => staged.push([r.path, val])
+      };
+      const out = await fn(tx);
+      for (const [p, v] of staged) docs[p] = v;
+      return out;
+    }
+  };
+
+  const {
+    computeCadastralManifestDigest,
+    planCadastralDryRun,
+    applyCadastralRegularization
+  } = require('../scripts/member-cadastral-regularization-manifest.cjs');
+
+  const manifest = {
+    schemaVersion: 'geapa-historical-regularization-manifest-v1',
+    kind: 'CONSOLIDATED_MULTI_FIELD',
+    records: [{
+      personId: 'PES-V1',
+      institutionalCode: 'GEAPA-000099',
+      expectedProfileRevision: 1,
+      fields: [{
+        kind: 'COURSE_RGA',
+        classification: 'RECOVERABLE',
+        proposedPatch: { courseId: 'AGRONOMIA_UFMT_SINOP' }
+      }]
+    }]
+  };
+
+  const dry = await planCadastralDryRun(db, manifest);
+  assert.equal(dry.counts.apply, 1);
+  assert.equal(dry.counts.casConflict, 0);
+
+  const res = await applyCadastralRegularization(db, 'geapa-convergencia-dev', {
+    approvedManifest: manifest,
+    approvedManifestSha256: computeCadastralManifestDigest(manifest),
+    approvalRef: 'APR_TEST_V1_UPGRADE',
+    apply: true,
+    now,
+    Timestamp
+  });
+  assert.equal(res.applied, 1);
+  assert.equal(res.conflicts, 0);
+  assert.equal(docs['memberPrivateProfiles/PES-V1'].schemaVersion, 'm1-memberPrivateProfiles-v2');
+  assert.equal(docs['memberPrivateProfiles/PES-V1'].revision, 2);
+  assert.equal(docs['memberPrivateProfiles/PES-V1'].courseId, 'AGRONOMIA_UFMT_SINOP');
+
+  const replay = await applyCadastralRegularization(db, 'geapa-convergencia-dev', {
+    approvedManifest: manifest,
+    approvedManifestSha256: computeCadastralManifestDigest(manifest),
+    approvalRef: 'APR_TEST_V1_UPGRADE',
+    apply: true,
+    now,
+    Timestamp
+  });
+  assert.equal(replay.applied, 0);
+  assert.equal(replay.conflicts, 0);
+  assert.equal(replay.noop, 1);
+  assert.equal(docs['memberPrivateProfiles/PES-V1'].revision, 2);
+});
