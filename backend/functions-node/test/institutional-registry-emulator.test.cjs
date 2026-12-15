@@ -143,13 +143,22 @@ test('institutional registry emulator: atomic commit, publicInstitutional projec
     schemaVersion: 'geapa-public-institutional-v1', id: 'current', published: true, sanitized: true,
     identity: { officialName: 'GEAPA', officialAcronym: 'GEAPA' }, channels: []
    });
+   await db.doc('publicInstitutional/other').set({
+    schemaVersion: 'geapa-public-institutional-v1', id: 'other', published: true, sanitized: true
+   });
    await db.doc('institutionalIdentity/current').set({ schemaVersion: 'institutional-identity-v1', revision: 1 });
+   await db.doc('institutionalIdentityHistory/current').set({ schemaVersion: 'institutional-identity-history-v1', revision: 1, events: [] });
    await db.doc('institutionalRegistryControl/current').set({ enabled: true });
+   await db.doc('institutionalCourseIndex/current').set({ courseIds: ['AGRONOMIA_UFMT_SINOP'] });
+   await db.doc('memberCourseCatalog/AGRONOMIA_UFMT_SINOP').set({ id: 'AGRONOMIA_UFMT_SINOP', active: true });
 
    const user = await createAuthUserAndToken(`emu-${crypto.randomBytes(4).toString('hex')}@example.invalid`);
 
    const anonGetPublic = await restGet('publicInstitutional/current', null);
    assert.equal(anonGetPublic.status, 200);
+
+   const anonGetOther = await restGet('publicInstitutional/other', null);
+   assert.equal(anonGetOther.status, 403);
 
    const anonListPublic = await restList('publicInstitutional', null);
    assert.equal(anonListPublic.status, 403);
@@ -157,8 +166,21 @@ test('institutional registry emulator: atomic commit, publicInstitutional projec
    const authedPrivateIdentity = await restGet('institutionalIdentity/current', user.idToken);
    assert.equal(authedPrivateIdentity.status, 403);
 
+   const authedHistory = await restGet('institutionalIdentityHistory/current', user.idToken);
+   assert.equal(authedHistory.status, 403);
+
+   const authedCourses = await restGet('memberCourseCatalog/AGRONOMIA_UFMT_SINOP', user.idToken);
+   assert.equal(authedCourses.status, 403);
+
    const anonPrivateCtrl = await restGet('institutionalRegistryControl/current', null);
    assert.equal(anonPrivateCtrl.status, 403);
+
+   const patchPublic = await fetch(`http://${rulesHost}/v1/projects/${DEMO}/databases/(default)/documents/publicInstitutional/current`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${user.idToken}` },
+    body: JSON.stringify({ fields: { published: { booleanValue: false } } })
+   });
+   assert.equal(patchPublic.status, 403);
   });
  } finally {
   await db.terminate().catch(() => {});

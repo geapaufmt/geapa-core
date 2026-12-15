@@ -3,6 +3,7 @@ const crypto = require('node:crypto');
 const { Store, decode } = require('./firestore.cjs');
 const { createDomain } = require('./domain.cjs');
 const { authenticate, appCheckGate } = require('./auth.cjs');
+const { isActiveSelfMember } = require('./self-member-actor.cjs');
 const { fence, fail, PROJECT, EXECUTOR, ROOT } = require('./environment.cjs');
 
 const CONTROL = 'institutionalRegistryControl/current';
@@ -10,11 +11,17 @@ const CONTROL = 'institutionalRegistryControl/current';
 class InstitutionalRegistryStore extends Store {
   guard() {
     const c = this.hostRead(CONTROL);
+    const selfAllowed = Boolean(
+      c?.selfMembersEnabled === true &&
+      this.identity?.uid &&
+      !c.actorUids?.includes(this.identity.uid) &&
+      isActiveSelfMember(p => this.hostRead(p), this.identity.uid, Date.now())
+    );
     if (
       c?.projectId !== PROJECT ||
       c.schemaVersion !== 'institutional-registry-control-v1' ||
       c.executor !== EXECUTOR ||
-      !c.actorUids?.includes(this.identity.uid) ||
+      (!c.actorUids?.includes(this.identity.uid) && !selfAllowed) ||
       c.appCheck?.mode !== 'REQUIRED'
     ) {
       fail('PILOT_DISABLED');

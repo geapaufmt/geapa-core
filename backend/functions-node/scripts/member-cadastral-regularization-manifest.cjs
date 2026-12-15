@@ -39,6 +39,15 @@ const SUPPORTED_KINDS = new Set([
   'ENTRY_SEMESTER',
   'BIRTHPLACE_IBGE',
   'LATTES_URL',
+  'ACADEMIC_HISTORY',
+  'CONSOLIDATED_MULTI_FIELD'
+]);
+const FIELD_KINDS = new Set([
+  'PHONE_E164',
+  'COURSE_RGA',
+  'ENTRY_SEMESTER',
+  'BIRTHPLACE_IBGE',
+  'LATTES_URL',
   'ACADEMIC_HISTORY'
 ]);
 const ALLOWED_PATCH_KEYS = new Set([
@@ -84,6 +93,20 @@ function computeCadastralManifestDigest(manifest) {
   return crypto.createHash('sha256').update(JSON.stringify(core)).digest('hex');
 }
 
+function validatePatchObject(patch, errorSuffix) {
+  if (typeof patch !== 'object' || Array.isArray(patch)) {
+    throw new Error('CADASTRAL_MANIFEST_PATCH_INVALID:' + errorSuffix);
+  }
+  for (const k of Object.keys(patch)) {
+    if (!ALLOWED_PATCH_KEYS.has(k)) {
+      throw new Error('CADASTRAL_MANIFEST_PATCH_FIELD_FORBIDDEN:' + k);
+    }
+  }
+  if (patch.phoneConfirmationStatus && patch.phoneConfirmationStatus !== 'HISTORICAL_UNCONFIRMED') {
+    throw new Error('CADASTRAL_MANIFEST_CONFIRMED_PHONE_FORBIDDEN:' + errorSuffix);
+  }
+}
+
 function validateManifestContract(manifest) {
   if (!manifest || manifest.schemaVersion !== MANIFEST_SCHEMA || !SUPPORTED_KINDS.has(manifest.kind)) {
     throw new Error('CADASTRAL_MANIFEST_SCHEMA_INVALID');
@@ -98,15 +121,25 @@ function validateManifestContract(manifest) {
     }
     if (seen.has(rec.personId)) throw new Error('CADASTRAL_MANIFEST_DUPLICATE_PERSON:' + rec.personId);
     seen.add(rec.personId);
-    if (rec.proposedPatch !== undefined && rec.proposedPatch !== null) {
-      if (typeof rec.proposedPatch !== 'object' || Array.isArray(rec.proposedPatch)) {
-        throw new Error('CADASTRAL_MANIFEST_PATCH_INVALID:' + rec.personId);
+    if (manifest.kind === 'CONSOLIDATED_MULTI_FIELD') {
+      if (!Array.isArray(rec.fields)) {
+        throw new Error('CADASTRAL_MANIFEST_FIELDS_INVALID:' + rec.personId);
       }
-      for (const k of Object.keys(rec.proposedPatch)) {
-        if (!ALLOWED_PATCH_KEYS.has(k)) {
-          throw new Error('CADASTRAL_MANIFEST_PATCH_FIELD_FORBIDDEN:' + k);
+      const seenKinds = new Set();
+      for (const f of rec.fields) {
+        if (!f || !FIELD_KINDS.has(f.kind)) {
+          throw new Error('CADASTRAL_MANIFEST_FIELD_KIND_INVALID:' + rec.personId);
+        }
+        if (seenKinds.has(f.kind)) {
+          throw new Error('CADASTRAL_MANIFEST_DUPLICATE_FIELD_KIND:' + rec.personId + ':' + f.kind);
+        }
+        seenKinds.add(f.kind);
+        if (f.proposedPatch !== undefined && f.proposedPatch !== null) {
+          validatePatchObject(f.proposedPatch, rec.personId + ':' + f.kind);
         }
       }
+    } else if (rec.proposedPatch !== undefined && rec.proposedPatch !== null) {
+      validatePatchObject(rec.proposedPatch, rec.personId);
     }
   }
 }
@@ -152,7 +185,103 @@ function birthplaceMatches(a, b) {
   return true;
 }
 
+function evaluateConsolidatedRecord(rec, currentPriv, replayOpts = {}) {
+  const fields = Array.isArray(rec.fields) ? rec.fields : [];
+  if (!fields.length) {
+    return { action: 'SKIP_INELIGIBLE', reason: 'EMPTY_FIELDS', patch: {}, appliedKinds: [], skippedSubFields: [] };
+  }
+  if (!currentPriv) {
+    return { action: 'SKIP_MISSING_PROFILE', reason: 'PROFILE_NOT_FOUND', patch: {}, appliedKinds: [], skippedSubFields: [] };
+  }
+  if (!Number.isSafeInteger(rec.expectedProfileRevision) || rec.expectedProfileRevision < 0) {
+    return {
+      action: 'CAS_REVISION_CONFLICT',
+      reason: 'EXPECTED_REVISION_REQUIRED',
+      actualRevision: currentPriv.revision,
+      patch: {},
+      appliedKinds: [],
+      skippedSubFields: []
+    };
+  }
+  const hasPrevApply = replayOpts.previouslyApplied === true;
+  const casMatchesExact = !Number.isSafeInteger(currentPriv.revision) || currentPriv.revision === rec.expectedProfileRevision;
+  const casMatchesPostReplay = hasPrevApply && Number.isSafeInteger(currentPriv.revision) && currentPriv.revision === rec.expectedProfileRevision + 1;
+  if (!casMatchesExact && !casMatchesPostReplay) {
+    return {
+      action: 'CAS_REVISION_CONFLICT',
+      reason: 'REVISION_MISMATCH',
+      expectedRevision: rec.expectedProfileRevision,
+      actualRevision: currentPriv.revision,
+      patch: {},
+      appliedKinds: [],
+      skippedSubFields: []
+    };
+  }
+
+  const mergedPatch = {};
+  const appliedKinds = [];
+  const skippedSubFields = [];
+  let alreadyConsistentCount = 0;
+  let preservedCount = 0;
+  const evalRevision = casMatchesPostReplay ? rec.expectedProfileRevision + 1 : rec.expectedProfileRevision;
+
+  for (const f of fields) {
+    const subDecision = evaluateRecordAction(
+      f.kind,
+      { ...rec, classification: f.classification, proposedPatch: f.proposedPatch, expectedProfileRevision: evalRevision },
+      currentPriv,
+      { previouslyApplied: false }
+    );
+    if (subDecision.action === 'APPLY') {
+      if (casMatchesPostReplay) {
+        return {
+          action: 'CAS_REVISION_CONFLICT',
+          reason: 'REVISION_MISMATCH',
+          expectedRevision: rec.expectedProfileRevision,
+          actualRevision: currentPriv.revision,
+          patch: {},
+          appliedKinds: [],
+          skippedSubFields: []
+        };
+      }
+      Object.assign(mergedPatch, subDecision.patch);
+      appliedKinds.push(f.kind);
+    } else if (subDecision.action === 'ALREADY_CONSISTENT') {
+      alreadyConsistentCount++;
+      skippedSubFields.push({ kind: f.kind, action: subDecision.action, reason: subDecision.reason });
+    } else {
+      if (subDecision.action === 'SKIP_TITULAR_PRESERVED') preservedCount++;
+      skippedSubFields.push({ kind: f.kind, action: subDecision.action, reason: subDecision.reason });
+    }
+  }
+
+  if (appliedKinds.length > 0) {
+    if (!casMatchesExact) {
+      return {
+        action: 'CAS_REVISION_CONFLICT',
+        reason: 'REVISION_MISMATCH',
+        expectedRevision: rec.expectedProfileRevision,
+        actualRevision: currentPriv.revision,
+        patch: {},
+        appliedKinds: [],
+        skippedSubFields: []
+      };
+    }
+    return { action: 'APPLY', reason: 'CONSOLIDATED_FIELDS_ELIGIBLE', patch: mergedPatch, appliedKinds, skippedSubFields };
+  }
+  if (alreadyConsistentCount > 0 && preservedCount === 0) {
+    return { action: 'ALREADY_CONSISTENT', reason: 'IDEMPOTENT_REPLAY', patch: {}, appliedKinds: [], skippedSubFields };
+  }
+  if (preservedCount > 0) {
+    return { action: 'SKIP_TITULAR_PRESERVED', reason: 'TITULAR_FIELDS_PRESERVED', patch: {}, appliedKinds: [], skippedSubFields };
+  }
+  return { action: 'SKIP_INELIGIBLE', reason: 'NO_ELIGIBLE_SUBFIELDS', patch: {}, appliedKinds: [], skippedSubFields };
+}
+
 function evaluateRecordAction(kind, rec, currentPriv, replayOpts = {}) {
+  if (kind === 'CONSOLIDATED_MULTI_FIELD') {
+    return evaluateConsolidatedRecord(rec, currentPriv, replayOpts);
+  }
   const proposed = rec.proposedPatch || {};
   if (!isEligibleClassification(kind, rec.classification, proposed)) {
     return { action: 'SKIP_INELIGIBLE', reason: rec.classification || 'NOT_RECOVERABLE', patch: {} };
@@ -228,6 +357,9 @@ function evaluateRecordAction(kind, rec, currentPriv, replayOpts = {}) {
     patchToApply.entrySemester = targetSem;
     if (proposed.entrySemesterSource) patchToApply.entrySemesterSource = proposed.entrySemesterSource;
   } else if (kind === 'BIRTHPLACE_IBGE') {
+    if (Array.isArray(currentPriv.declinedComplementary) && currentPriv.declinedComplementary.includes('birthplace')) {
+      return { action: 'SKIP_TITULAR_PRESERVED', reason: 'TITULAR_DECLINED_BIRTHPLACE', patch: {} };
+    }
     if (hasFieldValue(currentPriv, 'birthplace')) {
       if (valuesEqual(currentPriv.birthplace, proposed.birthplace) || birthplaceMatches(currentPriv.birthplace, proposed.birthplace)) {
         return { action: 'ALREADY_CONSISTENT', reason: 'IDEMPOTENT_REPLAY', patch: {} };
@@ -435,12 +567,17 @@ async function planCadastralDryRun(db, manifest, options = {}) {
     skipMissingProfile: 0,
     casConflict: 0
   };
+  const appliedFieldCounts = {};
   const items = [];
   for (const rec of manifest.records) {
     const currentPriv = cache.get('memberPrivateProfiles/' + rec.personId) || null;
     const decision = evaluateRecordAction(manifest.kind, rec, currentPriv);
-    if (decision.action === 'APPLY') counts.apply++;
-    else if (decision.action === 'ALREADY_CONSISTENT') counts.alreadyConsistent++;
+    if (decision.action === 'APPLY') {
+      counts.apply++;
+      for (const fk of (decision.appliedKinds || [manifest.kind])) {
+        appliedFieldCounts[fk] = (appliedFieldCounts[fk] || 0) + 1;
+      }
+    } else if (decision.action === 'ALREADY_CONSISTENT') counts.alreadyConsistent++;
     else if (decision.action === 'SKIP_TITULAR_PRESERVED') counts.skipTitularPreserved++;
     else if (decision.action === 'SKIP_MISSING_PROFILE') counts.skipMissingProfile++;
     else if (decision.action === 'CAS_REVISION_CONFLICT') counts.casConflict++;
@@ -451,7 +588,8 @@ async function planCadastralDryRun(db, manifest, options = {}) {
       state: rec.state || null,
       action: decision.action,
       reason: decision.reason,
-      patchedKeys: Object.keys(decision.patch)
+      patchedKeys: Object.keys(decision.patch),
+      ...(decision.appliedKinds ? { appliedKinds: decision.appliedKinds } : {})
     });
   }
   return {
@@ -459,6 +597,7 @@ async function planCadastralDryRun(db, manifest, options = {}) {
     kind: manifest.kind,
     manifestDigestSha256: computeCadastralManifestDigest(manifest),
     counts,
+    ...(manifest.kind === 'CONSOLIDATED_MULTI_FIELD' ? { appliedFieldCounts } : {}),
     items
   };
 }
@@ -511,6 +650,7 @@ async function applyCadastralRegularization(db, projectId, options = {}) {
   const priorAppliedSet = new Set(initialPriorApplied);
   let applied = 0, noop = 0, conflicts = 0, skippedPreserved = 0;
   const appliedPersonIds = [];
+  const appliedFieldCounts = {};
   for (const rec of manifest.records) {
     const candidate = await db.runTransaction(async tx => {
       const privRef = db.doc('memberPrivateProfiles/' + rec.personId);
@@ -600,12 +740,15 @@ async function applyCadastralRegularization(db, projectId, options = {}) {
           updatedAt: stampNow
         });
       }
-      return { action: 'APPLIED', reason: 'COMMITTED', patch: decision.patch };
+      return { action: 'APPLIED', reason: 'COMMITTED', patch: decision.patch, appliedKinds: decision.appliedKinds || [manifest.kind] };
     });
 
     if (candidate.action === 'APPLIED') {
       applied++;
       appliedPersonIds.push(rec.personId);
+      for (const fk of (candidate.appliedKinds || [])) {
+        appliedFieldCounts[fk] = (appliedFieldCounts[fk] || 0) + 1;
+      }
     } else if (candidate.action === 'CAS_REVISION_CONFLICT') {
       conflicts++;
     } else if (candidate.action === 'SKIP_TITULAR_PRESERVED') {
@@ -636,12 +779,13 @@ async function applyCadastralRegularization(db, projectId, options = {}) {
       noop,
       conflicts,
       skippedPreserved,
+      appliedFieldCounts,
       appliedPersonIds: cumulativeIds,
       updatedAt: stampNow
     });
   });
 
-  return { applied, noop, conflicts, skippedPreserved, auditId, manifestDigestSha256: manifestDigest };
+  return { applied, noop, conflicts, skippedPreserved, appliedFieldCounts, auditId, manifestDigestSha256: manifestDigest };
 }
 
 function getAccessToken(projectId) {
