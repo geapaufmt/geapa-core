@@ -543,6 +543,7 @@ function buildRecordWritesInDomain(docsMap, personId, patch, now, environment) {
         const writes = {};
         writes[privPath] = F.encode(nextPriv);
         if (m13?.state) {
+          m13.state.technicalAccount = ident.technicalAccount === true;
           writes['memberCurrentStates/' + arg.personId] = F.encode(m13.state);
         }
         return { writes, newProfileRevision: nextPriv.revision, patchedKeys: Object.keys(sanitized), hasDep: Boolean(dep) };
@@ -802,6 +803,146 @@ async function applyCadastralRegularization(db, projectId, options = {}) {
   return { applied, noop, conflicts, skippedPreserved, appliedFieldCounts, auditId, manifestDigestSha256: manifestDigest };
 }
 
+async function repairCurrentStateTechnicalAccount(db, projectId, options = {}) {
+  const manifest = options.approvedManifest;
+  validateManifestContract(manifest);
+  const manifestDigest = computeCadastralManifestDigest(manifest);
+  const isApply = options.apply === true;
+  const now = Number.isSafeInteger(options.now) ? options.now : Date.now();
+  const TsCtor = options.Timestamp || Timestamp;
+  const sNow = Math.floor(now / 1000);
+  const stampNow = new TsCtor(sNow, (now - sNow * 1000) * 1e6);
+
+  const paths = [];
+  for (const r of manifest.records) {
+    paths.push('memberCurrentStates/' + r.personId);
+    paths.push('memberIdentities/' + r.personId);
+  }
+  const cache = await preloadDocsBatched(db, paths);
+  let toRepair = 0, alreadyConsistent = 0, missingState = 0, missingIdentity = 0;
+  for (const r of manifest.records) {
+    const st = cache.get('memberCurrentStates/' + r.personId) || null;
+    const idDoc = cache.get('memberIdentities/' + r.personId) || null;
+    if (!st) {
+      missingState++;
+      continue;
+    }
+    if (!idDoc) {
+      missingIdentity++;
+      continue;
+    }
+    if (Object.hasOwn(st, 'technicalAccount') && typeof st.technicalAccount === 'boolean') {
+      alreadyConsistent++;
+    } else {
+      toRepair++;
+    }
+  }
+
+  if (!isApply) {
+    return {
+      mode: 'dry-run',
+      projectId,
+      manifestDigestSha256: manifestDigest,
+      total: manifest.records.length,
+      toRepair,
+      alreadyConsistent,
+      missingState,
+      missingIdentity,
+      repaired: 0
+    };
+  }
+
+  const { env } = validateApplyOptions(projectId, options);
+  const auditId = crypto
+    .createHash('sha256')
+    .update(projectId + '|CADASTRAL_STATE_TA_REPAIR|' + manifestDigest)
+    .digest('hex')
+    .slice(0, 32);
+
+  let repaired = 0;
+  let replayAlreadyConsistent = 0;
+  const repairedPersonIds = [];
+  for (const r of manifest.records) {
+    const didRepair = await db.runTransaction(async tx => {
+      const stateRef = db.doc('memberCurrentStates/' + r.personId);
+      const identRef = db.doc('memberIdentities/' + r.personId);
+      const authRef = db.doc('memberAuthorityControl/MEMBERS');
+      const fenceRef = db.doc('portalReaderResourceFences/members_operations');
+      const [authSnap, stateSnap, identSnap, fenceSnap] = await Promise.all([
+        tx.get(authRef),
+        tx.get(stateRef),
+        tx.get(identRef),
+        tx.get(fenceRef)
+      ]);
+      const ctl = authSnap?.exists ? authSnap.data() : null;
+      if (!ctl || ctl.mode !== 'CANONICAL' || ctl.activeWriterVersion !== 'M13') {
+        throw new Error('M13_AUTHORITY_DENIED');
+      }
+      const st = stateSnap?.exists ? stateSnap.data() : null;
+      const idDoc = identSnap?.exists ? identSnap.data() : null;
+      if (!st || !idDoc) return false;
+      if (Object.hasOwn(st, 'technicalAccount') && typeof st.technicalAccount === 'boolean') {
+        return false;
+      }
+      tx.set(stateRef, { ...st, technicalAccount: idDoc.technicalAccount === true });
+      const fence = fenceSnap?.exists ? fenceSnap.data() : null;
+      if (fence) {
+        tx.set(fenceRef, {
+          schemaVersion: 'portal-reader-resource-fence-v1',
+          id: 'members_operations',
+          revision: (Number.isSafeInteger(fence.revision) ? fence.revision : 0) + 1,
+          updatedAt: stampNow
+        });
+      }
+      return true;
+    });
+    if (didRepair) {
+      repaired++;
+      repairedPersonIds.push(r.personId);
+    } else if (cache.get('memberCurrentStates/' + r.personId)) {
+      replayAlreadyConsistent++;
+    }
+  }
+
+  await db.runTransaction(async tx => {
+    const auditRef = db.doc('memberAudit/' + auditId);
+    const auditSnap = await tx.get(auditRef);
+    const oldAudit = auditSnap?.exists ? auditSnap.data() : null;
+    const prevIds = Array.isArray(oldAudit?.repairedPersonIds) ? oldAudit.repairedPersonIds : [];
+    const cumulativeIds = [...new Set([...prevIds, ...repairedPersonIds])];
+    tx.set(auditRef, {
+      schemaVersion: 'member-cadastral-state-repair-audit-v1',
+      kind: 'CADASTRAL_STATE_TECHNICAL_ACCOUNT_REPAIR',
+      status: 'COMPLETED',
+      projectId,
+      environment: env.environment,
+      approvalRef: options.approvalRef || null,
+      manifestDigestSha256: manifestDigest,
+      total: manifest.records.length,
+      repaired: Math.max(oldAudit?.repaired || 0, cumulativeIds.length),
+      lastRunRepaired: repaired,
+      alreadyConsistent: replayAlreadyConsistent,
+      missingState,
+      missingIdentity,
+      repairedPersonIds: cumulativeIds,
+      startedAt: oldAudit?.startedAt || stampNow,
+      updatedAt: stampNow
+    });
+  });
+
+  return {
+    mode: 'apply',
+    projectId,
+    manifestDigestSha256: manifestDigest,
+    total: manifest.records.length,
+    repaired,
+    alreadyConsistent: replayAlreadyConsistent,
+    missingState,
+    missingIdentity,
+    auditId
+  };
+}
+
 function getAccessToken(projectId) {
   const account = projectId === 'portal-geapa' ? 'geapaufmt@gmail.com' : 'geapadev@gmail.com';
   return cp.execFileSync('gcloud.cmd', ['auth', 'print-access-token', '--account=' + account], {
@@ -811,12 +952,13 @@ function getAccessToken(projectId) {
 }
 
 function parseArgs(argv) {
-  const out = { manifests: [], project: '', apply: false, authorizeProd: false, environment: '', approvalRef: '', approvedManifestSha256: '' };
+  const out = { manifests: [], project: '', apply: false, repairTechnicalAccount: false, authorizeProd: false, environment: '', approvalRef: '', approvedManifestSha256: '' };
   const args = argv.slice(2);
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === '--apply') out.apply = true;
     else if (a === '--dry-run') out.apply = false;
+    else if (a === '--repair-technical-account') out.repairTechnicalAccount = true;
     else if (a === '--authorize-prod') out.authorizeProd = true;
     else if (a === '--project' && args[i + 1]) out.project = args[++i];
     else if (a.startsWith('--project=')) out.project = a.slice('--project='.length);
@@ -841,6 +983,18 @@ async function main() {
   const results = [];
   for (const mPath of args.manifests) {
     const manifest = JSON.parse(fs.readFileSync(path.resolve(mPath), 'utf8'));
+    if (args.repairTechnicalAccount) {
+      const res = await repairCurrentStateTechnicalAccount(db, args.project, {
+        approvedManifest: manifest,
+        apply: args.apply,
+        authorizeProd: args.authorizeProd,
+        confirmEnvironment: args.environment,
+        approvalRef: args.approvalRef,
+        approvedManifestSha256: args.approvedManifestSha256
+      });
+      results.push({ manifestFile: path.basename(mPath), ...res });
+      continue;
+    }
     const dryRun = await planCadastralDryRun(db, manifest);
     let applyResult = null;
     if (args.apply) {
@@ -883,5 +1037,6 @@ module.exports = {
   buildRecordWritesInDomain,
   planCadastralDryRun,
   applyCadastralRegularization,
+  repairCurrentStateTechnicalAccount,
   parseArgs
 };

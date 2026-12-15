@@ -9,6 +9,7 @@ const {
   computeCadastralManifestDigest,
   planCadastralDryRun,
   applyCadastralRegularization,
+  repairCurrentStateTechnicalAccount,
   validateApplyOptions
 } = require('../scripts/member-cadastral-regularization-manifest.cjs');
 
@@ -262,4 +263,74 @@ test('cadastral CAS manifest applier: dry-run has zero writes, preserves titular
     now: now + 5000,
     Timestamp
   }), /M13_AUTHORITY_DENIED/);
+});
+
+test('cadastral regularization preserves technicalAccount on memberCurrentStates and supports idempotent forward-fix repair', async () => {
+  const { docs, now } = makeSyntheticBase();
+  const db = makeMemoryDb(docs);
+
+  const semManifest = {
+    schemaVersion: MANIFEST_SCHEMA,
+    kind: 'PHONE_E164',
+    records: [
+      {
+        personId: 'PES-000001',
+        institutionalCode: 'GEAPA-000001',
+        state: 'MEMBRO_EFETIVO',
+        expectedProfileRevision: 1,
+        classification: 'REQUIRES_CONFIRMATION',
+        proposedPatch: { phone: '+5566999001122', phoneConfirmationStatus: 'HISTORICAL_UNCONFIRMED' }
+      }
+    ]
+  };
+  const digest = computeCadastralManifestDigest(semManifest);
+  const run1 = await applyCadastralRegularization(db, 'geapa-convergencia-dev', {
+    approvedManifest: semManifest,
+    approvedManifestSha256: digest,
+    approvalRef: 'APR_DEV_TA_CHECK',
+    now,
+    Timestamp
+  });
+  assert.equal(run1.applied, 1);
+  assert.equal(db.docs['memberCurrentStates/PES-000001'].technicalAccount, false);
+
+  // Simulate historical missing technicalAccount regression and verify dry-run + repair + idempotent replay
+  delete db.docs['memberCurrentStates/PES-000001'].technicalAccount;
+  const repairDry = await repairCurrentStateTechnicalAccount(db, 'geapa-convergencia-dev', {
+    approvedManifest: semManifest,
+    apply: false
+  });
+  assert.equal(repairDry.toRepair, 1);
+  assert.equal(repairDry.repaired, 0);
+  assert.equal('technicalAccount' in db.docs['memberCurrentStates/PES-000001'], false);
+
+  // PROD gate blocks repair without authorization
+  await assert.rejects(repairCurrentStateTechnicalAccount(db, 'portal-geapa', {
+    approvedManifest: semManifest,
+    apply: true
+  }), /PROD_CADASTRAL_APPLY_BLOCKED/);
+
+  const repairApply = await repairCurrentStateTechnicalAccount(db, 'geapa-convergencia-dev', {
+    approvedManifest: semManifest,
+    apply: true,
+    approvalRef: 'APR_DEV_TA_REPAIR',
+    approvedManifestSha256: digest,
+    now: now + 1000,
+    Timestamp
+  });
+  assert.equal(repairApply.repaired, 1);
+  assert.equal(db.docs['memberCurrentStates/PES-000001'].technicalAccount, false);
+  assert.equal(db.docs['memberAudit/' + repairApply.auditId].repaired, 1);
+
+  const repairReplay = await repairCurrentStateTechnicalAccount(db, 'geapa-convergencia-dev', {
+    approvedManifest: semManifest,
+    apply: true,
+    approvalRef: 'APR_DEV_TA_REPAIR',
+    approvedManifestSha256: digest,
+    now: now + 2000,
+    Timestamp
+  });
+  assert.equal(repairReplay.repaired, 0);
+  assert.equal(repairReplay.alreadyConsistent, 1);
+  assert.equal(db.docs['memberAudit/' + repairApply.auditId].repaired, 1);
 });
