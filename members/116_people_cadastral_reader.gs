@@ -202,16 +202,17 @@ function f4PeopleCadastralReader_({config,identity,clock=Date.now,auditClock=clo
    if(mask.includes('birthDate'))out.birthDate=includeDemographics?(priv?.birthDate??null):null;
    if(mask.includes('naturalness'))out.naturalness=includeDemographics?projectedNaturalness:null;
    if(mask.includes('sex'))out.sex=includeDemographics?(priv?.sex??null):null;
-   if(hasDemographicMask){
-    out.demographicsAccess={
-     disclosed:includeDemographics,
-     requiresAdministrativePurpose:true,
-     hasBirthDate:Boolean(priv?.birthDate),
-     hasNaturalness:Boolean(projectedNaturalness),
-     hasSex:Boolean(priv?.sex),
-     declinedComplementary,
-     notice:includeDemographics?'Dados demográficos individuais exibidos exclusivamente para finalidade administrativa declarada e auditada.':'Dados demográficos individuais ocultos por padrão; selecione uma finalidade administrativa específica para exibição individual auditada.'
-    };
+   const demographicsAccess=hasDemographicMask?{
+    disclosed:includeDemographics,
+    requiresAdministrativePurpose:true,
+    hasBirthDate:Boolean(priv?.birthDate),
+    hasNaturalness:Boolean(projectedNaturalness),
+    hasSex:Boolean(priv?.sex),
+    declinedComplementary,
+    notice:includeDemographics?'Dados demográficos individuais exibidos exclusivamente para finalidade administrativa declarada e auditada.':'Dados demográficos individuais ocultos por padrão; selecione uma finalidade administrativa específica para exibição individual auditada.'
+   }:null;
+   if(demographicsAccess){
+    out.demographicsAccess=demographicsAccess;
    }
    if(mask.includes('individualAuthorizations')){
     out.individualAuthorizations=priv?{optionalCommunications:typeof priv.optionalCommunications==='boolean'?priv.optionalCommunications:null}:null;
@@ -263,6 +264,7 @@ function f4PeopleCadastralReader_({config,identity,clock=Date.now,auditClock=clo
      canRevealCpf:mask.includes('cpfReveal'),
      cpfRevealed:revealCpf,
      demographicsDisclosed:includeDemographics,
+     ...(demographicsAccess?{demographicsAccess}:{}),
      fields:out
     },
     validUntil:acc.expiresAt

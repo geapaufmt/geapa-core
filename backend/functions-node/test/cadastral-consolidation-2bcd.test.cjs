@@ -929,6 +929,11 @@ test('Stage 2B-2D closure adjustments: demographic gate, enriched course, legacy
   const resDefault = JSON.parse(readerDomain.run(`() => f4PeopleCadastralReader_({ config: { environment: 'SYNTHETIC_LOCAL', projectId: 'demo-geapa-m04-local', database: '(default)', host: '127.0.0.1', port: 8184 }, identity: { uid: 'UID_DA', expiresAt: ${now + 3600000} }, clock: () => ${now} }).read({ route: '/admin/pessoas/dados-cadastrais', params: { personId: 'PES-000001' } })`, {}));
   assert.equal(resDefault.ok, true);
   assert.equal(resDefault.data.demographicsDisclosed, false);
+  assert.equal(resDefault.data.demographicsAccess.disclosed, false);
+  assert.equal(resDefault.data.demographicsAccess.requiresAdministrativePurpose, true);
+  assert.equal(resDefault.data.demographicsAccess.hasBirthDate, true);
+  assert.equal(resDefault.data.demographicsAccess.hasNaturalness, true);
+  assert.deepEqual(resDefault.data.demographicsAccess.declinedComplementary, ['sex']);
   assert.equal(resDefault.data.fields.birthDate, null);
   assert.equal(resDefault.data.fields.naturalness, null);
   assert.equal(resDefault.data.fields.sex, null);
@@ -947,6 +952,7 @@ test('Stage 2B-2D closure adjustments: demographic gate, enriched course, legacy
   // 4c. includeDemographics: true with explicit purpose discloses demographics & audits includeDemographics: true
   const resDemog = JSON.parse(readerDomain.run(`() => f4PeopleCadastralReader_({ config: { environment: 'SYNTHETIC_LOCAL', projectId: 'demo-geapa-m04-local', database: '(default)', host: '127.0.0.1', port: 8184 }, identity: { uid: 'UID_DA', expiresAt: ${now + 3600000} }, clock: () => ${now}, auditClock: () => ${now + 50} }).read({ route: '/admin/pessoas/dados-cadastrais', params: { personId: 'PES-000001', includeDemographics: true, purpose: 'CADASTRAL_REGULARIZATION' } })`, {}));
   assert.equal(resDemog.data.demographicsDisclosed, true);
+  assert.equal(resDemog.data.demographicsAccess.disclosed, true);
   assert.equal(resDemog.data.fields.birthDate, '2001-04-12');
   assert.equal(resDemog.data.fields.naturalness.municipalityName, 'Sinop');
   assert.equal(resDemog.data.fields.demographicsAccess.disclosed, true);
