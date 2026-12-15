@@ -545,6 +545,15 @@ function buildRecordWritesInDomain(docsMap, personId, patch, now, environment) {
         if (m13?.state) {
           m13.state.technicalAccount = ident.technicalAccount === true;
           writes['memberCurrentStates/' + arg.personId] = F.encode(m13.state);
+          const accessStatusPath = 'portalAccessStatus/' + arg.personId + '/state/current';
+          if (get(accessStatusPath)) {
+            writes[accessStatusPath] = F.encode({
+              schemaVersion: 'portal-access-status-v1',
+              status: m13.state.blocked ? 'REVOKED' : m13.state.state === 'EGRESSO' ? 'EGRESS' : 'ACTIVE',
+              updatedAt: m13.state.asOf,
+              validUntil: m13.state.validUntil
+            });
+          }
         }
         return { writes, newProfileRevision: nextPriv.revision, patchedKeys: Object.keys(sanitized), hasDep: Boolean(dep) };
       }`,
@@ -703,6 +712,7 @@ async function applyCadastralRegularization(db, projectId, options = {}) {
         'memberAuthorityControl/MEMBERS',
         'memberIdentities/' + rec.personId,
         'memberPortalProfiles/' + rec.personId,
+        'portalAccessStatus/' + rec.personId + '/state/current',
         'portalReaderResourceFences/members_operations',
         'memberAudit/' + auditId,
         ...head.paths.filter(p => p !== 'memberPrivateProfiles/' + rec.personId && p !== 'memberIdentities/' + rec.personId),
@@ -803,6 +813,28 @@ async function applyCadastralRegularization(db, projectId, options = {}) {
   return { applied, noop, conflicts, skippedPreserved, appliedFieldCounts, auditId, manifestDigestSha256: manifestDigest };
 }
 
+function tsMillis(v) {
+  if (v && typeof v.toMillis === 'function') return v.toMillis();
+  if (v && Number.isSafeInteger(v._seconds) && Number.isSafeInteger(v._nanoseconds)) {
+    return v._seconds * 1000 + Math.floor(v._nanoseconds / 1e6);
+  }
+  return typeof v === 'number' && Number.isFinite(v) ? v : null;
+}
+
+function expectedAccessStatusValue(st) {
+  return st.blocked ? 'REVOKED' : st.state === 'EGRESSO' ? 'EGRESS' : 'ACTIVE';
+}
+
+function needsAccessStatusSync(st, pas) {
+  if (!st || !pas) return false;
+  return (
+    pas.schemaVersion !== 'portal-access-status-v1' ||
+    pas.status !== expectedAccessStatusValue(st) ||
+    tsMillis(pas.updatedAt) !== tsMillis(st.asOf) ||
+    tsMillis(pas.validUntil) !== tsMillis(st.validUntil)
+  );
+}
+
 async function repairCurrentStateTechnicalAccount(db, projectId, options = {}) {
   const manifest = options.approvedManifest;
   validateManifestContract(manifest);
@@ -817,12 +849,20 @@ async function repairCurrentStateTechnicalAccount(db, projectId, options = {}) {
   for (const r of manifest.records) {
     paths.push('memberCurrentStates/' + r.personId);
     paths.push('memberIdentities/' + r.personId);
+    paths.push('portalAccessStatus/' + r.personId + '/state/current');
   }
   const cache = await preloadDocsBatched(db, paths);
-  let toRepair = 0, alreadyConsistent = 0, missingState = 0, missingIdentity = 0;
+  let toRepair = 0;
+  let toRepairTechnicalAccount = 0;
+  let toRepairAccessStatus = 0;
+  let alreadyConsistent = 0;
+  let missingState = 0;
+  let missingIdentity = 0;
+  let missingAccessStatus = 0;
   for (const r of manifest.records) {
     const st = cache.get('memberCurrentStates/' + r.personId) || null;
     const idDoc = cache.get('memberIdentities/' + r.personId) || null;
+    const pas = cache.get('portalAccessStatus/' + r.personId + '/state/current') || null;
     if (!st) {
       missingState++;
       continue;
@@ -831,10 +871,15 @@ async function repairCurrentStateTechnicalAccount(db, projectId, options = {}) {
       missingIdentity++;
       continue;
     }
-    if (Object.hasOwn(st, 'technicalAccount') && typeof st.technicalAccount === 'boolean') {
-      alreadyConsistent++;
-    } else {
+    if (!pas) missingAccessStatus++;
+    const needTa = !(Object.hasOwn(st, 'technicalAccount') && typeof st.technicalAccount === 'boolean');
+    const needPas = needsAccessStatusSync(st, pas);
+    if (needTa) toRepairTechnicalAccount++;
+    if (needPas) toRepairAccessStatus++;
+    if (needTa || needPas) {
       toRepair++;
+    } else {
+      alreadyConsistent++;
     }
   }
 
@@ -845,9 +890,12 @@ async function repairCurrentStateTechnicalAccount(db, projectId, options = {}) {
       manifestDigestSha256: manifestDigest,
       total: manifest.records.length,
       toRepair,
+      toRepairTechnicalAccount,
+      toRepairAccessStatus,
       alreadyConsistent,
       missingState,
       missingIdentity,
+      missingAccessStatus,
       repaired: 0
     };
   }
@@ -855,23 +903,27 @@ async function repairCurrentStateTechnicalAccount(db, projectId, options = {}) {
   const { env } = validateApplyOptions(projectId, options);
   const auditId = crypto
     .createHash('sha256')
-    .update(projectId + '|CADASTRAL_STATE_TA_REPAIR|' + manifestDigest)
+    .update(projectId + '|CADASTRAL_STATE_ACCESS_REPAIR|' + manifestDigest)
     .digest('hex')
     .slice(0, 32);
 
   let repaired = 0;
+  let repairedTechnicalAccount = 0;
+  let repairedAccessStatus = 0;
   let replayAlreadyConsistent = 0;
   const repairedPersonIds = [];
   for (const r of manifest.records) {
-    const didRepair = await db.runTransaction(async tx => {
+    const outcome = await db.runTransaction(async tx => {
       const stateRef = db.doc('memberCurrentStates/' + r.personId);
       const identRef = db.doc('memberIdentities/' + r.personId);
+      const pasRef = db.doc('portalAccessStatus/' + r.personId + '/state/current');
       const authRef = db.doc('memberAuthorityControl/MEMBERS');
       const fenceRef = db.doc('portalReaderResourceFences/members_operations');
-      const [authSnap, stateSnap, identSnap, fenceSnap] = await Promise.all([
+      const [authSnap, stateSnap, identSnap, pasSnap, fenceSnap] = await Promise.all([
         tx.get(authRef),
         tx.get(stateRef),
         tx.get(identRef),
+        tx.get(pasRef),
         tx.get(fenceRef)
       ]);
       const ctl = authSnap?.exists ? authSnap.data() : null;
@@ -880,11 +932,24 @@ async function repairCurrentStateTechnicalAccount(db, projectId, options = {}) {
       }
       const st = stateSnap?.exists ? stateSnap.data() : null;
       const idDoc = identSnap?.exists ? identSnap.data() : null;
-      if (!st || !idDoc) return false;
-      if (Object.hasOwn(st, 'technicalAccount') && typeof st.technicalAccount === 'boolean') {
-        return false;
+      const pas = pasSnap?.exists ? pasSnap.data() : null;
+      if (!st || !idDoc) return { didRepair: false, didTa: false, didPas: false };
+      const needTa = !(Object.hasOwn(st, 'technicalAccount') && typeof st.technicalAccount === 'boolean');
+      const needPas = needsAccessStatusSync(st, pas);
+      if (!needTa && !needPas) {
+        return { didRepair: false, didTa: false, didPas: false };
       }
-      tx.set(stateRef, { ...st, technicalAccount: idDoc.technicalAccount === true });
+      if (needTa) {
+        tx.set(stateRef, { ...st, technicalAccount: idDoc.technicalAccount === true });
+      }
+      if (needPas) {
+        tx.set(pasRef, {
+          schemaVersion: 'portal-access-status-v1',
+          status: expectedAccessStatusValue(st),
+          updatedAt: st.asOf,
+          validUntil: st.validUntil
+        });
+      }
       const fence = fenceSnap?.exists ? fenceSnap.data() : null;
       if (fence) {
         tx.set(fenceRef, {
@@ -894,10 +959,12 @@ async function repairCurrentStateTechnicalAccount(db, projectId, options = {}) {
           updatedAt: stampNow
         });
       }
-      return true;
+      return { didRepair: true, didTa: needTa, didPas: needPas };
     });
-    if (didRepair) {
+    if (outcome.didRepair) {
       repaired++;
+      if (outcome.didTa) repairedTechnicalAccount++;
+      if (outcome.didPas) repairedAccessStatus++;
       repairedPersonIds.push(r.personId);
     } else if (cache.get('memberCurrentStates/' + r.personId)) {
       replayAlreadyConsistent++;
@@ -912,7 +979,7 @@ async function repairCurrentStateTechnicalAccount(db, projectId, options = {}) {
     const cumulativeIds = [...new Set([...prevIds, ...repairedPersonIds])];
     tx.set(auditRef, {
       schemaVersion: 'member-cadastral-state-repair-audit-v1',
-      kind: 'CADASTRAL_STATE_TECHNICAL_ACCOUNT_REPAIR',
+      kind: 'CADASTRAL_STATE_AND_ACCESS_STATUS_REPAIR',
       status: 'COMPLETED',
       projectId,
       environment: env.environment,
@@ -921,9 +988,12 @@ async function repairCurrentStateTechnicalAccount(db, projectId, options = {}) {
       total: manifest.records.length,
       repaired: Math.max(oldAudit?.repaired || 0, cumulativeIds.length),
       lastRunRepaired: repaired,
+      lastRunRepairedTechnicalAccount: repairedTechnicalAccount,
+      lastRunRepairedAccessStatus: repairedAccessStatus,
       alreadyConsistent: replayAlreadyConsistent,
       missingState,
       missingIdentity,
+      missingAccessStatus,
       repairedPersonIds: cumulativeIds,
       startedAt: oldAudit?.startedAt || stampNow,
       updatedAt: stampNow
@@ -936,9 +1006,12 @@ async function repairCurrentStateTechnicalAccount(db, projectId, options = {}) {
     manifestDigestSha256: manifestDigest,
     total: manifest.records.length,
     repaired,
+    repairedTechnicalAccount,
+    repairedAccessStatus,
     alreadyConsistent: replayAlreadyConsistent,
     missingState,
     missingIdentity,
+    missingAccessStatus,
     auditId
   };
 }
