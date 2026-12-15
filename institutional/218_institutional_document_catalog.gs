@@ -62,7 +62,7 @@ function f4InstitutionalDocumentCatalog_(){
   const allowed=['schemaVersion','format','sections',...(Object.hasOwn(sc,'preamble')?['preamble']:[])];
   C.exact(sc,allowed);
   N(sc.schemaVersion==='institutional-doc-content-v1'&&sc.format==='SECTIONS_V1','COMMAND_PAYLOAD_INVALID');
-  const preamble=Object.hasOwn(sc,'preamble')&&sc.preamble!==null?String(sc.preamble).trim():'';
+  const preamble=Object.hasOwn(sc,'preamble')&&sc.preamble!==null?(N(typeof sc.preamble==='string','COMMAND_PAYLOAD_INVALID'),sc.preamble.trim()):'';
   if(preamble)N(text(preamble,1,2000)&&!hasUnsafeMarkup(preamble),'COMMAND_PAYLOAD_INVALID');
   N(Array.isArray(sc.sections)&&sc.sections.length>=1&&sc.sections.length<=40,'COMMAND_PAYLOAD_INVALID');
   const seenIds=new Set();
@@ -107,7 +107,7 @@ function f4InstitutionalDocumentCatalog_(){
   N(Array.isArray(cfg.targetAudiences)&&new Set(cfg.targetAudiences).size===cfg.targetAudiences.length&&cfg.targetAudiences.every(a=>TARGET_AUDIENCES.includes(a)),'COMMAND_PAYLOAD_INVALID');
   if(cfg.mode==='NONE')N(cfg.targetAudiences.length===0,'COMMAND_PAYLOAD_INVALID');
   else N(cfg.targetAudiences.length>=1,'COMMAND_PAYLOAD_INVALID');
-  const note=Object.hasOwn(cfg,'note')&&cfg.note!==null?String(cfg.note).trim():'';
+  const note=Object.hasOwn(cfg,'note')&&cfg.note!==null?(N(typeof cfg.note==='string','COMMAND_PAYLOAD_INVALID'),cfg.note.trim()):'';
   if(note)N(text(note,1,400)&&!hasUnsafeMarkup(note),'COMMAND_PAYLOAD_INVALID');
   return {mode:cfg.mode,targetAudiences:[...cfg.targetAudiences],blockingEnforced:false,note};
  }
@@ -161,7 +161,7 @@ function f4InstitutionalDocumentCatalog_(){
    C.exact(input,['action','boardId','instrumentId','documentCategory','documentSubtype','code','title','description','accessLevel','publicOrder','canonicalFormat',...opt.filter(k=>Object.hasOwn(input,k))]);
    N(C.id(input.instrumentId)&&NON_NORMATIVE_CATEGORIES.includes(input.documentCategory),'COMMAND_PAYLOAD_INVALID');
    N(SUBTYPES_BY_CATEGORY[input.documentCategory].includes(input.documentSubtype),'COMMAND_PAYLOAD_INVALID');
-   N(text(input.code,2,40)&&text(input.title,5,240)&&text(input.description,5,1000)&&ACCESS_LEVELS.includes(input.accessLevel)&&Number.isInteger(input.publicOrder)&&input.publicOrder>=0&&input.publicOrder<=999&&CANONICAL_FORMATS.includes(input.canonicalFormat),'COMMAND_PAYLOAD_INVALID');
+   N(text(input.code,2,40)&&text(input.title,5,240)&&!hasUnsafeMarkup(input.title)&&text(input.description,5,1000)&&!hasUnsafeMarkup(input.description)&&ACCESS_LEVELS.includes(input.accessLevel)&&Number.isInteger(input.publicOrder)&&input.publicOrder>=0&&input.publicOrder<=999&&CANONICAL_FORMATS.includes(input.canonicalFormat),'COMMAND_PAYLOAD_INVALID');
    N(!get('institutionalNormInstruments/'+input.instrumentId),'OPERATION_CONFLICT');
    const shortName=Object.hasOwn(input,'shortName')&&input.shortName!==null&&input.shortName!==''?input.shortName:null;
    if(shortName!==null)N(text(shortName,2,120)&&!hasUnsafeMarkup(shortName),'COMMAND_PAYLOAD_INVALID');
@@ -241,7 +241,7 @@ function f4InstitutionalDocumentCatalog_(){
    const nextChangeNature=Object.hasOwn(input,'changeNature')?input.changeNature:(curDraft.changeNature||(instrument.currentVersionId?'EDITORIAL':'MATERIAL'));
    N(CHANGE_NATURES.includes(nextChangeNature),'COMMAND_PAYLOAD_INVALID');
    if(!instrument.versionIds?.length)N(nextChangeNature==='MATERIAL','COMMAND_PAYLOAD_INVALID');
-   const nextSummary=Object.hasOwn(input,'summary')?String(input.summary||'').trim():(curDraft.summary||'');
+   const nextSummary=Object.hasOwn(input,'summary')?(input.summary===null||input.summary===''?'':(N(typeof input.summary==='string','COMMAND_PAYLOAD_INVALID'),input.summary.trim())):(curDraft.summary||'');
    if(nextSummary)N(text(nextSummary,5,2000)&&!hasUnsafeMarkup(nextSummary),'COMMAND_PAYLOAD_INVALID');
    const nextEff=Object.hasOwn(input,'effectiveFrom')&&input.effectiveFrom!==null&&input.effectiveFrom!==''?input.effectiveFrom:(curDraft.effectiveFrom||Cal.civilDate(now));
    N(Cal.validDate(nextEff),'DOCUMENTARY_DATE_INVALID');
@@ -441,7 +441,7 @@ function f4InstitutionalDocumentCatalog_(){
   }else if(r.input.action==='DOC_PUBLISH'){
    const d=p.draft;
    const verSlug='v'+p.targetSemver.replace('.','_');
-   const versionId=(p.instrument.id+'_'+verSlug+'_'+r.operationId.slice(0,8)).slice(0,48);
+   const versionId=(p.instrument.id.slice(0,28)+'_'+verSlug+'_'+r.operationId.slice(0,8)).slice(0,48);
    N(!get('institutionalNormVersions/'+versionId),'OPERATION_CONFLICT');
    const approvalId=d.approvalReference?'NAPR_'+r.operationId.slice(0,24):null;
    const immutableRef='NREF_'+r.operationId.slice(0,24);
@@ -527,12 +527,10 @@ function f4InstitutionalDocumentCatalog_(){
     const overlay=new Map(sourceWrites.map(w=>[w.path,w.data]));
     const postGet=path=>overlay.has(path)?overlay.get(path):get(path);
     const existingPub=get('publicDocuments/'+nextInst.id);
-    if(nextInst.publicAccess==='PUBLIC'){
-     const pubDoc=publicDocumentProjection(postGet,nextInst,now);
-     if(pubDoc){
-      projectionWrites.push({path:'publicDocuments/'+nextInst.id,kind:'set',data:pubDoc});
-      publicUpdate=true;
-     }
+    const pubDoc=nextInst.publicAccess==='PUBLIC'?publicDocumentProjection(postGet,nextInst,now):null;
+    if(pubDoc){
+     projectionWrites.push({path:'publicDocuments/'+nextInst.id,kind:'set',data:pubDoc});
+     publicUpdate=true;
     }else if(existingPub){
      projectionWrites.push({path:'publicDocuments/'+nextInst.id,kind:'set',data:{...existingPub,published:false,status:'RESTRITO',validityState:'RESTRITO'}});
      publicUpdate=true;
