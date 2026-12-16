@@ -2,12 +2,12 @@
   "schemaVersion": "2.0.0",
   "campaign": "GEAPA-SYSTEM-CONVERGENCE-2026",
   "mission": "MISSAO-02",
-  "generatedAt": "2026-12-15T13:15:00-04:00",
-  "lastVerifiedAt": "2026-12-15",
+  "generatedAt": "2026-12-16T13:35:00-04:00",
+  "lastVerifiedAt": "2026-12-16",
   "authorities": {
     "core": "https://github.com/geapaufmt/geapa-core",
     "portal": "https://github.com/geapaufmt/geapa-portal",
-    "coreMainHead": "5cda4e348dbe61051da5c0e28e0913656cc89197",
+    "coreMainHead": "d589f3b674d02b270444687be9860617304808cc",
     "portalMainHead": "e23cebc21b24880190f7c6dc1cd9263abf933c68"
   },
   "vocabularies": {
@@ -456,56 +456,56 @@
       "owner": "Privacidade / Dados / Cadastro",
       "provenance": "Campanha ativa oficial (Etapas 1, 2A, 2B-2D publicadas em PROD + Frentes B-res/D/E pendentes)",
       "repositorio": "geapa-core + geapa-portal",
-      "branchWorktree": "main (Core PRs #90-#96, #98, #99, #101-#105; Portal PRs #92-#99, #101, #102)",
+      "branchWorktree": "main (Core PRs #90-#96, #98, #99, #101-#106; Portal PRs #92-#99, #101, #102)",
       "shaOrigem": "66d7732e1ff0104bc9828db300df4028b4482cdd / ef68acaa63a450fcacc572ce1fc48adcb7cecde9",
-      "shaFinal": "5cda4e348dbe61051da5c0e28e0913656cc89197 (Core main: #105 sobre #102-#104; PROD segue b0194792) / e23cebc21b24880190f7c6dc1cd9263abf933c68 (Portal main: #102 sobre #101; PROD segue 09c04ca3)",
+      "shaFinal": "d589f3b674d02b270444687be9860617304808cc (Core main + runtime 5cda4e348dbe61051da5c0e28e0913656cc89197 em PROD) / e23cebc21b24880190f7c6dc1cd9263abf933c68 (Portal main em PROD)",
       "estadoArvore": "CLEAN em main (origin/main atualizado e sincronizado)",
-      "funcionalidadesDesenvolvidas": "Etapa 1 (9 entregáveis + minutas LGPD); Etapa 2A (nominal 102/102 em PROD); Etapa 2B-2D + Grupo B PUBLICADOS EM PROD sob ref GEAPA-DATA-PRIVACY-2BCD-PROD-20261215: Core 00073-saf/00015-kes (b0194792), Portal e1d7d01823fc2beb (e5aa8cfc9196, 09c04ca3), Rules 1ca23356 (11682dd5...), OpConfig 9 docs (29415f0d..., audit 809ace00..., portal 14<=16 intocado + 4 PROD_INST_REG_* em institutionalRegistryControl), Incorporação institucional + projeção pública sanitizada (1c414ce7..., op b9182a0b..., GET publicInstitutional/current HTTP 200 sem WhatsApp) e Cenário B (6805906d..., audit 1ea32d63..., 91/102 perfis, 242 ocorrências, 85 telefones HISTORICAL_UNCONFIRMED, 101/101 v2, 0 auto-confirmados) + reparos versionados PR #99 (audit b8d4e6e4..., 102/102 memberCurrentStates.technicalAccount) e PR #101 (audit a416294b..., 102/102 portalAccessStatus updatedAt==asOf). | Etapa 3A-3B integrada em main e homologada em DEV (Core #102 7b989227 + #103 d263a791 -> API DEV 00228-sel / Worker DEV 00018-zuz; Portal #101 590cc9b3 -> Hosting DEV 4440baaddcc61982 / releaseId 25ab52ab95ec / 2026.12.15.1; DEV Rules 553f8813...; Passo 9 adicionado ao PROTOCOLO-CONVERGENCIA-GEAPA.md; --dry-run replay em member-cadastral-regularization-manifest.cjs; 4 subabas Normas e documentos, fluxo proporcional NORMATIVE/POLICY/GUIDANCE/REFERENCE, páginas públicas e rodapés público/autenticado dinâmicos), aguardando portão PROD (prodWritesPerformed: 0). | Acabamento pré-PROD 3A-3B integrado em main e validado em DEV (Core PR #105 5cda4e34 -> API DEV 00229-loh / Worker DEV 00019-puq: isolamento por versão accessLevel em publicDocumentProjection e expectedValidity, bloqueio BOARD_ONLY em authorizeAttachment e bloqueio BASIS_REQUIRED em alteração estrutural de POLICY sob EDITORIAL; Portal PR #102 e23cebc2 -> Hosting DEV 6e7e5649f2d793e6 / releaseId 14361b429d38: rodapé público reduzido de 392.8px para 204.2px e autenticado de 158.4px para 42.0px no desktop sem overflow em 1536/1280/768/390/320px, com atualização automática dos links dinâmicos), aguardando portão PROD (prodWritesPerformed: 0).",
+      "funcionalidadesDesenvolvidas": "Etapa 1 (9 entregáveis + minutas LGPD); Etapa 2A (nominal 102/102 em PROD); Etapa 2B-2D + Grupo B PUBLICADOS EM PROD sob ref GEAPA-DATA-PRIVACY-2BCD-PROD-20261215 (OpConfig 29415f0d..., Incorp 1c414ce7..., Cenário B 6805906d... 91/242 + reparos PR #99/#101). | Etapa 3A-3B (infraestrutura documental NORMATIVE/POLICY/GUIDANCE/REFERENCE, 4 subabas Normas e documentos, visibilidade por versão e bloqueio BOARD_ONLY/EDITORIAL estrutural, páginas públicas, rodapés público/autenticado compactos e dinâmicos) PUBLICADA EM PROD sob ref GEAPA-DATA-PRIVACY-3AB-PROD-20261215: Core API geapacommand-00074-zos / Worker geapacommandboardconsequences-00016-zay (d589f3b6 / 5cda4e34), Portal Hosting versions/826639cd054c644f (releaseId 254d54bab9a0 / 2026.12.15.1, e23cebc2), Rules rulesets/7c42811b-8ad2-4aad-8261-8c2259880295 (SHA d96042d09ecf74686b622345bd91d66abe2f82877bf7f999ccb7ded3a5dcfb09). Invariantes preservados: portal 14<=16, norm 7, prc 32, cadastralRoute=false, cadastralPoliciesCount=0, notifications=DRY_RUN, blockingEnforced=false; Bloco 3C pendente.",
       "dependencies": [
         "CAMP-06"
       ],
       "blockers": [
-        "Deliberação DEC-SIS-08 (consulta cadastral), DEC-SIS-11 (minutas LGPD) e DEC-SIS-18 (nome social em docs formais)",
+        "Deliberação DEC-SIS-08 (consulta cadastral), DEC-SIS-11 (minutas LGPD / textos formais para Bloco 3C) e DEC-SIS-18 (nome social em docs formais)",
         "Bloqueador estrutural persistente em members/98_member_portal_prepare.gs (policyIds <= 16) para expansões futuras (Lote C / CAMP-08)"
       ],
-      "testesExistentes": "Core PR #101 1586 pass / 0 fail + CI verde; verify-prod-postdeploy.cjs read-only PROD PASS (102/102 memberCurrentStates.technicalAccount, 102/102 portalAccessStatus m12AccessState, 101/101 v2, 242 delta, idempotência 90+1/10/1 apply=0 casConflict=0, 11 roles opError=null regError=null); Portal #98 647/647 + REPRODUCIBLE_BUILD_PASS; Core #102 (1590 pass / 0 fail, Emulator 42/43), Core #103 (verify verde, compose-rules regressão 26->35 chaves), Portal #101 (655/655 + REPRODUCIBLE_BUILD_PASS), DEV browser Fase A + Fase B desktop/mobile com limpeza verificada; Core #105 (1591 pass / 0 fail + CI verify 14m2s), Portal #102 (655/655 + REPRODUCIBLE_BUILD_PASS + CI verify 30s), DEV browser antes/depois 5 viewports",
+      "testesExistentes": "Emulator pré-PROD sequencial (--test-concurrency=1: editorial-rules, institutional-document-management-emulator, institutional-norm-management, institutional-document-catalog) 22/22 pass / 0 fail / 0 skipped; Core #105 1591/1637 pass; Core #106 CI PASS; Portal #102 655/655 + REPRODUCIBLE_BUILD_PASS; pós-deploy PROD verify-prod-postdeploy.cjs + verify-published.cjs EXACT_PUBLISHED_REPRODUCTION (203 arquivos) + REST anônimo 200/200/200/403/403/403/403 + verificação real somente leitura em navegador PROD (pública 204.2px/373.4px e autenticada 42px/93.4px + 4 subabas + Regimento V3 histórico, 0 erros).",
       "deploymentAndEnablement": {
         "dev": "DEV_VALIDATED",
         "prod": "PROD_DEPLOYED",
         "enabledInProd": true,
-        "note": "Etapas 2A e 2B-2D + Grupo B + Cenário B operacionais em PROD (00073-saf / e1d7d01823fc2beb); Lote C consulta cadastral privada (0 policies) e notifications (DRY_RUN) deliberadamente desativados"
+        "note": "Etapas 2A, 2B-2D+Grupo B+Cenário B e 3A-3B publicadas e verificadas em PROD (geapacommand-00074-zos / 00016-zay, Hosting 826639cd054c644f / 254d54bab9a0, Rules 7c42811b...); Lote C consulta cadastral privada (0 policies), notifications (DRY_RUN) e blockingEnforced (false / 0 políticas publicadas) mantidos desativados"
       },
       "conflitos": "Absorveu integralmente Grupos A e B de CAMP-09 (SUPERSEDED); manifesto antigo de 18 políticas (4279cee5...) invalidado em favor de 29415f0d... preservando portal.policyIds em 14<=16 até refatoração do limite em 98_member_portal_prepare.gs (CONFL-04).",
       "reuseStrategy": "PRESERVE_ACTIVE",
-      "reuseNote": "Etapa 2B-2D concluída em PROD; preservar baseline publicada e conduzir Frentes D/E e deliberações DEC-SIS-08/11/18 em etapas próprias.",
+      "reuseNote": "Etapa 3A-3B concluída e verificada em PROD; preservar baseline publicada, aguardar textos formais para Bloco 3C e manter trava <=16 intacta para CAMP-08.",
       "axes": {
         "codeMaturity": {
           "state": "PROD_READY",
-          "note": "Etapas 2A e 2B-2D/Grupo B integradas em main (#96/#98/#99/#101); Etapa 3+ em DESIGNED"
+          "note": "Etapas 2A, 2B-2D/Grupo B e 3A-3B integradas em main (Core #105/#106, Portal #102); Bloco 3C pendente de aprovação"
         },
         "repoIntegration": {
           "state": "INTEGRATED",
-          "note": "Core #90-#101 e Portal #92-#99 em main"
+          "note": "Core #90-#106 e Portal #92-#102 em main"
         },
         "artifactDeployment": {
           "state": "PROD_DEPLOYED",
-          "note": "PROD atualizado para API 00073-saf, Worker 00015-kes, Hosting e1d7d01823fc2beb (e5aa8cfc9196), Rules 1ca23356 (11682dd5...)"
+          "note": "PROD atualizado sob ref GEAPA-DATA-PRIVACY-3AB-PROD-20261215 para API 00074-zos, Worker 00016-zay, Hosting 826639cd054c644f (254d54bab9a0 / 2026.12.15.1) e Rules 7c42811b-8ad2-4aad-8261-8c2259880295 (d96042d0...)"
         },
         "operationalConfig": {
           "state": "OPERATIONAL",
-          "note": "OpConfig 9 docs aplicado (29415f0d..., audit 809ace00..., semanticChecksPassed: true, portal 14<=16, registry 4, directory 7, prc 32); Lote C=0 e notifications=DRY_RUN preservados; trava <=16 permanece no código"
+          "note": "Invariantes preservados pós-3AB: portal 14<=16, norm 7, prc 32, registry 4, directory 7, Lote C=0, cadastralRoute=false, notifications=DRY_RUN, blockingEnforced=false"
         },
         "dataMigration": {
           "state": "OPERATIONAL",
-          "note": "Nominal 2A 102/102 + Incorp 5 docs (b9182a0b...) + Cenário B 91/102 perfis 242 ocorrências (1ea32d63...) + reparos PR #99 (b8d4e6e4...) e PR #101 (a416294b...) concluídos e verificados em PROD"
+          "note": "Nominal 2A + Incorp + Cenário B intactos; zero migrações cadastrais ou documentos sintéticos na Etapa 3A-3B (publicDocuments=2, instruments=3, versions=3)"
         },
         "featureEnablement": {
           "state": "PARTIAL",
-          "note": "2A, 2B-2D e Grupo B ativos em PROD (publicInstitutional/current HTTP 200); Lote C (PEOPLE_CADASTRAL_READ) desabilitado em PROD e notifications em DRY_RUN"
+          "note": "Infraestrutura documental 4 subabas e rodapés dinâmicos ativos em PROD; Termos/Privacidade reais, blockingEnforced (Bloco 3C), consulta cadastral (Lote C) e notificações reais seguem desativados"
         },
         "homologation": {
           "state": "OPERATIONAL",
-          "note": "Verificação não destrutiva pós-publicação PROD PASS (0 registros sintéticos; 11 perfis/cargos + REST anônimo + integridade 22 coleções)"
+          "note": "Verificação não destrutiva pós-publicação PROD PASS (REST anônimo + emulator 22/22 + navegador somente leitura público e autenticado 0 erros)"
         }
       },
       "evidence": [
@@ -536,9 +536,11 @@
         "Relatorio:RELATORIO-HOMOLOGACAO-PLANO-PROD-ETAPA-3AB-GEAPA.md",
         "Core PR #104",
         "Core PR #105",
-        "Portal PR #102"
+        "Portal PR #102",
+        "Core PR #106",
+        "Relatorio:RELATORIO-PUBLICACAO-PROD-ETAPA-3AB-GEAPA.md"
       ],
-      "lastVerifiedAt": "2026-12-15",
+      "lastVerifiedAt": "2026-12-16",
       "verificationSource": "DIRECT_VERIFICATION"
     },
     {
@@ -561,7 +563,7 @@
       "blockers": [
         "Deliberação executiva D-01..D-17",
         "Remoção/expansão do teto policyIds<=16 em members/98_member_portal_prepare.gs",
-        "Reconciliação de novos mapeamentos 2B-2D/Grupo B (93a_member_course_catalog.gs, 216_institutional_registry.gs, 116_people_cadastral_reader.gs)"
+        "Reconciliação de novos mapeamentos 2B-2D/Grupo B (93a_member_course_catalog.gs, 216_institutional_registry.gs, 116_people_cadastral_reader.gs) e motor documental 3A-3B em PROD (215_institutional_norm_management.gs, 218_institutional_document_catalog.gs reutilizando INSTITUTIONAL_NORM_*; delegações granulares de rascunho/orientação permanecem com CAMP-08)"
       ],
       "testesExistentes": "verify-deliverables.cjs (0 PII, OOXML íntegro); Codex Round 2 parcial + correção v2.1",
       "deploymentAndEnablement": {
@@ -4889,62 +4891,62 @@
     {
       "id": "BASE-01",
       "componente": "Repositório geapa-core (main)",
-      "mainRepo": "5cda4e348dbe61051da5c0e28e0913656cc89197 (Core #105 sobre #102-#104; 273 .gs em core-sources.json)",
+      "mainRepo": "d589f3b674d02b270444687be9860617304808cc (Core #106 sobre #105; runtime 5cda4e348dbe61051da5c0e28e0913656cc89197; 273 .gs em core-sources.json)",
       "devLive": "5cda4e348dbe61051da5c0e28e0913656cc89197 (implantado em DEV 00229-loh / 00019-puq)",
-      "prodLive": "b019479239c19c0560104e885fdc330dfd5a8282 (Etapa 2B-2D, GEAPA-DATA-PRIVACY-2BCD-PROD-20261215; prodWritesPerformed: 0 nesta etapa)",
-      "divergencia": "Core main avançou para Etapa 3A-3B e aguarda autorização explícita no portão PROD; PROD intocado.",
+      "prodLive": "d589f3b674d02b270444687be9860617304808cc (Etapa 3A-3B publicada em PROD sob GEAPA-DATA-PRIVACY-3AB-PROD-20261215)",
+      "divergencia": "Alinhados em Etapa 3A-3B",
       "verificationSource": "DIRECT_VERIFICATION",
-      "lastVerifiedAt": "2026-12-15"
+      "lastVerifiedAt": "2026-12-16"
     },
     {
       "id": "BASE-02",
       "componente": "Repositório geapa-portal (main)",
       "mainRepo": "e23cebc21b24880190f7c6dc1cd9263abf933c68 (Portal PR #102 sobre #101)",
       "devLive": "e23cebc21b24880190f7c6dc1cd9263abf933c68 (changelog 2026.12.15.1, releaseId 14361b429d38, DEV Hosting 6e7e5649f2d793e6)",
-      "prodLive": "09c04ca3985179ed6130bb4282745e923f0eea79 (código #98 89b5a12e, changelog 2026.12.14.1; PROD intocado)",
-      "divergencia": "Portal main homologado em DEV e pronto para portão PROD.",
+      "prodLive": "e23cebc21b24880190f7c6dc1cd9263abf933c68 (changelog 2026.12.15.1, releaseId 254d54bab9a0, PROD Hosting 826639cd054c644f)",
+      "divergencia": "Alinhados em Etapa 3A-3B",
       "verificationSource": "DIRECT_VERIFICATION",
-      "lastVerifiedAt": "2026-12-15"
+      "lastVerifiedAt": "2026-12-16"
     },
     {
       "id": "BASE-03",
       "componente": "Cloud Run / Functions API",
       "mainRepo": "backend/functions-node/src/index.cjs",
       "devLive": "geapacommanddevpilot-00229-loh (Verificação Direta gcloud, release/5cda4e348dbe, 65/65 SHA)",
-      "prodLive": "geapacommand-00073-saf (Verificação Direta gcloud/REST, build b019479239c1-prod, 65/65 paridade ZIP)",
-      "divergencia": "DEV e PROD alinhados em runtime Etapa 2B-2D+Grupo B",
+      "prodLive": "geapacommand-00074-zos (Verificação Direta gcloud/REST, release/d589f3b674d0-prod, 65/65 paridade ZIP, envPreserved: true)",
+      "divergencia": "DEV e PROD alinhados em Etapa 3A-3B",
       "verificationSource": "DIRECT_VERIFICATION",
-      "lastVerifiedAt": "2026-12-15"
+      "lastVerifiedAt": "2026-12-16"
     },
     {
       "id": "BASE-04",
       "componente": "Cloud Run / Worker Consequências",
       "mainRepo": "board/norm automation",
       "devLive": "geapacommanddevpilotboardconsequences-00019-puq (Verificação Direta gcloud, release/5cda4e348dbe, 65/65 SHA)",
-      "prodLive": "geapacommandboardconsequences-00015-kes (Verificação Direta gcloud/REST, build b019479239c1-prod, BOARD+NORM)",
-      "divergencia": "DEV e PROD alinhados em runtime Etapa 2B-2D; Scheduler e flags de notificação (DRY_RUN) preservados por ambiente",
+      "prodLive": "geapacommandboardconsequences-00016-zay (Verificação Direta gcloud/REST, release/d589f3b674d0-prod, 65/65 paridade ZIP, envPreserved: true)",
+      "divergencia": "DEV e PROD alinhados em Etapa 3A-3B; Scheduler e flags de notificação (DRY_RUN) preservados por ambiente",
       "verificationSource": "DIRECT_VERIFICATION",
-      "lastVerifiedAt": "2026-12-15"
+      "lastVerifiedAt": "2026-12-16"
     },
     {
       "id": "BASE-05",
       "componente": "Firebase Hosting",
       "mainRepo": "dist/<ambiente>",
       "devLive": "versionId 6e7e5649f2d793e6 / release 1797373205840000 / releaseId 14361b429d38 / editorial 2026.12.15.1 (e23cebc2)",
-      "prodLive": "versionId e1d7d01823fc2beb / release 1797355925294000 / releaseId e5aa8cfc9196 (editorial 2026.12.14.1)",
-      "divergencia": "PROD e DEV alinhados em 2B-2D+Grupo B (rollback Hosting usa versionId)",
+      "prodLive": "versionId 826639cd054c644f / release 1797376306717000 / releaseId 254d54bab9a0 / editorial 2026.12.15.1 (e23cebc2)",
+      "divergencia": "PROD e DEV alinhados em Etapa 3A-3B (rollback Hosting usa versionId)",
       "verificationSource": "DIRECT_VERIFICATION",
-      "lastVerifiedAt": "2026-12-15"
+      "lastVerifiedAt": "2026-12-16"
     },
     {
       "id": "BASE-06",
       "componente": "Regras Firestore & Incorporação Grupo B",
       "mainRepo": "backend/functions-node/scripts/compose-editorial-rules.cjs + incorporate-institutional-identity.cjs (#96)",
       "devLive": "Rules DEV rulesets/553f8813-78c0-4dbd-ac3f-441f29e89adb (composed sha256 2053e991fc29df0bca7c62bfdbb21c1a6cf69a229306f41f1337fad7a47c6a05; 35 chaves publicDocuments)",
-      "prodLive": "Rules PROD rulesets/1ca23356-4b70-401b-9b0a-ffcdfdb372c2 (composed sha256 11682dd5...; candidato 3A-3B d96042d09ecf74686b622345bd91d66abe2f82877bf7f999ccb7ded3a5dcfb09 calculado somente leitura)",
-      "divergencia": "DEV publicado com 35 chaves publicDocuments; PROD aguardando aprovação para publicar ruleset candidato d96042d0...",
+      "prodLive": "Rules PROD rulesets/7c42811b-8ad2-4aad-8261-8c2259880295 (composed sha256 d96042d09ecf74686b622345bd91d66abe2f82877bf7f999ccb7ded3a5dcfb09; 35 chaves publicDocuments)",
+      "divergencia": "DEV e PROD alinhados com 35 chaves publicDocuments",
       "verificationSource": "DIRECT_VERIFICATION",
-      "lastVerifiedAt": "2026-12-15"
+      "lastVerifiedAt": "2026-12-16"
     },
     {
       "id": "BASE-07",
