@@ -157,8 +157,25 @@ async function handleManifestations({db,auth,appCheck,token,appCheckToken,origin
   });
  }else if(body.action==='documentManifestationSummary'){
   if(Object.keys(body.request).length!==0)fail('COMMAND_PAYLOAD_INVALID');
+  await db.runTransaction(async tx=>{
+   return store.evaluate(()=>run('()=>{const get=p=>nodeTx.get(p).data();return f4DocumentManifestations_().authorizeSummary(get,{config:nodeConfig,identity:nodeActor,clock:'+clockExpr+'},('+clockExpr+')());}',null),tx);
+  },{readOnly:true});
+  const colPath=name=>(ROOT?ROOT+'/':'')+name;
+  const [bSnap,sSnap,iSnap,rSnap]=await Promise.all([
+   db.collection(colPath('memberAuthBindings')).where('active','==',true).limit(500).get(),
+   db.collection(colPath('memberCurrentStates')).limit(500).get(),
+   db.collection(colPath('memberDocumentManifestationIndexes')).limit(500).get(),
+   db.collection(colPath('memberDocumentManifestations')).limit(500).get()
+  ]);
+  store.metrics.sdkCalls+=4;
+  const scanData={
+   bindings:(bSnap.docs||[]).map(d=>decode(d.data())),
+   states:(sSnap.docs||[]).map(d=>decode(d.data())),
+   indexes:(iSnap.docs||[]).map(d=>decode(d.data())),
+   records:(rSnap.docs||[]).map(d=>decode(d.data()))
+  };
   result=await db.runTransaction(async tx=>{
-   return store.evaluate(()=>run('()=>{const get=p=>nodeTx.get(p).data(),qFn=q=>nodeQuery(q);return f4DocumentManifestations_().readSummary(get,qFn,{config:nodeConfig,identity:nodeActor,clock:'+clockExpr+'},('+clockExpr+')());}',null),tx);
+   return store.evaluate(()=>run('(sd)=>{const get=p=>nodeTx.get(p).data();return f4DocumentManifestations_().computeSummary(get,sd,{config:nodeConfig,identity:nodeActor,clock:'+clockExpr+'},('+clockExpr+')());}',scanData),tx);
   },{readOnly:true});
  }else{
   if(Object.keys(body.request).length!==0)fail('COMMAND_PAYLOAD_INVALID');

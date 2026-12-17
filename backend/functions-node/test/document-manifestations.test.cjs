@@ -109,10 +109,13 @@ function setupManifestationFixture(opts = {}) {
 
   function addPerson(pid, uid, state, roleSpec, extra = {}) {
     docs['memberIdentities/' + pid] = { ...idTpl, id: pid, idPessoa: pid, displayName: 'Pessoa ' + pid, fullName: 'Pessoa ' + pid, institutionalCode: 'GEAPA-' + pid.slice(-6).padStart(6, '0'), active: true, technicalAccount: extra.technical === true };
-    docs['memberLinks/V_' + pid] = { ...linkTpl, id: 'V_' + pid, idPessoa: pid, type: state === 'EGRESSO' ? 'EGRESSO' : state === 'MEMBRO_EM_ESPERA' ? 'MEMBRO_EM_ESPERA' : 'MEMBRO_EFETIVO', startDate: '2026-01-01', endDate: null, revision: 1 };
-    docs['memberAuthzSubjects/' + pid] = { ...subTpl, idPessoa: pid, active: true, authzEpoch: 1 };
-    docs['memberAuthBindings/' + uid] = { ...bindTpl, id: uid, uid, idPessoa: pid, active: true, bindingVersion: 1 };
-    docs['memberAggregateHeads/' + pid] = { ...headTpl, idPessoa: pid, revision: 1 };
+    const lPath = 'memberLinks/V_' + pid;
+    const fPath = roleSpec ? 'memberFunctions/F_' + pid : null;
+    docs[lPath] = { ...linkTpl, id: 'V_' + pid, idPessoa: pid, type: state === 'EGRESSO' ? 'EGRESSO' : state === 'MEMBRO_EM_ESPERA' ? 'MEMBRO_EM_ESPERA' : 'MEMBRO_EFETIVO', startDate: '2026-01-01', endDate: null, revision: 1 };
+    docs['memberAuthzSubjects/' + pid] = { ...subTpl, idPessoa: pid, active: true, authzEpoch: 1, updatedAt: ts(now - 10000) };
+    docs['memberAuthBindings/' + uid] = { ...bindTpl, id: uid, uid, idPessoa: pid, active: true, bindingVersion: 1, createdAt: now - 20000, updatedAt: now - 10000 };
+    docs['portalUsers/' + uid] = { schemaVersion: 'portal-binding-v11', uid, idPessoa: pid, active: true, bindingVersion: 1, sourceRevision: 1, policyVersion: 1, technicalAccount: extra.technical === true };
+    docs['memberAggregateHeads/' + pid] = { ...headTpl, id: pid, idPessoa: pid, kind: 'PERSON', revision: 1, paths: ['memberIdentities/' + pid, lPath, ...(fPath ? [fPath] : [])] };
     docs['memberCurrentStates/' + pid] = {
       ...stateTpl,
       idPessoa: pid,
@@ -143,7 +146,7 @@ function setupManifestationFixture(opts = {}) {
   addPerson('PES_MEM', 'UID_MEM', 'MEMBRO_EFETIVO', null);
   addPerson('PES_EG', 'UID_EG', 'EGRESSO', null);
   addPerson('PES_COL', 'UID_COL', 'MEMBRO_EFETIVO', null, { collaborator: true });
-  docs['memberEnrollmentSessions/UID_CAND'] = { schemaVersion: 'member-enrollment-session-v1', uid: 'UID_CAND', personId: 'PES_CAND', environment: 'DEV', projectId: PROJECT };
+  docs['memberEnrollmentSessions/UID_CAND'] = { schemaVersion: 'member-enrollment-session-v1', uid: 'UID_CAND', personId: 'PES_CAND', environment: 'DEV', projectId: DEMO };
 
   const normPolicies = [];
   for (const [roleKey, scope, cap, pid] of [
@@ -157,7 +160,7 @@ function setupManifestationFixture(opts = {}) {
       issuedAt: ts(now - 86400000), expiresAt: ts(now + 30 * 86400000),
       proofKind: 'ROLE', capabilities: [cap],
       actorSelector: { kind: 'ROLE', roleKey, group: 'DIRETORIA', actorScope: scope },
-      targets: { ownPerson: false, allowedTargetScopes: [scope], allowedBoards: [boardId], allowedRoles: [], allowedPersons: [], allowedResources: ['institutionalNormUpdates/current'], commandScopes: [] },
+      targets: { ownPerson: false, allowedTargetScopes: [scope], allowedBoards: [boardId], allowedRoles: [roleKey === 'PRESIDENTE' ? 'ROLE_PRES' : 'ROLE_ADMIN'], allowedPersons: [roleKey === 'PRESIDENTE' ? 'PES_PRES' : 'PES_ADMIN'], allowedResources: ['institutionalNormUpdates/current'], commandScopes: [] },
       fieldMasks: { [cap]: ['norms'] }
     };
   }
@@ -173,19 +176,21 @@ function setupManifestationFixture(opts = {}) {
   docs['institutionalDirectoryControl/current'] = {
     schemaVersion: 'institutional-directory-control-v1', enabled: true, revision: 1, policyIds: ['POL_DIR_ADMIN']
   };
-  docs['institutionalDirectory/norms'] = { schemaVersion: 'institutional-directory-v1', section: 'norms', revision: 1, records: [] };
+  docs['institutionalDirectory/norms'] = { schemaVersion: 'institutional-directory-v1', id: 'norms', section: 'norms', nature: 'DOCUMENTARY_ONLY', sourceHash: '0'.repeat(64), revision: 1, records: [] };
   docs['institutionalNormUpdateControl/current'] = {
-    schemaVersion: 'institutional-norm-update-control-v1', projectId: PROJECT, executor: EXECUTOR,
+    schemaVersion: 'institutional-norm-update-control-v1', projectId: DEMO, executor: EXECUTOR,
+    commandType: 'institutional.norm.manage',
     enabled: true, documentFilesEnabled: true, publicProjectionEnabled: true,
-    autoPublicationEnabled: false, epoch: 1, revision: 1, conferenceBusinessDays: 3,
+    autoPublicationEnabled: true, memberNotificationsEnabled: true, memberNoticePersonIds: ['PES_MEM'],
+    epoch: 1, revision: 1, conferenceBusinessDays: 3, holidays: [], boardIds: [boardId],
     actorUids: ['UID_ADMIN', 'UID_PRES'], policyIds: normPolicies,
     browserEnabled: true, startsAt: now - 86400000, expiresAt: now + 30 * 86400000,
-    rateLimit: { windowMs: 3600000, maxAdmissions: 80 }, appCheck: { mode: 'REQUIRED', appIds: ['SYN_APP'] }
+    rateLimit: { windowMs: 3600000, maxAdmissions: 40 }, appCheck: { mode: 'REQUIRED', appIds: ['SYN_APP'] }
   };
   docs['institutionalNormInstruments/index'] = { schemaVersion: 'institutional-norm-instrument-index-v1', revision: 1, instrumentIds: [], updateIds: [] };
   docs['portalReaderControl/current'] = { schemaVersion: 'portal-reader-control-v1', enabled: true, operationalWrites: true, generation: 1, startsAt: now - 86400000, expiresAt: now + 30 * 86400000 };
   docs['projectionRecoveryControl/current'] = {
-    schemaVersion: 'projection-recovery-control-v1', projectId: PROJECT, executor: EXECUTOR,
+    schemaVersion: 'projection-recovery-control-v1', projectId: DEMO, executor: EXECUTOR,
     enabled: true, mode: 'DEV_READERS_OPERATIONAL', selfMembersEnabled: true,
     revision: 1, epoch: 1, readModelCommands: ['ACTIVITY_SAVE'],
     actorUids: ['UID_ADMIN', 'UID_PRES', 'UID_MEM', 'UID_EG'], policyIds: ['POL_DIR_ADMIN'],
@@ -199,7 +204,7 @@ function setupManifestationFixture(opts = {}) {
   };
   docs['institutionalManifestationControl/current'] = {
     schemaVersion: 'institutional-manifestation-control-v1',
-    projectId: PROJECT, executor: EXECUTOR,
+    projectId: DEMO, executor: EXECUTOR,
     enabled: opts.enabled !== false,
     blockingEnforced: opts.blockingEnforced === true,
     browserEnabled: true,
@@ -242,7 +247,7 @@ function makeMemoryDb(docs) {
     };
   }
   const db = {
-    projectId: PROJECT,
+    projectId: DEMO,
     collection: col => makeQuery(col),
     doc: path => ({
       path,
@@ -280,8 +285,11 @@ function makeMemoryDb(docs) {
   return db;
 }
 
-const makeAuth = (uid, now) => ({
-  verifyIdToken: async () => ({ uid, sub: uid, aud: PROJECT, iss: 'https://securetoken.google.com/' + PROJECT, exp: Math.floor(now / 1000) + 3600, iat: Math.floor(now / 1000) - 10, auth_time: Math.floor(now / 1000) - 10 })
+const makeAuth = uid => ({
+  verifyIdToken: async () => {
+    const t = Math.floor(Date.now() / 1000);
+    return { uid, sub: uid, aud: DEMO, iss: 'https://securetoken.google.com/' + DEMO, exp: t + 3600, iat: t - 10, auth_time: t - 10 };
+  }
 });
 const appCheck = { verifyToken: async () => ({ appId: 'SYN_APP' }) };
 

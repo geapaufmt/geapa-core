@@ -21,7 +21,7 @@ function f4DocumentManifestations_(){
   }
   const ok=c.schemaVersion==='institutional-manifestation-control-v1'&&
    c.projectId===config.projectId&&
-   c.executor===config.executor&&
+   c.executor===f4CommandExecutorId_()&&
    typeof c.enabled==='boolean'&&
    typeof c.blockingEnforced==='boolean'&&
    c.appCheck&&c.appCheck.mode==='REQUIRED'&&
@@ -509,7 +509,7 @@ function f4DocumentManifestations_(){
 
  // Strictly aggregated compliance summary (zero PII) authorized exclusively
  // through existing INSTITUTIONAL_NORM_MANAGE or INSTITUTIONAL_DIRECTORY_READ policies.
- function readSummary(get,queryFn,o,now){
+ function authorizeSummary(get,o,now){
   let authorized=false;
   try{
    M.authorize(get,{...o,clock:()=>now},'DOC_DRAFT_SAVE',null,true,true);
@@ -524,15 +524,19 @@ function f4DocumentManifestations_(){
    N(dirAuth.mask.includes('fields'),'AUTHORIZATION_DENIED');
    N((dirAuth.actor?.derived?.currentDirectors||[]).length>0,'AUTHORIZATION_DENIED');
   }
+  return {authorized:true};
+ }
 
+ function computeSummary(get,scanData,o,now){
+  authorizeSummary(get,o,now);
   const c=validateControl(get(CONTROL),o.config,now,true);
   const normIdx=get(M.INDEX);
   const todayDate=Cal.civilDate(now);
-  const bindings=(queryFn({collection:'memberAuthBindings',where:[{field:'active',op:'==',value:true}],limit:500})||[]).map(x=>x.data||x);
-  const states=(queryFn({collection:'memberCurrentStates',where:[],limit:500})||[]).map(x=>x.data||x);
+  const bindings=Array.isArray(scanData?.bindings)?scanData.bindings:[];
+  const states=Array.isArray(scanData?.states)?scanData.states:[];
   const stateByPid=new Map(states.map(s=>[s.idPessoa,s]));
-  const indexes=(queryFn({collection:INDEX,where:[],limit:500})||[]).map(x=>x.data||x);
-  const records=(queryFn({collection:RECORDS,where:[],limit:500})||[]).map(x=>x.data||x);
+  const indexes=Array.isArray(scanData?.indexes)?scanData.indexes:[];
+  const records=Array.isArray(scanData?.records)?scanData.records:[];
   const recById=new Map(records.map(r=>[r.id,r]));
 
   const boundSubjects=[];
@@ -560,7 +564,6 @@ function f4DocumentManifestations_(){
    if(rel&&rel.active!==false)aud.add('COLLABORATOR');
    boundSubjects.push({subjectKey:b.idPessoa,audiences:aud});
   }
-  const indexBySubject=new Map(indexes.map(ix=>[ix.subjectKey,ix]));
 
   const itemsByInstrument={};
   for(const instrumentId of normIdx?.instrumentIds||[]){
@@ -580,7 +583,6 @@ function f4DocumentManifestations_(){
     if(mCfg.targetAudiences.some(a=>s.audiences.has(a)))coveredSubjects.add(s.subjectKey);
    }
    let confirmedCount=0,declinedCount=0,revokedCount=0;
-   const accounted=new Set();
    for(const ix of indexes){
     if(!coveredSubjects.has(ix.subjectKey)){
      const subjectRecs=(ix.recordIds||[]).map(id=>recById.get(id)).filter(r=>r&&r.instrumentId===inst.id&&lineageKeys.has(r.versionBindingKey));
@@ -590,7 +592,6 @@ function f4DocumentManifestations_(){
     const matching=(ix.recordIds||[]).map(id=>recById.get(id)).filter(r=>r&&r.instrumentId===inst.id&&lineageKeys.has(r.versionBindingKey)&&TERMINAL_RECORD_DECISIONS.has(r.decision)).sort((a,b)=>(a.at||0)-(b.at||0));
     const latest=matching.at(-1);
     if(!latest)continue;
-    accounted.add(ix.subjectKey);
     if(latest.decision==='CONFIRM')confirmedCount++;
     else if(latest.decision==='DECLINE'&&mCfg.mode==='SPECIFIC_CONSENT')declinedCount++;
     else if(latest.decision==='REVOKE'&&mCfg.mode==='SPECIFIC_CONSENT')revokedCount++;
@@ -621,7 +622,7 @@ function f4DocumentManifestations_(){
   };
  }
 
- return {CONTROL,INDEX,RECORDS,DECISION_VALUES,validateControl,resolveSubject,evaluateStatus,record,readSummary};
+ return {CONTROL,INDEX,RECORDS,DECISION_VALUES,validateControl,resolveSubject,evaluateStatus,record,authorizeSummary,computeSummary};
 }
 
 // Canonical proportional access gate: blocks only non-essential operational/admin calls
