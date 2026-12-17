@@ -5,7 +5,7 @@
 
 - **Campanha / Missão:** `GEAPA-SYSTEM-CONVERGENCE-2026` · `MISSAO-02`
 - **Última verificação registrada:** `2026-12-17` (`schemaVersion: 2.0.0`)
-- **HEAD Core `main`:** `5f6b5d23ac34df790b95ceed7c6036d23146d27e`
+- **HEAD Core `main`:** `37d280464d2b36dd9ef8b7f168a9979da2378bfd`
 - **HEAD Portal `main`:** `f6ca3176170d828b69eb77d9da72c57e6e619b48`
 
 ## 1. Totais Canônicos

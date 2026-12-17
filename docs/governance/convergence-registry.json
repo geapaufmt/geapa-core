@@ -2,12 +2,12 @@
   "schemaVersion": "2.0.0",
   "campaign": "GEAPA-SYSTEM-CONVERGENCE-2026",
   "mission": "MISSAO-02",
-  "generatedAt": "2026-12-17T16:16:00-04:00",
+  "generatedAt": "2026-12-17T18:30:00-04:00",
   "lastVerifiedAt": "2026-12-17",
   "authorities": {
     "core": "https://github.com/geapaufmt/geapa-core",
     "portal": "https://github.com/geapaufmt/geapa-portal",
-    "coreMainHead": "5f6b5d23ac34df790b95ceed7c6036d23146d27e",
+    "coreMainHead": "37d280464d2b36dd9ef8b7f168a9979da2378bfd",
     "portalMainHead": "f6ca3176170d828b69eb77d9da72c57e6e619b48"
   },
   "vocabularies": {
@@ -477,7 +477,7 @@
       },
       "conflitos": "Absorveu integralmente Grupos A e B de CAMP-09 (SUPERSEDED); manifesto antigo de 18 políticas (4279cee5...) invalidado em favor de 29415f0d... preservando portal.policyIds em 14<=16 até refatoração do limite em 98_member_portal_prepare.gs (CONFL-04).",
       "reuseStrategy": "PRESERVE_ACTIVE",
-      "reuseNote": "Etapa 3C-R preparada em main e homologada em DEV com zero acréscimo em policyIds (14/16); manter PROD inalterado (blockingEnforced=false, sem Termos/Privacidade reais publicados) até aprovação formal da Diretoria (DEC-SIS-11) e autorização específica de PROD.",
+      "reuseNote": "Etapa 3C-R preparada em main e homologada em DEV com zero acréscimo em policyIds (14/16); Etapa 3D.2 concluiu consolidação documental do ROPA, Política Interna 2.0-minuta, LIA-01..05, mapeamento técnico de descarte CPF/RGA e especificação da Etapa 3D.3 (Meu Perfil), mantendo PROD inalterado (prodWritesPerformed: 0, blockingEnforced=false, sem Termos/Privacidade reais publicados) até aprovação formal da Diretoria (DEC-SIS-11) e autorização específica de PROD.",
       "axes": {
         "codeMaturity": {
           "state": "PROD_READY",
@@ -552,7 +552,12 @@
         "Relatorio:MATRIZ-RESOLUCAO-ACHADOS-3CR-GEAPA.md",
         "Relatorio:MATRIZ-FUNCIONAL-RESTRICOES-AUTORIZACAO-MATERIAIS-3CR-GEAPA.md",
         "Relatorio:RELATORIO-HOMOLOGACAO-SEGURANCA-REVISAO-3CR-GEAPA.md",
-        "Relatorio:PARECER-PRONTIDAO-CONTINUIDADE-3CR-GEAPA.md"
+        "Relatorio:PARECER-PRONTIDAO-CONTINUIDADE-3CR-GEAPA.md",
+        "Relatorio:MINUTA-POLITICA-INTERNA-GESTAO-DADOS-GEAPA.md",
+        "Relatorio:REGISTRO-GOVERNANCA-TRATAMENTO-DADOS-GEAPA.md",
+        "Relatorio:MATRIZ-GESTAO-TRATAMENTO-DADOS-GEAPA.xlsx",
+        "Relatorio:PARECER-GOVERNANCA-CONTINUIDADE-3D2-GEAPA.md",
+        "GitHub Issue #112"
       ],
       "lastVerifiedAt": "2026-12-17",
       "verificationSource": "DIRECT_VERIFICATION"
@@ -3451,9 +3456,10 @@
         "Core PR #86",
         "Core PR #91",
         "Core PR #95",
-        "Relatorio:RELATORIO-HOMOLOGACAO-COMPLEMENTAR-ETAPA-2BCD-GEAPA.md"
+        "Relatorio:RELATORIO-HOMOLOGACAO-COMPLEMENTAR-ETAPA-2BCD-GEAPA.md",
+        "Relatorio:REGISTRO-GOVERNANCA-TRATAMENTO-DADOS-GEAPA.md"
       ],
-      "lastVerifiedAt": "2026-12-15",
+      "lastVerifiedAt": "2026-12-17",
       "verificationSource": "MIXED"
     },
     {
@@ -3514,7 +3520,12 @@
         "Relatorio:MATRIZ-RESOLUCAO-ACHADOS-3CR-GEAPA.md",
         "Relatorio:MATRIZ-FUNCIONAL-RESTRICOES-AUTORIZACAO-MATERIAIS-3CR-GEAPA.md",
         "Relatorio:RELATORIO-HOMOLOGACAO-SEGURANCA-REVISAO-3CR-GEAPA.md",
-        "Relatorio:PARECER-PRONTIDAO-CONTINUIDADE-3CR-GEAPA.md"
+        "Relatorio:PARECER-PRONTIDAO-CONTINUIDADE-3CR-GEAPA.md",
+        "Relatorio:MINUTA-POLITICA-INTERNA-GESTAO-DADOS-GEAPA.md",
+        "Relatorio:REGISTRO-GOVERNANCA-TRATAMENTO-DADOS-GEAPA.md",
+        "Relatorio:MATRIZ-GESTAO-TRATAMENTO-DADOS-GEAPA.xlsx",
+        "Relatorio:PARECER-GOVERNANCA-CONTINUIDADE-3D2-GEAPA.md",
+        "GitHub Issue #112"
       ],
       "lastVerifiedAt": "2026-12-17",
       "verificationSource": "DIRECT_VERIFICATION"
@@ -3522,12 +3533,12 @@
     {
       "id": "FUNC-I04",
       "dominio": "I. Privacidade, segurança e auditoria",
-      "nome": "Política Interna de Gestão de Dados, retenção/expurgo LGPD e fluxo Art. 18/incidentes (Frente E)",
+      "nome": "Política Interna de Gestão de Dados (2.0-minuta), Registro ROPA, retenção/expurgo LGPD e fluxo Art. 18/incidentes (Frentes D/E — Etapa 3D.2)",
       "state": "DESIGNED",
       "scope": "Core + Jobs",
       "campaignId": "CAMP-07",
       "owner": "Privacidade / Diretoria",
-      "provenance": "CAMP-07 (Etapa 1)",
+      "provenance": "CAMP-07 (Etapa 1 + Etapa 3D.2)",
       "dependencies": [
         "FUNC-I03"
       ],
@@ -3554,7 +3565,7 @@
         },
         "dataMigration": {
           "state": "PLANNED",
-          "note": "19 referências históricas em proofLink (1 link do Drive e 18 links diversos: 2 em SAUDE e 17 em outros motivos); proposta futura na revisão da NC nº 01/2025"
+          "note": "PROD: 31 justificativas, 19 proofLink (1 Drive e 18 links diversos: 2 em SAUDE confirmados sem documentos médicos e 17 em outros motivos); pré-requisitos técnicos D1-D7 mapeados na Etapa 3D.2 antes de qualquer descarte RET-03/RET-08 em 3D.4/3D.5"
         },
         "featureEnablement": {
           "state": "PLANNED"
@@ -3565,10 +3576,13 @@
       },
       "evidence": [
         "Relatorio:MINUTA-POLITICA-INTERNA-GESTAO-DADOS-GEAPA.md",
-        "Relatorio:INVENTARIO-DADOS-PESSOAIS-GEAPA.md"
+        "Relatorio:INVENTARIO-DADOS-PESSOAIS-GEAPA.md",
+        "Relatorio:REGISTRO-GOVERNANCA-TRATAMENTO-DADOS-GEAPA.md",
+        "Relatorio:MATRIZ-GESTAO-TRATAMENTO-DADOS-GEAPA.xlsx",
+        "Relatorio:PARECER-GOVERNANCA-CONTINUIDADE-3D2-GEAPA.md"
       ],
-      "lastVerifiedAt": "2026-12-15",
-      "verificationSource": "REPORTED_DELIVERABLE"
+      "lastVerifiedAt": "2026-12-17",
+      "verificationSource": "DIRECT_VERIFICATION"
     },
     {
       "id": "FUNC-I05",
@@ -5093,18 +5107,18 @@
       "frente": "Frentes Futuras (Privacidade + Domínio J)",
       "prioridade": "P3_CONTINUA",
       "status": "OPEN",
-      "descricao": "Frente B residual (preferredName legado FUNC-A09), Frentes D/E LGPD e expansões acadêmicas/estatísticas/certificação (Onda 5).",
-      "bloqueador": "Ondas 1 e 2",
-      "lastVerifiedAt": "2026-12-15"
+      "descricao": "Frente B residual (preferredName legado FUNC-A09), Frentes D/E LGPD (3D.3/3D.4/3D.5), relacionamento institucional com egressos do GEAPA (GitHub Issue #112) e expansões acadêmicas/estatísticas/certificação (Onda 5).",
+      "bloqueador": "Ondas 1 e 2 + deliberação formal da Diretoria",
+      "lastVerifiedAt": "2026-12-17"
     },
     {
       "id": "PEND-11",
-      "frente": "Gestão Documental Institucional e Rodapés (FUNC-G05 / FUNC-B06)",
+      "frente": "Gestão Documental Institucional, Rodapés e Bloco 3C/3D (FUNC-G05 / FUNC-B06 / FUNC-I03 / FUNC-I04)",
       "prioridade": "P2_MEDIA",
       "status": "OPEN",
-      "descricao": "Etapa 3A-3B (FUNC-G05 / FUNC-B06) integrada em main (Core #102/#103, Portal #101) e homologada em DEV; pendente autorização do portão PROD e evolução futura do Bloco 3C (aceite/ciência bloqueante).",
-      "bloqueador": "Autorização PROD no portão Etapa 3A-3B (prodWritesPerformed: 0) + Bloco 3C",
-      "lastVerifiedAt": "2026-12-15"
+      "descricao": "Etapa 3A-3B (FUNC-G05 / FUNC-B06) publicada em PROD; Etapas 3C e 3C-R homologadas em DEV e integradas em main; Etapa 3D.2 concluiu consolidação ROPA, Política Interna 2.0-minuta e especificação 3D.3. Pendente aprovação formal pela Diretoria (DEC-SIS-11) e portão PROD específico para Bloco 3C.",
+      "bloqueador": "Deliberação formal da Diretoria (DEC-SIS-11) + autorização PROD Bloco 3C",
+      "lastVerifiedAt": "2026-12-17"
     }
   ],
   "priorizacao": [
@@ -5171,7 +5185,7 @@
     {
       "onda": "Onda 5",
       "nome": "Expansões Institucionais e Acadêmicas",
-      "escopo": "Certificação (#/app/certificados), Estatísticas/Relatórios gerenciais, Finanças, Gestão de Tarefas, Eleições, Coordenação Acadêmica, Professores/Colaboradores, Ensino de Idiomas e páginas públicas futuras.",
+      "escopo": "Certificação (#/app/certificados), Estatísticas/Relatórios gerenciais, Finanças, Gestão de Tarefas, Eleições, Coordenação Acadêmica, Professores/Colaboradores, Ensino de Idiomas, Relacionamento institucional com egressos do GEAPA (GitHub Issue #112) e páginas públicas futuras.",
       "prioridade": "P3",
       "complexidade": "Variável",
       "risco": "Baixo",
