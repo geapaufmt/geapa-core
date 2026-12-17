@@ -1,6 +1,6 @@
 'use strict';
 const crypto=require('node:crypto');
-const {Store,decode}=require('./firestore.cjs');
+const {Store,encode,decode}=require('./firestore.cjs');
 const {createDomain}=require('./domain.cjs');
 const {authenticate,appCheckGate}=require('./auth.cjs');
 const {fence,fail,PROJECT,EXECUTOR,ROOT}=require('./environment.cjs');
@@ -169,13 +169,13 @@ async function handleManifestations({db,auth,appCheck,token,appCheckToken,origin
   ]);
   store.metrics.sdkCalls+=4;
   const scanData={
-   bindings:(bSnap.docs||[]).map(d=>decode(d.data())),
-   states:(sSnap.docs||[]).map(d=>decode(d.data())),
-   indexes:(iSnap.docs||[]).map(d=>decode(d.data())),
-   records:(rSnap.docs||[]).map(d=>decode(d.data()))
+   bindings:(bSnap.docs||[]).map(d=>encode(d.data())),
+   states:(sSnap.docs||[]).map(d=>encode(d.data())),
+   indexes:(iSnap.docs||[]).map(d=>encode(d.data())),
+   records:(rSnap.docs||[]).map(d=>encode(d.data()))
   };
   result=await db.runTransaction(async tx=>{
-   return store.evaluate(()=>run('(sd)=>{const get=p=>nodeTx.get(p).data();return f4DocumentManifestations_().computeSummary(get,sd,{config:nodeConfig,identity:nodeActor,clock:'+clockExpr+'},('+clockExpr+')());}',scanData),tx);
+   return store.evaluate(()=>run('(sd)=>{const D=f4Firestore_().decode,get=p=>nodeTx.get(p).data();return f4DocumentManifestations_().computeSummary(get,{bindings:sd.bindings.map(D),states:sd.states.map(D),indexes:sd.indexes.map(D),records:sd.records.map(D)},{config:nodeConfig,identity:nodeActor,clock:'+clockExpr+'},('+clockExpr+')());}',scanData),tx);
   },{readOnly:true});
  }else{
   if(Object.keys(body.request).length!==0)fail('COMMAND_PAYLOAD_INVALID');
