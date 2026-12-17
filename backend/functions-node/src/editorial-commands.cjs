@@ -53,7 +53,7 @@ class EditorialStore extends Store{
  }
 }
 
-async function manageEditorial({db,auth,appCheck,token,appCheckToken,origin,body,hooks={}}){
+async function manageEditorial({db,auth,appCheck,token,appCheckToken,origin,body,hooks={},gateRecheck=null}){
  const started=performance.now();
  if(!fence().emulator&&Object.keys(hooks).length)fail('DESTINATION_INVALID');
  if(!body||Object.keys(body).sort().join()!=='action,request'||!['editorialPreview','editorialExecute','editorialStatus'].includes(body.action))fail('COMMAND_TYPE_INVALID');
@@ -67,6 +67,7 @@ async function manageEditorial({db,auth,appCheck,token,appCheckToken,origin,body
  await store.read(()=>store.guard());
  await appCheckGate(appCheck,appCheckToken,store.control,origin);
  store.beforeCommit=async()=>{
+  if(gateRecheck)await gateRecheck();
   await hooks.beforeCommit?.();
   await authenticate(auth,token);
   await appCheckGate(appCheck,appCheckToken,store.control,origin);

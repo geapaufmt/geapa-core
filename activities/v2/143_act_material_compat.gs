@@ -12,15 +12,28 @@ function f4ActivitiesMaterialCompat_(options){
   return ports.prepare({operationId:input.operationId,commandType:'ACT.ARTIFACT_UPLOAD_REQUEST',payload});
  }
  function submit(input){
-  C.exact(input,['operationId','effectRef','notes']);N(typeof input.notes==='string'&&input.notes.length<=4000&&input.effectRef?.kind==='outbox','VALIDATION_ERROR');
+  C.exact(input,['operationId','effectRef','notes',...(Object.hasOwn(input,'publicAvailability')?['publicAvailability']:[])]);N(typeof input.notes==='string'&&input.notes.length<=4000&&input.effectRef?.kind==='outbox','VALIDATION_ERROR');
   const sealed=db.transaction(tx=>{const get=p=>tx.get(p).data(),out=get(M.path(input.effectRef));N(out&&!out.details?.administrativeRegistration&&!out.details?.purpose,'UNRESOLVED_DEPENDENCY');ports.authorizeUpload(get,out);N(out.status==='CONFIRMED'&&out.artifactRef,'UNRESOLVED_DEPENDENCY','UPLOAD_NOT_CONFIRMED');
    const artifact=get(M.path(out.artifactRef));N(artifact?.presentationRef?.id===out.targetRef.id&&artifact.versionId,'UNRESOLVED_DEPENDENCY');
    const provenance=get('commandProvenance/'+out.createdByOperation),ticket=get('memberAdmissionTickets/'+provenance.ticketId),original=ticket.requestEnvelope.payload;
+   const pa=typeof f4DocumentManifestations_==='function'?f4DocumentManifestations_().presentationPublicAvailabilityPolicy(get,options.config,clock()):{enabled:false,policyAvailable:false,document:null};
+   let publicAvailability=null;
+   if(pa.enabled&&pa.policyAvailable){
+    const rawPa=input.publicAvailability;
+    N(rawPa&&typeof rawPa==='object'&&!Array.isArray(rawPa),'INCOMPLETE_REQUEST','PUBLIC_AVAILABILITY_CHOICE_REQUIRED');
+    const optVerNum=Object.hasOwn(rawPa,'versionNumber')?['versionNumber']:[];
+    C.exact(rawPa,['authorized','instrumentId','versionId','versionBindingKey','purposeId',...optVerNum]);
+    N(typeof rawPa.authorized==='boolean','VALIDATION_ERROR');
+    N(rawPa.instrumentId===pa.document.instrumentId&&rawPa.versionId===pa.document.versionId&&rawPa.versionBindingKey===pa.document.versionBindingKey&&rawPa.purposeId===pa.document.purposeId,'STALE_REVISION','PUBLIC_AVAILABILITY_VERSION_CHANGED');
+    publicAvailability={authorized:rawPa.authorized,instrumentId:pa.document.instrumentId,versionId:pa.document.versionId,versionBindingKey:pa.document.versionBindingKey,purposeId:pa.document.purposeId,...(typeof pa.document.versionNumber==='string'&&pa.document.versionNumber?{versionNumber:pa.document.versionNumber}:{})};
+   }else{
+    N(!Object.hasOwn(input,'publicAvailability')||input.publicAvailability===undefined,'CONFIG_CAPABILITY_DISABLED','PUBLIC_AVAILABILITY_POLICY_DISABLED');
+   }
    const ref=M.ref('policy','upl_'+input.effectRef.id),items=[{ref:out.artifactRef}],manifest=f4ActivitiesUploadManifest_(M,ref,items,out,input.effectRef);
    const prior=get(M.path(ref));if(prior)N(C.hash(F.encode(prior))===C.hash(F.encode(manifest)),'CONFLICT');else tx.set(M.path(ref),manifest);
-   return {ref,presentationRef:out.targetRef,requirementRevisionRef:out.details.requirementRevisionRef,opportunityRef:original.opportunityRef||null};
+   return {ref,presentationRef:out.targetRef,requirementRevisionRef:out.details.requirementRevisionRef,opportunityRef:original.opportunityRef||null,publicAvailability};
   });
-  const correction=!!sealed.opportunityRef,payload={presentationRef:sealed.presentationRef,requirementRevisionRef:sealed.requirementRevisionRef,trustedUploadReceiptRef:input.effectRef,notes:input.notes,...(correction?{opportunityRef:sealed.opportunityRef,artifactManifestRef:sealed.ref}:{artifactLinkManifestRef:sealed.ref})};
+  const correction=!!sealed.opportunityRef,payload={presentationRef:sealed.presentationRef,requirementRevisionRef:sealed.requirementRevisionRef,trustedUploadReceiptRef:input.effectRef,notes:input.notes,...(sealed.publicAvailability?{publicAvailability:sealed.publicAvailability}:{}),...(correction?{opportunityRef:sealed.opportunityRef,artifactManifestRef:sealed.ref}:{artifactLinkManifestRef:sealed.ref})};
   return ports.prepare({operationId:input.operationId,commandType:correction?'ACT.MATERIAL_CORRECTION_SUBMIT':'ACT.MATERIAL_SUBMIT',payload});
  }
  return {begin,submit};

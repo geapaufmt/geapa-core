@@ -159,7 +159,7 @@ async function cleanupPublicMedia(provider, items = []) {
   }
 }
 
-async function handleMedia({ db, auth, appCheck, token, appCheckToken, origin, body, hooks = {} }) {
+async function handleMedia({ db, auth, appCheck, token, appCheckToken, origin, body, hooks = {}, gateRecheck = null }) {
   const started = performance.now();
   const env = fence();
   if (!env.emulator && Object.keys(hooks).length) fail('DESTINATION_INVALID');
@@ -283,6 +283,7 @@ async function handleMedia({ db, auth, appCheck, token, appCheckToken, origin, b
   }
 
   store.beforeCommit = async () => {
+    if (gateRecheck) await gateRecheck();
     await hooks.beforeCommit?.();
     await authenticate(auth, token);
     await appCheckGate(appCheck, appCheckToken, store.control, origin);

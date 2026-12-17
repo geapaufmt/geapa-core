@@ -72,7 +72,7 @@ function contract(body){
  if(!body||!['projectionRecover','projectionStatus'].includes(body.action)||Object.keys(body).sort().join()!=='action,request'||!body.request||Object.keys(body.request).join()!=='viewId')fail('COMMAND_PAYLOAD_INVALID');
  const id=body.request.viewId;if(!(id==='frequency'&&process.env.GEAPA_ACT_FLOWS_ENABLED==='true')&&!isActivityViewId(id))fail('COMMAND_PAYLOAD_INVALID');return id;
 }
-async function recoverProjection({db,auth,appCheck,token,appCheckToken,origin,body,hooks={},commandKey,telemetry=null,spanCollector=null}){
+async function recoverProjection({db,auth,appCheck,token,appCheckToken,origin,body,hooks={},commandKey,telemetry=null,spanCollector=null,gateRecheck=null}){
  const started=performance.now(),viewId=contract(body),timing={authCalls:0,authMs:0};
  const verify=async()=>{const t=performance.now();timing.authCalls++;try{return await authenticate(auth,token);}finally{const end=performance.now();timing.authMs+=end-t;if(spanCollector?.auth)spanCollector.auth.push([t,end]);}};
  let probe=null,store=null,failedErr=null;
@@ -91,7 +91,7 @@ async function recoverProjection({db,auth,appCheck,token,appCheckToken,origin,bo
  // Validate hint names against the unique Core catalog, not a second command list.
  validateReadModelCommands(domain,control.readModelCommands);
  const recoveryId=randomUUID().replaceAll('-','');
- store.beforeCommit=async()=>{await verify();validateControl(control);};
+ store.beforeCommit=async()=>{if(gateRecheck)await gateRecheck();await verify();validateControl(control);};
  const claimStarted=performance.now();
  const decision=await store.transaction(()=>{
   const observed=run('(id)=>nodeProjectionInspect(id)',viewId),now=Date.now();
@@ -111,7 +111,7 @@ async function recoverProjection({db,auth,appCheck,token,appCheckToken,origin,bo
  if(decision.state==='CLAIMED'){
   store.publishReadPaths=[...store.discoveredPaths].filter(path=>path!==store.budgetPath);
   await hooks.afterClaim?.();store.buildId=recoveryId;
-  store.beforeCommit=async()=>{await verify();await hooks.beforePublish?.();validateControl(control);if(store.leaseDeadline<=Date.now())fail('OPERATION_CONFLICT');};
+  store.beforeCommit=async()=>{if(gateRecheck)await gateRecheck();await verify();await hooks.beforePublish?.();validateControl(control);if(store.leaseDeadline<=Date.now())fail('OPERATION_CONFLICT');};
   const publishStarted=performance.now();
   try{
    await store.transaction(()=>{

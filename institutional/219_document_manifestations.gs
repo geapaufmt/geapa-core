@@ -24,6 +24,7 @@ function f4DocumentManifestations_(){
    c.executor===f4CommandExecutorId_()&&
    typeof c.enabled==='boolean'&&
    typeof c.blockingEnforced==='boolean'&&
+   (!Object.hasOwn(c,'presentationPublicAvailabilityEnabled')||typeof c.presentationPublicAvailabilityEnabled==='boolean')&&
    c.appCheck&&c.appCheck.mode==='REQUIRED'&&
    Array.isArray(c.appCheck.appIds);
   if(!ok){
@@ -43,7 +44,7 @@ function f4DocumentManifestations_(){
   }
   const windowMs=Number.isSafeInteger(c.rateLimit?.windowMs)&&c.rateLimit.windowMs>=60000?c.rateLimit.windowMs:3600000;
   const maxAdmissions=Number.isSafeInteger(c.rateLimit?.maxAdmissions)&&c.rateLimit.maxAdmissions>=1&&c.rateLimit.maxAdmissions<=200?c.rateLimit.maxAdmissions:40;
-  return {...c,rateLimit:{windowMs,maxAdmissions}};
+  return {...c,presentationPublicAvailabilityEnabled:c.presentationPublicAvailabilityEnabled===true,rateLimit:{windowMs,maxAdmissions}};
  }
 
  function hasActiveInstitutionalRelation(rel,todayDate){
@@ -67,18 +68,23 @@ function f4DocumentManifestations_(){
   }
  }
 
+ function uidSubjectKeyFor(uid){
+  return 'UID_'+C.hash({kind:'AUTH_UID_SUBJECT_V1',uid}).slice(0,24);
+ }
+
  function resolveSubject(get,config,identity,now){
   C.exact(identity,['uid','expiresAt']);
   N(C.id(identity.uid)&&Number.isSafeInteger(identity.expiresAt),'AUTH_BINDING_INVALID');
   N(Number.isSafeInteger(now)&&now<identity.expiresAt,'ACCESS_REVOKED');
   const uid=identity.uid;
+  const uidSubjectKey=uidSubjectKeyFor(uid);
   const binding=get('memberAuthBindings/'+uid);
   if(binding&&binding.active===true&&binding.uid===uid&&C.id(binding.idPessoa)){
    const pid=binding.idPessoa;
    const person=get('memberIdentities/'+pid);
    const cur=get('memberCurrentStates/'+pid);
    if(person?.technicalAccount===true||cur?.state==='ADMIN_TECNICO'){
-    return {subjectKey:'TECH_'+pid,subjectKind:'TECHNICAL_ACCOUNT',personId:pid,uid,audiences:[],isTechnical:true};
+    return {subjectKey:'TECH_'+pid,uidSubjectKey,subjectKind:'TECHNICAL_ACCOUNT',personId:pid,uid,audiences:[],isTechnical:true};
    }
    const todayDate=Cal.civilDate(now);
    const rel=get('memberInstitutionalRelations/'+pid);
@@ -101,14 +107,13 @@ function f4DocumentManifestations_(){
     audiences.add('COLLABORATOR');
    }
    const subjectKind=audiences.has('BOARD')?'BOARD':audiences.has('ACTIVE_MEMBER')?'ACTIVE_MEMBER':audiences.has('EGRESSO')?'EGRESSO':audiences.has('CANDIDATE')?'CANDIDATE':audiences.has('COLLABORATOR')?'COLLABORATOR':'AUTHENTICATED_USER';
-   return {subjectKey:pid,subjectKind,personId:pid,uid,audiences:[...audiences].sort(),isTechnical:false};
+   return {subjectKey:pid,uidSubjectKey,subjectKind,personId:pid,uid,audiences:[...audiences].sort(),isTechnical:false};
   }
   const session=get('memberEnrollmentSessions/'+uid);
   if(session&&session.schemaVersion==='member-enrollment-session-v1'&&session.uid===uid&&session.projectId===config.projectId&&C.id(session.personId)){
-   return {subjectKey:session.personId,subjectKind:'CANDIDATE',personId:session.personId,uid,audiences:['ALL_AUTHENTICATED','CANDIDATE'],isTechnical:false};
+   return {subjectKey:session.personId,uidSubjectKey,subjectKind:'CANDIDATE',personId:session.personId,uid,audiences:['ALL_AUTHENTICATED','CANDIDATE'],isTechnical:false};
   }
-  const uidHash=C.hash({kind:'AUTH_UID_SUBJECT_V1',uid}).slice(0,24);
-  return {subjectKey:'UID_'+uidHash,subjectKind:'AUTHENTICATED_USER',personId:null,uid,audiences:['ALL_AUTHENTICATED'],isTechnical:false};
+  return {subjectKey:uidSubjectKey,uidSubjectKey,subjectKind:'AUTHENTICATED_USER',personId:null,uid,audiences:['ALL_AUTHENTICATED'],isTechnical:false};
  }
 
  function bindingKeyForVersion(inst,ver){
@@ -168,31 +173,118 @@ function f4DocumentManifestations_(){
   return 'DOCUMENT_MANIFESTATION_CONFIRMED';
  }
 
- function readSubjectRecords(get,subjectKey,includeHistory){
-  const idx=get(INDEX+'/'+subjectKey);
-  if(!idx)return {idx:null,records:[]};
-  N(idx.schemaVersion==='member-document-manifestation-index-v1'&&idx.subjectKey===subjectKey&&Array.isArray(idx.recordIds),'SCHEMA_INVALID');
-  if(!includeHistory&&idx.latestByInstrument&&typeof idx.latestByInstrument==='object'){
-   const latestIds=[...new Set(Object.values(idx.latestByInstrument).map(v=>v?.recordId).filter(id=>typeof id==='string'&&id))];
-   const records=latestIds.map(id=>get(RECORDS+'/'+id)).filter(Boolean).sort((a,b)=>(a.at||0)-(b.at||0)||String(a.id).localeCompare(String(b.id)));
-   return {idx,records};
+ function readSubjectRecords(get,subjectOrKey,includeHistory){
+  const primaryKey=typeof subjectOrKey==='string'?subjectOrKey:subjectOrKey?.subjectKey;
+  const secondaryKey=typeof subjectOrKey==='object'&&subjectOrKey?.uidSubjectKey&&subjectOrKey.uidSubjectKey!==primaryKey&&!subjectOrKey?.isTechnical?subjectOrKey.uidSubjectKey:null;
+  const subjectUid=typeof subjectOrKey==='object'?subjectOrKey?.uid:null;
+  const keys=[primaryKey,...(secondaryKey?[secondaryKey]:[])].filter(Boolean);
+  let primaryIdx=null;
+  const seen=new Map();
+  for(const key of keys){
+   const idx=get(INDEX+'/'+key);
+   if(!idx)continue;
+   N(idx.schemaVersion==='member-document-manifestation-index-v1'&&idx.subjectKey===key&&Array.isArray(idx.recordIds),'SCHEMA_INVALID');
+   const isFoldedSecondary=secondaryKey&&key===secondaryKey;
+   if(isFoldedSecondary&&(!subjectUid||idx.uid!==subjectUid))continue;
+   if(key===primaryKey)primaryIdx=idx;
+   const targetIds=(!includeHistory&&idx.latestByInstrument&&typeof idx.latestByInstrument==='object')
+    ?[...new Set(Object.values(idx.latestByInstrument).map(v=>v?.recordId).filter(id=>typeof id==='string'&&id))]
+    :idx.recordIds;
+   for(const id of targetIds){
+    if(seen.has(id))continue;
+    const rec=get(RECORDS+'/'+id);
+    if(!rec)continue;
+    if(isFoldedSecondary&&rec.actorUid!==subjectUid)continue;
+    seen.set(id,rec);
+   }
   }
-  const records=idx.recordIds.map(id=>get(RECORDS+'/'+id)).filter(Boolean).sort((a,b)=>(a.at||0)-(b.at||0)||String(a.id).localeCompare(String(b.id)));
-  return {idx,records};
+  const records=[...seen.values()].sort((a,b)=>(a.at||0)-(b.at||0)||String(a.id).localeCompare(String(b.id)));
+  return {idx:primaryIdx,records};
  }
 
- function inertStatus(now,subject,reason){
+ function subjectCanReadAccessLevel(accessLevel,audiences){
+  const has=aud=>Array.isArray(audiences)?audiences.includes(aud):audiences&&typeof audiences.has==='function'?audiences.has(aud):false;
+  if(accessLevel==='BOARD_ONLY')return has('BOARD');
+  if(accessLevel==='MEMBERS_ONLY')return ['ACTIVE_MEMBER','BOARD','EGRESSO','COLLABORATOR'].some(has);
+  return true;
+ }
+
+ function buildHistoryView(get,records,activeByInstrument,audiences,controlActive){
+  const revokedTargets=new Set(records.filter(r=>r.decision==='REVOKE'&&r.previousRecordId).map(r=>r.previousRecordId));
+  return [...records].reverse().map(r=>{
+   const active=activeByInstrument?activeByInstrument.get(r.instrumentId)||null:null;
+   const inst=get('institutionalNormInstruments/'+r.instrumentId);
+   let lifecycleStatus='HISTORY_ONLY';
+   if(revokedTargets.has(r.id)||r.decision==='REVOKE'){
+    lifecycleStatus='REVOKED';
+   }else if(!inst||['ARCHIVED','REVOKED','REPLACED'].includes(inst.lifecycleState)){
+    lifecycleStatus='DOCUMENT_INACTIVE';
+   }else if(active&&active.latestRecord?.id===r.id){
+    lifecycleStatus=r.decision==='DECLINE'?'DECLINED':'ACTIVE';
+   }else if(active&&!active.eligibleBindingKeys.includes(r.versionBindingKey)){
+    lifecycleStatus='SUPERSEDED_BY_MATERIAL_UPDATE';
+   }
+   let matchedVersion=null;
+   let versionReadable=false;
+   let accessLevel='PUBLIC';
+   if(inst&&inst.lifecycleState!=='DRAFT'){
+    const effV=M.instrumentVersions(get,inst).find(v=>M.versionDocId(v)===r.versionId)||null;
+    if(effV&&effV.status!=='DRAFT'&&inst.draftVersionId!==r.versionId){
+     accessLevel=M.versionAccessLevel(effV,inst);
+     if(subjectCanReadAccessLevel(accessLevel,audiences)){
+      matchedVersion=effV;
+      versionReadable=true;
+     }
+    }
+   }
+   return {
+    id:r.id,
+    instrumentId:r.instrumentId,
+    versionId:r.versionId,
+    versionLabel:r.versionLabel,
+    versionNumber:r.versionNumber||null,
+    versionBindingKey:r.versionBindingKey,
+    documentTitle:r.documentTitle||inst?.title||r.instrumentId,
+    documentCategory:r.documentCategory||(inst?Cat.instrumentCategory(inst):'POLICY'),
+    documentSubtype:r.documentSubtype||inst?.documentSubtype||null,
+    publicSlug:r.publicSlug||inst?.publicSlug||null,
+    mode:r.mode,
+    decision:r.decision,
+    meaning:r.meaning,
+    purposeId:r.purposeId||null,
+    purposeSummary:r.purposeSummary||'',
+    at:r.at,
+    operationId:r.operationId,
+    previousRecordId:r.previousRecordId||null,
+    lifecycleStatus,
+    canRevoke:Boolean(controlActive&&active&&active.revocable&&active.latestRecord?.id===r.id),
+    accessLevel,
+    versionReadable,
+    canonicalFormat:versionReadable?(matchedVersion.canonicalFormat||inst?.canonicalFormat||'OFFICIAL_PDF'):null,
+    structuredContent:versionReadable?(matchedVersion.structuredContent||null):null,
+    summary:versionReadable?(matchedVersion.summary||''):'',
+    description:versionReadable?(matchedVersion.description||inst?.description||''):'',
+    publicUrl:versionReadable?(matchedVersion.publicUrl||matchedVersion.pdfUrl||''):'',
+    hasOfficialPdf:Boolean(versionReadable&&matchedVersion?.officialFile?.fileId),
+    officialFileId:versionReadable?(matchedVersion?.officialFile?.fileId||null):null,
+    officialPdfSha256:versionReadable?(matchedVersion?.officialFile?.sha256||null):null
+   };
+  });
+ }
+
+ function inertStatus(now,subject,reason,history=[]){
   return {
    schemaVersion:'document-manifestation-status-v1',
    enabled:false,
    blockingEnforced:false,
+   presentationPublicAvailabilityEnabled:false,
    disabledReason:reason||'CONTROL_INACTIVE',
    evaluatedAt:now,
    timezone:'America/Cuiaba',
    subject:{subjectKey:subject?.subjectKey||null,subjectKind:subject?.subjectKind||null,audiences:subject?.audiences||[]},
    pending:[],
    activeDocuments:[],
-   history:[],
+   history,
    restrictions:{active:false,blocked:false,pendingBlockingCount:0,blockingDocumentIds:[],message:null}
   };
  }
@@ -200,12 +292,18 @@ function f4DocumentManifestations_(){
  function evaluateStatus(get,o,now,includeHistory=false){
   const subject=resolveSubject(get,o.config,o.identity,now);
   const c=validateControl(get(CONTROL),o.config,now,true);
-  if(!c)return inertStatus(now,subject,'CONTROL_INACTIVE');
+  if(!c){
+   const rawHistory=includeHistory&&!subject.isTechnical
+    ?buildHistoryView(get,readSubjectRecords(get,subject,true).records,null,subject.audiences,false)
+    :[];
+   return inertStatus(now,subject,'CONTROL_INACTIVE',rawHistory);
+  }
   if(subject.isTechnical){
    return {
     schemaVersion:'document-manifestation-status-v1',
     enabled:true,
     blockingEnforced:c.blockingEnforced===true,
+    presentationPublicAvailabilityEnabled:c.presentationPublicAvailabilityEnabled===true,
     evaluatedAt:now,
     timezone:'America/Cuiaba',
     subject:{subjectKey:subject.subjectKey,subjectKind:subject.subjectKind,audiences:[]},
@@ -218,7 +316,7 @@ function f4DocumentManifestations_(){
 
   const todayDate=Cal.civilDate(now);
   const normIdx=get(M.INDEX);
-  const {records}=readSubjectRecords(get,subject.subjectKey,includeHistory);
+  const {records}=readSubjectRecords(get,subject,includeHistory);
   const activeDocuments=[];
   const pending=[];
   const activeByInstrument=new Map();
@@ -240,8 +338,7 @@ function f4DocumentManifestations_(){
    if(mCfg.mode==='NONE')continue;
 
    const accessLevel=M.versionAccessLevel(vigenteVer,inst);
-   if(accessLevel==='BOARD_ONLY'&&!subject.audiences.includes('BOARD'))continue;
-   if(accessLevel==='MEMBERS_ONLY'&&!['ACTIVE_MEMBER','BOARD','EGRESSO','COLLABORATOR'].some(a=>subject.audiences.includes(a)))continue;
+   if(!subjectCanReadAccessLevel(accessLevel,subject.audiences))continue;
    if(!mCfg.targetAudiences.some(a=>subject.audiences.includes(a)))continue;
 
    const bindingKey=bindingKeyForVersion(inst,vigenteVer);
@@ -304,49 +401,14 @@ function f4DocumentManifestations_(){
    if(isPending)pending.push(docView);
   }
 
-  const revokedTargets=new Set(records.filter(r=>r.decision==='REVOKE'&&r.previousRecordId).map(r=>r.previousRecordId));
-  const history=[...records].reverse().map(r=>{
-   const active=activeByInstrument.get(r.instrumentId)||null;
-   const inst=get('institutionalNormInstruments/'+r.instrumentId);
-   let lifecycleStatus='HISTORY_ONLY';
-   if(revokedTargets.has(r.id)||r.decision==='REVOKE'){
-    lifecycleStatus='REVOKED';
-   }else if(!inst||['ARCHIVED','REVOKED','REPLACED'].includes(inst.lifecycleState)){
-    lifecycleStatus='DOCUMENT_INACTIVE';
-   }else if(active&&active.latestRecord?.id===r.id){
-    lifecycleStatus=r.decision==='DECLINE'?'DECLINED':'ACTIVE';
-   }else if(active&&!active.eligibleBindingKeys.includes(r.versionBindingKey)){
-    lifecycleStatus='SUPERSEDED_BY_MATERIAL_UPDATE';
-   }
-   return {
-    id:r.id,
-    instrumentId:r.instrumentId,
-    versionId:r.versionId,
-    versionLabel:r.versionLabel,
-    versionNumber:r.versionNumber||null,
-    versionBindingKey:r.versionBindingKey,
-    documentTitle:r.documentTitle||inst?.title||r.instrumentId,
-    documentCategory:r.documentCategory||(inst?Cat.instrumentCategory(inst):'POLICY'),
-    documentSubtype:r.documentSubtype||inst?.documentSubtype||null,
-    publicSlug:r.publicSlug||inst?.publicSlug||null,
-    mode:r.mode,
-    decision:r.decision,
-    meaning:r.meaning,
-    purposeId:r.purposeId||null,
-    purposeSummary:r.purposeSummary||'',
-    at:r.at,
-    operationId:r.operationId,
-    previousRecordId:r.previousRecordId||null,
-    lifecycleStatus,
-    canRevoke:Boolean(active&&active.revocable&&active.latestRecord?.id===r.id)
-   };
-  });
+  const history=buildHistoryView(get,records,activeByInstrument,subject.audiences,true);
 
   const blockingDocs=pending.filter(d=>d.blocking===true);
   return {
    schemaVersion:'document-manifestation-status-v1',
    enabled:true,
    blockingEnforced:c.blockingEnforced===true,
+   presentationPublicAvailabilityEnabled:c.presentationPublicAvailabilityEnabled===true,
    evaluatedAt:now,
    timezone:'America/Cuiaba',
    subject:{subjectKey:subject.subjectKey,subjectKind:subject.subjectKind,audiences:subject.audiences},
@@ -573,8 +635,10 @@ function f4DocumentManifestations_(){
   const todayDate=Cal.civilDate(now);
   const bindings=Array.isArray(scanData?.bindings)?scanData.bindings:[];
   const states=Array.isArray(scanData?.states)?scanData.states:[];
+  const sessions=Array.isArray(scanData?.sessions)?scanData.sessions:[];
   const stateByPid=new Map(states.map(s=>[s.idPessoa,s]));
   const boundSubjects=[];
+  const seenPids=new Set();
   for(const b of bindings){
    if(!b||b.active!==true||!C.id(b.idPessoa))continue;
    const cur=stateByPid.get(b.idPessoa);
@@ -596,7 +660,14 @@ function f4DocumentManifestations_(){
    }
    const rel=get('memberInstitutionalRelations/'+b.idPessoa);
    if(hasActiveInstitutionalRelation(rel,todayDate))aud.add('COLLABORATOR');
-   boundSubjects.push({subjectKey:b.idPessoa,audiences:[...aud]});
+   seenPids.add(b.idPessoa);
+   boundSubjects.push({subjectKey:b.idPessoa,uid:b.uid||null,audiences:[...aud]});
+  }
+  for(const s of sessions){
+   if(!s||s.schemaVersion!=='member-enrollment-session-v1'||s.projectId!==o.config.projectId||!C.id(s.personId)||!C.id(s.uid))continue;
+   if(seenPids.has(s.personId))continue;
+   seenPids.add(s.personId);
+   boundSubjects.push({subjectKey:s.personId,uid:s.uid,audiences:['ALL_AUTHENTICATED','CANDIDATE']});
   }
   return boundSubjects;
  }
@@ -610,6 +681,7 @@ function f4DocumentManifestations_(){
     enabled:false,
     blockingEnforced:false,
     evaluatedAt:now,
+    denominatorScope:'BOUND_IDENTITIES_AND_ACTIVE_ENROLLMENTS',
     itemsByInstrument:{}
    };
   }
@@ -619,36 +691,60 @@ function f4DocumentManifestations_(){
   const records=Array.isArray(scanData?.records)?scanData.records:[];
   const recById=new Map(records.map(r=>[r.id,r]));
   const boundSubjects=Array.isArray(scanData?.resolvedSubjects)
-   ?scanData.resolvedSubjects.map(s=>({subjectKey:s.subjectKey,audiences:new Set(Array.isArray(s.audiences)?s.audiences:[])}))
-   :resolveSummarySubjects(get,scanData,o,now).map(s=>({subjectKey:s.subjectKey,audiences:new Set(s.audiences)}));
+   ?scanData.resolvedSubjects.map(s=>({subjectKey:s.subjectKey,uid:s.uid||null,audiences:new Set(Array.isArray(s.audiences)?s.audiences:[])}))
+   :resolveSummarySubjects(get,scanData,o,now).map(s=>({subjectKey:s.subjectKey,uid:s.uid||null,audiences:new Set(s.audiences)}));
+
+  const uidToCanonical=new Map();
+  for(const s of boundSubjects){
+   if(s.uid&&!String(s.subjectKey).startsWith('UID_'))uidToCanonical.set(s.uid,s.subjectKey);
+  }
+  const recordsByCanonical=new Map();
+  for(const ix of indexes){
+   if(!ix||!Array.isArray(ix.recordIds))continue;
+   const isPreBindUid=typeof ix.subjectKey==='string'&&ix.subjectKey.startsWith('UID_');
+   const foldedTarget=isPreBindUid&&ix.uid&&uidToCanonical.has(ix.uid)?uidToCanonical.get(ix.uid):ix.subjectKey;
+   let list=recordsByCanonical.get(foldedTarget);
+   if(!list){list=[];recordsByCanonical.set(foldedTarget,list);}
+   for(const id of ix.recordIds){
+    const rec=recById.get(id);
+    if(!rec)continue;
+    if(isPreBindUid&&foldedTarget!==ix.subjectKey&&rec.actorUid!==ix.uid)continue;
+    list.push(rec);
+   }
+  }
 
   const itemsByInstrument={};
   for(const instrumentId of normIdx?.instrumentIds||[]){
    const inst=get('institutionalNormInstruments/'+instrumentId);
    if(!inst||inst.schemaVersion!=='institutional-norm-instrument-v1')continue;
    if(['DRAFT','ARCHIVED','REVOKED','REPLACED'].includes(inst.lifecycleState))continue;
+   if(inst.revocation?.effectiveFrom&&inst.revocation.effectiveFrom<=todayDate)continue;
+   if(inst.replacement?.effectiveFrom&&inst.replacement.effectiveFrom<=todayDate)continue;
    const allVersions=M.instrumentVersions(get,inst);
    const vigenteVer=allVersions.find(v=>M.versionValidityState(v,allVersions,inst,todayDate)==='VIGENTE')||null;
    if(!vigenteVer)continue;
    const rawVer=get('institutionalNormVersions/'+M.versionDocId(vigenteVer));
    const mCfg=effectiveManifestConfig(rawVer,vigenteVer,inst);
    if(mCfg.mode==='NONE')continue;
+   const accessLevel=M.versionAccessLevel(vigenteVer,inst);
    const lineageKeys=editorialLineageKeys(get,inst,vigenteVer,mCfg);
 
    const coveredSubjects=new Set();
    for(const s of boundSubjects){
+    if(!subjectCanReadAccessLevel(accessLevel,s.audiences))continue;
     if(mCfg.targetAudiences.some(a=>s.audiences.has(a)))coveredSubjects.add(s.subjectKey);
    }
-   let confirmedCount=0,declinedCount=0,revokedCount=0;
-   for(const ix of indexes){
-    if(!coveredSubjects.has(ix.subjectKey)){
-     const subjectRecs=(ix.recordIds||[]).map(id=>recById.get(id)).filter(r=>r&&r.instrumentId===inst.id&&lineageKeys.has(r.versionBindingKey));
-     if(!subjectRecs.length)continue;
-     coveredSubjects.add(ix.subjectKey);
-    }
-    const matching=(ix.recordIds||[]).map(id=>recById.get(id)).filter(r=>r&&r.instrumentId===inst.id&&lineageKeys.has(r.versionBindingKey)&&TERMINAL_RECORD_DECISIONS.has(r.decision)).sort((a,b)=>(a.at||0)-(b.at||0));
+   let confirmedCount=0,declinedCount=0,revokedCount=0,formerlyCoveredCount=0;
+   for(const [subjectKey,subjectRecords] of recordsByCanonical.entries()){
+    const matching=subjectRecords
+     .filter(r=>r&&r.instrumentId===inst.id&&lineageKeys.has(r.versionBindingKey)&&TERMINAL_RECORD_DECISIONS.has(r.decision))
+     .sort((a,b)=>(a.at||0)-(b.at||0)||String(a.id).localeCompare(String(b.id)));
     const latest=matching.at(-1);
     if(!latest)continue;
+    if(!coveredSubjects.has(subjectKey)){
+     formerlyCoveredCount++;
+     continue;
+    }
     if(latest.decision==='CONFIRM')confirmedCount++;
     else if(latest.decision==='DECLINE'&&mCfg.mode==='SPECIFIC_CONSENT')declinedCount++;
     else if(latest.decision==='REVOKE'&&mCfg.mode==='SPECIFIC_CONSENT')revokedCount++;
@@ -656,18 +752,23 @@ function f4DocumentManifestations_(){
    const coveredCount=coveredSubjects.size;
    const completedCount=confirmedCount+declinedCount+revokedCount;
    const pendingCount=Math.max(0,coveredCount-completedCount);
+   const unenumerableAudiences=mCfg.targetAudiences.filter(a=>['PUBLIC_VISITOR'].includes(a));
    itemsByInstrument[inst.id]={
     instrumentId:inst.id,
     versionId:M.versionDocId(vigenteVer),
     versionNumber:vigenteVer.versionNumber||rawVer?.versionNumber||null,
     mode:mCfg.mode,
     targetAudiences:mCfg.targetAudiences,
+    accessLevel,
     blockingEnforced:mCfg.blockingEnforced===true,
     coveredCount,
     confirmedCount,
     declinedCount,
     revokedCount,
-    pendingCount
+    pendingCount,
+    formerlyCoveredCount,
+    denominatorScope:'BOUND_IDENTITIES_AND_ACTIVE_ENROLLMENTS',
+    unenumerableAudiences
    };
   }
   return {
@@ -675,44 +776,92 @@ function f4DocumentManifestations_(){
    enabled:Boolean(c),
    blockingEnforced:Boolean(c?.blockingEnforced),
    evaluatedAt:now,
+   denominatorScope:'BOUND_IDENTITIES_AND_ACTIVE_ENROLLMENTS',
    itemsByInstrument
   };
+ }
+
+ function presentationPublicAvailabilityPolicy(get,config,now){
+  const c=validateControl(get(CONTROL),config,now,true);
+  if(!c||c.presentationPublicAvailabilityEnabled!==true){
+   return {enabled:false,policyAvailable:false,document:null};
+  }
+  const todayDate=Cal.civilDate(now);
+  const normIdx=get(M.INDEX);
+  for(const instrumentId of normIdx?.instrumentIds||[]){
+   const inst=get('institutionalNormInstruments/'+instrumentId);
+   if(!inst||inst.schemaVersion!=='institutional-norm-instrument-v1')continue;
+   if(['DRAFT','ARCHIVED','REVOKED','REPLACED'].includes(inst.lifecycleState))continue;
+   if(inst.revocation?.effectiveFrom&&inst.revocation.effectiveFrom<=todayDate)continue;
+   if(inst.replacement?.effectiveFrom&&inst.replacement.effectiveFrom<=todayDate)continue;
+   if(Cat.instrumentCategory(inst)!=='POLICY')continue;
+   const allVersions=M.instrumentVersions(get,inst);
+   const vigenteVer=allVersions.find(v=>M.versionValidityState(v,allVersions,inst,todayDate)==='VIGENTE')||null;
+   if(!vigenteVer||vigenteVer.status==='DRAFT')continue;
+   const vid=M.versionDocId(vigenteVer);
+   const rawVer=get('institutionalNormVersions/'+vid);
+   const mCfg=effectiveManifestConfig(rawVer,vigenteVer,inst);
+   if(mCfg.mode==='SPECIFIC_CONSENT'&&mCfg.purposeId==='PRESENTATION_MATERIAL_PUBLIC_AVAILABILITY'){
+    return {
+     enabled:true,
+     policyAvailable:true,
+     document:{
+      instrumentId:inst.id,
+      versionId:vid,
+      versionLabel:vigenteVer.version,
+      versionNumber:vigenteVer.versionNumber||rawVer?.versionNumber||null,
+      versionBindingKey:bindingKeyForVersion(inst,vigenteVer),
+      title:vigenteVer.officialDenomination||inst.title,
+      purposeId:mCfg.purposeId,
+      purposeSummary:mCfg.purposeSummary||'',
+      note:mCfg.note||''
+     }
+    };
+   }
+  }
+  return {enabled:true,policyAvailable:false,document:null};
  }
 
  function authorizeAttachment(get,o,now,input){
   C.exact(input,['instrumentId','versionId','fileId']);
   N(C.id(input.instrumentId)&&C.id(input.versionId)&&C.id(input.fileId),'COMMAND_PAYLOAD_INVALID');
-  const status=evaluateStatus(get,o,now,false);
-  N(status.enabled===true,'PILOT_DISABLED');
-  const match=status.activeDocuments.find(d=>d.instrumentId===input.instrumentId&&d.versionId===input.versionId);
-  N(match,'AUTHORIZATION_DENIED');
+  const subject=resolveSubject(get,o.config,o.identity,now);
+  N(!subject.isTechnical,'AUTHORIZATION_DENIED');
   const inst=get('institutionalNormInstruments/'+input.instrumentId);N(inst,'RESOURCE_NOT_FOUND');
+  N(inst.lifecycleState!=='DRAFT'&&inst.draftVersionId!==input.versionId,'AUTHORIZATION_DENIED');
   const vEff=M.instrumentVersions(get,inst).find(v=>M.versionDocId(v)===input.versionId)||null;
   const rawV=get('institutionalNormVersions/'+input.versionId);
+  N(vEff&&vEff.status!=='DRAFT','AUTHORIZATION_DENIED');
+  const accessLevel=M.versionAccessLevel(vEff,inst);
+  N(subjectCanReadAccessLevel(accessLevel,subject.audiences),'AUTHORIZATION_DENIED');
+  const status=evaluateStatus(get,o,now,false);
+  const inActive=status.enabled===true&&status.activeDocuments.some(d=>d.instrumentId===input.instrumentId&&d.versionId===input.versionId);
+  const inHistory=!inActive&&readSubjectRecords(get,subject,true).records.some(r=>r.instrumentId===input.instrumentId&&r.versionId===input.versionId);
+  N(inActive||inHistory,'AUTHORIZATION_DENIED');
   const file=vEff?.officialFile?.fileId===input.fileId?vEff.officialFile:rawV?.officialFile?.fileId===input.fileId?rawV.officialFile:(vEff?.editorialRevisions||rawV?.editorialRevisions||[]).find(er=>er.officialFile?.fileId===input.fileId)?.officialFile||null;
   N(file&&file.fileId===input.fileId&&file.mime==='application/pdf','RESOURCE_NOT_FOUND');
   return file;
  }
 
- return {CONTROL,INDEX,RECORDS,DECISION_VALUES,validateControl,resolveSubject,evaluateStatus,record,authorizeSummary,resolveSummarySubjects,computeSummary,authorizeAttachment};
+ return {CONTROL,INDEX,RECORDS,DECISION_VALUES,validateControl,resolveSubject,evaluateStatus,record,authorizeSummary,resolveSummarySubjects,computeSummary,presentationPublicAvailabilityPolicy,authorizeAttachment};
 }
 
-// Canonical proportional access gate: blocks only non-essential operational/admin calls
+// Canonical proportional access gate: blocks only non-essential/restrictable operations
 // when control.enabled === true && control.blockingEnforced === true AND a blocking
 // TERMOS_DE_USO (POLICY + ACCEPTANCE + blockingEnforced) manifestation is pending.
-// Never suspends links, roles, self profile, corrections, attendance/frequency/justifications,
-// presentation material delivery, voluntary exit, or enrollment itself.
+// Preserves both ESSENTIAL_SELF (titular rights/obligations) and ESSENTIAL_INSTITUTIONAL
+// (statutory attendance, justification review, defense/RH manifestation, voluntary exit processing, norm contestation).
 function f4DocumentManifestationGate_(){
  const C=f4Core_(),N=C.need,DM=f4DocumentManifestations_();
- const ALWAYS_ALLOWED_ACTIONS=new Set([
+ const ALWAYS_ALLOWED_ACTIONS=[
   'documentManifestationStatus','documentManifestationRecord','documentManifestationHistory','documentManifestationSummary','documentManifestationAttachment',
   'status','recover','memberStatus','memberRecover','storageStatus','storageNotice',
   'institutionalNormStatus','institutionalNormAttachment',
   'institutionalRegistryStatus','institutionalGovernanceStatus','institutionalParameterStatus','institutionalVisibilityStatus','institutionalStatus',
   'editorialStatus','memberCourseCatalogStatus','memberBindingStatus','projectionStatus',
   'memberEnrollmentOpen','memberEnrollmentRead','memberEnrollmentPrepare'
- ]);
- const ESSENTIAL_ACT_READ_ROUTES=new Set([
+ ];
+ const ESSENTIAL_SELF_ACT_READ_ROUTES=[
   '/act/context',
   '/members/own',
   '/members/operational-context',
@@ -725,61 +874,166 @@ function f4DocumentManifestationGate_(){
   '/v2/minha-frequencia',
   '/v2/minhas-apresentacoes',
   '/v2/apresentacoes/pendencias',
+  '/v2/apresentacoes/eixos',
+  '/v2/apresentacoes/material/historico',
+  '/v2/apresentacoes/compatibilidade',
+  '/v2/apresentacoes/finalizacao',
   '/v2/justificativas/pendencias',
   '/v2/justificativas/config',
   '/atividades/detalhes-preload',
   '/atividades/detalhe',
   '/atividades/acoes-proprias'
- ]);
- const ESSENTIAL_MEMBER_ROUTES=new Set([
+ ];
+ const ESSENTIAL_INSTITUTIONAL_ACT_READ_ROUTES=[
+  '/atividades/chamada',
+  '/admin/justificativas/janelas',
+  '/admin/frequencia-rh',
+  '/admin/frequencia-rh/providencias',
+  '/admin/correcoes-cadastrais',
+  '/admin/correcoes-cadastrais/detalhe',
+  '/admin/solicitacoes-vinculo',
+  '/admin/solicitacoes-vinculo/detalhe'
+ ];
+ const ESSENTIAL_SELF_MEMBER_ROUTES=[
   '/meu-perfil/salvar',
   '/meu-perfil/correcoes/solicitar',
   '/meu-perfil/correcoes/acao',
   '/meu-vinculo/solicitar-desligamento',
   '/meu-vinculo/solicitar-suspensao',
   '/meu-vinculo/solicitacoes/acao'
- ]);
- const ESSENTIAL_MEMBER_COMMANDS=new Set([
+ ];
+ const ESSENTIAL_INSTITUTIONAL_MEMBER_ROUTES=[
+  '/admin/correcoes-cadastrais/acao',
+  '/admin/solicitacoes-vinculo/acao',
+  '/admin/frequencia-rh/providencia'
+ ];
+ const ESSENTIAL_SELF_MEMBER_COMMANDS=[
   'members.self.update',
-  'members.profile.correct',
   'members.voluntary.submit',
-  'members.membership.voluntaryExit',
+  'members.voluntary.review',
   'members.onboarding.complete'
- ]);
- const ESSENTIAL_ACT_COMMANDS=new Set([
+ ];
+ const ESSENTIAL_INSTITUTIONAL_MEMBER_COMMANDS=[
+  'members.profile.correct',
+  'members.membership.voluntaryExit',
+  'members.attendance.record'
+ ];
+ const ESSENTIAL_SELF_ACT_COMMANDS=[
   'ACT.ATTENDANCE_JUSTIFICATION_REQUEST',
   'ACT.ATTENDANCE_PROOF_UPLOAD_REQUEST',
   'ACT.ARTIFACT_UPLOAD_REQUEST',
   'ACT.MATERIAL_SUBMIT',
-  'ACT.MATERIAL_CORRECTION_SUBMIT'
- ]);
- const ESSENTIAL_FLOW_ROUTES=new Set([
+  'ACT.MATERIAL_CORRECTION_SUBMIT',
+  'ACT.THEME_SUBMIT',
+  'ACT.THEME_COMPLEMENT',
+  'ACT.THEME_WITHDRAW',
+  'ACT.THEME_REGULARIZE',
+  'ACT.FINAL_TITLE_CONFIRM',
+  'ACT.COMPATIBILITY_REQUEST'
+ ];
+ const ESSENTIAL_INSTITUTIONAL_ACT_COMMANDS=[
+  'ACT.ATTENDANCE_ROSTER_APPLY',
+  'ACT.ATTENDANCE_SAVE_DRAFT',
+  'ACT.ATTENDANCE_FINALIZE',
+  'ACT.ATTENDANCE_RECORD',
+  'ACT.ATTENDANCE_CORRECT',
+  'ACT.ATTENDANCE_JUSTIFICATION_DECIDE',
+  'ACT.ATTENDANCE_EXCEPTIONAL_WINDOW_OPEN',
+  'ACT.ATTENDANCE_EXCEPTIONAL_WINDOW_CLOSE'
+ ];
+ const ESSENTIAL_FLOW_ROUTES=[
   '/v2/justificativas/documento/iniciar',
   '/v2/justificativas/enviar',
+  '/v2/justificativas/analisar',
   '/v2/apresentacoes/material/iniciar',
-  '/v2/apresentacoes/material/submeter'
- ]);
- const ESSENTIAL_DOWNLOAD_ROUTES=new Set([
+  '/v2/apresentacoes/material/submeter',
+  '/v2/apresentacoes/titulo-eixo/enviar',
+  '/v2/apresentacoes/titulo-eixo/regularizar',
+  '/v2/apresentacoes/titulo-eixo/retirar',
+  '/v2/apresentacoes/finalizacao',
+  '/v2/apresentacoes/compatibilidade',
+  '/atividades/chamada/preparar',
+  '/atividades/chamada/salvar',
+  '/admin/justificativas/janelas/abrir',
+  '/admin/justificativas/janelas/encerrar'
+ ];
+ const ESSENTIAL_DOWNLOAD_ROUTES=[
   '/v2/justificativas/documento/arquivo',
   '/v2/apresentacoes/material/arquivo'
- ]);
+ ];
+ const ESSENTIAL_PROJECTION_VIEW_EXACT=['frequency'];
+ const ALWAYS_ALLOWED_SET=new Set(ALWAYS_ALLOWED_ACTIONS);
+ const ACT_READ_SET=new Set([...ESSENTIAL_SELF_ACT_READ_ROUTES,...ESSENTIAL_INSTITUTIONAL_ACT_READ_ROUTES]);
+ const MEMBER_SELF_ROUTE_SET=new Set(ESSENTIAL_SELF_MEMBER_ROUTES);
+ const MEMBER_INST_ROUTE_SET=new Set(ESSENTIAL_INSTITUTIONAL_MEMBER_ROUTES);
+ const ACT_CMD_SET=new Set([...ESSENTIAL_SELF_ACT_COMMANDS,...ESSENTIAL_INSTITUTIONAL_ACT_COMMANDS]);
+ const FLOW_ROUTE_SET=new Set(ESSENTIAL_FLOW_ROUTES);
+ const DOWNLOAD_ROUTE_SET=new Set(ESSENTIAL_DOWNLOAD_ROUTES);
 
- function isOperationUnconditionallyAllowed(get,action,request){
-  if(ALWAYS_ALLOWED_ACTIONS.has(action))return true;
-  if(action==='actRead'&&ESSENTIAL_ACT_READ_ROUTES.has(request?.route))return true;
-  if(action==='memberPrepare'&&ESSENTIAL_MEMBER_ROUTES.has(request?.route)){
-   if(request.route==='/meu-vinculo/solicitacoes/acao'&&request?.payload?.action&&!['CANCEL_SELF','COMPLEMENT'].includes(request.payload.action))return false;
+ function catalog(){
+  return {
+   alwaysAllowedActions:ALWAYS_ALLOWED_ACTIONS,
+   essentialSelfActReadRoutes:ESSENTIAL_SELF_ACT_READ_ROUTES,
+   essentialInstitutionalActReadRoutes:ESSENTIAL_INSTITUTIONAL_ACT_READ_ROUTES,
+   essentialSelfMemberRoutes:ESSENTIAL_SELF_MEMBER_ROUTES,
+   essentialInstitutionalMemberRoutes:ESSENTIAL_INSTITUTIONAL_MEMBER_ROUTES,
+   essentialSelfMemberCommands:ESSENTIAL_SELF_MEMBER_COMMANDS,
+   essentialInstitutionalMemberCommands:ESSENTIAL_INSTITUTIONAL_MEMBER_COMMANDS,
+   essentialSelfActCommands:ESSENTIAL_SELF_ACT_COMMANDS,
+   essentialInstitutionalActCommands:ESSENTIAL_INSTITUTIONAL_ACT_COMMANDS,
+   essentialFlowRoutes:ESSENTIAL_FLOW_ROUTES,
+   essentialDownloadRoutes:ESSENTIAL_DOWNLOAD_ROUTES,
+   essentialProjectionViewsExact:ESSENTIAL_PROJECTION_VIEW_EXACT
+  };
+ }
+
+ function isFastAllowed(action,request){
+  if(ALWAYS_ALLOWED_SET.has(action))return true;
+  if(action==='actRead'&&ACT_READ_SET.has(request?.route))return true;
+  if(action==='projectionRecover'){
+   const vid=request?.viewId;
+   if(ESSENTIAL_PROJECTION_VIEW_EXACT.includes(vid)||(/^activity_[A-Za-z0-9_-]{1,128}$/.test(vid||'')))return true;
+   return false;
+  }
+  if((action==='institutionalNormPreview'||action==='institutionalNormExecute')&&request?.input?.action==='NORM_UPDATE_CONTEST')return true;
+  if(action==='memberPrepare'){
+   const r=request?.route;
+   if(MEMBER_SELF_ROUTE_SET.has(r)){
+    if(r==='/meu-vinculo/solicitacoes/acao')return ['CANCEL_SELF','COMPLEMENT'].includes(request?.payload?.action);
+    return true;
+   }
+   if(MEMBER_INST_ROUTE_SET.has(r)){
+    if(r==='/admin/frequencia-rh/providencia')return request?.payload?.action==='MANIFESTATION';
+    return true;
+   }
+   return false;
+  }
+  if(action==='memberExecute'){
+   const cmd=request?.commandType;
+   if(cmd==='members.self.update'||cmd==='members.voluntary.submit'||cmd==='members.onboarding.complete'||cmd==='members.membership.voluntaryExit')return true;
+   if(cmd==='members.voluntary.review')return ['CANCEL_SELF','COMPLEMENT','APPROVE','REJECT','REQUEST_COMPLEMENT','RETURN','ACKNOWLEDGE'].includes(request?.payload?.action);
+   if(cmd==='members.profile.correct')return request?.payload?.operation==='CORRECTION_REQUEST';
+   if(cmd==='members.attendance.record')return request?.payload?.action==='MANIFESTATION';
+   return false;
+  }
+  if(['prepare','execute','preview','flowPrepare','flowPortalPrepare'].includes(action)&&ACT_CMD_SET.has(request?.commandType))return true;
+  if(['flowPrepare','flowPortalPrepare','flowRoute','flowPreview','activityRoute'].includes(action)&&FLOW_ROUTE_SET.has(request?.route)){
+   if(request.route==='/v2/apresentacoes/finalizacao')return request?.payload?.acao==='TITULO';
+   if(request.route==='/v2/apresentacoes/compatibilidade')return request?.payload?.action==='REQUEST';
+   if(request.route==='/atividades/chamada/salvar')return ['SALVAR','FINALIZAR','REGISTRAR','CORRIGIR'].includes(request?.payload?.operacao);
    return true;
   }
-  if((action==='memberPrepare'||action==='memberExecute')&&ESSENTIAL_MEMBER_COMMANDS.has(request?.commandType))return true;
-  if(['prepare','execute','preview','flowPrepare','flowPortalPrepare'].includes(action)&&ESSENTIAL_ACT_COMMANDS.has(request?.commandType))return true;
-  if(['flowPrepare','flowPortalPrepare','flowRoute','flowPreview','activityRoute'].includes(action)&&ESSENTIAL_FLOW_ROUTES.has(request?.route))return true;
-  if(['storageDownload','workspaceDownload'].includes(action)&&ESSENTIAL_DOWNLOAD_ROUTES.has(request?.route))return true;
+  if(['storageDownload','workspaceDownload'].includes(action)&&DOWNLOAD_ROUTE_SET.has(request?.route))return true;
+  return false;
+ }
+
+ function isOperationUnconditionallyAllowed(get,action,request){
+  if(isFastAllowed(action,request))return true;
   if(['storageStart','storageChunk','storageFinalize'].includes(action)){
    const effectId=typeof request?.effectRef?.id==='string'?request.effectRef.id:typeof request?.effectId==='string'?request.effectId:null;
    if(effectId&&C.id(effectId)){
     const out=get('jobOutbox/'+effectId);
-    if(out&&['ATTENDANCE_PROOF','PRESENTATION_MATERIAL'].includes(out.details?.purpose))return true;
+    if(out&&(['ATTENDANCE_PROOF','PRESENTATION_MATERIAL'].includes(out.details?.purpose)||(!out.details?.purpose&&!out.details?.administrativeRegistration&&out.targetRef?.kind==='presentation'&&Boolean(out.details?.requirementRevisionRef))))return true;
    }
   }
   return false;
@@ -796,5 +1050,5 @@ function f4DocumentManifestationGate_(){
   return {blocked:false,pendingBlockingCount:0};
  }
 
- return {isOperationUnconditionallyAllowed,checkAccess};
+ return {catalog,isFastAllowed,isOperationUnconditionallyAllowed,checkAccess};
 }
