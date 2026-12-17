@@ -19,7 +19,7 @@ function f4InstitutionalDocumentCatalog_(){
  const CANONICAL_FORMATS=['OFFICIAL_PDF','STRUCTURED_TEXT','HYBRID'];
  const CHANGE_NATURES=['MATERIAL','EDITORIAL'];
  const MANIFESTATION_MODES=['NONE','ACCEPTANCE','ACKNOWLEDGMENT','SPECIFIC_CONSENT'];
- const TARGET_AUDIENCES=['PUBLIC_VISITOR','CANDIDATE','ACTIVE_MEMBER','BOARD'];
+ const TARGET_AUDIENCES=['PUBLIC_VISITOR','CANDIDATE','ACTIVE_MEMBER','EGRESSO','BOARD','COLLABORATOR','ALL_AUTHENTICATED'];
  const ACCESS_LEVELS=['PUBLIC','MEMBERS_ONLY','BOARD_ONLY'];
  const DOC_ACTIONS=['DOC_REGISTER','DOC_DRAFT_SAVE','DOC_DRAFT_DISCARD','DOC_PUBLISH','DOC_ARCHIVE_OR_REVOKE'];
  const RESERVED_SLUGS=new Set(['inicio','home','about','sobre','historia','normas','documentos','contato','eixos-tematicos','equipe','parceiros','processo-seletivo','login','ingresso','avaliacao-egresso','meu-perfil','minha-situacao','atividades']);
@@ -95,21 +95,36 @@ function f4InstitutionalDocumentCatalog_(){
   return {normalized,contentSha256:hash(normalized)};
  }
 
- function validateManifestationConfig(cfg){
+ function validateManifestationConfig(cfg,opts){
+  const context=opts&&typeof opts==='object'?opts:{};
   if(cfg===null||cfg===undefined){
    return {mode:'NONE',targetAudiences:[],blockingEnforced:false,note:''};
   }
   N(cfg&&typeof cfg==='object'&&!Array.isArray(cfg),'COMMAND_PAYLOAD_INVALID');
-  C.exact(cfg,['mode','targetAudiences','blockingEnforced',...(Object.hasOwn(cfg,'note')?['note']:[])]);
-  N(MANIFESTATION_MODES.includes(cfg.mode),'COMMAND_PAYLOAD_INVALID');
-  // Blocking acceptances/effects remain deliberately disabled in Etapa 3A-3B (reserved for Block 3C).
-  N(cfg.blockingEnforced===false,'COMMAND_PAYLOAD_INVALID');
+  const optKeys=['note','purposeId','purposeSummary'].filter(k=>Object.hasOwn(cfg,k));
+  C.exact(cfg,['mode','targetAudiences','blockingEnforced',...optKeys]);
+  N(MANIFESTATION_MODES.includes(cfg.mode)&&typeof cfg.blockingEnforced==='boolean','COMMAND_PAYLOAD_INVALID');
+  const allowBlocking=cfg.blockingEnforced===true&&context.documentCategory==='POLICY'&&context.documentSubtype==='TERMOS_DE_USO'&&cfg.mode==='ACCEPTANCE';
+  N(!cfg.blockingEnforced||allowBlocking,'COMMAND_PAYLOAD_INVALID');
   N(Array.isArray(cfg.targetAudiences)&&new Set(cfg.targetAudiences).size===cfg.targetAudiences.length&&cfg.targetAudiences.every(a=>TARGET_AUDIENCES.includes(a)),'COMMAND_PAYLOAD_INVALID');
   if(cfg.mode==='NONE')N(cfg.targetAudiences.length===0,'COMMAND_PAYLOAD_INVALID');
   else N(cfg.targetAudiences.length>=1,'COMMAND_PAYLOAD_INVALID');
   const note=Object.hasOwn(cfg,'note')&&cfg.note!==null?(N(typeof cfg.note==='string','COMMAND_PAYLOAD_INVALID'),cfg.note.trim()):'';
   if(note)N(text(note,1,400)&&!hasUnsafeMarkup(note),'COMMAND_PAYLOAD_INVALID');
-  return {mode:cfg.mode,targetAudiences:[...cfg.targetAudiences],blockingEnforced:false,note};
+  const rawPurposeId=Object.hasOwn(cfg,'purposeId')&&cfg.purposeId!==null&&cfg.purposeId!==''?cfg.purposeId:null;
+  const rawPurposeSummary=Object.hasOwn(cfg,'purposeSummary')&&cfg.purposeSummary!==null?(N(typeof cfg.purposeSummary==='string','COMMAND_PAYLOAD_INVALID'),cfg.purposeSummary.trim()):'';
+  if(cfg.mode==='SPECIFIC_CONSENT'){
+   N(rawPurposeId&&C.id(rawPurposeId)&&text(rawPurposeSummary,5,240)&&!hasUnsafeMarkup(rawPurposeSummary),'COMMAND_PAYLOAD_INVALID');
+  }else{
+   N(rawPurposeId===null&&rawPurposeSummary==='','COMMAND_PAYLOAD_INVALID');
+  }
+  return {
+   mode:cfg.mode,
+   targetAudiences:[...cfg.targetAudiences],
+   blockingEnforced:cfg.blockingEnforced===true,
+   note,
+   ...(rawPurposeId?{purposeId:rawPurposeId,purposeSummary:rawPurposeSummary}:{})
+  };
  }
 
  function nextVersionNumber(prevSemver,changeNature){
@@ -176,7 +191,7 @@ function f4InstitutionalDocumentCatalog_(){
    const annexLabel=Object.hasOwn(input,'annexLabel')&&input.annexLabel!==null&&input.annexLabel!==''?input.annexLabel:null;
    if(annexLabel!==null)N(text(annexLabel,1,80)&&!hasUnsafeMarkup(annexLabel),'COMMAND_PAYLOAD_INVALID');
    const externalAuthorityRef=validateExternalAuthorityRef(input.externalAuthorityRef,input.documentSubtype);
-   const manifestationConfig=validateManifestationConfig(input.manifestationConfig);
+   const manifestationConfig=validateManifestationConfig(input.manifestationConfig,{documentCategory:input.documentCategory,documentSubtype:input.documentSubtype});
 
    let draftSummary='',draftStructured=null,draftPublicUrl='',draftEffectiveFrom=Cal.civilDate(now),draftApprovalRef=null,draftOfficialUpload=null,draftChangeNature='MATERIAL';
    if(input.initialDraft&&typeof input.initialDraft==='object'&&!Array.isArray(input.initialDraft)){
@@ -248,7 +263,7 @@ function f4InstitutionalDocumentCatalog_(){
    const nextApprovalRef=Object.hasOwn(input,'approvalReference')?validateApprovalReference(input.approvalReference):(curDraft.approvalReference||null);
    const nextPublicUrl=Object.hasOwn(input,'publicUrl')?validatePublicUrl(input.publicUrl):(curDraft.publicUrl||'');
    const scResult=Object.hasOwn(input,'structuredContent')?validateStructuredContent(input.structuredContent):(curDraft.structuredContent?{normalized:curDraft.structuredContent,contentSha256:curDraft.contentSha256||hash(curDraft.structuredContent)}:null);
-   const nextManifestCfg=Object.hasOwn(input,'manifestationConfig')?validateManifestationConfig(input.manifestationConfig):(curDraft.manifestationConfig||instrument.manifestationConfig||validateManifestationConfig(null));
+   const nextManifestCfg=Object.hasOwn(input,'manifestationConfig')?validateManifestationConfig(input.manifestationConfig,{documentCategory:instrumentCategory(instrument),documentSubtype:instrument.documentSubtype||instrument.kind}):(curDraft.manifestationConfig||instrument.manifestationConfig||validateManifestationConfig(null));
    let officialUpload=null;
    if(Object.hasOwn(input,'officialPdf')&&input.officialPdf!==null){
     N(c.documentFilesEnabled===true,'PILOT_DISABLED');
@@ -314,15 +329,16 @@ function f4InstitutionalDocumentCatalog_(){
     assertUrlCorrespondence(effectiveUrl,effectivePdf.sha256,prevVer.publicUrl||prevVer.pdfUrl||'',prevVer.officialFile?.sha256||prevVer.contentHash||null);
    }
    assertUniqueSlug(get,idx,draft.publicSlug||instrument.publicSlug||null,instrument.id);
-   const manifestationConfig=validateManifestationConfig(draft.manifestationConfig||instrument.manifestationConfig);
+   const docSubtype=instrument.documentSubtype||instrument.kind;
+   const manifestationConfig=validateManifestationConfig(draft.manifestationConfig||instrument.manifestationConfig,{documentCategory:cat,documentSubtype:docSubtype});
    const nextParent=draft.parentDocumentId!==undefined?(draft.parentDocumentId||null):(instrument.parentDocumentId||null);
    if(cat==='POLICY'&&prevVer&&changeNature==='EDITORIAL'){
     const prevAccess=versionAccessLevel(prevVer,instrument);
-    const prevManifestCfg=validateManifestationConfig(prevVerRaw?.manifestationConfig||instrument.manifestationConfig);
+    const prevManifestCfg=validateManifestationConfig(prevVerRaw?.manifestationConfig||instrument.manifestationConfig,{documentCategory:cat,documentSubtype:docSubtype});
     const prevParent=prevVerRaw&&Object.hasOwn(prevVerRaw,'parentDocumentId')?(prevVerRaw.parentDocumentId||null):(instrument.parentDocumentId||null);
     const prevAud=[...prevManifestCfg.targetAudiences].sort().join(',');
     const curAud=[...manifestationConfig.targetAudiences].sort().join(',');
-    const structuralChanged=effectiveAccess!==prevAccess||manifestationConfig.mode!==prevManifestCfg.mode||curAud!==prevAud||nextParent!==prevParent;
+    const structuralChanged=effectiveAccess!==prevAccess||manifestationConfig.mode!==prevManifestCfg.mode||manifestationConfig.blockingEnforced!==prevManifestCfg.blockingEnforced||(manifestationConfig.purposeId||null)!==(prevManifestCfg.purposeId||null)||(manifestationConfig.purposeSummary||'')!==(prevManifestCfg.purposeSummary||'')||curAud!==prevAud||nextParent!==prevParent;
     N(!structuralChanged,'BASIS_REQUIRED');
    }
 
