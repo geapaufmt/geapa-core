@@ -25,13 +25,14 @@ after(() => {
   }
 });
 
-const { Firestore, Timestamp } = require('@google-cloud/firestore');
+const { Timestamp } = require('firebase-admin/firestore');
+const { Firestore } = require('@google-cloud/firestore');
 const { manageNorms } = require('../src/institutional-norms.cjs');
 const { handleManifestations, enforceAccessGate } = require('../src/document-manifestations.cjs');
 const { readAct } = require('../src/act-readers.cjs');
 const { handler } = require('../src/http.cjs');
 const { PROJECT, DEMO, EXECUTOR } = require('../src/environment.cjs');
-const { decode } = require('../src/firestore.cjs');
+const { encode, decode } = require('../src/firestore.cjs');
 
 const ORIGIN = 'https://geapa-convergencia-dev.web.app';
 const sha = b => crypto.createHash('sha256').update(b).digest('hex');
@@ -86,7 +87,7 @@ function setupManifestationFixture(opts = {}) {
     schemaVersion: 'member-authz-policy-v13', id: selfPolicy.policyId, revision: selfPolicy.policyRevision,
     active: true, origin: 'F4_M621_INSTITUTIONAL', approvalRef: 'SYN_SELF',
     issuedAt: selfPolicy.issuedAt, expiresAt: selfPolicy.expiresAt, proofKind: 'SELF',
-    capabilities: ['MEMBERS_SELF_READ'],
+    capabilities: ['MEMBERS_SELF_READ'], actorSelector: { kind: 'SELF' },
     targets: { ownPerson: true, allowedTargetScopes: [], allowedBoards: [], allowedRoles: [], allowedPersons: [], allowedResources: ['memberCurrentStates/PES_MEM'], commandScopes: ['OWN_MEMBER_RESOURCES'] },
     fieldMasks: selfPolicy.fieldMasks
   };
@@ -102,20 +103,20 @@ function setupManifestationFixture(opts = {}) {
   const idTpl = baseDocs['memberIdentities/PES-000001'];
   const linkTpl = baseDocs['memberLinks/VINC-001'];
   const subTpl = baseDocs['memberAuthzSubjects/PES-000001'];
-  const bindTpl = baseDocs['memberAuthBindings/UID_DEV_001'];
+  const bindTpl = baseDocs['memberAuthBindings/CF_ADMIN'];
   const stateTpl = baseDocs['memberCurrentStates/PES-000001'];
   const headTpl = baseDocs['memberAggregateHeads/PES-000001'];
   const fnTpl = baseDocs['memberFunctions/VIG-001'];
 
   function addPerson(pid, uid, state, roleSpec, extra = {}) {
-    docs['memberIdentities/' + pid] = { ...idTpl, id: pid, idPessoa: pid, displayName: 'Pessoa ' + pid, fullName: 'Pessoa ' + pid, institutionalCode: 'GEAPA-' + pid.slice(-6).padStart(6, '0'), active: true, technicalAccount: extra.technical === true };
+    docs['memberIdentities/' + pid] = { ...idTpl, id: pid, idPessoa: pid, displayName: 'Pessoa ' + pid, active: true, technicalAccount: extra.technical === true };
     const lPath = 'memberLinks/V_' + pid;
     const fPath = roleSpec ? 'memberFunctions/F_' + pid : null;
     docs[lPath] = { ...linkTpl, id: 'V_' + pid, idPessoa: pid, type: state === 'EGRESSO' ? 'EGRESSO' : state === 'MEMBRO_EM_ESPERA' ? 'MEMBRO_EM_ESPERA' : 'MEMBRO_EFETIVO', startDate: '2026-01-01', endDate: null, revision: 1 };
     docs['memberAuthzSubjects/' + pid] = { ...subTpl, idPessoa: pid, active: true, authzEpoch: 1, updatedAt: ts(now - 10000) };
     docs['memberAuthBindings/' + uid] = { ...bindTpl, id: uid, uid, idPessoa: pid, active: true, bindingVersion: 1, createdAt: now - 20000, updatedAt: now - 10000 };
     docs['portalUsers/' + uid] = { schemaVersion: 'portal-binding-v11', uid, idPessoa: pid, active: true, bindingVersion: 1, sourceRevision: 1, policyVersion: 1, technicalAccount: extra.technical === true };
-    docs['memberAggregateHeads/' + pid] = { ...headTpl, id: pid, idPessoa: pid, kind: 'PERSON', revision: 1, paths: ['memberIdentities/' + pid, lPath, ...(fPath ? [fPath] : [])] };
+    docs['memberAggregateHeads/' + pid] = { ...headTpl, id: pid, kind: 'PERSON', revision: 1, paths: ['memberIdentities/' + pid, lPath, ...(fPath ? [fPath] : [])] };
     docs['memberCurrentStates/' + pid] = {
       ...stateTpl,
       idPessoa: pid,
@@ -146,7 +147,7 @@ function setupManifestationFixture(opts = {}) {
   addPerson('PES_MEM', 'UID_MEM', 'MEMBRO_EFETIVO', null);
   addPerson('PES_EG', 'UID_EG', 'EGRESSO', null);
   addPerson('PES_COL', 'UID_COL', 'MEMBRO_EFETIVO', null, { collaborator: true });
-  docs['memberEnrollmentSessions/UID_CAND'] = { schemaVersion: 'member-enrollment-session-v1', uid: 'UID_CAND', personId: 'PES_CAND', environment: 'DEV', projectId: DEMO };
+  docs['memberEnrollmentSessions/UID_CAND'] = { schemaVersion: 'member-enrollment-session-v1', uid: 'UID_CAND', personId: 'PES_CAND', environment: 'DEV', projectId: PROJECT };
 
   const normPolicies = [];
   for (const [roleKey, scope, cap, pid] of [
@@ -156,21 +157,21 @@ function setupManifestationFixture(opts = {}) {
     normPolicies.push(pid);
     docs['memberAuthzPolicies/' + pid] = {
       schemaVersion: 'member-authz-policy-v13', id: pid, revision: 1, active: true,
-      origin: 'SYNTHETIC_3C', approvalRef: 'SYN_3C',
+      origin: 'F4_M621_INSTITUTIONAL', approvalRef: 'SYN_3C',
       issuedAt: ts(now - 86400000), expiresAt: ts(now + 30 * 86400000),
       proofKind: 'ROLE', capabilities: [cap],
       actorSelector: { kind: 'ROLE', roleKey, group: 'DIRETORIA', actorScope: scope },
-      targets: { ownPerson: false, allowedTargetScopes: [scope], allowedBoards: [boardId], allowedRoles: [roleKey === 'PRESIDENTE' ? 'ROLE_PRES' : 'ROLE_ADMIN'], allowedPersons: [roleKey === 'PRESIDENTE' ? 'PES_PRES' : 'PES_ADMIN'], allowedResources: ['institutionalNormUpdates/current'], commandScopes: [] },
+      targets: { ownPerson: false, allowedTargetScopes: [scope], allowedBoards: [boardId], allowedRoles: [roleKey === 'PRESIDENTE' ? 'ROLE_PRES' : 'ROLE_ADMIN'], allowedPersons: [roleKey === 'PRESIDENTE' ? 'PES_PRES' : 'PES_ADMIN'], allowedResources: ['institutionalNormUpdates/current'] },
       fieldMasks: { [cap]: ['norms'] }
     };
   }
   docs['memberAuthzPolicies/POL_DIR_ADMIN'] = {
     schemaVersion: 'member-authz-policy-v13', id: 'POL_DIR_ADMIN', revision: 1, active: true,
-    origin: 'SYNTHETIC_3C', approvalRef: 'SYN_3C',
+    origin: 'F4_M621_INSTITUTIONAL', approvalRef: 'SYN_3C',
     issuedAt: ts(now - 86400000), expiresAt: ts(now + 30 * 86400000),
     proofKind: 'ROLE', capabilities: ['INSTITUTIONAL_DIRECTORY_READ'],
     actorSelector: { kind: 'ROLE', roleKey: 'DIRETOR_ADMINISTRATIVO', group: 'DIRETORIA', actorScope: 'ADMINISTRACAO' },
-    targets: { ownPerson: false, allowedTargetScopes: [], allowedBoards: [], allowedRoles: [], allowedPersons: [], allowedResources: ['institutionalDirectory/norms', 'institutionalDirectory/parameters', 'institutionalDirectory/governance'], commandScopes: [] },
+    targets: { ownPerson: false, allowedTargetScopes: ['ADMINISTRACAO'], allowedBoards: [boardId], allowedRoles: ['ROLE_ADMIN'], allowedPersons: ['PES_ADMIN'], allowedResources: ['institutionalDirectory/norms', 'institutionalDirectory/governance'] },
     fieldMasks: { INSTITUTIONAL_DIRECTORY_READ: ['summary', 'fields', 'canonical'] }
   };
   docs['institutionalDirectoryControl/current'] = {
@@ -178,7 +179,7 @@ function setupManifestationFixture(opts = {}) {
   };
   docs['institutionalDirectory/norms'] = { schemaVersion: 'institutional-directory-v1', id: 'norms', section: 'norms', nature: 'DOCUMENTARY_ONLY', sourceHash: '0'.repeat(64), revision: 1, records: [] };
   docs['institutionalNormUpdateControl/current'] = {
-    schemaVersion: 'institutional-norm-update-control-v1', projectId: DEMO, executor: EXECUTOR,
+    schemaVersion: 'institutional-norm-update-control-v1', projectId: PROJECT, executor: EXECUTOR,
     commandType: 'institutional.norm.manage',
     enabled: true, documentFilesEnabled: true, publicProjectionEnabled: true,
     autoPublicationEnabled: true, memberNotificationsEnabled: true, memberNoticePersonIds: ['PES_MEM'],
@@ -189,12 +190,13 @@ function setupManifestationFixture(opts = {}) {
   };
   docs['institutionalNormInstruments/index'] = { schemaVersion: 'institutional-norm-instrument-index-v1', revision: 1, instrumentIds: [], updateIds: [] };
   docs['portalReaderControl/current'] = { schemaVersion: 'portal-reader-control-v1', enabled: true, operationalWrites: true, generation: 1, startsAt: now - 86400000, expiresAt: now + 30 * 86400000 };
+  const realNow = Math.max(now, Date.now());
   docs['projectionRecoveryControl/current'] = {
-    schemaVersion: 'projection-recovery-control-v1', projectId: DEMO, executor: EXECUTOR,
+    schemaVersion: 'activity-projection-recovery-v1', projectId: PROJECT, namespace: '', executor: EXECUTOR,
     enabled: true, mode: 'DEV_READERS_OPERATIONAL', selfMembersEnabled: true,
     revision: 1, epoch: 1, readModelCommands: ['ACTIVITY_SAVE'],
     actorUids: ['UID_ADMIN', 'UID_PRES', 'UID_MEM', 'UID_EG'], policyIds: ['POL_DIR_ADMIN'],
-    browserEnabled: true, startsAt: now - 86400000, expiresAt: now + 30 * 86400000,
+    browserEnabled: true, startsAt: realNow - 86400000, expiresAt: realNow + 30 * 86400000,
     appCheck: { mode: 'REQUIRED', appIds: ['SYN_APP'] },
     specializedReaders: {
       enabled: true,
@@ -204,7 +206,7 @@ function setupManifestationFixture(opts = {}) {
   };
   docs['institutionalManifestationControl/current'] = {
     schemaVersion: 'institutional-manifestation-control-v1',
-    projectId: DEMO, executor: EXECUTOR,
+    projectId: PROJECT, executor: EXECUTOR,
     enabled: opts.enabled !== false,
     blockingEnforced: opts.blockingEnforced === true,
     browserEnabled: true,
@@ -220,6 +222,7 @@ function setupManifestationFixture(opts = {}) {
 }
 
 function makeMemoryDb(docs) {
+  const cloneDoc = v => (v === undefined ? undefined : decode(encode(v)));
   function filterMatch(data, wheres) {
     return wheres.every(w => {
       if (w.op === '==' || w.op === 'EQUAL') return data?.[w.field] === w.value;
@@ -229,17 +232,19 @@ function makeMemoryDb(docs) {
   function makeQuery(collection, wheres = [], limitVal = 500) {
     return {
       where(field, op, value) { return makeQuery(collection, [...wheres, { field, op, value }], limitVal); },
+      orderBy() { return makeQuery(collection, wheres, limitVal); },
       limit(n) { return makeQuery(collection, wheres, n); },
       async get() {
         const prefix = collection + '/';
         const matched = Object.entries(docs)
           .filter(([k]) => k.startsWith(prefix) && !k.slice(prefix.length).includes('/'))
+          .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
           .filter(([, v]) => v && filterMatch(v, wheres))
           .slice(0, limitVal)
           .map(([k, v]) => ({
             id: k.slice(prefix.length),
             ref: { path: k },
-            data: () => JSON.parse(JSON.stringify(v)),
+            data: () => cloneDoc(v),
             updateTime: Timestamp.fromMillis(1000)
           }));
         return { docs: matched, size: matched.length, empty: matched.length === 0 };
@@ -253,7 +258,7 @@ function makeMemoryDb(docs) {
       path,
       async get() {
         const v = docs[path];
-        return { exists: !!v, ref: { path }, data: () => (v ? JSON.parse(JSON.stringify(v)) : undefined), updateTime: Timestamp.fromMillis(1000) };
+        return { exists: !!v, ref: { path }, data: () => cloneDoc(v), updateTime: Timestamp.fromMillis(1000) };
       }
     }),
     async getAll(...refs) {
@@ -267,13 +272,13 @@ function makeMemoryDb(docs) {
           if (target?.path) {
             if (deleted.has(target.path)) return { exists: false, ref: target, data: () => undefined, updateTime: Timestamp.fromMillis(1000) };
             const val = staged.has(target.path) ? staged.get(target.path) : docs[target.path];
-            return { exists: !!val, ref: target, data: () => (val ? JSON.parse(JSON.stringify(val)) : undefined), updateTime: Timestamp.fromMillis(1000) };
+            return { exists: !!val, ref: target, data: () => cloneDoc(val), updateTime: Timestamp.fromMillis(1000) };
           }
           return target.get();
         },
         getAll: async (...refs) => Promise.all(refs.map(r => tx.get(r))),
-        set: (ref, data) => { deleted.delete(ref.path); staged.set(ref.path, JSON.parse(JSON.stringify(data))); },
-        update: (ref, data) => { staged.set(ref.path, JSON.parse(JSON.stringify({ ...(docs[ref.path] || {}), ...data }))); },
+        set: (ref, data) => { deleted.delete(ref.path); staged.set(ref.path, cloneDoc(data)); },
+        update: (ref, data) => { staged.set(ref.path, cloneDoc({ ...(docs[ref.path] || {}), ...data })); },
         delete: ref => { staged.delete(ref.path); deleted.add(ref.path); }
       };
       const out = await fn(tx);
@@ -585,6 +590,7 @@ test('3C Contract & Lifecycle: inert mode, multi-audience applicability, editori
 test('3C Emulator integration: live Firestore transaction & App Check isolation', {
   skip: process.env.GEAPA_MANIFESTATION_EMULATOR_TEST !== '1'
 }, async () => {
+  await fetch(`http://${process.env.FIRESTORE_EMULATOR_HOST || '127.0.0.1:8187'}/emulator/v1/projects/${DEMO}/databases/(default)/documents`, { method: 'DELETE' });
   const f = setupManifestationFixture({ enabled: true, blockingEnforced: true });
   const db = new Firestore({ projectId: DEMO });
   const b = db.batch();
