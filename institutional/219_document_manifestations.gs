@@ -46,6 +46,13 @@ function f4DocumentManifestations_(){
   return {...c,rateLimit:{windowMs,maxAdmissions}};
  }
 
+ function hasActiveInstitutionalRelation(rel,todayDate){
+  if(!rel)return false;
+  if(rel.active===true)return true;
+  if(!Array.isArray(rel.records))return false;
+  return rel.records.some(r=>(!r.startDate||r.startDate<=todayDate)&&(!r.endDate||todayDate<=r.endDate));
+ }
+
  function resolveSubject(get,config,identity,now){
   C.exact(identity,['uid','expiresAt']);
   N(C.id(identity.uid)&&Number.isSafeInteger(identity.expiresAt),'AUTH_BINDING_INVALID');
@@ -59,6 +66,7 @@ function f4DocumentManifestations_(){
    if(person?.technicalAccount===true||cur?.state==='ADMIN_TECNICO'){
     return {subjectKey:'TECH_'+pid,subjectKind:'TECHNICAL_ACCOUNT',personId:pid,uid,audiences:[],isTechnical:true};
    }
+   const todayDate=Cal.civilDate(now);
    const rel=get('memberInstitutionalRelations/'+pid);
    const validUntilMs=cur?.validUntil!==undefined&&cur?.validUntil!==null?C.ms(cur.validUntil):Infinity;
    const stateNotExpired=Number.isFinite(validUntilMs)?now<validUntilMs:true;
@@ -77,7 +85,7 @@ function f4DocumentManifestations_(){
    }else if(cur?.state==='MEMBRO_EM_ESPERA'){
     audiences.add('CANDIDATE');
    }
-   if(rel&&rel.active!==false){
+   if(hasActiveInstitutionalRelation(rel,todayDate)){
     audiences.add('COLLABORATOR');
    }
    const subjectKind=audiences.has('BOARD')?'BOARD':audiences.has('ACTIVE_MEMBER')?'ACTIVE_MEMBER':audiences.has('EGRESSO')?'EGRESSO':audiences.has('CANDIDATE')?'CANDIDATE':audiences.has('COLLABORATOR')?'COLLABORATOR':'AUTHENTICATED_USER';
@@ -121,7 +129,7 @@ function f4DocumentManifestations_(){
   let cursor=vigenteVer;
   const visited=new Set([M.versionDocId(cursor)]);
   while(cursor){
-   const nature=cursor.changeNature||(cursor.versionNumber&&/\.0$/.test(cursor.versionNumber)?'MATERIAL':'EDITORIAL');
+   const nature=cursor.changeNature||(cursor.versionNumber&&!/\.0$/.test(cursor.versionNumber)?'EDITORIAL':'MATERIAL');
    if(nature==='MATERIAL')break;
    if(!cursor.supersedesVersionId||visited.has(cursor.supersedesVersionId))break;
    visited.add(cursor.supersedesVersionId);
@@ -148,10 +156,15 @@ function f4DocumentManifestations_(){
   return 'DOCUMENT_MANIFESTATION_CONFIRMED';
  }
 
- function readSubjectRecords(get,subjectKey){
+ function readSubjectRecords(get,subjectKey,includeHistory){
   const idx=get(INDEX+'/'+subjectKey);
   if(!idx)return {idx:null,records:[]};
   N(idx.schemaVersion==='member-document-manifestation-index-v1'&&idx.subjectKey===subjectKey&&Array.isArray(idx.recordIds),'SCHEMA_INVALID');
+  if(!includeHistory&&idx.latestByInstrument&&typeof idx.latestByInstrument==='object'){
+   const latestIds=[...new Set(Object.values(idx.latestByInstrument).map(v=>v?.recordId).filter(id=>typeof id==='string'&&id))];
+   const records=latestIds.map(id=>get(RECORDS+'/'+id)).filter(Boolean).sort((a,b)=>(a.at||0)-(b.at||0)||String(a.id).localeCompare(String(b.id)));
+   return {idx,records};
+  }
   const records=idx.recordIds.map(id=>get(RECORDS+'/'+id)).filter(Boolean).sort((a,b)=>(a.at||0)-(b.at||0)||String(a.id).localeCompare(String(b.id)));
   return {idx,records};
  }
@@ -172,7 +185,7 @@ function f4DocumentManifestations_(){
   };
  }
 
- function evaluateStatus(get,o,now){
+ function evaluateStatus(get,o,now,includeHistory=false){
   const subject=resolveSubject(get,o.config,o.identity,now);
   const c=validateControl(get(CONTROL),o.config,now,true);
   if(!c)return inertStatus(now,subject,'CONTROL_INACTIVE');
@@ -193,7 +206,7 @@ function f4DocumentManifestations_(){
 
   const todayDate=Cal.civilDate(now);
   const normIdx=get(M.INDEX);
-  const {records}=readSubjectRecords(get,subject.subjectKey);
+  const {records}=readSubjectRecords(get,subject.subjectKey,includeHistory);
   const activeDocuments=[];
   const pending=[];
   const activeByInstrument=new Map();
@@ -216,6 +229,7 @@ function f4DocumentManifestations_(){
 
    const accessLevel=M.versionAccessLevel(vigenteVer,inst);
    if(accessLevel==='BOARD_ONLY'&&!subject.audiences.includes('BOARD'))continue;
+   if(accessLevel==='MEMBERS_ONLY'&&!['ACTIVE_MEMBER','BOARD','EGRESSO','COLLABORATOR'].some(a=>subject.audiences.includes(a)))continue;
    if(!mCfg.targetAudiences.some(a=>subject.audiences.includes(a)))continue;
 
    const bindingKey=bindingKeyForVersion(inst,vigenteVer);
@@ -376,6 +390,12 @@ function f4DocumentManifestations_(){
   const idxPath=INDEX+'/'+subject.subjectKey;
   const oldIdx=get(idxPath);
   const nextRecordIds=Array.isArray(oldIdx?.recordIds)?[...oldIdx.recordIds]:[];
+  const nextLatestByInstrument={...(oldIdx?.latestByInstrument&&typeof oldIdx.latestByInstrument==='object'?clone(oldIdx.latestByInstrument):{})};
+  if(!oldIdx?.latestByInstrument&&nextRecordIds.length){
+   for(const doc of preStatus.activeDocuments){
+    if(doc.latestRecord?.id)nextLatestByInstrument[doc.instrumentId]={recordId:doc.latestRecord.id,decision:doc.latestRecord.decision,versionId:doc.latestRecord.versionId,versionBindingKey:doc.latestRecord.versionBindingKey,at:doc.latestRecord.at};
+   }
+  }
   const seenInstruments=new Set();
   const sourceWrites=[];
   const recorded=[];
@@ -449,6 +469,9 @@ function f4DocumentManifestations_(){
    };
    sourceWrites.push({path:RECORDS+'/'+recordId,kind:'set',data:rec});
    nextRecordIds.push(recordId);
+   if(TERMINAL_RECORD_DECISIONS.has(rec.decision)){
+    nextLatestByInstrument[rec.instrumentId]={recordId,decision:rec.decision,versionId:rec.versionId,versionBindingKey:rec.versionBindingKey,at:rec.at};
+   }
    recorded.push({recordId,instrumentId:rec.instrumentId,versionId:rec.versionId,versionNumber:rec.versionNumber,decision:rec.decision,meaning:rec.meaning});
   }
 
@@ -467,6 +490,7 @@ function f4DocumentManifestations_(){
      uid:o.identity.uid,
      revision:(oldIdx?.revision||0)+1,
      recordIds:nextRecordIds,
+     latestByInstrument:nextLatestByInstrument,
      updatedAt:now
     }
    });
@@ -522,6 +546,7 @@ function f4DocumentManifestations_(){
    N(dirControl?.enabled===true&&dirControl.schemaVersion==='institutional-directory-control-v1','ACCESS_REVOKED');
    const dirAuth=f4InstitutionalPolicies_(get,o.identity,now,dirControl.policyIds,'INSTITUTIONAL_DIRECTORY_READ','institutionalDirectory/norms');
    N(dirAuth.mask.includes('fields'),'AUTHORIZATION_DENIED');
+   N(dirAuth.actor?.person?.technicalAccount!==true,'AUTHORIZATION_DENIED');
    N((dirAuth.actor?.derived?.currentDirectors||[]).length>0,'AUTHORIZATION_DENIED');
   }
   return {authorized:true};
@@ -530,6 +555,15 @@ function f4DocumentManifestations_(){
  function computeSummary(get,scanData,o,now){
   authorizeSummary(get,o,now);
   const c=validateControl(get(CONTROL),o.config,now,true);
+  if(!c){
+   return {
+    schemaVersion:'document-manifestation-summary-v1',
+    enabled:false,
+    blockingEnforced:false,
+    evaluatedAt:now,
+    itemsByInstrument:{}
+   };
+  }
   const normIdx=get(M.INDEX);
   const todayDate=Cal.civilDate(now);
   const bindings=Array.isArray(scanData?.bindings)?scanData.bindings:[];
@@ -561,7 +595,7 @@ function f4DocumentManifestations_(){
     aud.add('CANDIDATE');
    }
    const rel=get('memberInstitutionalRelations/'+b.idPessoa);
-   if(rel&&rel.active!==false)aud.add('COLLABORATOR');
+   if(hasActiveInstitutionalRelation(rel,todayDate))aud.add('COLLABORATOR');
    boundSubjects.push({subjectKey:b.idPessoa,audiences:aud});
   }
 
@@ -634,7 +668,7 @@ function f4DocumentManifestationGate_(){
  const C=f4Core_(),N=C.need,DM=f4DocumentManifestations_();
  const ALWAYS_ALLOWED_ACTIONS=new Set([
   'documentManifestationStatus','documentManifestationRecord','documentManifestationHistory','documentManifestationSummary',
-  'status','recover','memberStatus','memberRecover','storageStatus',
+  'status','recover','memberStatus','memberRecover','storageStatus','storageNotice',
   'institutionalNormStatus','institutionalNormAttachment',
   'institutionalRegistryStatus','institutionalGovernanceStatus','institutionalParameterStatus','institutionalVisibilityStatus','institutionalStatus',
   'editorialStatus','memberCourseCatalogStatus','memberBindingStatus','projectionStatus',
@@ -659,6 +693,14 @@ function f4DocumentManifestationGate_(){
   '/atividades/detalhe',
   '/atividades/acoes-proprias'
  ]);
+ const ESSENTIAL_MEMBER_ROUTES=new Set([
+  '/meu-perfil/salvar',
+  '/meu-perfil/correcoes/solicitar',
+  '/meu-perfil/correcoes/acao',
+  '/meu-vinculo/solicitar-desligamento',
+  '/meu-vinculo/solicitar-suspensao',
+  '/meu-vinculo/solicitacoes/acao'
+ ]);
  const ESSENTIAL_MEMBER_COMMANDS=new Set([
   'members.self.update',
   'members.profile.correct',
@@ -667,18 +709,17 @@ function f4DocumentManifestationGate_(){
   'members.onboarding.complete'
  ]);
  const ESSENTIAL_ACT_COMMANDS=new Set([
-  'ATTENDANCE_JUSTIFICATION_REQUEST',
-  'ATTENDANCE_PROOF_UPLOAD_REQUEST',
-  'PRESENTATION_MATERIAL_UPLOAD_REQUEST',
-  'PRESENTATION_MATERIAL_SUBMIT',
-  'PRESENTATION_MATERIAL_RESUBMIT'
+  'ACT.ATTENDANCE_JUSTIFICATION_REQUEST',
+  'ACT.ATTENDANCE_PROOF_UPLOAD_REQUEST',
+  'ACT.ARTIFACT_UPLOAD_REQUEST',
+  'ACT.MATERIAL_SUBMIT',
+  'ACT.MATERIAL_CORRECTION_SUBMIT'
  ]);
  const ESSENTIAL_FLOW_ROUTES=new Set([
   '/v2/justificativas/documento/iniciar',
   '/v2/justificativas/enviar',
   '/v2/apresentacoes/material/iniciar',
-  '/v2/apresentacoes/material/enviar',
-  '/v2/apresentacoes/material/reenviar'
+  '/v2/apresentacoes/material/submeter'
  ]);
  const ESSENTIAL_DOWNLOAD_ROUTES=new Set([
   '/v2/justificativas/documento/arquivo',
@@ -688,10 +729,14 @@ function f4DocumentManifestationGate_(){
  function isOperationUnconditionallyAllowed(get,action,request){
   if(ALWAYS_ALLOWED_ACTIONS.has(action))return true;
   if(action==='actRead'&&ESSENTIAL_ACT_READ_ROUTES.has(request?.route))return true;
+  if(action==='memberPrepare'&&ESSENTIAL_MEMBER_ROUTES.has(request?.route)){
+   if(request.route==='/meu-vinculo/solicitacoes/acao'&&request?.payload?.action&&!['CANCEL_SELF','COMPLEMENT'].includes(request.payload.action))return false;
+   return true;
+  }
   if((action==='memberPrepare'||action==='memberExecute')&&ESSENTIAL_MEMBER_COMMANDS.has(request?.commandType))return true;
   if(['prepare','execute','preview','flowPrepare','flowPortalPrepare'].includes(action)&&ESSENTIAL_ACT_COMMANDS.has(request?.commandType))return true;
-  if(['flowRoute','flowPreview','activityRoute'].includes(action)&&ESSENTIAL_FLOW_ROUTES.has(request?.route))return true;
-  if(action==='storageDownload'&&ESSENTIAL_DOWNLOAD_ROUTES.has(request?.route))return true;
+  if(['flowPrepare','flowPortalPrepare','flowRoute','flowPreview','activityRoute'].includes(action)&&ESSENTIAL_FLOW_ROUTES.has(request?.route))return true;
+  if(['storageDownload','workspaceDownload'].includes(action)&&ESSENTIAL_DOWNLOAD_ROUTES.has(request?.route))return true;
   if(['storageStart','storageChunk','storageFinalize'].includes(action)&&typeof request?.effectId==='string'&&C.id(request.effectId)){
    const out=get('jobOutbox/'+request.effectId);
    if(out&&['ATTENDANCE_PROOF','PRESENTATION_MATERIAL'].includes(out.details?.purpose))return true;

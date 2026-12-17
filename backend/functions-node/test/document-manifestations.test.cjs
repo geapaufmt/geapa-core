@@ -138,7 +138,13 @@ function setupManifestationFixture(opts = {}) {
       }
     }
     if (extra.collaborator) {
-      docs['memberInstitutionalRelations/' + pid] = { idPessoa: pid, category: 'PROFESSOR', active: true };
+      docs['memberInstitutionalRelations/' + pid] = {
+        schemaVersion: 'people-relations-v1',
+        idPessoa: pid,
+        revision: 1,
+        approvalRef: 'SYN_REL',
+        records: [{ id: 'REL_' + pid, type: 'PROFESSOR', label: 'Docente colaborador', sourceRef: 'SYN_REL', startDate: '2026-01-01', endDate: null }]
+      };
     }
   }
 
@@ -419,18 +425,36 @@ test('3C Contract & Lifecycle: inert mode, multi-audience applicability, editori
     a.equal(resObj.statusCode, 422);
     a.equal(resObj.body.error.code, 'DOCUMENT_MANIFESTATION_REQUIRED');
   }
-  // Essential LGPD/SELF/attendance/justification/presentation/exit routes MUST NOT be blocked!
+  // Essential LGPD/SELF/attendance/justification/presentation/exit routes & real client payloads MUST NOT be blocked!
   for (const allowedCall of [
     { action: 'actRead', request: { route: '/members/own', params: {} } },
     { action: 'actRead', request: { route: '/v2/minha-frequencia', params: {} } },
     { action: 'actRead', request: { route: '/meu-vinculo/acompanhamento', params: {} } },
-    { action: 'memberPrepare', request: { commandType: 'members.profile.correct' } },
-    { action: 'memberPrepare', request: { commandType: 'members.membership.voluntaryExit' } },
+    { action: 'memberPrepare', request: { operationId: 'e'.repeat(32), route: '/meu-perfil/salvar', payload: {} } },
+    { action: 'memberPrepare', request: { operationId: 'e'.repeat(32), route: '/meu-perfil/correcoes/solicitar', payload: {} } },
+    { action: 'memberPrepare', request: { operationId: 'e'.repeat(32), route: '/meu-vinculo/solicitar-desligamento', payload: {} } },
+    { action: 'memberPrepare', request: { operationId: 'e'.repeat(32), route: '/meu-vinculo/solicitacoes/acao', payload: { action: 'CANCEL_SELF' } } },
+    { action: 'memberExecute', request: { commandType: 'members.profile.correct' } },
+    { action: 'memberExecute', request: { commandType: 'members.membership.voluntaryExit' } },
+    { action: 'flowPortalPrepare', request: { operationId: 'e'.repeat(32), route: '/v2/justificativas/enviar', payload: {} } },
+    { action: 'flowPortalPrepare', request: { operationId: 'e'.repeat(32), route: '/v2/apresentacoes/material/submeter', payload: {} } },
     { action: 'flowRoute', request: { route: '/v2/justificativas/enviar' } },
-    { action: 'flowRoute', request: { route: '/v2/apresentacoes/material/enviar' } }
+    { action: 'flowRoute', request: { route: '/v2/apresentacoes/material/submeter' } },
+    { action: 'execute', request: { commandType: 'ACT.ATTENDANCE_JUSTIFICATION_REQUEST' } },
+    { action: 'execute', request: { commandType: 'ACT.ARTIFACT_UPLOAD_REQUEST' } },
+    { action: 'execute', request: { commandType: 'ACT.MATERIAL_SUBMIT' } },
+    { action: 'execute', request: { commandType: 'ACT.MATERIAL_CORRECTION_SUBMIT' } },
+    { action: 'storageNotice', request: { operationId: 'e'.repeat(32) } },
+    { action: 'workspaceDownload', request: { route: '/v2/justificativas/documento/arquivo' } },
+    { action: 'workspaceDownload', request: { route: '/v2/apresentacoes/material/arquivo' } }
   ]) {
     await enforceAccessGate({ db, auth: makeAuth('UID_MEM', f.now + 950), appCheck, token: 'syn', appCheckToken: 'syn', origin: ORIGIN, body: allowedCall, hooks: { clock: () => f.now + 950 } });
   }
+  // Admin vinculation action on shared route must still be blocked when Termos pending
+  await a.rejects(
+    enforceAccessGate({ db, auth: makeAuth('UID_MEM', f.now + 950), appCheck, token: 'syn', appCheckToken: 'syn', origin: ORIGIN, body: { action: 'memberPrepare', request: { operationId: 'e'.repeat(32), route: '/admin/solicitacoes-vinculo/acao', payload: { action: 'APPROVE' } } }, hooks: { clock: () => f.now + 950 } }),
+    /DOCUMENT_MANIFESTATION_REQUIRED/
+  );
 
   // 7. Tentativa de registrar manifestação em nome de terceiro deve ser rejeitada
   const termDoc = memStatus.activeDocuments.find(d => d.instrumentId === 'DOC_TERMOS_SYN');
@@ -585,6 +609,70 @@ test('3C Contract & Lifecycle: inert mode, multi-audience applicability, editori
     body: { action: 'documentManifestationSummary', request: {} },
     hooks: { clock: () => f.now + 2200 }
   }), /ACCESS_REVOKED|AUTHORIZATION_DENIED|M13_AUTHZ_DENIED/);
+
+  // Empty people-relations-v1 document (records: []) must NOT mark member as COLLABORATOR
+  f.docs['memberInstitutionalRelations/PES_MEM'] = {
+    schemaVersion: 'people-relations-v1', idPessoa: 'PES_MEM', revision: 1, approvalRef: 'SYN_REL', records: []
+  };
+  const emptyRelStatus = (await handleManifestations({
+    db, auth: makeAuth('UID_MEM', f.now + 2250), appCheck, token: 'syn', appCheckToken: 'syn', origin: ORIGIN,
+    body: { action: 'documentManifestationStatus', request: {} },
+    hooks: { clock: () => f.now + 2250 }
+  })).result;
+  a.equal(emptyRelStatus.subject.audiences.includes('COLLABORATOR'), false);
+
+  // MEMBERS_ONLY document cannot leak to unlinked AUTHENTICATED_USER or CANDIDATE even if included in targetAudiences
+  await execDoc(db, 'UID_ADMIN', {
+    action: 'DOC_REGISTER', boardId: f.boardId, instrumentId: 'DOC_MEM_ONLY',
+    documentCategory: 'GUIDANCE', documentSubtype: 'GUIA', code: 'GUIA-MEM',
+    title: 'Guia Interno Membros', description: 'Restrito aos membros.',
+    accessLevel: 'MEMBERS_ONLY', publicOrder: 4, canonicalFormat: 'STRUCTURED_TEXT',
+    manifestationConfig: { mode: 'ACKNOWLEDGMENT', targetAudiences: ['ALL_AUTHENTICATED', 'ACTIVE_MEMBER'], blockingEnforced: false },
+    initialDraft: { summary: 'Guia membros.', effectiveFrom: '2026-12-16', structuredContent: sc('1. Interno', 'Somente membros.') }
+  }, f.now + 2260, f.provider);
+  await execDoc(db, 'UID_PRES', { action: 'DOC_PUBLISH', boardId: f.boardId, instrumentId: 'DOC_MEM_ONLY', expectedInstrumentRevision: 1 }, f.now + 2270, f.provider);
+  const outsiderMemOnly = (await handleManifestations({
+    db, auth: makeAuth('UID_OUTSIDER', f.now + 2280), appCheck, token: 'syn', appCheckToken: 'syn', origin: ORIGIN,
+    body: { action: 'documentManifestationStatus', request: {} }, hooks: { clock: () => f.now + 2280 }
+  })).result;
+  a.equal(outsiderMemOnly.activeDocuments.some(d => d.instrumentId === 'DOC_MEM_ONLY'), false);
+
+  // 201 historical records on one subject stay within read budget via idx.latestByInstrument (no AGGREGATE_LIMIT_EXCEEDED)
+  const memIdxPath = 'memberDocumentManifestationIndexes/PES_MEM';
+  const memIdx = f.docs[memIdxPath];
+  const syntheticHistIds = Array.from({ length: 205 }, (_, i) => crypto.createHash('sha256').update('syn-hist-' + i).digest('hex').slice(0, 32));
+  for (let i = 0; i < syntheticHistIds.length; i++) {
+    f.docs['memberDocumentManifestations/' + syntheticHistIds[i]] = {
+      schemaVersion: 'member-document-manifestation-v1', id: syntheticHistIds[i],
+      subjectKey: 'PES_MEM', subjectKind: 'ACTIVE_MEMBER', personId: 'PES_MEM', actorUid: 'UID_MEM',
+      instrumentId: 'DOC_TERMOS_SYN', versionId: pubTermV1.versionId, versionLabel: 'V1', versionNumber: '1.0',
+      versionBindingKey: termDoc.versionBindingKey, mode: 'ACCEPTANCE', decision: 'DEFER',
+      meaning: 'MANIFESTATION_DEFERRED', at: f.now + i, operationId: crypto.createHash('sha256').update('op-h-' + i).digest('hex').slice(0, 32)
+    };
+  }
+  f.docs[memIdxPath] = { ...memIdx, recordIds: [...syntheticHistIds, ...memIdx.recordIds] };
+  const memDocBefore = (await handleManifestations({ db, auth: makeAuth('UID_MEM', f.now + 2295), appCheck, token: 'syn', appCheckToken: 'syn', origin: ORIGIN, body: { action: 'documentManifestationStatus', request: {} }, hooks: { clock: () => f.now + 2295 } })).result.pending.find(d => d.instrumentId === 'DOC_MEM_ONLY');
+  const after200Rec = (await handleManifestations({
+    db, auth: makeAuth('UID_MEM', f.now + 2300), appCheck, token: 'syn', appCheckToken: 'syn', origin: ORIGIN,
+    body: {
+      action: 'documentManifestationRecord',
+      request: {
+        operationId: '7'.repeat(32),
+        items: [{ instrumentId: 'DOC_MEM_ONLY', versionId: memDocBefore.versionId, versionBindingKey: memDocBefore.versionBindingKey, decision: 'CONFIRM' }]
+      }
+    },
+    hooks: { clock: () => f.now + 2300 }
+  })).result;
+  a.equal(after200Rec.state, 'COMPLETED');
+
+  // Disabled summary returns enabled: false with empty itemsByInstrument
+  f.docs['institutionalManifestationControl/current'].enabled = false;
+  const disSummary = (await handleManifestations({
+    db, auth: makeAuth('UID_ADMIN', f.now + 2350), appCheck, token: 'syn', appCheckToken: 'syn', origin: ORIGIN,
+    body: { action: 'documentManifestationSummary', request: {} }, hooks: { clock: () => f.now + 2350 }
+  })).result;
+  a.equal(disSummary.enabled, false);
+  a.deepEqual(disSummary.itemsByInstrument, {});
 });
 
 test('3C Emulator integration: live Firestore transaction & App Check isolation', {

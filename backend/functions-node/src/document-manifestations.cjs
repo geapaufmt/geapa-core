@@ -13,7 +13,7 @@ const ACTIONS=['documentManifestationStatus','documentManifestationRecord','docu
 // enrollment, manifestation actions, and essential SELF/LGPD reads incur zero gate overhead.
 const FAST_ALLOW_ACTIONS=new Set([
  ...ACTIONS,
- 'status','recover','memberStatus','memberRecover','storageStatus',
+ 'status','recover','memberStatus','memberRecover','storageStatus','storageNotice',
  'institutionalNormStatus','institutionalNormAttachment',
  'institutionalRegistryStatus','institutionalGovernanceStatus','institutionalParameterStatus','institutionalVisibilityStatus','institutionalStatus',
  'editorialStatus','memberCourseCatalogStatus','memberBindingStatus','projectionStatus',
@@ -27,15 +27,19 @@ const FAST_ALLOW_ACT_READ=new Set([
  '/v2/apresentacoes/pendencias','/v2/justificativas/pendencias','/v2/justificativas/config',
  '/atividades/detalhes-preload','/atividades/detalhe','/atividades/acoes-proprias'
 ]);
+const FAST_ALLOW_MEMBER_ROUTES=new Set([
+ '/meu-perfil/salvar','/meu-perfil/correcoes/solicitar','/meu-perfil/correcoes/acao',
+ '/meu-vinculo/solicitar-desligamento','/meu-vinculo/solicitar-suspensao','/meu-vinculo/solicitacoes/acao'
+]);
 const FAST_ALLOW_MEMBER_CMDS=new Set([
  'members.self.update','members.profile.correct','members.voluntary.submit','members.membership.voluntaryExit','members.onboarding.complete'
 ]);
 const FAST_ALLOW_ACT_CMDS=new Set([
- 'ATTENDANCE_JUSTIFICATION_REQUEST','ATTENDANCE_PROOF_UPLOAD_REQUEST','PRESENTATION_MATERIAL_UPLOAD_REQUEST','PRESENTATION_MATERIAL_SUBMIT','PRESENTATION_MATERIAL_RESUBMIT'
+ 'ACT.ATTENDANCE_JUSTIFICATION_REQUEST','ACT.ATTENDANCE_PROOF_UPLOAD_REQUEST','ACT.ARTIFACT_UPLOAD_REQUEST','ACT.MATERIAL_SUBMIT','ACT.MATERIAL_CORRECTION_SUBMIT'
 ]);
 const FAST_ALLOW_FLOW_ROUTES=new Set([
  '/v2/justificativas/documento/iniciar','/v2/justificativas/enviar',
- '/v2/apresentacoes/material/iniciar','/v2/apresentacoes/material/enviar','/v2/apresentacoes/material/reenviar'
+ '/v2/apresentacoes/material/iniciar','/v2/apresentacoes/material/submeter'
 ]);
 const FAST_ALLOW_DOWNLOAD_ROUTES=new Set([
  '/v2/justificativas/documento/arquivo','/v2/apresentacoes/material/arquivo'
@@ -44,10 +48,14 @@ const FAST_ALLOW_DOWNLOAD_ROUTES=new Set([
 function isFastAllowed(action,request){
  if(FAST_ALLOW_ACTIONS.has(action))return true;
  if(action==='actRead'&&FAST_ALLOW_ACT_READ.has(request?.route))return true;
+ if(action==='memberPrepare'&&FAST_ALLOW_MEMBER_ROUTES.has(request?.route)){
+  if(request.route==='/meu-vinculo/solicitacoes/acao'&&request?.payload?.action&&!['CANCEL_SELF','COMPLEMENT'].includes(request.payload.action))return false;
+  return true;
+ }
  if(['memberPrepare','memberExecute'].includes(action)&&FAST_ALLOW_MEMBER_CMDS.has(request?.commandType))return true;
  if(['prepare','execute','preview','flowPrepare','flowPortalPrepare'].includes(action)&&FAST_ALLOW_ACT_CMDS.has(request?.commandType))return true;
- if(['flowRoute','flowPreview','activityRoute'].includes(action)&&FAST_ALLOW_FLOW_ROUTES.has(request?.route))return true;
- if(action==='storageDownload'&&FAST_ALLOW_DOWNLOAD_ROUTES.has(request?.route))return true;
+ if(['flowPrepare','flowPortalPrepare','flowRoute','flowPreview','activityRoute'].includes(action)&&FAST_ALLOW_FLOW_ROUTES.has(request?.route))return true;
+ if(['storageDownload','workspaceDownload'].includes(action)&&FAST_ALLOW_DOWNLOAD_ROUTES.has(request?.route))return true;
  return false;
 }
 
@@ -160,27 +168,33 @@ async function handleManifestations({db,auth,appCheck,token,appCheckToken,origin
   await db.runTransaction(async tx=>{
    return store.evaluate(()=>run('()=>{const get=p=>nodeTx.get(p).data();return f4DocumentManifestations_().authorizeSummary(get,{config:nodeConfig,identity:nodeActor,clock:'+clockExpr+'},('+clockExpr+')());}',null),tx);
   },{readOnly:true});
-  const colPath=name=>(ROOT?ROOT+'/':'')+name;
-  const [bSnap,sSnap,iSnap,rSnap]=await Promise.all([
-   db.collection(colPath('memberAuthBindings')).where('active','==',true).limit(500).get(),
-   db.collection(colPath('memberCurrentStates')).limit(500).get(),
-   db.collection(colPath('memberDocumentManifestationIndexes')).limit(500).get(),
-   db.collection(colPath('memberDocumentManifestations')).limit(500).get()
-  ]);
-  store.metrics.sdkCalls+=4;
-  const scanData={
-   bindings:(bSnap.docs||[]).map(d=>encode(d.data())),
-   states:(sSnap.docs||[]).map(d=>encode(d.data())),
-   indexes:(iSnap.docs||[]).map(d=>encode(d.data())),
-   records:(rSnap.docs||[]).map(d=>encode(d.data()))
-  };
-  result=await db.runTransaction(async tx=>{
-   return store.evaluate(()=>run('(sd)=>{const D=f4Firestore_().decode,get=p=>nodeTx.get(p).data();return f4DocumentManifestations_().computeSummary(get,{bindings:sd.bindings.map(D),states:sd.states.map(D),indexes:sd.indexes.map(D),records:sd.records.map(D)},{config:nodeConfig,identity:nodeActor,clock:'+clockExpr+'},('+clockExpr+')());}',scanData),tx);
-  },{readOnly:true});
+  if(!ctrl){
+   const nowTs=hooks.clock?Number(hooks.clock()):Date.now();
+   result={schemaVersion:'document-manifestation-summary-v1',enabled:false,blockingEnforced:false,evaluatedAt:nowTs,itemsByInstrument:{}};
+  }else{
+   const colPath=name=>(ROOT?ROOT+'/':'')+name;
+   const [bSnap,sSnap,iSnap,rSnap]=await Promise.all([
+    db.collection(colPath('memberAuthBindings')).where('active','==',true).limit(500).get(),
+    db.collection(colPath('memberCurrentStates')).limit(500).get(),
+    db.collection(colPath('memberDocumentManifestationIndexes')).limit(500).get(),
+    db.collection(colPath('memberDocumentManifestations')).limit(500).get()
+   ]);
+   store.metrics.sdkCalls+=4;
+   const scanData={
+    bindings:(bSnap.docs||[]).map(d=>encode(d.data())),
+    states:(sSnap.docs||[]).map(d=>encode(d.data())),
+    indexes:(iSnap.docs||[]).map(d=>encode(d.data())),
+    records:(rSnap.docs||[]).map(d=>encode(d.data()))
+   };
+   result=await db.runTransaction(async tx=>{
+    return store.evaluate(()=>run('(sd)=>{const D=f4Firestore_().decode,get=p=>nodeTx.get(p).data();return f4DocumentManifestations_().computeSummary(get,{bindings:sd.bindings.map(D),states:sd.states.map(D),indexes:sd.indexes.map(D),records:sd.records.map(D)},{config:nodeConfig,identity:nodeActor,clock:'+clockExpr+'},('+clockExpr+')());}',scanData),tx);
+   },{readOnly:true});
+  }
  }else{
   if(Object.keys(body.request).length!==0)fail('COMMAND_PAYLOAD_INVALID');
+  const includeHistory=body.action==='documentManifestationHistory';
   result=await db.runTransaction(async tx=>{
-   return store.evaluate(()=>run('()=>{const get=p=>nodeTx.get(p).data();return f4DocumentManifestations_().evaluateStatus(get,{config:nodeConfig,identity:nodeActor,clock:'+clockExpr+'},('+clockExpr+')());}',null),tx);
+   return store.evaluate(()=>run('(inc)=>{const get=p=>nodeTx.get(p).data();return f4DocumentManifestations_().evaluateStatus(get,{config:nodeConfig,identity:nodeActor,clock:'+clockExpr+'},('+clockExpr+')(),inc);}',includeHistory),tx);
   },{readOnly:true});
   if(body.action==='documentManifestationHistory'&&result&&typeof result==='object'){
    result={
