@@ -7,7 +7,33 @@ const {fence,fail,PROJECT,EXECUTOR,ROOT}=require('./environment.cjs');
 const {resolveValidatedRouteForAction}=require('./canonical-catalogs.cjs');
 
 const CONTROL='institutionalManifestationControl/current';
-const ACTIONS=['documentManifestationStatus','documentManifestationRecord','documentManifestationHistory','documentManifestationSummary'];
+const ACTIONS=['documentManifestationStatus','documentManifestationRecord','documentManifestationHistory','documentManifestationSummary','documentManifestationAttachment'];
+const SUMMARY_PAGE_SIZE=500;
+const SUMMARY_MAX_PAGES=10;
+
+async function scanCollection(baseQuery,store,pageSize=SUMMARY_PAGE_SIZE,maxPages=SUMMARY_MAX_PAGES){
+ const docs=[];
+ let cursor=null,truncated=false;
+ for(let page=0;page<maxPages;page++){
+  let q=baseQuery.orderBy('__name__');
+  if(cursor)q=q.startAfter(cursor);
+  const snap=await q.limit(pageSize).get();
+  store.metrics.sdkCalls+=1;
+  const pageDocs=snap.docs||[];
+  docs.push(...pageDocs);
+  if(pageDocs.length<pageSize){
+   truncated=false;
+   break;
+  }
+  cursor=pageDocs[pageDocs.length-1];
+  if(page===maxPages-1){
+   const probe=await baseQuery.orderBy('__name__').startAfter(cursor).limit(1).get();
+   store.metrics.sdkCalls+=1;
+   truncated=(probe.docs||[]).length>0;
+  }
+ }
+ return {docs,truncated};
+}
 
 // Mirror essential fast-path allowlist at transport layer so terminal recovery,
 // enrollment, manifestation actions, and essential SELF/LGPD reads incur zero gate overhead.
@@ -132,7 +158,7 @@ async function handleManifestations({db,auth,appCheck,token,appCheckToken,origin
  if(telemetry&&typeof telemetry==='object')telemetry.route=resolveValidatedRouteForAction(body.action,null)||'/document-manifestations';
 
  const identity=await authenticate(auth,token);
- const allowInert=body.action!=='documentManifestationRecord';
+ const allowInert=body.action!=='documentManifestationRecord'&&body.action!=='documentManifestationAttachment';
  const store=new ManifestationStore(db,identity,{allowInert});
  store.action=body.action;
  store.operationId=body.request?.operationId;
@@ -163,6 +189,20 @@ async function handleManifestations({db,auth,appCheck,token,appCheckToken,origin
    store.plan=null;
    return run('(input)=>{const DM=f4DocumentManifestations_();return DM.record(nodeTx,{config:nodeConfig,identity:nodeActor,clock:'+clockExpr+',sealManifestationPlan:p=>__io(JSON.stringify({kind:"manifestationPlan",plan:[...p.sourceWrites,...p.projectionWrites,...p.technicalWrites].map(w=>({...w,data:w.kind==="delete"?null:f4Firestore_().encode(w.data)}))}))},input);}',body.request);
   });
+ }else if(body.action==='documentManifestationAttachment'){
+  const q=body.request;
+  if(!q||Object.keys(q).sort().join()!=='fileId,instrumentId,versionId')fail('COMMAND_PAYLOAD_INVALID');
+  const readAuthz=()=>run('(q)=>{const get=p=>nodeTx.get(p).data(),C=f4Core_();C.need(('+clockExpr+')()<nodeActor.expiresAt,"ACCESS_REVOKED");return f4DocumentManifestations_().authorizeAttachment(get,{config:nodeConfig,identity:nodeActor,clock:'+clockExpr+'},('+clockExpr+')(),q);}',q);
+  const d=await store.read(readAuthz);
+  const g=fence().emulator&&hooks.pdfProvider?hooks.pdfProvider:await require('./workspace-storage.cjs').runtimeProvider();
+  const files=require('./institutional-files.cjs');
+  const p=files.plan(d),found=await g.inspect(p);
+  if(found.outcome!=='CONFIRMED'||found.sha256!==d.sha256)fail('RECONCILIATION_REQUIRED');
+  const bytes=await g.downloadRange(p,found.versionId,0,d.size);
+  if(files.sha(bytes)!==d.sha256)fail('RECONCILIATION_REQUIRED');
+  await authenticate(auth,token);await appCheckGate(appCheck,appCheckToken,store.control,origin);
+  if(JSON.stringify(await store.read(readAuthz))!==JSON.stringify(d))fail('REVISION_CONFLICT');
+  result={name:d.name,mime:d.mime,size:d.size,sha256:d.sha256,contentBase64:bytes.toString('base64')};
  }else if(body.action==='documentManifestationSummary'){
   if(Object.keys(body.request).length!==0)fail('COMMAND_PAYLOAD_INVALID');
   await db.runTransaction(async tx=>{
@@ -170,25 +210,27 @@ async function handleManifestations({db,auth,appCheck,token,appCheckToken,origin
   },{readOnly:true});
   if(!ctrl){
    const nowTs=hooks.clock?Number(hooks.clock()):Date.now();
-   result={schemaVersion:'document-manifestation-summary-v1',enabled:false,blockingEnforced:false,evaluatedAt:nowTs,itemsByInstrument:{}};
+   result={schemaVersion:'document-manifestation-summary-v1',enabled:false,blockingEnforced:false,evaluatedAt:nowTs,truncated:false,itemsByInstrument:{}};
   }else{
    const colPath=name=>(ROOT?ROOT+'/':'')+name;
-   const [bSnap,sSnap,iSnap,rSnap]=await Promise.all([
-    db.collection(colPath('memberAuthBindings')).where('active','==',true).limit(500).get(),
-    db.collection(colPath('memberCurrentStates')).limit(500).get(),
-    db.collection(colPath('memberDocumentManifestationIndexes')).limit(500).get(),
-    db.collection(colPath('memberDocumentManifestations')).limit(500).get()
+   const pageSize=hooks.summaryPageSize||SUMMARY_PAGE_SIZE;
+   const maxPages=hooks.summaryMaxPages||SUMMARY_MAX_PAGES;
+   const [bScan,sScan,iScan,rScan]=await Promise.all([
+    scanCollection(db.collection(colPath('memberAuthBindings')).where('active','==',true),store,pageSize,maxPages),
+    scanCollection(db.collection(colPath('memberCurrentStates')),store,pageSize,maxPages),
+    scanCollection(db.collection(colPath('memberDocumentManifestationIndexes')),store,pageSize,maxPages),
+    scanCollection(db.collection(colPath('memberDocumentManifestations')),store,pageSize,maxPages)
    ]);
-   store.metrics.sdkCalls+=4;
    const scanData={
-    bindings:(bSnap.docs||[]).map(d=>encode(d.data())),
-    states:(sSnap.docs||[]).map(d=>encode(d.data())),
-    indexes:(iSnap.docs||[]).map(d=>encode(d.data())),
-    records:(rSnap.docs||[]).map(d=>encode(d.data()))
+    bindings:bScan.docs.map(d=>encode(d.data())),
+    states:sScan.docs.map(d=>encode(d.data())),
+    indexes:iScan.docs.map(d=>encode(d.data())),
+    records:rScan.docs.map(d=>encode(d.data()))
    };
    result=await db.runTransaction(async tx=>{
     return store.evaluate(()=>run('(sd)=>{const D=f4Firestore_().decode,get=p=>nodeTx.get(p).data();return f4DocumentManifestations_().computeSummary(get,{bindings:sd.bindings.map(D),states:sd.states.map(D),indexes:sd.indexes.map(D),records:sd.records.map(D)},{config:nodeConfig,identity:nodeActor,clock:'+clockExpr+'},('+clockExpr+')());}',scanData),tx);
    },{readOnly:true});
+   result={...result,truncated:bScan.truncated||sScan.truncated||iScan.truncated||rScan.truncated};
   }
  }else{
   if(Object.keys(body.request).length!==0)fail('COMMAND_PAYLOAD_INVALID');

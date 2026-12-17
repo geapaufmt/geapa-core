@@ -53,6 +53,20 @@ function f4DocumentManifestations_(){
   return rel.records.some(r=>(!r.startDate||r.startDate<=todayDate)&&(!r.endDate||todayDate<=r.endDate));
  }
 
+ function isCanonicalDirector(get,pid,now,memCtrl){
+  try{
+   const ctrl=memCtrl||f4MemberAuthority_().validate(get('memberAuthorityControl/MEMBERS'));
+   if(!ctrl||ctrl.mode!=='CANONICAL')return false;
+   const h=get('memberAggregateHeads/'+pid);
+   if(!h||!Array.isArray(h.paths)||!h.paths.some(p=>p.startsWith('memberFunctions/')))return false;
+   const actor=f4MemberAuthz_().load(get,pid,ctrl);
+   const derived=actor.M.derive(actor.d,pid,actor.h.revision,now);
+   return Array.isArray(derived?.currentDirectors)&&derived.currentDirectors.length>0;
+  }catch(_e){
+   return false;
+  }
+ }
+
  function resolveSubject(get,config,identity,now){
   C.exact(identity,['uid','expiresAt']);
   N(C.id(identity.uid)&&Number.isSafeInteger(identity.expiresAt),'AUTH_BINDING_INVALID');
@@ -74,9 +88,7 @@ function f4DocumentManifestations_(){
    if(cur&&cur.blocked===false&&stateNotExpired){
     if(['MEMBRO_EFETIVO','MEMBRO_INGRESSANTE'].includes(cur.state)){
      audiences.add('ACTIVE_MEMBER');
-     const dirIdx=get('memberCurrentDirectors/'+pid+'/index/current');
-     const dirView=get('memberCurrentDirectors/'+pid);
-     if((Array.isArray(dirIdx?.ids)&&dirIdx.ids.length>0)||(Array.isArray(dirView?.records)&&dirView.records.length>0)){
+     if(isCanonicalDirector(get,pid,now)){
       audiences.add('BOARD');
      }
     }else if(cur.state==='EGRESSO'){
@@ -564,6 +576,8 @@ function f4DocumentManifestations_(){
     itemsByInstrument:{}
    };
   }
+  let memCtrl=null;
+  try{memCtrl=f4MemberAuthority_().validate(get('memberAuthorityControl/MEMBERS'));}catch(_e){memCtrl=null;}
   const normIdx=get(M.INDEX);
   const todayDate=Cal.civilDate(now);
   const bindings=Array.isArray(scanData?.bindings)?scanData.bindings:[];
@@ -575,6 +589,7 @@ function f4DocumentManifestations_(){
 
   const boundSubjects=[];
   for(const b of bindings){
+   if(!b||b.active!==true||!C.id(b.idPessoa))continue;
    const cur=stateByPid.get(b.idPessoa);
    if(!cur||cur.technicalAccount===true||cur.state==='ADMIN_TECNICO')continue;
    const validUntilMs=cur.validUntil!==undefined&&cur.validUntil!==null?C.ms(cur.validUntil):Infinity;
@@ -583,9 +598,7 @@ function f4DocumentManifestations_(){
    if(cur.blocked===false&&notExp){
     if(['MEMBRO_EFETIVO','MEMBRO_INGRESSANTE'].includes(cur.state)){
      aud.add('ACTIVE_MEMBER');
-     const dirIdx=get('memberCurrentDirectors/'+b.idPessoa+'/index/current');
-     const dirView=get('memberCurrentDirectors/'+b.idPessoa);
-     if((Array.isArray(dirIdx?.ids)&&dirIdx.ids.length>0)||(Array.isArray(dirView?.records)&&dirView.records.length>0)){
+     if(isCanonicalDirector(get,b.idPessoa,now,memCtrl)){
       aud.add('BOARD');
      }
     }else if(cur.state==='EGRESSO'){
@@ -656,7 +669,22 @@ function f4DocumentManifestations_(){
   };
  }
 
- return {CONTROL,INDEX,RECORDS,DECISION_VALUES,validateControl,resolveSubject,evaluateStatus,record,authorizeSummary,computeSummary};
+ function authorizeAttachment(get,o,now,input){
+  C.exact(input,['instrumentId','versionId','fileId']);
+  N(C.id(input.instrumentId)&&C.id(input.versionId)&&C.id(input.fileId),'COMMAND_PAYLOAD_INVALID');
+  const status=evaluateStatus(get,o,now,false);
+  N(status.enabled===true,'PILOT_DISABLED');
+  const match=status.activeDocuments.find(d=>d.instrumentId===input.instrumentId&&d.versionId===input.versionId);
+  N(match,'AUTHORIZATION_DENIED');
+  const inst=get('institutionalNormInstruments/'+input.instrumentId);N(inst,'RESOURCE_NOT_FOUND');
+  const vEff=M.instrumentVersions(get,inst).find(v=>M.versionDocId(v)===input.versionId)||null;
+  const rawV=get('institutionalNormVersions/'+input.versionId);
+  const file=vEff?.officialFile?.fileId===input.fileId?vEff.officialFile:rawV?.officialFile?.fileId===input.fileId?rawV.officialFile:(vEff?.editorialRevisions||rawV?.editorialRevisions||[]).find(er=>er.officialFile?.fileId===input.fileId)?.officialFile||null;
+  N(file&&file.fileId===input.fileId&&file.mime==='application/pdf','RESOURCE_NOT_FOUND');
+  return file;
+ }
+
+ return {CONTROL,INDEX,RECORDS,DECISION_VALUES,validateControl,resolveSubject,evaluateStatus,record,authorizeSummary,computeSummary,authorizeAttachment};
 }
 
 // Canonical proportional access gate: blocks only non-essential operational/admin calls
@@ -667,7 +695,7 @@ function f4DocumentManifestations_(){
 function f4DocumentManifestationGate_(){
  const C=f4Core_(),N=C.need,DM=f4DocumentManifestations_();
  const ALWAYS_ALLOWED_ACTIONS=new Set([
-  'documentManifestationStatus','documentManifestationRecord','documentManifestationHistory','documentManifestationSummary',
+  'documentManifestationStatus','documentManifestationRecord','documentManifestationHistory','documentManifestationSummary','documentManifestationAttachment',
   'status','recover','memberStatus','memberRecover','storageStatus','storageNotice',
   'institutionalNormStatus','institutionalNormAttachment',
   'institutionalRegistryStatus','institutionalGovernanceStatus','institutionalParameterStatus','institutionalVisibilityStatus','institutionalStatus',
@@ -737,9 +765,12 @@ function f4DocumentManifestationGate_(){
   if(['prepare','execute','preview','flowPrepare','flowPortalPrepare'].includes(action)&&ESSENTIAL_ACT_COMMANDS.has(request?.commandType))return true;
   if(['flowPrepare','flowPortalPrepare','flowRoute','flowPreview','activityRoute'].includes(action)&&ESSENTIAL_FLOW_ROUTES.has(request?.route))return true;
   if(['storageDownload','workspaceDownload'].includes(action)&&ESSENTIAL_DOWNLOAD_ROUTES.has(request?.route))return true;
-  if(['storageStart','storageChunk','storageFinalize'].includes(action)&&typeof request?.effectId==='string'&&C.id(request.effectId)){
-   const out=get('jobOutbox/'+request.effectId);
-   if(out&&['ATTENDANCE_PROOF','PRESENTATION_MATERIAL'].includes(out.details?.purpose))return true;
+  if(['storageStart','storageChunk','storageFinalize'].includes(action)){
+   const effectId=typeof request?.effectRef?.id==='string'?request.effectRef.id:typeof request?.effectId==='string'?request.effectId:null;
+   if(effectId&&C.id(effectId)){
+    const out=get('jobOutbox/'+effectId);
+    if(out&&['ATTENDANCE_PROOF','PRESENTATION_MATERIAL'].includes(out.details?.purpose))return true;
+   }
   }
   return false;
  }

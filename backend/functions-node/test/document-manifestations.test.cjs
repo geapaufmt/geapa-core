@@ -235,17 +235,18 @@ function makeMemoryDb(docs) {
       return true;
     });
   }
-  function makeQuery(collection, wheres = [], limitVal = 500) {
+  function makeQuery(collection, wheres = [], limitVal = 500, startAfterPath = null) {
     return {
-      where(field, op, value) { return makeQuery(collection, [...wheres, { field, op, value }], limitVal); },
-      orderBy() { return makeQuery(collection, wheres, limitVal); },
-      limit(n) { return makeQuery(collection, wheres, n); },
+      where(field, op, value) { return makeQuery(collection, [...wheres, { field, op, value }], limitVal, startAfterPath); },
+      orderBy() { return makeQuery(collection, wheres, limitVal, startAfterPath); },
+      startAfter(cursor) { return makeQuery(collection, wheres, limitVal, cursor?.ref?.path || (typeof cursor === 'string' ? `${collection}/${cursor}` : null)); },
+      limit(n) { return makeQuery(collection, wheres, n, startAfterPath); },
       async get() {
         const prefix = collection + '/';
         const matched = Object.entries(docs)
           .filter(([k]) => k.startsWith(prefix) && !k.slice(prefix.length).includes('/'))
           .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-          .filter(([, v]) => v && filterMatch(v, wheres))
+          .filter(([k, v]) => v && filterMatch(v, wheres) && (!startAfterPath || k > startAfterPath))
           .slice(0, limitVal)
           .map(([k, v]) => ({
             id: k.slice(prefix.length),
@@ -673,6 +674,131 @@ test('3C Contract & Lifecycle: inert mode, multi-audience applicability, editori
   })).result;
   a.equal(disSummary.enabled, false);
   a.deepEqual(disSummary.itemsByInstrument, {});
+});
+
+test('3C security & pagination: canonical BOARD derivation, effectRef.id storage gate, private PDF download, paginated summary', async () => {
+  const f = setupManifestationFixture({ enabled: true, blockingEnforced: true });
+  const ts = ms => Timestamp.fromMillis(ms);
+
+  // Add PES_EXDIR: ended director function in canonical memberFunctions while stale memberCurrentDirectors still exists
+  const pid = 'PES_EXDIR';
+  const uid = 'UID_EXDIR';
+  const exFid = 'F_PES_EXDIR';
+  const exLid = 'V_PES_EXDIR';
+  const baseMemFn = f.docs['memberFunctions/F_PES_ADMIN'];
+  f.docs['memberIdentities/' + pid] = { ...f.docs['memberIdentities/PES_MEM'], id: pid, idPessoa: pid, displayName: 'Ex Diretor' };
+  f.docs['memberLinks/' + exLid] = { ...f.docs['memberLinks/V_PES_MEM'], id: exLid, idPessoa: pid };
+  f.docs['memberFunctions/' + exFid] = { ...baseMemFn, id: exFid, idVinculo: exLid, idPessoa: pid, startDate: '2026-01-01', endDatePlanned: '2027-12-31', endDateReal: '2026-12-01' };
+  f.docs['memberAggregateHeads/' + pid] = { ...f.docs['memberAggregateHeads/PES_MEM'], id: pid, paths: ['memberIdentities/' + pid, 'memberLinks/' + exLid, 'memberFunctions/' + exFid] };
+  f.docs['memberAuthzSubjects/' + pid] = { ...f.docs['memberAuthzSubjects/PES_MEM'], idPessoa: pid };
+  f.docs['memberAuthBindings/' + uid] = { ...f.docs['memberAuthBindings/UID_MEM'], id: uid, uid, idPessoa: pid };
+  f.docs['portalUsers/' + uid] = { ...f.docs['portalUsers/UID_MEM'], uid, idPessoa: pid };
+  f.docs['memberCurrentStates/' + pid] = { ...f.docs['memberCurrentStates/PES_MEM'], idPessoa: pid, state: 'MEMBRO_EFETIVO', blocked: false, asOf: ts(f.now - 5000), startsAt: ts(f.now - 5000), validUntil: ts(f.now + 30 * 86400000) };
+  f.docs['memberCurrentDirectors/' + pid] = { schemaVersion: 'm1-directors-view-v1', idPessoa: pid, sourceRevision: 1, asOf: ts(f.now - 5000), validUntil: ts(f.now + 30 * 86400000), records: [{ idPessoa: pid, idVigencia: exFid, idCargo: 'ROLE_ADMIN', idDiretoria: f.boardId, idTermo: baseMemFn.idTermo, sourceRevision: 1 }] };
+  f.docs['memberCurrentDirectors/' + pid + '/index/current'] = { schemaVersion: 'member-function-index-v12', idPessoa: pid, kind: 'memberCurrentDirectors', ids: [exFid], sourceRevision: 1, asOf: ts(f.now - 5000), validUntil: ts(f.now + 30 * 86400000) };
+
+  const db = makeMemoryDb(f.docs);
+  const boardPdf = makePdf('norma-diretoria-privada');
+
+  // Register & publish BOARD_ONLY policy with private PDF + blocking TERMOS_DE_USO
+  await execDoc(db, 'UID_ADMIN', {
+    action: 'DOC_REGISTER', boardId: f.boardId, instrumentId: 'DOC_BOARD_ONLY',
+    documentCategory: 'POLICY', documentSubtype: 'POLITICA_SEGURANCA_INFORMACAO', code: 'POL-DIR-3C',
+    title: 'Politica Diretoria 3C', description: 'Restrita a diretoria.',
+    accessLevel: 'BOARD_ONLY', publicOrder: 90, canonicalFormat: 'OFFICIAL_PDF',
+    manifestationConfig: { mode: 'ACKNOWLEDGMENT', targetAudiences: ['BOARD'], blockingEnforced: false },
+    initialDraft: { summary: 'Somente diretoria vigente.', approvalReference: 'ATA-DIR-3C', effectiveFrom: '2026-12-16', officialPdf: boardPdf }
+  }, f.now + 100, f.provider);
+  const pubBoard = await execDoc(db, 'UID_PRES', { action: 'DOC_PUBLISH', boardId: f.boardId, instrumentId: 'DOC_BOARD_ONLY', expectedInstrumentRevision: 1 }, f.now + 150, f.provider);
+
+  await execDoc(db, 'UID_ADMIN', {
+    action: 'DOC_REGISTER', boardId: f.boardId, instrumentId: 'DOC_TERMOS_FIX',
+    documentCategory: 'POLICY', documentSubtype: 'TERMOS_DE_USO', code: 'TERMOS-FIX',
+    title: 'Termos 3C Fix', description: 'Termos bloqueantes.',
+    accessLevel: 'PUBLIC', publicOrder: 10, canonicalFormat: 'STRUCTURED_TEXT',
+    manifestationConfig: { mode: 'ACCEPTANCE', targetAudiences: ['ACTIVE_MEMBER'], blockingEnforced: true },
+    initialDraft: { summary: 'Termos obrigatorios.', approvalReference: 'ATA-TERMOS-FIX', effectiveFrom: '2026-12-16', structuredContent: sc('1. Regras', 'Aceite obrigatorio.') }
+  }, f.now + 200, f.provider);
+  await execDoc(db, 'UID_PRES', { action: 'DOC_PUBLISH', boardId: f.boardId, instrumentId: 'DOC_TERMOS_FIX', expectedInstrumentRevision: 1 }, f.now + 250, f.provider);
+
+  // 1) Active director gets BOARD; expired director with stale projection does NOT get BOARD
+  const adminStatus = (await handleManifestations({
+    db, auth: makeAuth('UID_ADMIN', f.now + 300), appCheck, token: 'syn', appCheckToken: 'syn', origin: ORIGIN,
+    body: { action: 'documentManifestationStatus', request: {} }, hooks: { clock: () => f.now + 300 }
+  })).result;
+  a.equal(adminStatus.subject.audiences.includes('BOARD'), true);
+  a.equal(adminStatus.activeDocuments.some(d => d.instrumentId === 'DOC_BOARD_ONLY'), true);
+
+  const exDirStatus = (await handleManifestations({
+    db, auth: makeAuth('UID_EXDIR', f.now + 310), appCheck, token: 'syn', appCheckToken: 'syn', origin: ORIGIN,
+    body: { action: 'documentManifestationStatus', request: {} }, hooks: { clock: () => f.now + 310 }
+  })).result;
+  a.equal(exDirStatus.subject.audiences.includes('BOARD'), false);
+  a.equal(exDirStatus.activeDocuments.some(d => d.instrumentId === 'DOC_BOARD_ONLY'), false);
+
+  // 2) Private PDF attachment download: covered board member succeeds; stale expired director and regular member fail
+  const boardDoc = adminStatus.activeDocuments.find(d => d.instrumentId === 'DOC_BOARD_ONLY');
+  const dlAdmin = (await handleManifestations({
+    db, auth: makeAuth('UID_ADMIN', f.now + 320), appCheck, token: 'syn', appCheckToken: 'syn', origin: ORIGIN,
+    body: { action: 'documentManifestationAttachment', request: { instrumentId: 'DOC_BOARD_ONLY', versionId: boardDoc.versionId, fileId: boardDoc.officialFileId } },
+    hooks: { clock: () => f.now + 320, pdfProvider: f.provider }
+  })).result;
+  a.equal(dlAdmin.sha256, boardPdf.sha256);
+  a.equal(dlAdmin.contentBase64, boardPdf.base64);
+
+  await a.rejects(
+    handleManifestations({
+      db, auth: makeAuth('UID_EXDIR', f.now + 330), appCheck, token: 'syn', appCheckToken: 'syn', origin: ORIGIN,
+      body: { action: 'documentManifestationAttachment', request: { instrumentId: 'DOC_BOARD_ONLY', versionId: boardDoc.versionId, fileId: boardDoc.officialFileId } },
+      hooks: { clock: () => f.now + 330, pdfProvider: f.provider }
+    }),
+    /AUTHORIZATION_DENIED/
+  );
+  await a.rejects(
+    handleManifestations({
+      db, auth: makeAuth('UID_MEM', f.now + 340), appCheck, token: 'syn', appCheckToken: 'syn', origin: ORIGIN,
+      body: { action: 'documentManifestationAttachment', request: { instrumentId: 'DOC_BOARD_ONLY', versionId: pubBoard.versionId || boardDoc.versionId, fileId: boardDoc.officialFileId } },
+      hooks: { clock: () => f.now + 340, pdfProvider: f.provider }
+    }),
+    /AUTHORIZATION_DENIED/
+  );
+
+  // 3) Proportional storageStart/Chunk/Finalize gate with real { effectRef: { kind: 'outbox', id } } payload
+  const outAtt = 'a'.repeat(32);
+  const outPres = 'b'.repeat(32);
+  const outOther = 'c'.repeat(32);
+  f.docs['jobOutbox/' + outAtt] = { id: outAtt, details: { purpose: 'ATTENDANCE_PROOF' } };
+  f.docs['jobOutbox/' + outPres] = { id: outPres, details: { purpose: 'PRESENTATION_MATERIAL' } };
+  f.docs['jobOutbox/' + outOther] = { id: outOther, details: { purpose: 'OTHER_ARTIFACT' } };
+
+  for (const act of ['storageStart', 'storageChunk', 'storageFinalize']) {
+    await enforceAccessGate({ db, auth: makeAuth('UID_MEM', f.now + 350), appCheck, token: 'syn', appCheckToken: 'syn', origin: ORIGIN, body: { action: act, request: { effectRef: { kind: 'outbox', id: outAtt } } }, hooks: { clock: () => f.now + 350 } });
+    await enforceAccessGate({ db, auth: makeAuth('UID_MEM', f.now + 355), appCheck, token: 'syn', appCheckToken: 'syn', origin: ORIGIN, body: { action: act, request: { effectRef: { kind: 'outbox', id: outPres } } }, hooks: { clock: () => f.now + 355 } });
+    await a.rejects(
+      enforceAccessGate({ db, auth: makeAuth('UID_MEM', f.now + 360), appCheck, token: 'syn', appCheckToken: 'syn', origin: ORIGIN, body: { action: act, request: { effectRef: { kind: 'outbox', id: outOther } } }, hooks: { clock: () => f.now + 360 } }),
+      /DOCUMENT_MANIFESTATION_REQUIRED/
+    );
+  }
+
+  // 4) Paginated documentManifestationSummary: covers >1 page accurately and sets truncated flag cleanly
+  const truncSummary = (await handleManifestations({
+    db, auth: makeAuth('UID_ADMIN', f.now + 370), appCheck, token: 'syn', appCheckToken: 'syn', origin: ORIGIN,
+    body: { action: 'documentManifestationSummary', request: {} },
+    hooks: { clock: () => f.now + 370, summaryPageSize: 2, summaryMaxPages: 2 }
+  })).result;
+  a.equal(truncSummary.truncated, true);
+
+  const fullSummary = (await handleManifestations({
+    db, auth: makeAuth('UID_ADMIN', f.now + 380), appCheck, token: 'syn', appCheckToken: 'syn', origin: ORIGIN,
+    body: { action: 'documentManifestationSummary', request: {} },
+    hooks: { clock: () => f.now + 380, summaryPageSize: 2, summaryMaxPages: 10 }
+  })).result;
+  a.equal(fullSummary.truncated, false);
+  // Active directors covered by DOC_BOARD_ONLY = PES_ADMIN + PES_PRES (2, NOT PES_EXDIR)
+  a.equal(fullSummary.itemsByInstrument.DOC_BOARD_ONLY.coveredCount, 2);
+  a.equal(fullSummary.itemsByInstrument.DOC_BOARD_ONLY.pendingCount, 2);
+  // Active members covered by DOC_TERMOS_FIX = PES_ADMIN, PES_PRES, PES_MEM, PES_COL, PES_EXDIR (5)
+  a.equal(fullSummary.itemsByInstrument.DOC_TERMOS_FIX.coveredCount, 5);
 });
 
 test('3C Emulator integration: live Firestore transaction & App Check isolation', {
