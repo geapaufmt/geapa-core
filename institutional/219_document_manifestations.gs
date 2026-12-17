@@ -663,14 +663,14 @@ function f4DocumentManifestations_(){
    seenPids.add(b.idPessoa);
    boundSubjects.push({subjectKey:b.idPessoa,uid:b.uid||null,audiences:[...aud]});
   }
-  const toMs=v=>{try{return v==null?null:C.ms(v);}catch{return null;}};
+  const toMs=v=>{if(v==null)return null;if(typeof v==='number')return Number.isFinite(v)?v:NaN;try{return C.ms(v);}catch{return NaN;}};
   for(const s of sessions){
    if(!s||s.schemaVersion!=='member-enrollment-session-v1'||s.projectId!==o.config.projectId||!C.id(s.personId)||!C.id(s.uid)||!C.op(s.enrollmentId))continue;
    const sIss=toMs(s.issuedAt),sExp=toMs(s.expiresAt);
-   if(sIss===null||sExp===null||now<sIss||now>=sExp)continue;
+   if(!Number.isFinite(sIss)||!Number.isFinite(sExp)||now<sIss||now>=sExp)continue;
    const enr=get('memberEnrollments/'+s.enrollmentId);
    const enrExp=toMs(enr?.expiresAt);
-   if(!enr||enr.personId!==s.personId||!['INVITED','ACCEPTED'].includes(enr.status)||enr.invitedAt===null||(enrExp!==null&&now>=enrExp))continue;
+   if(!enr||enr.personId!==s.personId||!['INVITED','ACCEPTED'].includes(enr.status)||enr.invitedAt===null||enrExp===null||!Number.isFinite(enrExp)||now>=enrExp)continue;
    if(seenPids.has(s.personId))continue;
    seenPids.add(s.personId);
    boundSubjects.push({subjectKey:s.personId,uid:s.uid,audiences:['ALL_AUTHENTICATED','CANDIDATE']});

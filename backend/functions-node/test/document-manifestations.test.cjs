@@ -1248,13 +1248,20 @@ test('Core Codex fixes: 3C-R01 voluntary actions, 3C-R03 App Check fail-closed, 
   }, f2.now + 10, f2.provider);
   await execDoc(db2, 'UID_PRES', { action: 'DOC_PUBLISH', boardId: f2.boardId, instrumentId: 'DOC_PRIV_FOLD', expectedInstrumentRevision: 1 }, f2.now + 20, f2.provider);
 
-  // Add expired session & session with CANCELLED enrollment
+  // Add expired session (both session-expired and canonical numeric enrollment.expiresAt-expired) & CANCELLED enrollment
   f2.docs['memberIdentities/PES_EXP'] = { schemaVersion: 'member-identity-v1', id: 'PES_EXP', active: true, technicalAccount: false };
-  f2.docs['memberEnrollments/f' + '0'.repeat(31)] = { schemaVersion: 'member-enrollment-v1', id: 'f' + '0'.repeat(31), personId: 'PES_EXP', status: 'INVITED', invitedAt: f2.ts(f2.now - 10000), expiresAt: f2.ts(f2.now + 100000) };
+  f2.docs['memberEnrollments/f' + '0'.repeat(31)] = { schemaVersion: 'member-enrollment-v1', id: 'f' + '0'.repeat(31), personId: 'PES_EXP', status: 'INVITED', invitedAt: f2.now - 10000, expiresAt: f2.now + 100000 };
   f2.docs['memberEnrollmentSessions/UID_EXP'] = {
     schemaVersion: 'member-enrollment-session-v1', uid: 'UID_EXP', personId: 'PES_EXP',
     enrollmentId: 'f' + '0'.repeat(31), revision: 1, emailClaimId: '0'.repeat(64),
     projectId: PROJECT, environment: 'DEV', issuedAt: f2.ts(f2.now - 50000), expiresAt: f2.ts(f2.now - 1000)
+  };
+  f2.docs['memberIdentities/PES_ENREXP'] = { schemaVersion: 'member-identity-v1', id: 'PES_ENREXP', active: true, technicalAccount: false };
+  f2.docs['memberEnrollments/d' + '0'.repeat(31)] = { schemaVersion: 'member-enrollment-v1', id: 'd' + '0'.repeat(31), personId: 'PES_ENREXP', status: 'INVITED', invitedAt: f2.now - 20000, expiresAt: f2.now - 1000 };
+  f2.docs['memberEnrollmentSessions/UID_ENREXP'] = {
+    schemaVersion: 'member-enrollment-session-v1', uid: 'UID_ENREXP', personId: 'PES_ENREXP',
+    enrollmentId: 'd' + '0'.repeat(31), revision: 1, emailClaimId: '0'.repeat(64),
+    projectId: PROJECT, environment: 'DEV', issuedAt: f2.ts(f2.now - 10000), expiresAt: f2.ts(f2.now + 100000)
   };
   f2.docs['memberIdentities/PES_CANC'] = { schemaVersion: 'member-identity-v1', id: 'PES_CANC', active: true, technicalAccount: false };
   f2.docs['memberEnrollments/' + 'e'.repeat(32)] = { schemaVersion: 'member-enrollment-v1', id: 'e'.repeat(32), personId: 'PES_CANC', status: 'CANCELLED', invitedAt: f2.ts(f2.now - 10000), expiresAt: f2.ts(f2.now + 100000) };
