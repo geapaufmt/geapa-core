@@ -1320,4 +1320,12 @@ test('Core Codex fixes: 3C-R01 voluntary actions, 3C-R03 App Check fail-closed, 
     await disabledGate.recheck(tx);
   });
   a.equal(readPaths.includes('institutionalManifestationControl/current'), true);
+
+  // 5) 3C-R08: flowPrepare, editorialMediaTransfer(start), and storage-transfer(acquire) invoke gateRecheck atomically before committing
+  const exSrc = fs.readFileSync(path.resolve(__dirname, '../src/executor.cjs'), 'utf8');
+  a.ok(exSrc.indexOf('store.beforeWrites=runBeforeWrites') < exSrc.indexOf('nodeFlowPrepare'), 'flowPrepare must arm beforeWrites before nodeFlowPrepare transaction');
+  const emSrc = fs.readFileSync(path.resolve(__dirname, '../src/editorial-media.cjs'), 'utf8');
+  a.match(emSrc, /runTransaction\(async tx => \{\s*if \(gateRecheck\) await gateRecheck\(tx\);/, 'editorialMediaTransfer start must invoke gateRecheck(tx) inside transaction');
+  const stSrc = fs.readFileSync(path.resolve(__dirname, '../src/storage-transfer.cjs'), 'utf8');
+  a.ok(stSrc.indexOf('store.beforeWrites=verifyBeforeWrites') < stSrc.indexOf("phase('acquire'"), 'storage-transfer must arm beforeWrites before acquire lease transaction');
 });

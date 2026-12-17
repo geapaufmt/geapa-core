@@ -216,6 +216,7 @@ async function handleMedia({ db, auth, appCheck, token, appCheckToken, origin, b
       const initiated = await provider.initiate(plan);
       uri = initiated.sessionUri;
       await store.db.runTransaction(async tx => {
+        if (gateRecheck) await gateRecheck(tx);
         const ref = store.db.doc('canonicalEditorialMediaOutbox/' + q.outboxId);
         const snap = await tx.get(ref);
         const cur = snap.exists ? snap.data() : null;

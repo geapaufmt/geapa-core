@@ -138,8 +138,10 @@ async function transfer(options){
   if(!leaseActive||!held?.lease)return;
   leaseActive=false;
   const relStart=performance.now();
+  const prevWrites=store?.beforeWrites||null,prevCommit=store?.beforeCommit||null;
+  if(store){store.beforeWrites=null;store.beforeCommit=null;}
   try{await phase('release',r.effectRef,held.lease);}catch{ /* The finite lease remains recoverable after a revoked session or lost reply. */ }
-  finally{mMetrics.releaseMs+=performance.now()-relStart;}
+  finally{if(store){store.beforeWrites=prevWrites;store.beforeCommit=prevCommit;}mMetrics.releaseMs+=performance.now()-relStart;}
  };
  const buildMetrics=()=>({...(store?.metrics||{}),...mMetrics,totalMs:performance.now()-start});
  try{
@@ -190,6 +192,8 @@ async function transfer(options){
     }finally{store.beforeWrites=null;store.beforeCommit=null;}
    }
   }
+  store.beforeWrites=verifyBeforeWrites;store.beforeCommit=()=>verifyBeforeCommit();
+  try{
   held=await phase('acquire',r.effectRef,crypto.randomBytes(16).toString('hex'),{includeClaimPlan:body.action==='storageStart'});
   if(held.status==='CONFIRMED'){
    return {state:'CONFIRMED',effectRef:r.effectRef,artifactRef:held.artifactRef,metrics:buildMetrics()};
@@ -213,13 +217,11 @@ async function transfer(options){
    let uri=held.reservation.sessionUri,justInitiated=false;
    if(body.action==='storageStart'&&!uri){
     const created=await timedProvider('gcsInitiateMs',()=>provider.initiate(plan));
-    store.beforeWrites=verifyBeforeWrites;store.beforeCommit=()=>verifyBeforeCommit();
     await phase('saveSessionRelease',r.effectRef,held.lease,created.sessionUri);
-    store.beforeWrites=null;store.beforeCommit=null;leaseActive=false;
+    leaseActive=false;
     uri=created.sessionUri;justInitiated=true;
    }
    if(body.action==='storageFinalize'){
-    store.beforeWrites=verifyBeforeWrites;store.beforeCommit=()=>verifyBeforeCommit();
     const observation=await timedProvider('gcsInspectMs',()=>provider.inspect(plan));
     if(observation.outcome!=='CONFIRMED'){await releaseLease(phase);return {state:'UNKNOWN',effectRef:r.effectRef,metrics:buildMetrics()};}
     await phase('digest',r.effectRef,observation);
@@ -253,6 +255,7 @@ async function transfer(options){
    store.beforeWrites=null;store.beforeCommit=null;
    await releaseLease(phase);
   }
+  }finally{store.beforeWrites=null;store.beforeCommit=null;}
  }finally{
   if(telemetry&&typeof telemetry==='object'){
    Object.assign(telemetry,buildMetrics());

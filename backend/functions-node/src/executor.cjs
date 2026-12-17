@@ -72,10 +72,12 @@ async function execute({db,auth,token,body,appCheck,appCheckToken,origin,hooks={
   if(routed.routeId){if(typeof body.request?.route==='string')validatedRoute=body.request.route;validatedCommandType='ACT.'+routed.routeId.slice(9);}
   return {...routed,metrics:buildMetrics(true)};
  }
+ const runBeforeWrites=gateRecheck?(tx=>gateRecheck(tx)):null;
+ const runBeforeCommit=async()=>{await hooks.beforeCommit?.();if(gateRecheck)await gateRecheck();};
  if(body.action==='flowPrepare'||body.action==='flowPortalPrepare'){
   if(!flow)fail('COMMAND_TYPE_INVALID');
   await store.read(checked(()=>adapter.preparation(store,run,body.request,body.action==='flowPortalPrepare')));
-  store.preparation=true;try{request=await phase('prepareMs',()=>store.transaction(checked(()=>run('(x)=>nodeFlowPrepare(x)',{input:body.request,portal:body.action==='flowPortalPrepare'}))));}finally{store.preparation=false;}
+  store.preparation=true;store.beforeWrites=runBeforeWrites;store.beforeCommit=runBeforeCommit;try{request=await phase('prepareMs',()=>store.transaction(checked(()=>run('(x)=>nodeFlowPrepare(x)',{input:body.request,portal:body.action==='flowPortalPrepare'}))));}finally{store.beforeWrites=null;store.beforeCommit=null;store.preparation=false;}
   await store.read(checked(()=>adapter.select(store,run,request,true)));
   validatedRequest=request;validatedCommandType=request.commandType;validatedOperationId=request.operationId;
   if(body.action==='flowPortalPrepare'&&typeof body.request?.route==='string')validatedRoute=body.request.route;
@@ -89,8 +91,6 @@ async function execute({db,auth,token,body,appCheck,appCheckToken,origin,hooks={
   return {request,metrics:buildMetrics(true)};
  }
  await store.read(checked(()=>run('()=>{globalThis.pipeline=nodePipeline();return null;}')));
- const runBeforeWrites=gateRecheck?(tx=>gateRecheck(tx)):null;
- const runBeforeCommit=async()=>{await hooks.beforeCommit?.();if(gateRecheck)await gateRecheck();};
  if(body.action==='execute'){
   request=body.request;await store.read(checked(()=>{adapter.commandInput(request,expanded?undefined:store.hostRead('canonicalActivities/'+ACTIVITY));if(expanded)adapter.select(store,run,request,body.action==='prepare');}));if(!expanded&&request.commandType!=='ACT.ACTIVITY_SAVE')fail('COMMAND_TYPE_INVALID');
   // Recovery precedes admission: replay must not require a fresh ticket or effect.
