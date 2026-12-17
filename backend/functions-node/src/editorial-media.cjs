@@ -282,11 +282,12 @@ async function handleMedia({ db, auth, appCheck, token, appCheckToken, origin, b
     if (thumbDone.outcome !== 'CONFIRMED' || thumbDone.sha256 !== out.thumbDescriptor.sha256) fail('RECONCILIATION_REQUIRED');
   }
 
+  store.beforeWrites = gateRecheck ? (tx => gateRecheck(tx)) : null;
   store.beforeCommit = async () => {
-    if (gateRecheck) await gateRecheck();
     await hooks.beforeCommit?.();
     await authenticate(auth, token);
     await appCheckGate(appCheck, appCheckToken, store.control, origin);
+    if (gateRecheck) await gateRecheck();
   };
   const result = await store.transaction(() => run('(x)=>f4EditorialCommands_().completeMediaUpload(nodeTx,{config:nodeConfig,identity:nodeActor,clock:Date.now},x)', { operationId: q.operationId, outboxId: q.outboxId, observed: { ...inspected, generation: found.versionId } }));
   await hooks.afterCommit?.();

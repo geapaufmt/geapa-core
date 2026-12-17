@@ -27,7 +27,8 @@ async function bindingAdmin(options){
  const run=(fn,x)=>JSON.parse(domain.run(fn,x));run('(v)=>{nodeIdentity(v);return null}',identity);
  const call=(method,x)=>run('(v)=>f4MemberBindingAdmin_({config:nodeConfig,identity:nodeActor,clock:Date.now})[v.method](...v.args)',{method,args:x});
  await store.read(()=>store.guard());await appCheckGate(appCheck,appCheckToken,store.control,origin);
- store.beforeCommit=async()=>{if(gateRecheck)await gateRecheck();await authenticate(auth,token);await appCheckGate(appCheck,appCheckToken,store.control,origin);};
+ store.beforeWrites=gateRecheck?(tx=>gateRecheck(tx)):null;
+ store.beforeCommit=async()=>{await authenticate(auth,token);await appCheckGate(appCheck,appCheckToken,store.control,origin);if(gateRecheck)await gateRecheck();};
  const keys=body.action==='memberBindingContext'?['personId']:body.action==='memberBindingVerify'?['operationId','personId','email','evidence']:body.action==='memberBindingConfirm'?['operationId','personId','confirmed']:['operationId','personId'];
  if(Object.keys(q).sort().join()!==keys.sort().join()||!/^[A-Za-z0-9_-]{1,48}$/.test(q.personId)||q.operationId!==undefined&&!/^[a-f0-9]{32}$/.test(q.operationId))fail('COMMAND_PAYLOAD_INVALID');
  store.personId=q.personId;store.operationId=q.operationId;store.preparation=true;

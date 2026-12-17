@@ -148,8 +148,8 @@ async function handleManifestations({db,auth,appCheck,token,appCheckToken,origin
  store.appCheckControl=appCheckCtrl;
  if(appCheckCtrl){
   await appCheckGate(appCheck,appCheckToken,appCheckCtrl,origin);
- }else if(body.action==='documentManifestationRecord'||body.action==='documentManifestationAttachment'){
-  fail(ctrl?'APP_CHECK_REQUIRED':'PILOT_DISABLED');
+ }else if(body.action!=='documentManifestationStatus'){
+  fail(ctrl?'APP_CHECK_REQUIRED':(body.action==='documentManifestationRecord'?'PILOT_DISABLED':'APP_CHECK_REQUIRED'));
  }
  if(!ctrl&&body.action==='documentManifestationRecord'){
   fail('PILOT_DISABLED');
@@ -197,14 +197,16 @@ async function handleManifestations({db,auth,appCheck,token,appCheckToken,origin
    const pageSize=hooks.summaryPageSize||SUMMARY_PAGE_SIZE;
    const maxPages=hooks.summaryMaxPages||SUMMARY_MAX_PAGES;
    const [bScan,sScan,sessScan,iScan,rScan]=await Promise.all([
-    scanCollection(db.collection(colPath('memberAuthBindings')).where('active','==',true),store,pageSize,maxPages),
+    scanCollection(db.collection(colPath('memberAuthBindings')),store,pageSize,maxPages),
     scanCollection(db.collection(colPath('memberCurrentStates')),store,pageSize,maxPages),
     scanCollection(db.collection(colPath('memberEnrollmentSessions')),store,pageSize,maxPages),
     scanCollection(db.collection(colPath('memberDocumentManifestationIndexes')),store,pageSize,maxPages),
     scanCollection(db.collection(colPath('memberDocumentManifestations')),store,pageSize,maxPages)
    ]);
+   const activeBindingDocs=bScan.docs.filter(d=>d.data()?.active===true);
+   const historicalUidMap=bScan.docs.map(d=>d.data()).filter(b=>b&&typeof b.uid==='string'&&typeof b.idPessoa==='string').map(b=>[b.uid,b.idPessoa]);
    const scanData={
-    bindings:bScan.docs.map(d=>encode(d.data())),
+    bindings:activeBindingDocs.map(d=>encode(d.data())),
     states:sScan.docs.map(d=>encode(d.data())),
     sessions:sessScan.docs.map(d=>encode(d.data())),
     indexes:iScan.docs.map(d=>encode(d.data())),
@@ -239,7 +241,7 @@ async function handleManifestations({db,auth,appCheck,token,appCheckToken,origin
     }
    }
    result=await db.runTransaction(async tx=>{
-    return store.evaluate(()=>run('(sd)=>{const D=f4Firestore_().decode,get=p=>nodeTx.get(p).data();return f4DocumentManifestations_().computeSummary(get,{resolvedSubjects:sd.resolvedSubjects,indexes:sd.indexes.map(D),records:sd.records.map(D)},{config:nodeConfig,identity:nodeActor,clock:'+clockExpr+'},('+clockExpr+')());}',{resolvedSubjects,indexes:scanData.indexes,records:scanData.records}),tx);
+    return store.evaluate(()=>run('(sd)=>{const D=f4Firestore_().decode,get=p=>nodeTx.get(p).data();return f4DocumentManifestations_().computeSummary(get,{resolvedSubjects:sd.resolvedSubjects,indexes:sd.indexes.map(D),records:sd.records.map(D),historicalUidMap:sd.historicalUidMap},{config:nodeConfig,identity:nodeActor,clock:'+clockExpr+'},('+clockExpr+')());}',{resolvedSubjects,indexes:scanData.indexes,records:scanData.records,historicalUidMap}),tx);
    },{readOnly:true});
    result={...result,truncated:bScan.truncated||sScan.truncated||sessScan.truncated||iScan.truncated||rScan.truncated};
   }
@@ -285,9 +287,9 @@ async function enforceAccessGate({db,auth,appCheck,token,appCheckToken,origin,bo
  if(!action||isFastAllowed(action,request)){
   return {allowed:true,blockingEnforced:false,recheck:async()=>{}};
  }
- const evaluateCurrentGate=async()=>{
+ const evaluateCurrentGate=async(tx=null)=>{
   const ctrlRef=db.doc((ROOT?ROOT+'/':'')+CONTROL);
-  const snap=await ctrlRef.get();
+  const snap=await (tx?tx.get(ctrlRef):ctrlRef.get());
   const raw=snap?.exists?snap.data():null;
   if(!raw||raw.schemaVersion!=='institutional-manifestation-control-v1'||raw.projectId!==PROJECT||raw.executor!==EXECUTOR||raw.enabled!==true||raw.blockingEnforced!==true){
    return {allowed:true,blockingEnforced:false};
@@ -299,19 +301,25 @@ async function enforceAccessGate({db,auth,appCheck,token,appCheckToken,origin,bo
   const clockExpr=hooks.clock?'()=>'+Number(hooks.clock()):'Date.now';
   const run=(fn,x)=>JSON.parse(domain.run(fn,x));
   run('(x)=>{nodeIdentity(x);return null}',identity);
+  if(tx){
+   const gateState=await store.evaluate(()=>run('(p)=>{const get=path=>nodeTx.get(path).data(),DM=f4DocumentManifestations_();const c=DM.validateControl(get(DM.CONTROL),nodeConfig,'+clockExpr+'(),true);if(!c||c.blockingEnforced!==true)return {blockingEnforced:false,ctrl:null};f4DocumentManifestationGate_().checkAccess(get,{config:nodeConfig,identity:nodeActor,clock:'+clockExpr+'},p.action,p.request,('+clockExpr+')());return {blockingEnforced:true,ctrl:c};}',{action,request}),tx);
+   if(!gateState||gateState.blockingEnforced!==true)return {allowed:true,blockingEnforced:false};
+   await appCheckGate(appCheck,appCheckToken,gateState.ctrl,origin);
+   return {allowed:true,blockingEnforced:true};
+  }
   let ctrl=null;
   await store.read(()=>{ctrl=store.guard();});
   if(!ctrl||ctrl.blockingEnforced!==true)return {allowed:true,blockingEnforced:false};
   await appCheckGate(appCheck,appCheckToken,ctrl,origin);
-  await db.runTransaction(async tx=>{
-   return store.evaluate(()=>run('(p)=>{const get=path=>nodeTx.get(path).data();return f4DocumentManifestationGate_().checkAccess(get,{config:nodeConfig,identity:nodeActor,clock:'+clockExpr+'},p.action,p.request,('+clockExpr+')());}',{action,request}),tx);
+  await db.runTransaction(async rtx=>{
+   return store.evaluate(()=>run('(p)=>{const get=path=>nodeTx.get(path).data();return f4DocumentManifestationGate_().checkAccess(get,{config:nodeConfig,identity:nodeActor,clock:'+clockExpr+'},p.action,p.request,('+clockExpr+')());}',{action,request}),rtx);
   },{readOnly:true});
   return {allowed:true,blockingEnforced:true};
  };
  const initial=await evaluateCurrentGate();
  return {
   ...initial,
-  recheck:async()=>{await evaluateCurrentGate();}
+  recheck:async(tx=null)=>{await evaluateCurrentGate(tx);}
  };
 }
 

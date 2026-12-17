@@ -91,7 +91,8 @@ async function recoverProjection({db,auth,appCheck,token,appCheckToken,origin,bo
  // Validate hint names against the unique Core catalog, not a second command list.
  validateReadModelCommands(domain,control.readModelCommands);
  const recoveryId=randomUUID().replaceAll('-','');
- store.beforeCommit=async()=>{if(gateRecheck)await gateRecheck();await verify();validateControl(control);};
+ store.beforeWrites=gateRecheck?(tx=>gateRecheck(tx)):null;
+ store.beforeCommit=async()=>{await verify();validateControl(control);if(gateRecheck)await gateRecheck();};
  const claimStarted=performance.now();
  const decision=await store.transaction(()=>{
   const observed=run('(id)=>nodeProjectionInspect(id)',viewId),now=Date.now();
@@ -111,7 +112,8 @@ async function recoverProjection({db,auth,appCheck,token,appCheckToken,origin,bo
  if(decision.state==='CLAIMED'){
   store.publishReadPaths=[...store.discoveredPaths].filter(path=>path!==store.budgetPath);
   await hooks.afterClaim?.();store.buildId=recoveryId;
-  store.beforeCommit=async()=>{if(gateRecheck)await gateRecheck();await verify();await hooks.beforePublish?.();validateControl(control);if(store.leaseDeadline<=Date.now())fail('OPERATION_CONFLICT');};
+  store.beforeWrites=gateRecheck?(tx=>gateRecheck(tx)):null;
+  store.beforeCommit=async()=>{await verify();await hooks.beforePublish?.();validateControl(control);if(store.leaseDeadline<=Date.now())fail('OPERATION_CONFLICT');if(gateRecheck)await gateRecheck();};
   const publishStarted=performance.now();
   try{
    await store.transaction(()=>{
@@ -120,6 +122,7 @@ async function recoverProjection({db,auth,appCheck,token,appCheckToken,origin,bo
     store.set(store.leasePath,{schemaVersion:'projection-recovery-lease-v1',ownerUid:identity.uid,viewId,recoveryId,state:'CURRENT',expiresAt:Date.now(),completedAt:Date.now()});
    });
   }catch(publishErr){
+   store.beforeWrites=null;store.beforeCommit=null;
    try{
     await db.runTransaction(async native=>{
      const ref=store.ref(store.leasePath),snap=await native.get(ref);

@@ -663,8 +663,14 @@ function f4DocumentManifestations_(){
    seenPids.add(b.idPessoa);
    boundSubjects.push({subjectKey:b.idPessoa,uid:b.uid||null,audiences:[...aud]});
   }
+  const toMs=v=>{try{return v==null?null:C.ms(v);}catch{return null;}};
   for(const s of sessions){
-   if(!s||s.schemaVersion!=='member-enrollment-session-v1'||s.projectId!==o.config.projectId||!C.id(s.personId)||!C.id(s.uid))continue;
+   if(!s||s.schemaVersion!=='member-enrollment-session-v1'||s.projectId!==o.config.projectId||!C.id(s.personId)||!C.id(s.uid)||!C.op(s.enrollmentId))continue;
+   const sIss=toMs(s.issuedAt),sExp=toMs(s.expiresAt);
+   if(sIss===null||sExp===null||now<sIss||now>=sExp)continue;
+   const enr=get('memberEnrollments/'+s.enrollmentId);
+   const enrExp=toMs(enr?.expiresAt);
+   if(!enr||enr.personId!==s.personId||!['INVITED','ACCEPTED'].includes(enr.status)||enr.invitedAt===null||(enrExp!==null&&now>=enrExp))continue;
    if(seenPids.has(s.personId))continue;
    seenPids.add(s.personId);
    boundSubjects.push({subjectKey:s.personId,uid:s.uid,audiences:['ALL_AUTHENTICATED','CANDIDATE']});
@@ -695,6 +701,11 @@ function f4DocumentManifestations_(){
    :resolveSummarySubjects(get,scanData,o,now).map(s=>({subjectKey:s.subjectKey,uid:s.uid||null,audiences:new Set(s.audiences)}));
 
   const uidToCanonical=new Map();
+  if(Array.isArray(scanData?.historicalUidMap)){
+   for(const pair of scanData.historicalUidMap){
+    if(Array.isArray(pair)&&C.id(pair[0])&&C.id(pair[1]))uidToCanonical.set(pair[0],pair[1]);
+   }
+  }
   for(const s of boundSubjects){
    if(s.uid&&!String(s.subjectKey).startsWith('UID_'))uidToCanonical.set(s.uid,s.subjectKey);
   }
@@ -702,6 +713,10 @@ function f4DocumentManifestations_(){
   for(const ix of indexes){
    if(!ix||!Array.isArray(ix.recordIds))continue;
    const isPreBindUid=typeof ix.subjectKey==='string'&&ix.subjectKey.startsWith('UID_');
+   if(isPreBindUid&&ix.uid&&!uidToCanonical.has(ix.uid)){
+    const hb=get('memberAuthBindings/'+ix.uid);
+    if(hb&&C.id(hb.idPessoa))uidToCanonical.set(ix.uid,hb.idPessoa);
+   }
    const foldedTarget=isPreBindUid&&ix.uid&&uidToCanonical.has(ix.uid)?uidToCanonical.get(ix.uid):ix.subjectKey;
    let list=recordsByCanonical.get(foldedTarget);
    if(!list){list=[];recordsByCanonical.set(foldedTarget,list);}
@@ -1011,7 +1026,7 @@ function f4DocumentManifestationGate_(){
   if(action==='memberExecute'){
    const cmd=request?.commandType;
    if(cmd==='members.self.update'||cmd==='members.voluntary.submit'||cmd==='members.onboarding.complete'||cmd==='members.membership.voluntaryExit')return true;
-   if(cmd==='members.voluntary.review')return ['CANCEL_SELF','COMPLEMENT','APPROVE','REJECT','REQUEST_COMPLEMENT','RETURN','ACKNOWLEDGE'].includes(request?.payload?.action);
+   if(cmd==='members.voluntary.review')return ['CANCEL_SELF','COMPLEMENT','START','REQUEST_COMPLEMENT','SCHEDULE','READY','CANCEL_ADMIN','DENY','APPROVE','START_SUSPENSION','RETURN'].includes(request?.payload?.action);
    if(cmd==='members.profile.correct')return request?.payload?.operation==='CORRECTION_REQUEST';
    if(cmd==='members.attendance.record')return request?.payload?.action==='MANIFESTATION';
    return false;

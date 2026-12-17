@@ -66,11 +66,12 @@ async function manageEditorial({db,auth,appCheck,token,appCheckToken,origin,body
  run('(x)=>{nodeIdentity(x);return null}',identity);
  await store.read(()=>store.guard());
  await appCheckGate(appCheck,appCheckToken,store.control,origin);
+ store.beforeWrites=gateRecheck?(tx=>gateRecheck(tx)):null;
  store.beforeCommit=async()=>{
-  if(gateRecheck)await gateRecheck();
   await hooks.beforeCommit?.();
   await authenticate(auth,token);
   await appCheckGate(appCheck,appCheckToken,store.control,origin);
+  if(gateRecheck)await gateRecheck();
   if(store.stagedPublicMedia.length){
    const provider=await (env.emulator&&hooks.provider?hooks.provider:require('./workspace-storage.cjs').runtimeProvider());
    await mediaHelper.promotePublicMedia(provider,store.stagedPublicMedia);

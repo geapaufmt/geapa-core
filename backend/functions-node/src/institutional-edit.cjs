@@ -23,7 +23,8 @@ async function editInstitutional({db,auth,appCheck,token,appCheckToken,origin,bo
  const identity=await authenticate(auth,token),store=new InstitutionalStore(db,identity),domain=createDomain(x=>store.io(x));store.action=body.action;store.operationId=body.request?.operationId;
  const run=(fn,x)=>JSON.parse(domain.run(fn,x));run('(x)=>{nodeIdentity(x);return null}',identity);
  await store.read(()=>store.guard());await appCheckGate(appCheck,appCheckToken,store.control,origin);
- store.beforeCommit=async()=>{if(gateRecheck)await gateRecheck();await hooks.beforeCommit?.();await authenticate(auth,token);await appCheckGate(appCheck,appCheckToken,store.control,origin);};
+ store.beforeWrites=gateRecheck?(tx=>gateRecheck(tx)):null;
+ store.beforeCommit=async()=>{await hooks.beforeCommit?.();await authenticate(auth,token);await appCheckGate(appCheck,appCheckToken,store.control,origin);if(gateRecheck)await gateRecheck();};
  const result=await store.transaction(()=>run('(x)=>{const M=f4InstitutionalContactCommands_(),o={config:nodeConfig,identity:nodeActor,clock:Date.now};if(x.action==="institutionalPreview"){f4Core_().exact(x.request,["operationId","input"]);f4Core_().need(f4Core_().op(x.request.operationId),"COMMAND_PAYLOAD_INVALID");const preview=M.preview(nodeTx,o,x.request.input),r={operationId:x.request.operationId,input:x.request.input,documentHash:preview.documentHash,epoch:preview.epoch,controlRevision:preview.controlRevision,validUntil:preview.validUntil};return {preview,request:{...r,digest:M.digest(nodeConfig,nodeActor.uid,r)}};}return M[x.action==="institutionalExecute"?"execute":"status"](nodeTx,o,x.request);}',body));
  await hooks.afterCommit?.();await authenticate(auth,token);
  return {result,metrics:{...store.metrics,totalMs:performance.now()-started}};

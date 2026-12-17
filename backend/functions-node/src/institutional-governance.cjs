@@ -31,9 +31,11 @@ async function editGovernance({db,auth,appCheck,token,appCheckToken,origin,body,
  await store.read(()=>store.guard());await appCheckGate(appCheck,appCheckToken,store.control,origin);
  const pdfPlan=d=>({effectId:d.sha256.slice(0,32),objectName:d.objectName,descriptor:{name:'ata.pdf',mime:'application/pdf',size:d.size,sha256:d.sha256}});
  const provider=async()=>fence().emulator&&hooks.pdfProvider?hooks.pdfProvider:require('./workspace-storage.cjs').runtimeProvider();
- store.beforeCommit=async()=>{if(gateRecheck)await gateRecheck();await hooks.beforeCommit?.();await authenticate(auth,token);await appCheckGate(appCheck,appCheckToken,store.control,origin);
+ store.beforeWrites=gateRecheck?(tx=>gateRecheck(tx)):null;
+ store.beforeCommit=async()=>{await hooks.beforeCommit?.();await authenticate(auth,token);await appCheckGate(appCheck,appCheckToken,store.control,origin);
   for(const entry of store.pendingAttachments||[]){await require('./institutional-files.cjs').persist(await provider(),entry);await authenticate(auth,token);await appCheckGate(appCheck,appCheckToken,store.control,origin);if(Date.now()>=body.request.validUntil)fail('ACCESS_REVOKED');}
   if(store.pendingPdf){const {pdf,descriptor}=store.pendingPdf,p=pdfPlan(descriptor),g=await provider();let found=await g.inspect(p);if(found.outcome!=='CONFIRMED'){const started=await g.initiate(p);await g.chunk(p,started.sessionUri,0,pdf.bytes);found=await g.inspect(p);}if(found.outcome!=='CONFIRMED'||found.sha256!==descriptor.sha256)fail('RECONCILIATION_REQUIRED');await authenticate(auth,token);await appCheckGate(appCheck,appCheckToken,store.control,origin);if(Date.now()>=body.request.validUntil)fail('ACCESS_REVOKED');}
+  if(gateRecheck)await gateRecheck();
  };
  if(body.action==='institutionalGovernanceAttachment'){
   const q=body.request;if(!q||Object.keys(q).sort().join()!==(Object.hasOwn(q,'contentRevision')?'contentRevision,fileId,id,revision':'fileId,id,revision')||Object.hasOwn(q,'contentRevision')&&(!Number.isSafeInteger(q.contentRevision)||q.contentRevision<1)||!/^GOV_[a-f0-9]{32}$/.test(q.id)||!/^[a-f0-9]{32}$/.test(q.fileId)||!Number.isSafeInteger(q.revision))fail('COMMAND_PAYLOAD_INVALID');
