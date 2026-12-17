@@ -387,7 +387,7 @@ function f4DocumentManifestations_(){
    const optPurpose=Object.hasOwn(item,'purposeId')?['purposeId']:[];
    C.exact(item,['instrumentId','versionId','versionBindingKey','decision',...optPurpose]);
    N(C.id(item.instrumentId)&&typeof item.versionId==='string'&&item.versionId.length>=1&&item.versionId.length<=64,'COMMAND_PAYLOAD_INVALID');
-   N(C.hashKey(item.versionBindingKey)&&DECISION_VALUES.includes(item.decision),'COMMAND_PAYLOAD_INVALID');
+   N(typeof item.versionBindingKey==='string'&&/^[a-f0-9]{64}$/.test(item.versionBindingKey)&&DECISION_VALUES.includes(item.decision),'COMMAND_PAYLOAD_INVALID');
    N(!seenInstruments.has(item.instrumentId),'OPERATION_CONFLICT');
    seenInstruments.add(item.instrumentId);
 
