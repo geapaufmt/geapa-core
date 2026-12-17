@@ -799,6 +799,30 @@ test('3C security & pagination: canonical BOARD derivation, effectRef.id storage
   a.equal(fullSummary.itemsByInstrument.DOC_BOARD_ONLY.pendingCount, 2);
   // Active members covered by DOC_TERMOS_FIX = PES_ADMIN, PES_PRES, PES_MEM, PES_COL, PES_EXDIR (5)
   a.equal(fullSummary.itemsByInstrument.DOC_TERMOS_FIX.coveredCount, 5);
+
+  // 5) Population stress test: 160 active subjects (140 ordinary members + 15 extra active directors + 5 base) stay cleanly under 720-doc Store limit via subject batching
+  for (let i = 1; i <= 155; i++) {
+    const spid = 'PES_STRESS_' + String(i).padStart(3, '0');
+    const suid = 'UID_STRESS_' + String(i).padStart(3, '0');
+    const slid = 'V_' + spid;
+    const isDir = i <= 15;
+    const sfid = 'F_' + spid;
+    f.docs['memberIdentities/' + spid] = { ...f.docs['memberIdentities/PES_ADMIN'], id: spid, idPessoa: spid, displayName: 'Membro Stress ' + i };
+    f.docs['memberLinks/' + slid] = { ...f.docs['memberLinks/V_PES_ADMIN'], id: slid, idPessoa: spid };
+    if (isDir) f.docs['memberFunctions/' + sfid] = { ...baseMemFn, id: sfid, idVinculo: slid, idPessoa: spid };
+    f.docs['memberAggregateHeads/' + spid] = { ...f.docs['memberAggregateHeads/PES_ADMIN'], id: spid, paths: ['memberIdentities/' + spid, 'memberLinks/' + slid, ...(isDir ? ['memberFunctions/' + sfid] : [])] };
+    f.docs['memberAuthzSubjects/' + spid] = { ...f.docs['memberAuthzSubjects/PES_ADMIN'], idPessoa: spid };
+    f.docs['memberAuthBindings/' + suid] = { ...f.docs['memberAuthBindings/UID_ADMIN'], id: suid, uid: suid, idPessoa: spid };
+    f.docs['memberCurrentStates/' + spid] = { ...f.docs['memberCurrentStates/PES_ADMIN'], idPessoa: spid };
+  }
+  const stressSummary = (await handleManifestations({
+    db, auth: makeAuth('UID_ADMIN', f.now + 390), appCheck, token: 'syn', appCheckToken: 'syn', origin: ORIGIN,
+    body: { action: 'documentManifestationSummary', request: {} },
+    hooks: { clock: () => f.now + 390 }
+  })).result;
+  a.equal(stressSummary.truncated, false);
+  a.equal(stressSummary.itemsByInstrument.DOC_TERMOS_FIX.coveredCount, 160);
+  a.equal(stressSummary.itemsByInstrument.DOC_BOARD_ONLY.coveredCount, 17);
 });
 
 test('3C Emulator integration: live Firestore transaction & App Check isolation', {

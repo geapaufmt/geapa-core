@@ -564,29 +564,16 @@ function f4DocumentManifestations_(){
   return {authorized:true};
  }
 
- function computeSummary(get,scanData,o,now){
+ function resolveSummarySubjects(get,scanData,o,now){
   authorizeSummary(get,o,now);
   const c=validateControl(get(CONTROL),o.config,now,true);
-  if(!c){
-   return {
-    schemaVersion:'document-manifestation-summary-v1',
-    enabled:false,
-    blockingEnforced:false,
-    evaluatedAt:now,
-    itemsByInstrument:{}
-   };
-  }
+  if(!c)return [];
   let memCtrl=null;
   try{memCtrl=f4MemberAuthority_().validate(get('memberAuthorityControl/MEMBERS'));}catch(_e){memCtrl=null;}
-  const normIdx=get(M.INDEX);
   const todayDate=Cal.civilDate(now);
   const bindings=Array.isArray(scanData?.bindings)?scanData.bindings:[];
   const states=Array.isArray(scanData?.states)?scanData.states:[];
   const stateByPid=new Map(states.map(s=>[s.idPessoa,s]));
-  const indexes=Array.isArray(scanData?.indexes)?scanData.indexes:[];
-  const records=Array.isArray(scanData?.records)?scanData.records:[];
-  const recById=new Map(records.map(r=>[r.id,r]));
-
   const boundSubjects=[];
   for(const b of bindings){
    if(!b||b.active!==true||!C.id(b.idPessoa))continue;
@@ -609,8 +596,31 @@ function f4DocumentManifestations_(){
    }
    const rel=get('memberInstitutionalRelations/'+b.idPessoa);
    if(hasActiveInstitutionalRelation(rel,todayDate))aud.add('COLLABORATOR');
-   boundSubjects.push({subjectKey:b.idPessoa,audiences:aud});
+   boundSubjects.push({subjectKey:b.idPessoa,audiences:[...aud]});
   }
+  return boundSubjects;
+ }
+
+ function computeSummary(get,scanData,o,now){
+  authorizeSummary(get,o,now);
+  const c=validateControl(get(CONTROL),o.config,now,true);
+  if(!c){
+   return {
+    schemaVersion:'document-manifestation-summary-v1',
+    enabled:false,
+    blockingEnforced:false,
+    evaluatedAt:now,
+    itemsByInstrument:{}
+   };
+  }
+  const normIdx=get(M.INDEX);
+  const todayDate=Cal.civilDate(now);
+  const indexes=Array.isArray(scanData?.indexes)?scanData.indexes:[];
+  const records=Array.isArray(scanData?.records)?scanData.records:[];
+  const recById=new Map(records.map(r=>[r.id,r]));
+  const boundSubjects=Array.isArray(scanData?.resolvedSubjects)
+   ?scanData.resolvedSubjects.map(s=>({subjectKey:s.subjectKey,audiences:new Set(Array.isArray(s.audiences)?s.audiences:[])}))
+   :resolveSummarySubjects(get,scanData,o,now).map(s=>({subjectKey:s.subjectKey,audiences:new Set(s.audiences)}));
 
   const itemsByInstrument={};
   for(const instrumentId of normIdx?.instrumentIds||[]){
@@ -684,7 +694,7 @@ function f4DocumentManifestations_(){
   return file;
  }
 
- return {CONTROL,INDEX,RECORDS,DECISION_VALUES,validateControl,resolveSubject,evaluateStatus,record,authorizeSummary,computeSummary,authorizeAttachment};
+ return {CONTROL,INDEX,RECORDS,DECISION_VALUES,validateControl,resolveSubject,evaluateStatus,record,authorizeSummary,resolveSummarySubjects,computeSummary,authorizeAttachment};
 }
 
 // Canonical proportional access gate: blocks only non-essential operational/admin calls

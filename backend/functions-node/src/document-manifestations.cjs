@@ -227,8 +227,21 @@ async function handleManifestations({db,auth,appCheck,token,appCheckToken,origin
     indexes:iScan.docs.map(d=>encode(d.data())),
     records:rScan.docs.map(d=>encode(d.data()))
    };
+   const stateByPid=new Map((sScan.docs||[]).map(d=>[d.data()?.idPessoa,d]).filter(([pid])=>Boolean(pid)).map(([pid,d])=>[pid,encode(d.data())]));
+   const batchSize=hooks.summarySubjectBatchSize||35;
+   const resolvedSubjects=[];
+   for(let offset=0;offset<scanData.bindings.length;offset+=batchSize){
+    const chunkBindings=scanData.bindings.slice(offset,offset+batchSize);
+    const chunkPids=new Set(chunkBindings.map(b=>decode(b)?.idPessoa).filter(Boolean));
+    const chunkStates=[];
+    for(const pid of chunkPids){const st=stateByPid.get(pid);if(st)chunkStates.push(st);}
+    const chunkSubjects=await db.runTransaction(async tx=>{
+     return store.evaluate(()=>run('(sd)=>{const D=f4Firestore_().decode,get=p=>nodeTx.get(p).data();return f4DocumentManifestations_().resolveSummarySubjects(get,{bindings:sd.bindings.map(D),states:sd.states.map(D)},{config:nodeConfig,identity:nodeActor,clock:'+clockExpr+'},('+clockExpr+')());}',{bindings:chunkBindings,states:chunkStates}),tx);
+    },{readOnly:true});
+    resolvedSubjects.push(...chunkSubjects);
+   }
    result=await db.runTransaction(async tx=>{
-    return store.evaluate(()=>run('(sd)=>{const D=f4Firestore_().decode,get=p=>nodeTx.get(p).data();return f4DocumentManifestations_().computeSummary(get,{bindings:sd.bindings.map(D),states:sd.states.map(D),indexes:sd.indexes.map(D),records:sd.records.map(D)},{config:nodeConfig,identity:nodeActor,clock:'+clockExpr+'},('+clockExpr+')());}',scanData),tx);
+    return store.evaluate(()=>run('(sd)=>{const D=f4Firestore_().decode,get=p=>nodeTx.get(p).data();return f4DocumentManifestations_().computeSummary(get,{resolvedSubjects:sd.resolvedSubjects,indexes:sd.indexes.map(D),records:sd.records.map(D)},{config:nodeConfig,identity:nodeActor,clock:'+clockExpr+'},('+clockExpr+')());}',{resolvedSubjects,indexes:scanData.indexes,records:scanData.records}),tx);
    },{readOnly:true});
    result={...result,truncated:bScan.truncated||sScan.truncated||iScan.truncated||rScan.truncated};
   }
