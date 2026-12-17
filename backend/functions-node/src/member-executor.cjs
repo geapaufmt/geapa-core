@@ -71,7 +71,7 @@ class MemberStore extends Store{
   }
  }
 }
-async function executeMember({db,auth,appCheck,token,appCheckToken,origin,body,hooks={},bindingAdmin=null,telemetry=null}){
+async function executeMember({db,auth,appCheck,token,appCheckToken,origin,body,hooks={},bindingAdmin=null,telemetry=null,gateRecheck=null}){
  const acceptedTypes=bindingAdmin?[...types,'members.binding.associate']:types;
  const started=performance.now(),env=fence(),phases={authCalls:0,authMs:0};if(!env.emulator&&Object.keys(hooks).length)fail('DESTINATION_INVALID');
  if(!body||Object.keys(body).sort().join()!=='action,request'||!['memberPrepare','memberExecute','memberStatus','memberRecover','memberEnrollmentOpen','memberEnrollmentRead','memberEnrollmentPrepare','memberLegacyRegistrationStatus','memberRegistrationApproval','memberInspectRga'].includes(body.action))fail('COMMAND_TYPE_INVALID');
@@ -95,7 +95,7 @@ async function executeMember({db,auth,appCheck,token,appCheckToken,origin,body,h
   const enrollment=store.hostRead('memberEnrollments/'+person.slice(2));
   return !!enrollment&&run('(q)=>f4MemberExecutor_().enrollmentScope(()=>q.enrollment,q.person,q.refs)',{person,refs,enrollment});
  };
- await store.read(()=>store.guard());await phase('appCheckMs',()=>appCheckGate(appCheck,appCheckToken,store.control,origin));store.beforeCommit=async()=>{await verifyActor();if(bindingAdmin)await bindingAdmin.recheck();};
+ await store.read(()=>store.guard());await phase('appCheckMs',()=>appCheckGate(appCheck,appCheckToken,store.control,origin));store.beforeWrites=gateRecheck?(tx=>gateRecheck(tx)):null;store.beforeCommit=async()=>{await verifyActor();if(bindingAdmin)await bindingAdmin.recheck();if(gateRecheck)await gateRecheck();};
  if(body.action==='memberLegacyRegistrationStatus'){
   if(PRODUCTION||store.selfMemberOnly)fail('DESTINATION_INVALID');
   store.terminalStatus=true;
@@ -186,10 +186,10 @@ async function executeMember({db,auth,appCheck,token,appCheckToken,origin,body,h
  }else key=body.request;
  if(!key||Object.keys(key).sort().join()!=='commandType,digest,operationId'||!acceptedTypes.includes(key.commandType)||!/^[a-f0-9]{32}$/.test(key.operationId)||!/^[a-f0-9]{64}$/.test(key.digest))fail('COMMAND_PAYLOAD_INVALID');
  const guarded=fn=>checked(()=>{const r=store.hostRead('commandRequests/'+key.operationId);if(!r)fail('NOT_FOUND');select(r);const out=fn();validatedOperationId=r.operationId;validatedCommandType=r.commandType;return out;});
- await verifyActor();store.beforeCommit=async()=>{await verifyActor();if(bindingAdmin)await bindingAdmin.recheck();};
+ await verifyActor();store.beforeWrites=gateRecheck?(tx=>gateRecheck(tx)):null;store.beforeCommit=async()=>{await verifyActor();if(bindingAdmin)await bindingAdmin.recheck();if(gateRecheck)await gateRecheck();};
  if(body.action==='memberStatus')result=await phase('statusMs',()=>store.transaction(guarded(()=>run('(k)=>pipeline.recovery.readStatus(nodeTx,pipeline.recovery.authenticate("verified"),k)',key))));
  else{const claim=await phase('claimMs',()=>store.transaction(guarded(()=>run('(k)=>pipeline.recovery.claim(nodeTx,pipeline.recovery.authenticate("verified"),k,f4CommandExecutorId_())',key))));
-  if(claim.state!=='CLAIMED')result=claim;else{await hooks.afterClaim?.(key);try{result=await phase('finalizeMs',()=>store.transaction(guarded(()=>run('(x)=>pipeline.recovery.finalize(nodeTx,pipeline.recovery.authenticate("verified"),x.key,x.handle)',{key,handle:claim.handle}))));}catch(e){await store.transaction(guarded(()=>run('(x)=>pipeline.recovery.release(nodeTx,pipeline.recovery.authenticate("verified"),x.key,x.handle)',{key,handle:claim.handle}))).catch(()=>{});throw e;}await hooks.afterCommit?.(key);}}
+  if(claim.state!=='CLAIMED')result=claim;else{await hooks.afterClaim?.(key);try{result=await phase('finalizeMs',()=>store.transaction(guarded(()=>run('(x)=>pipeline.recovery.finalize(nodeTx,pipeline.recovery.authenticate("verified"),x.key,x.handle)',{key,handle:claim.handle}))));}catch(e){store.beforeWrites=null;store.beforeCommit=null;await store.transaction(guarded(()=>run('(x)=>pipeline.recovery.release(nodeTx,pipeline.recovery.authenticate("verified"),x.key,x.handle)',{key,handle:claim.handle}))).catch(()=>{});throw e;}await hooks.afterCommit?.(key);}}
  const dto=await store.transaction(guarded(()=>run('(k)=>f4MemberConsumers_().createLocal({config:nodeConfig,recovery:pipeline.recovery}).status(nodeTx,pipeline.recovery.authenticate("verified"),k)',key)));
  return {key,result,dto,projection:{state:'INVALIDATED',rebuildRequired:true},metrics:{...store.metrics,...phases,totalMs:performance.now()-started}};
  }finally{

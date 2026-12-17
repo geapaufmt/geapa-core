@@ -2,7 +2,7 @@
 const {Store}=require('./firestore.cjs'),{createDomain}=require('./domain.cjs'),{fence,fail,ACTIVITY,EXECUTOR}=require('./environment.cjs');
 const pilot=require('./pilot.cjs'),{authenticate:verifyActor,appCheckGate}=require('./auth.cjs');
 const {canonicalProjectionErrorCode,buildBreakdownEntry,summarizeProjection}=require('./projection-telemetry.cjs');
-async function execute({db,auth,token,body,appCheck,appCheckToken,origin,hooks={},telemetry=null}){
+async function execute({db,auth,token,body,appCheck,appCheckToken,origin,hooks={},telemetry=null,gateRecheck=null}){
  const env=fence();if(!env.emulator&&Object.keys(hooks).length)fail('DESTINATION_INVALID');
  const started=performance.now(),phases={},preliminary={reads:0,sdkCalls:0,firestoreMs:0};
  const phase=async(name,fn)=>{const t=performance.now();try{return await fn();}finally{phases[name]=(phases[name]||0)+performance.now()-t;}};
@@ -72,10 +72,12 @@ async function execute({db,auth,token,body,appCheck,appCheckToken,origin,hooks={
   if(routed.routeId){if(typeof body.request?.route==='string')validatedRoute=body.request.route;validatedCommandType='ACT.'+routed.routeId.slice(9);}
   return {...routed,metrics:buildMetrics(true)};
  }
+ const runBeforeWrites=gateRecheck?(tx=>gateRecheck(tx)):null;
+ const runBeforeCommit=async()=>{await hooks.beforeCommit?.();if(gateRecheck)await gateRecheck();};
  if(body.action==='flowPrepare'||body.action==='flowPortalPrepare'){
   if(!flow)fail('COMMAND_TYPE_INVALID');
   await store.read(checked(()=>adapter.preparation(store,run,body.request,body.action==='flowPortalPrepare')));
-  store.preparation=true;try{request=await phase('prepareMs',()=>store.transaction(checked(()=>run('(x)=>nodeFlowPrepare(x)',{input:body.request,portal:body.action==='flowPortalPrepare'}))));}finally{store.preparation=false;}
+  store.preparation=true;store.beforeWrites=runBeforeWrites;store.beforeCommit=runBeforeCommit;try{request=await phase('prepareMs',()=>store.transaction(checked(()=>run('(x)=>nodeFlowPrepare(x)',{input:body.request,portal:body.action==='flowPortalPrepare'}))));}finally{store.beforeWrites=null;store.beforeCommit=null;store.preparation=false;}
   await store.read(checked(()=>adapter.select(store,run,request,true)));
   validatedRequest=request;validatedCommandType=request.commandType;validatedOperationId=request.operationId;
   if(body.action==='flowPortalPrepare'&&typeof body.request?.route==='string')validatedRoute=body.request.route;
@@ -95,8 +97,8 @@ async function execute({db,auth,token,body,appCheck,appCheckToken,origin,hooks={
   key=await store.read(checked(()=>run('(r)=>{const C=f4Core_();C.exact(r,["schemaVersion","operationId","commandType","target","payload","evidenceRefs","decisionRef"]);f4ActivitiesPipeline_().validate(r);C.need((f4ActFlowExecutor_().supports(r)&&r.target.expected.length>0)||r.target.expected.some(e=>e.kind==="activity"&&e.id===r.payload.activityRef?.id&&(Number.isSafeInteger(e.revision)&&e.revision>0||e.exists===false)),"COMMAND_TYPE_INVALID");return {operationId:r.operationId,commandType:r.commandType,digest:f4SharedCommandCatalog_().digest(nodeConfig.projectId,{...r,ownerUid:nodeActor.uid,expectedRevisions:[]})};}',request)));
   validatedRequest=request;validatedCommandType=key.commandType;validatedOperationId=key.operationId;
   const exists=await store.read(()=>run('(k)=>!!nodeRead("commandRequests/"+k.operationId)',key));
-  if(!exists){store.action='admit';const ticket=await phase('admissionMs',()=>store.transaction(checked(()=>run('(r)=>pipeline.admission.issueBrowser(nodeTx,pipeline.admission.authenticate("verified"),r)',request))));
-   key=await phase('reserveMs',()=>store.transaction(checked(()=>run('(t)=>{const F=f4Firestore_(),C=f4Core_(),q={...t.requestEnvelope,ticketId:t.ticketId,receivedAt:F.Timestamp.fromMillis(Date.now()),state:"RECEIVED"},old=nodeTx.get("commandRequests/"+q.operationId).data(),use=nodeTx.get("memberAdmissionUses/"+q.ticketId).data();const key={operationId:q.operationId,commandType:q.commandType,digest:q.digest};nodePilotOperation(key,!old);if(old){C.need(old.digest===q.digest&&old.ownerUid===q.ownerUid,"OPERATION_CONFLICT");}else{C.need(!use,"OPERATION_CONFLICT");nodeTx.set("commandRequests/"+q.operationId,q);nodeTx.set("memberAdmissionUses/"+q.ticketId,{schemaVersion:"member-admission-use-v13",ticketId:q.ticketId,operationId:q.operationId,ownerUid:q.ownerUid,reservedAt:q.receivedAt});}return {operationId:q.operationId,commandType:q.commandType,digest:q.digest};}',ticket))));store.action='recover';
+  if(!exists){store.action='admit';store.beforeWrites=runBeforeWrites;store.beforeCommit=runBeforeCommit;const ticket=await phase('admissionMs',()=>store.transaction(checked(()=>run('(r)=>pipeline.admission.issueBrowser(nodeTx,pipeline.admission.authenticate("verified"),r)',request))));
+   key=await phase('reserveMs',()=>store.transaction(checked(()=>run('(t)=>{const F=f4Firestore_(),C=f4Core_(),q={...t.requestEnvelope,ticketId:t.ticketId,receivedAt:F.Timestamp.fromMillis(Date.now()),state:"RECEIVED"},old=nodeTx.get("commandRequests/"+q.operationId).data(),use=nodeTx.get("memberAdmissionUses/"+q.ticketId).data();const key={operationId:q.operationId,commandType:q.commandType,digest:q.digest};nodePilotOperation(key,!old);if(old){C.need(old.digest===q.digest&&old.ownerUid===q.ownerUid,"OPERATION_CONFLICT");}else{C.need(!use,"OPERATION_CONFLICT");nodeTx.set("commandRequests/"+q.operationId,q);nodeTx.set("memberAdmissionUses/"+q.ticketId,{schemaVersion:"member-admission-use-v13",ticketId:q.ticketId,operationId:q.operationId,ownerUid:q.ownerUid,reservedAt:q.receivedAt});}return {operationId:q.operationId,commandType:q.commandType,digest:q.digest};}',ticket))));store.beforeWrites=null;store.beforeCommit=null;store.action='recover';
   }
  }else if(['recover','status'].includes(body.action)){key=body.request;if(!(expanded?adapter.types.includes(key.commandType):key.commandType==='ACT.ACTIVITY_SAVE'))fail('COMMAND_TYPE_INVALID');}
  else fail('COMMAND_TYPE_INVALID');
@@ -106,7 +108,7 @@ async function execute({db,auth,token,body,appCheck,appCheckToken,origin,hooks={
  else{
  const claim=await phase('claimMs',()=>store.transaction(guarded(()=>run('(k)=>pipeline.recovery.claim(nodeTx,pipeline.recovery.authenticate("verified"),k,f4CommandExecutorId_())',key))));
  if(claim.state!=='CLAIMED')result=claim;
- else {await hooks.afterClaim?.(key);await authenticate();store.beforeCommit=hooks.beforeCommit;try{result=await phase('finalizeMs',()=>store.transaction(guarded(()=>run('(x)=>pipeline.recovery.finalize(nodeTx,pipeline.recovery.authenticate("verified"),x.key,x.handle)',{key,handle:claim.handle}))));}catch(e){store.beforeCommit=null;try{await store.transaction(guarded(()=>run('(x)=>pipeline.recovery.release(nodeTx,pipeline.recovery.authenticate("verified"),x.key,x.handle)',{key,handle:claim.handle})));}catch{}throw e;}store.beforeCommit=null;await hooks.afterCommit?.(key);}
+ else {await hooks.afterClaim?.(key);await authenticate();store.beforeWrites=runBeforeWrites;store.beforeCommit=runBeforeCommit;try{result=await phase('finalizeMs',()=>store.transaction(guarded(()=>run('(x)=>pipeline.recovery.finalize(nodeTx,pipeline.recovery.authenticate("verified"),x.key,x.handle)',{key,handle:claim.handle}))));}catch(e){store.beforeWrites=null;store.beforeCommit=null;try{await store.transaction(guarded(()=>run('(x)=>pipeline.recovery.release(nodeTx,pipeline.recovery.authenticate("verified"),x.key,x.handle)',{key,handle:claim.handle})));}catch{}throw e;}store.beforeWrites=null;store.beforeCommit=null;await hooks.afterCommit?.(key);}
  }
  let projection={state:'NOT_REFRESHED',rebuildRequired:true};
  if(body.action!=='status'&&['COMPLETED','RECOVERED'].includes(result.state)){

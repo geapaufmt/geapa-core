@@ -126,18 +126,22 @@ function contract(body){
  return r;
 }
 async function transfer(options){
- const {body,db,auth,token,appCheck,appCheckToken,origin,hooks={},telemetry={}}=options,env=fence(),r=contract(body),start=performance.now();
+ const {body,db,auth,token,appCheck,appCheckToken,origin,hooks={},telemetry={},gateRecheck=null}=options,env=fence(),r=contract(body),start=performance.now();
  if(process.env.GEAPA_ACT_STORAGE_ENABLED!=='true'||!env.emulator&&Object.keys(hooks).length)fail('CONFIG_CAPABILITY_DISABLED');
  if(telemetry&&typeof telemetry==='object')telemetry.effectIdHash=effectIdHash(r.effectRef.id);
  const mMetrics={authCalls:0,authMs:0,appCheckMs:0,providerMs:0,gcsInitiateMs:0,gcsProgressMs:0,gcsChunkMs:0,gcsInspectMs:0,base64DecodeMs:0,releaseMs:0};
  const verifyAuth=async()=>{const t0=performance.now();mMetrics.authCalls++;try{return await authenticate(auth,token);}finally{mMetrics.authMs+=performance.now()-t0;}};
+ const verifyBeforeWrites=gateRecheck?(tx=>gateRecheck(tx)):null;
+ const verifyBeforeCommit=async()=>{const r=await verifyAuth();if(gateRecheck)await gateRecheck();return r;};
  let store=null,held=null,leaseActive=false;
  const releaseLease=async phase=>{
   if(!leaseActive||!held?.lease)return;
   leaseActive=false;
   const relStart=performance.now();
+  const prevWrites=store?.beforeWrites||null,prevCommit=store?.beforeCommit||null;
+  if(store){store.beforeWrites=null;store.beforeCommit=null;}
   try{await phase('release',r.effectRef,held.lease);}catch{ /* The finite lease remains recoverable after a revoked session or lost reply. */ }
-  finally{mMetrics.releaseMs+=performance.now()-relStart;}
+  finally{if(store){store.beforeWrites=prevWrites;store.beforeCommit=prevCommit;}mMetrics.releaseMs+=performance.now()-relStart;}
  };
  const buildMetrics=()=>({...(store?.metrics||{}),...mMetrics,totalMs:performance.now()-start});
  try{
@@ -172,7 +176,7 @@ async function transfer(options){
     const provStart=performance.now();const provider=await (env.emulator&&hooks.provider?hooks.provider:GCS.runtimeProvider());mMetrics.providerMs+=performance.now()-provStart;
     const observation=await timedProvider('gcsInspectMs',()=>provider.inspect(plan));
     if(observation.outcome!=='CONFIRMED')return {state:'UNKNOWN',effectRef:r.effectRef,metrics:buildMetrics()};
-    store.beforeCommit=()=>verifyAuth();
+    store.beforeWrites=verifyBeforeWrites;store.beforeCommit=()=>verifyBeforeCommit();
     try{
      if(typeof hooks.afterSystemReserve==='function'){
       await phase('digest',r.effectRef,observation);
@@ -185,9 +189,11 @@ async function transfer(options){
      const fin=await store.transaction(()=>decode(run('(x)=>nodeStorageFinalizeAtomic(x)',encode({effectRef:r.effectRef,observation,worker:'CF_GEN2_DEV_STORAGE'}))));
      if(fin.claimed&&fin.plan)await hooks.afterSystemCommit?.(fin.plan);
      return {state:fin.state,effectRef:r.effectRef,artifactRef:fin.artifactRef,metrics:buildMetrics()};
-    }finally{store.beforeCommit=null;}
+    }finally{store.beforeWrites=null;store.beforeCommit=null;}
    }
   }
+  store.beforeWrites=verifyBeforeWrites;
+  try{
   held=await phase('acquire',r.effectRef,crypto.randomBytes(16).toString('hex'),{includeClaimPlan:body.action==='storageStart'});
   if(held.status==='CONFIRMED'){
    return {state:'CONFIRMED',effectRef:r.effectRef,artifactRef:held.artifactRef,metrics:buildMetrics()};
@@ -211,13 +217,13 @@ async function transfer(options){
    let uri=held.reservation.sessionUri,justInitiated=false;
    if(body.action==='storageStart'&&!uri){
     const created=await timedProvider('gcsInitiateMs',()=>provider.initiate(plan));
-    store.beforeCommit=()=>verifyAuth();
+    store.beforeCommit=()=>verifyBeforeCommit();
     await phase('saveSessionRelease',r.effectRef,held.lease,created.sessionUri);
     store.beforeCommit=null;leaseActive=false;
     uri=created.sessionUri;justInitiated=true;
    }
    if(body.action==='storageFinalize'){
-    store.beforeCommit=()=>verifyAuth();
+    store.beforeCommit=()=>verifyBeforeCommit();
     const observation=await timedProvider('gcsInspectMs',()=>provider.inspect(plan));
     if(observation.outcome!=='CONFIRMED'){await releaseLease(phase);return {state:'UNKNOWN',effectRef:r.effectRef,metrics:buildMetrics()};}
     await phase('digest',r.effectRef,observation);
@@ -248,9 +254,10 @@ async function transfer(options){
    await releaseLease(phase);
    return {...progress,effectRef:r.effectRef,chunkBytes:GCS.CHUNK,metrics:buildMetrics()};
   }finally{
-   store.beforeCommit=null;
+   store.beforeWrites=null;store.beforeCommit=null;
    await releaseLease(phase);
   }
+  }finally{store.beforeWrites=null;store.beforeCommit=null;}
  }finally{
   if(telemetry&&typeof telemetry==='object'){
    Object.assign(telemetry,buildMetrics());

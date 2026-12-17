@@ -159,7 +159,7 @@ async function cleanupPublicMedia(provider, items = []) {
   }
 }
 
-async function handleMedia({ db, auth, appCheck, token, appCheckToken, origin, body, hooks = {} }) {
+async function handleMedia({ db, auth, appCheck, token, appCheckToken, origin, body, hooks = {}, gateRecheck = null }) {
   const started = performance.now();
   const env = fence();
   if (!env.emulator && Object.keys(hooks).length) fail('DESTINATION_INVALID');
@@ -216,6 +216,7 @@ async function handleMedia({ db, auth, appCheck, token, appCheckToken, origin, b
       const initiated = await provider.initiate(plan);
       uri = initiated.sessionUri;
       await store.db.runTransaction(async tx => {
+        if (gateRecheck) await gateRecheck(tx);
         const ref = store.db.doc('canonicalEditorialMediaOutbox/' + q.outboxId);
         const snap = await tx.get(ref);
         const cur = snap.exists ? snap.data() : null;
@@ -282,10 +283,12 @@ async function handleMedia({ db, auth, appCheck, token, appCheckToken, origin, b
     if (thumbDone.outcome !== 'CONFIRMED' || thumbDone.sha256 !== out.thumbDescriptor.sha256) fail('RECONCILIATION_REQUIRED');
   }
 
+  store.beforeWrites = gateRecheck ? (tx => gateRecheck(tx)) : null;
   store.beforeCommit = async () => {
     await hooks.beforeCommit?.();
     await authenticate(auth, token);
     await appCheckGate(appCheck, appCheckToken, store.control, origin);
+    if (gateRecheck) await gateRecheck();
   };
   const result = await store.transaction(() => run('(x)=>f4EditorialCommands_().completeMediaUpload(nodeTx,{config:nodeConfig,identity:nodeActor,clock:Date.now},x)', { operationId: q.operationId, outboxId: q.outboxId, observed: { ...inspected, generation: found.versionId } }));
   await hooks.afterCommit?.();

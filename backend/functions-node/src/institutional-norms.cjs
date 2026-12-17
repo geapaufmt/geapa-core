@@ -58,7 +58,7 @@ class NormManagementStore extends Store{
  }
 }
 
-async function manageNorms({db,auth,appCheck,token,appCheckToken,origin,body,hooks={}}){
+async function manageNorms({db,auth,appCheck,token,appCheckToken,origin,body,hooks={},gateRecheck=null}){
  const started=performance.now();
  if(!fence().emulator&&Object.keys(hooks).length)fail('DESTINATION_INVALID');
  if(!body||Object.keys(body).sort().join()!=='action,request'||!['institutionalNormPreview','institutionalNormExecute','institutionalNormStatus','institutionalNormAttachment'].includes(body.action))fail('COMMAND_TYPE_INVALID');
@@ -71,6 +71,7 @@ async function manageNorms({db,auth,appCheck,token,appCheckToken,origin,body,hoo
  await appCheckGate(appCheck,appCheckToken,store.control,origin);
  const provider=async()=>fence().emulator&&hooks.pdfProvider?hooks.pdfProvider:require('./workspace-storage.cjs').runtimeProvider();
 
+ store.beforeWrites=gateRecheck?(tx=>gateRecheck(tx)):null;
  store.beforeCommit=async()=>{
   await hooks.beforeCommit?.();
   await authenticate(auth,token);
@@ -82,6 +83,7 @@ async function manageNorms({db,auth,appCheck,token,appCheckToken,origin,body,hoo
    const now=hooks.clock?hooks.clock():Date.now();
    if(now>=body.request.validUntil)fail('ACCESS_REVOKED');
   }
+  if(gateRecheck)await gateRecheck();
  };
 
  if(body.action==='institutionalNormAttachment'){

@@ -21,13 +21,14 @@ class BindingStore extends MemberStore{
  }
 }
 async function bindingAdmin(options){
- const {db,auth,appCheck,token,appCheckToken,origin,body}=options;
+ const {db,auth,appCheck,token,appCheckToken,origin,body,gateRecheck=null}=options;
  if(!body||Object.keys(body).sort().join()!=='action,request'||!actions.includes(body.action))fail('COMMAND_TYPE_INVALID');
  const identity=await authenticate(auth,token),store=new BindingStore(db,identity),domain=createDomain(x=>store.io(x)),q=body.request;
  const run=(fn,x)=>JSON.parse(domain.run(fn,x));run('(v)=>{nodeIdentity(v);return null}',identity);
  const call=(method,x)=>run('(v)=>f4MemberBindingAdmin_({config:nodeConfig,identity:nodeActor,clock:Date.now})[v.method](...v.args)',{method,args:x});
  await store.read(()=>store.guard());await appCheckGate(appCheck,appCheckToken,store.control,origin);
- store.beforeCommit=async()=>{await authenticate(auth,token);await appCheckGate(appCheck,appCheckToken,store.control,origin);};
+ store.beforeWrites=gateRecheck?(tx=>gateRecheck(tx)):null;
+ store.beforeCommit=async()=>{await authenticate(auth,token);await appCheckGate(appCheck,appCheckToken,store.control,origin);if(gateRecheck)await gateRecheck();};
  const keys=body.action==='memberBindingContext'?['personId']:body.action==='memberBindingVerify'?['operationId','personId','email','evidence']:body.action==='memberBindingConfirm'?['operationId','personId','confirmed']:['operationId','personId'];
  if(Object.keys(q).sort().join()!==keys.sort().join()||!/^[A-Za-z0-9_-]{1,48}$/.test(q.personId)||q.operationId!==undefined&&!/^[a-f0-9]{32}$/.test(q.operationId))fail('COMMAND_PAYLOAD_INVALID');
  store.personId=q.personId;store.operationId=q.operationId;store.preparation=true;
@@ -46,7 +47,7 @@ async function bindingAdmin(options){
   if(!v){if(body.action==='memberBindingStatus')return {result:{state:'UNVERIFIED',operationId:q.operationId},metrics:store.metrics};fail('ACCESS_REVOKED');}
   if(body.action==='memberBindingProposal')return {result:{operationId:q.operationId,personId:v.personId,email:v.account.email,expiresAt:v.expiresAt.toMillis()},metrics:store.metrics};
   const terminal=await store.read(()=>['COMPLETED','FAILED'].includes(store.hostRead('commandReceipts/'+q.operationId)?.state));
-  const recheck=async()=>{if(terminal)return;const current=await googleAccount(auth,v.account.email);if(JSON.stringify(current)!==JSON.stringify(v.account))fail('BINDING_ACCOUNT_CHANGED');await appCheckGate(appCheck,appCheckToken,store.control,origin);};
+  const recheck=async()=>{if(gateRecheck)await gateRecheck();if(terminal)return;const current=await googleAccount(auth,v.account.email);if(JSON.stringify(current)!==JSON.stringify(v.account))fail('BINDING_ACCOUNT_CHANGED');await appCheckGate(appCheck,appCheckToken,store.control,origin);};
   const saved=await store.read(()=>store.hostRead('memberPreparedIntents/'+q.operationId));
   if(body.action==='memberBindingStatus'&&!saved)return {result:{state:v.expiresAt.toMillis()<=Date.now()?'EXPIRED':'VERIFIED',operationId:q.operationId},metrics:store.metrics};
   const exists=await store.read(()=>!!store.hostRead('commandRequests/'+q.operationId));

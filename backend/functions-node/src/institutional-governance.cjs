@@ -23,7 +23,7 @@ class GovernanceStore extends Store{
   for(const w of s.writes){if(gateCount&&w.path==='portalReaderControl/current'){if(w.mode!=='update'||JSON.stringify(decode(w.data))!==JSON.stringify({...readerGate,generation:readerGate.generation+1}))fail('PILOT_WRITE_DENIED');continue;}if(extra.has(w.path)){const expected=extra.get(w.path);if(w.mode!==(expected.kind==='delete'?'delete':'set')||expected.kind!=='delete'&&JSON.stringify(w.data)!==JSON.stringify(expected.data))fail('PILOT_WRITE_DENIED');continue;}if(w.mode!=='set'||!allowed.has(w.path))fail('PILOT_WRITE_DENIED');const d=decode(w.data);if(w.path==='institutionalGovernanceDrafts/current'&&d.revision!==(this.hostRead(w.path)?.revision||0)+1)fail('REVISION_CONFLICT');if(w.path.includes('/'+this.operationId)&&(d.ownerUid!==this.identity.uid||d.executor!==EXECUTOR||this.hostRead(w.path)))fail('OPERATION_CONFLICT');}
  }
 }
-async function editGovernance({db,auth,appCheck,token,appCheckToken,origin,body,hooks={}}){
+async function editGovernance({db,auth,appCheck,token,appCheckToken,origin,body,hooks={},gateRecheck=null}){
  const started=performance.now();if(!fence().emulator&&Object.keys(hooks).length)fail('DESTINATION_INVALID');
  if(!body||Object.keys(body).sort().join()!=='action,request'||!['institutionalGovernancePreview','institutionalGovernanceExecute','institutionalGovernanceStatus','institutionalGovernanceDocument','institutionalGovernanceAttachment'].includes(body.action))fail('COMMAND_TYPE_INVALID');
  const identity=await authenticate(auth,token),store=new GovernanceStore(db,identity),domain=createDomain(x=>store.io(x));store.specializedReaders=true;store.action=body.action;store.operationId=body.request?.operationId;store.inputAction=body.request?.input?.action;
@@ -31,9 +31,11 @@ async function editGovernance({db,auth,appCheck,token,appCheckToken,origin,body,
  await store.read(()=>store.guard());await appCheckGate(appCheck,appCheckToken,store.control,origin);
  const pdfPlan=d=>({effectId:d.sha256.slice(0,32),objectName:d.objectName,descriptor:{name:'ata.pdf',mime:'application/pdf',size:d.size,sha256:d.sha256}});
  const provider=async()=>fence().emulator&&hooks.pdfProvider?hooks.pdfProvider:require('./workspace-storage.cjs').runtimeProvider();
+ store.beforeWrites=gateRecheck?(tx=>gateRecheck(tx)):null;
  store.beforeCommit=async()=>{await hooks.beforeCommit?.();await authenticate(auth,token);await appCheckGate(appCheck,appCheckToken,store.control,origin);
   for(const entry of store.pendingAttachments||[]){await require('./institutional-files.cjs').persist(await provider(),entry);await authenticate(auth,token);await appCheckGate(appCheck,appCheckToken,store.control,origin);if(Date.now()>=body.request.validUntil)fail('ACCESS_REVOKED');}
   if(store.pendingPdf){const {pdf,descriptor}=store.pendingPdf,p=pdfPlan(descriptor),g=await provider();let found=await g.inspect(p);if(found.outcome!=='CONFIRMED'){const started=await g.initiate(p);await g.chunk(p,started.sessionUri,0,pdf.bytes);found=await g.inspect(p);}if(found.outcome!=='CONFIRMED'||found.sha256!==descriptor.sha256)fail('RECONCILIATION_REQUIRED');await authenticate(auth,token);await appCheckGate(appCheck,appCheckToken,store.control,origin);if(Date.now()>=body.request.validUntil)fail('ACCESS_REVOKED');}
+  if(gateRecheck)await gateRecheck();
  };
  if(body.action==='institutionalGovernanceAttachment'){
   const q=body.request;if(!q||Object.keys(q).sort().join()!==(Object.hasOwn(q,'contentRevision')?'contentRevision,fileId,id,revision':'fileId,id,revision')||Object.hasOwn(q,'contentRevision')&&(!Number.isSafeInteger(q.contentRevision)||q.contentRevision<1)||!/^GOV_[a-f0-9]{32}$/.test(q.id)||!/^[a-f0-9]{32}$/.test(q.fileId)||!Number.isSafeInteger(q.revision))fail('COMMAND_PAYLOAD_INVALID');

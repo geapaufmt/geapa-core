@@ -2,6 +2,8 @@
 const { test, after } = require('node:test');
 const a = require('node:assert/strict');
 const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
 
 const savedEnv = {};
 const emuEnv = {
@@ -28,9 +30,10 @@ after(() => {
 const { Timestamp } = require('firebase-admin/firestore');
 const { Firestore } = require('@google-cloud/firestore');
 const { manageNorms } = require('../src/institutional-norms.cjs');
-const { handleManifestations, enforceAccessGate } = require('../src/document-manifestations.cjs');
+const { handleManifestations, enforceAccessGate, GATE_CATALOG, isFastAllowed } = require('../src/document-manifestations.cjs');
 const { readAct } = require('../src/act-readers.cjs');
 const { handler } = require('../src/http.cjs');
+const { createDomain } = require('../src/domain.cjs');
 const { PROJECT, DEMO, EXECUTOR } = require('../src/environment.cjs');
 const { encode, decode } = require('../src/firestore.cjs');
 
@@ -153,7 +156,9 @@ function setupManifestationFixture(opts = {}) {
   addPerson('PES_MEM', 'UID_MEM', 'MEMBRO_EFETIVO', null);
   addPerson('PES_EG', 'UID_EG', 'EGRESSO', null);
   addPerson('PES_COL', 'UID_COL', 'MEMBRO_EFETIVO', null, { collaborator: true });
-  docs['memberEnrollmentSessions/UID_CAND'] = { schemaVersion: 'member-enrollment-session-v1', uid: 'UID_CAND', personId: 'PES_CAND', environment: 'DEV', projectId: PROJECT };
+  const candEnrId = 'a'.repeat(32);
+  docs['memberEnrollments/' + candEnrId] = { schemaVersion: 'member-enrollment-v1', id: candEnrId, personId: 'PES_CAND', status: 'INVITED', invitedAt: ts(now - 86400000), expiresAt: ts(now + 30 * 86400000) };
+  docs['memberEnrollmentSessions/UID_CAND'] = { schemaVersion: 'member-enrollment-session-v1', uid: 'UID_CAND', personId: 'PES_CAND', enrollmentId: candEnrId, revision: 1, emailClaimId: '0'.repeat(64), environment: 'DEV', projectId: PROJECT, issuedAt: ts(now - 86400000), expiresAt: ts(now + 30 * 86400000) };
 
   const normPolicies = [];
   for (const [roleKey, scope, cap, pid] of [
@@ -435,27 +440,53 @@ test('3C Contract & Lifecycle: inert mode, multi-audience applicability, editori
     { action: 'memberPrepare', request: { operationId: 'e'.repeat(32), route: '/meu-perfil/correcoes/solicitar', payload: {} } },
     { action: 'memberPrepare', request: { operationId: 'e'.repeat(32), route: '/meu-vinculo/solicitar-desligamento', payload: {} } },
     { action: 'memberPrepare', request: { operationId: 'e'.repeat(32), route: '/meu-vinculo/solicitacoes/acao', payload: { action: 'CANCEL_SELF' } } },
-    { action: 'memberExecute', request: { commandType: 'members.profile.correct' } },
+    { action: 'memberExecute', request: { commandType: 'members.profile.correct', payload: { operation: 'CORRECTION_REQUEST' } } },
     { action: 'memberExecute', request: { commandType: 'members.membership.voluntaryExit' } },
+    { action: 'memberPrepare', request: { operationId: 'e'.repeat(32), route: '/admin/solicitacoes-vinculo/acao', payload: { action: 'APPROVE' } } },
+    { action: 'memberPrepare', request: { operationId: 'e'.repeat(32), route: '/admin/correcoes-cadastrais/acao', payload: { action: 'APPROVE' } } },
+    { action: 'memberPrepare', request: { operationId: 'e'.repeat(32), route: '/admin/frequencia-rh/providencia', payload: { action: 'MANIFESTATION' } } },
+    { action: 'actRead', request: { route: '/atividades/chamada', activityId: 'ACT_SYN' } },
+    { action: 'actRead', request: { route: '/admin/justificativas/janelas', params: {} } },
+    { action: 'actRead', request: { route: '/admin/frequencia-rh/providencias', params: {} } },
+    { action: 'institutionalNormExecute', request: { input: { action: 'NORM_UPDATE_CONTEST' } } },
+    { action: 'projectionRecover', request: { viewId: 'frequency' } },
+    { action: 'projectionRecover', request: { viewId: 'activity_ACT_SYN' } },
     { action: 'flowPortalPrepare', request: { operationId: 'e'.repeat(32), route: '/v2/justificativas/enviar', payload: {} } },
     { action: 'flowPortalPrepare', request: { operationId: 'e'.repeat(32), route: '/v2/apresentacoes/material/submeter', payload: {} } },
+    { action: 'flowPortalPrepare', request: { operationId: 'e'.repeat(32), route: '/atividades/chamada/salvar', payload: { operacao: 'FINALIZAR' } } },
     { action: 'flowRoute', request: { route: '/v2/justificativas/enviar' } },
     { action: 'flowRoute', request: { route: '/v2/apresentacoes/material/submeter' } },
     { action: 'execute', request: { commandType: 'ACT.ATTENDANCE_JUSTIFICATION_REQUEST' } },
     { action: 'execute', request: { commandType: 'ACT.ARTIFACT_UPLOAD_REQUEST' } },
     { action: 'execute', request: { commandType: 'ACT.MATERIAL_SUBMIT' } },
     { action: 'execute', request: { commandType: 'ACT.MATERIAL_CORRECTION_SUBMIT' } },
+    { action: 'execute', request: { commandType: 'ACT.THEME_SUBMIT' } },
+    { action: 'execute', request: { commandType: 'ACT.FINAL_TITLE_CONFIRM' } },
+    { action: 'execute', request: { commandType: 'ACT.ATTENDANCE_FINALIZE' } },
     { action: 'storageNotice', request: { operationId: 'e'.repeat(32) } },
     { action: 'workspaceDownload', request: { route: '/v2/justificativas/documento/arquivo' } },
     { action: 'workspaceDownload', request: { route: '/v2/apresentacoes/material/arquivo' } }
   ]) {
     await enforceAccessGate({ db, auth: makeAuth('UID_MEM', f.now + 950), appCheck, token: 'syn', appCheckToken: 'syn', origin: ORIGIN, body: allowedCall, hooks: { clock: () => f.now + 950 } });
   }
-  // Admin vinculation action on shared route must still be blocked when Termos pending
-  await a.rejects(
-    enforceAccessGate({ db, auth: makeAuth('UID_MEM', f.now + 950), appCheck, token: 'syn', appCheckToken: 'syn', origin: ORIGIN, body: { action: 'memberPrepare', request: { operationId: 'e'.repeat(32), route: '/admin/solicitacoes-vinculo/acao', payload: { action: 'APPROVE' } } }, hooks: { clock: () => f.now + 950 } }),
-    /DOCUMENT_MANIFESTATION_REQUIRED/
-  );
+  // Restrictable & DECISION_REQUIRED operations must stay blocked when Termos pending
+  for (const blockedCall of [
+    { action: 'memberPrepare', request: { operationId: 'e'.repeat(32), route: '/meu-vinculo/solicitacoes/acao', payload: {} } },
+    { action: 'memberPrepare', request: { operationId: 'e'.repeat(32), route: '/admin/frequencia-rh/providencia', payload: { action: 'DISMISS' } } },
+    { action: 'memberPrepare', request: { operationId: 'e'.repeat(32), route: '/admin/membros/corrigir-perfil', payload: {} } },
+    { action: 'memberExecute', request: { commandType: 'members.profile.correct', payload: { corrections: {} } } },
+    { action: 'memberExecute', request: { commandType: 'members.discipline.dismiss' } },
+    { action: 'flowPortalPrepare', request: { operationId: 'e'.repeat(32), route: '/atividades/chamada/salvar', payload: { operacao: 'REABRIR' } } },
+    { action: 'projectionRecover', request: { viewId: 'activities' } },
+    { action: 'projectionRecover', request: { viewId: 'cycles_catalog' } },
+    { action: 'institutionalNormExecute', request: { input: { action: 'DOC_PUBLISH' } } },
+    { action: 'execute', request: { commandType: 'ACT.ACTIVITY_SAVE' } }
+  ]) {
+    await a.rejects(
+      enforceAccessGate({ db, auth: makeAuth('UID_MEM', f.now + 950), appCheck, token: 'syn', appCheckToken: 'syn', origin: ORIGIN, body: blockedCall, hooks: { clock: () => f.now + 950 } }),
+      /DOCUMENT_MANIFESTATION_REQUIRED/
+    );
+  }
 
   // 7. Tentativa de registrar manifestação em nome de terceiro deve ser rejeitada
   const termDoc = memStatus.activeDocuments.find(d => d.instrumentId === 'DOC_TERMOS_SYN');
@@ -602,8 +633,8 @@ test('3C Contract & Lifecycle: inert mode, multi-audience applicability, editori
     hooks: { clock: () => f.now + 2200 }
   })).result;
   a.equal(summaryRes.itemsByInstrument.DOC_PRIV_SYN.confirmedCount, 1);
-  a.equal(summaryRes.itemsByInstrument.DOC_PRIV_SYN.coveredCount, 5); // ADMIN, PRES, MEM, EG, COL
-  a.equal(summaryRes.itemsByInstrument.DOC_PRIV_SYN.pendingCount, 4);
+  a.equal(summaryRes.itemsByInstrument.DOC_PRIV_SYN.coveredCount, 6); // ADMIN, PRES, MEM, EG, COL, CAND (via memberEnrollmentSessions)
+  a.equal(summaryRes.itemsByInstrument.DOC_PRIV_SYN.pendingCount, 5);
   a.equal(summaryRes.itemsByInstrument.DOC_CONSENT_SYN.revokedCount, 1);
   await a.rejects(handleManifestations({
     db, auth: makeAuth('UID_MEM', f.now + 2200), appCheck, token: 'syn', appCheckToken: 'syn', origin: ORIGIN,
@@ -825,6 +856,264 @@ test('3C security & pagination: canonical BOARD derivation, effectRef.id storage
   a.equal(stressSummary.itemsByInstrument.DOC_BOARD_ONLY.coveredCount, 17);
 });
 
+test('3C-R01/R03/R04/R07/R08: Real outbox upload, disabled history & PDF redaction, enrollment/audience summary, UID_<hash> pre-binding continuity, and TOCTOU commit recheck', async () => {
+  const f = setupManifestationFixture({ enabled: true, blockingEnforced: true });
+  const db = makeMemoryDb(f.docs);
+  const ts = ms => Timestamp.fromMillis(ms);
+
+  // Publish:
+  // 1) DOC_TERMOS_R: TERMOS_DE_USO for ALL_AUTHENTICATED (blocking)
+  // 2) DOC_PRIV_R: POLITICA_PRIVACIDADE for ACTIVE_MEMBER + EGRESSO + CANDIDATE + BOARD (MEMBERS_ONLY -> waits/excludes unlinked)
+  // 3) DOC_CONSENT_R: SPECIFIC_CONSENT for ACTIVE_MEMBER (optional, revocable)
+  // 4) DOC_BOARD_R: BOARD_ONLY acknowledgment with PDF
+  await execDoc(db, 'UID_ADMIN', {
+    action: 'DOC_REGISTER', boardId: f.boardId, instrumentId: 'DOC_TERMOS_R',
+    documentCategory: 'POLICY', documentSubtype: 'TERMOS_DE_USO', code: 'TERMOS-3CR',
+    title: 'Termos 3C-R', description: 'Termos principais.',
+    accessLevel: 'PUBLIC', publicOrder: 10, canonicalFormat: 'STRUCTURED_TEXT',
+    manifestationConfig: { mode: 'ACCEPTANCE', targetAudiences: ['ALL_AUTHENTICATED'], blockingEnforced: true },
+    initialDraft: { summary: 'Aceite obrigatorio.', approvalReference: 'ATA-3CR-01', effectiveFrom: '2026-12-16', structuredContent: sc('1. Termos', 'Texto oficial Termos 3C-R.') }
+  }, f.now + 10, f.provider);
+  await execDoc(db, 'UID_PRES', { action: 'DOC_PUBLISH', boardId: f.boardId, instrumentId: 'DOC_TERMOS_R', expectedInstrumentRevision: 1 }, f.now + 20, f.provider);
+
+  await execDoc(db, 'UID_ADMIN', {
+    action: 'DOC_REGISTER', boardId: f.boardId, instrumentId: 'DOC_CONSENT_R',
+    documentCategory: 'POLICY', documentSubtype: 'POLITICA_PRIVACIDADE', code: 'CONSENT-3CR',
+    title: 'Divulgacao Facultativa 3C-R', description: 'Consentimento opcional.',
+    accessLevel: 'PUBLIC', publicOrder: 20, canonicalFormat: 'STRUCTURED_TEXT',
+    manifestationConfig: { mode: 'SPECIFIC_CONSENT', targetAudiences: ['ALL_AUTHENTICATED'], blockingEnforced: false, purposeId: 'PURP_3CR_TEST', purposeSummary: 'Divulgacao institucional opcional.' },
+    initialDraft: { summary: 'Consentimento especifico.', approvalReference: 'ATA-3CR-02', effectiveFrom: '2026-12-16', structuredContent: sc('1. Divulgacao', 'Autorizacao facultativa.') }
+  }, f.now + 30, f.provider);
+  await execDoc(db, 'UID_PRES', { action: 'DOC_PUBLISH', boardId: f.boardId, instrumentId: 'DOC_CONSENT_R', expectedInstrumentRevision: 1 }, f.now + 40, f.provider);
+
+  const boardPdfR = makePdf('board-3cr-priv');
+  await execDoc(db, 'UID_ADMIN', {
+    action: 'DOC_REGISTER', boardId: f.boardId, instrumentId: 'DOC_BOARD_R',
+    documentCategory: 'POLICY', documentSubtype: 'POLITICA_SEGURANCA_INFORMACAO', code: 'BOARD-3CR',
+    title: 'Norma Interna Diretoria 3C-R', description: 'Restrita a diretoria.',
+    accessLevel: 'BOARD_ONLY', publicOrder: 30, canonicalFormat: 'OFFICIAL_PDF',
+    manifestationConfig: { mode: 'ACKNOWLEDGMENT', targetAudiences: ['BOARD'], blockingEnforced: false },
+    initialDraft: { summary: 'Ciencia diretoria.', approvalReference: 'ATA-3CR-03', effectiveFrom: '2026-12-16', officialPdf: boardPdfR }
+  }, f.now + 50, f.provider);
+  await execDoc(db, 'UID_PRES', { action: 'DOC_PUBLISH', boardId: f.boardId, instrumentId: 'DOC_BOARD_R', expectedInstrumentRevision: 1 }, f.now + 60, f.provider);
+
+  // Add candidate with ONLY memberEnrollmentSessions (no memberAuthBindings!) to verify summary inclusion
+  f.docs['memberEnrollmentSessions/UID_SESS_CAND'] = {
+    schemaVersion: 'member-enrollment-session-v1', uid: 'UID_SESS_CAND', projectId: DEMO, personId: 'PES_SESS_CAND', createdAt: ts(f.now)
+  };
+  f.docs['memberCurrentStates/PES_SESS_CAND'] = { ...f.docs['memberCurrentStates/PES_CAND'], idPessoa: 'PES_SESS_CAND', state: 'MEMBRO_EM_ESPERA', blocked: false };
+
+  // 3C-R01: Real ACT.ARTIFACT_UPLOAD_REQUEST outbox (NO details.purpose!) must be allowed, while PHOTO / admin upload blocked
+  const outMatReal = '1'.repeat(32);
+  const outMatAdmin = '2'.repeat(32);
+  f.docs['jobOutbox/' + outMatReal] = {
+    id: outMatReal,
+    targetRef: { kind: 'presentation', id: 'PR_SYN_1' },
+    details: { fileDescriptor: { name: 'slide.pdf', mime: 'application/pdf', size: 1024 }, requirementRevisionRef: { kind: 'requirement', id: 'RQ_1' } }
+  };
+  f.docs['jobOutbox/' + outMatAdmin] = {
+    id: outMatAdmin,
+    targetRef: { kind: 'presentation', id: 'PR_SYN_1' },
+    details: { administrativeRegistration: { registeredBy: { id: 'PES_ADMIN' } }, requirementRevisionRef: { kind: 'requirement', id: 'RQ_1' } }
+  };
+  for (const act of ['storageStart', 'storageChunk', 'storageFinalize']) {
+    await enforceAccessGate({ db, auth: makeAuth('UID_MEM', f.now + 100), appCheck, token: 'syn', appCheckToken: 'syn', origin: ORIGIN, body: { action: act, request: { effectRef: { kind: 'outbox', id: outMatReal } } }, hooks: { clock: () => f.now + 100 } });
+    await a.rejects(
+      enforceAccessGate({ db, auth: makeAuth('UID_MEM', f.now + 100), appCheck, token: 'syn', appCheckToken: 'syn', origin: ORIGIN, body: { action: act, request: { effectRef: { kind: 'outbox', id: outMatAdmin } } }, hooks: { clock: () => f.now + 100 } }),
+      /DOCUMENT_MANIFESTATION_REQUIRED/
+    );
+  }
+  a.ok(Array.isArray(GATE_CATALOG.essentialInstitutionalActReadRoutes));
+  a.equal(isFastAllowed('actRead', { route: '/atividades/chamada', activityId: 'A1' }), true);
+  a.equal(isFastAllowed('actRead', { route: '/admin/atividades', params: {} }), false);
+
+  // 3C-R07: Pre-binding UID_<hash> records survive binding -> idPessoa without rewriting history
+  const preUid = 'UID_PREBIND_3CR';
+  const preSt = (await handleManifestations({
+    db, auth: makeAuth(preUid, f.now + 120), appCheck, token: 'syn', appCheckToken: 'syn', origin: ORIGIN,
+    body: { action: 'documentManifestationStatus', request: {} }, hooks: { clock: () => f.now + 120 }
+  })).result;
+  a.match(preSt.subject.subjectKey, /^UID_[a-f0-9]{24}$/);
+  const tDoc = preSt.activeDocuments.find(d => d.instrumentId === 'DOC_TERMOS_R');
+  const cDoc = preSt.activeDocuments.find(d => d.instrumentId === 'DOC_CONSENT_R');
+  await handleManifestations({
+    db, auth: makeAuth(preUid, f.now + 140), appCheck, token: 'syn', appCheckToken: 'syn', origin: ORIGIN,
+    body: {
+      action: 'documentManifestationRecord',
+      request: {
+        operationId: '3'.repeat(32),
+        items: [
+          { instrumentId: 'DOC_TERMOS_R', versionId: tDoc.versionId, versionBindingKey: tDoc.versionBindingKey, decision: 'CONFIRM' },
+          { instrumentId: 'DOC_CONSENT_R', versionId: cDoc.versionId, versionBindingKey: cDoc.versionBindingKey, decision: 'CONFIRM', purposeId: 'PURP_3CR_TEST' }
+        ]
+      }
+    },
+    hooks: { clock: () => f.now + 140 }
+  });
+
+  // Bind preUid -> NEW bound person PES_NEWBOUND
+  f.docs['memberIdentities/PES_NEWBOUND'] = { ...f.docs['memberIdentities/PES_MEM'], id: 'PES_NEWBOUND', idPessoa: 'PES_NEWBOUND', displayName: 'Novo Vinculado' };
+  f.docs['memberLinks/V_PES_NEWBOUND'] = { ...f.docs['memberLinks/V_PES_MEM'], id: 'V_PES_NEWBOUND', idPessoa: 'PES_NEWBOUND' };
+  f.docs['memberCurrentStates/PES_NEWBOUND'] = { ...f.docs['memberCurrentStates/PES_MEM'], idPessoa: 'PES_NEWBOUND' };
+  f.docs['memberAuthBindings/' + preUid] = { ...f.docs['memberAuthBindings/UID_MEM'], id: preUid, uid: preUid, idPessoa: 'PES_NEWBOUND', active: true };
+
+  // Pre-binding confirmation must be preserved immediately post-binding (zero new pending Termos!)
+  const boundHist = (await handleManifestations({
+    db, auth: makeAuth(preUid, f.now + 160), appCheck, token: 'syn', appCheckToken: 'syn', origin: ORIGIN,
+    body: { action: 'documentManifestationHistory', request: {} }, hooks: { clock: () => f.now + 160 }
+  })).result;
+  a.equal(boundHist.subject.subjectKey, 'PES_NEWBOUND');
+  a.equal(boundHist.history.length, 2);
+  a.equal(boundHist.activeDocuments.find(d => d.instrumentId === 'DOC_TERMOS_R').status, 'CONFIRMED');
+  // Original UID_<hash> record stays untouched (not rewritten)
+  a.ok(f.docs['memberDocumentManifestationIndexes/' + preSt.subject.subjectKey]);
+  // Can revoke pre-binding SPECIFIC_CONSENT post-binding!
+  const revokePre = (await handleManifestations({
+    db, auth: makeAuth(preUid, f.now + 180), appCheck, token: 'syn', appCheckToken: 'syn', origin: ORIGIN,
+    body: {
+      action: 'documentManifestationRecord',
+      request: { operationId: '4'.repeat(32), items: [{ instrumentId: 'DOC_CONSENT_R', versionId: cDoc.versionId, versionBindingKey: cDoc.versionBindingKey, decision: 'REVOKE' }] }
+    },
+    hooks: { clock: () => f.now + 180 }
+  })).result;
+  a.equal(revokePre.recorded[0].decision, 'REVOKE');
+
+  // 3C-R04: Out-of-audience respondent (BOARD_ONLY revoked -> formerlyCoveredCount) & DEFER exclusion & session denominator
+  const boardDocR = (await handleManifestations({
+    db, auth: makeAuth('UID_ADMIN', f.now + 200), appCheck, token: 'syn', appCheckToken: 'syn', origin: ORIGIN,
+    body: { action: 'documentManifestationStatus', request: {} }, hooks: { clock: () => f.now + 200 }
+  })).result.activeDocuments.find(d => d.instrumentId === 'DOC_BOARD_R');
+  await handleManifestations({
+    db, auth: makeAuth('UID_ADMIN', f.now + 210), appCheck, token: 'syn', appCheckToken: 'syn', origin: ORIGIN,
+    body: { action: 'documentManifestationRecord', request: { operationId: '6'.repeat(32), items: [{ instrumentId: 'DOC_BOARD_R', versionId: boardDocR.versionId, versionBindingKey: boardDocR.versionBindingKey, decision: 'CONFIRM' }] } },
+    hooks: { clock: () => f.now + 210 }
+  });
+  // UID_MEM only defers DOC_TERMOS_R -> must remain pending and NOT count as completed
+  await handleManifestations({
+    db, auth: makeAuth('UID_MEM', f.now + 220), appCheck, token: 'syn', appCheckToken: 'syn', origin: ORIGIN,
+    body: { action: 'documentManifestationRecord', request: { operationId: '7'.repeat(32), items: [{ instrumentId: 'DOC_TERMOS_R', versionId: tDoc.versionId, versionBindingKey: tDoc.versionBindingKey, decision: 'DEFER' }] } },
+    hooks: { clock: () => f.now + 220 }
+  });
+
+  // Terminate UID_ADMIN's board function -> UID_ADMIN becomes non-director, so DOC_BOARD_R coveredCount = 1 (PES_PRES), formerlyCoveredCount = 1 (PES_ADMIN)
+  f.docs['memberFunctions/F_PES_ADMIN'] = { ...f.docs['memberFunctions/F_PES_ADMIN'], endDateReal: '2026-12-01' };
+  const sumR = (await handleManifestations({
+    db, auth: makeAuth('UID_PRES', f.now + 250), appCheck, token: 'syn', appCheckToken: 'syn', origin: ORIGIN,
+    body: { action: 'documentManifestationSummary', request: {} }, hooks: { clock: () => f.now + 250 }
+  })).result;
+  a.equal(sumR.denominatorScope, 'BOUND_IDENTITIES_AND_ACTIVE_ENROLLMENTS');
+  a.equal(sumR.itemsByInstrument.DOC_BOARD_R.coveredCount, 1);
+  a.equal(sumR.itemsByInstrument.DOC_BOARD_R.confirmedCount, 0);
+  a.equal(sumR.itemsByInstrument.DOC_BOARD_R.formerlyCoveredCount, 1);
+  a.equal(sumR.itemsByInstrument.DOC_BOARD_R.pendingCount, 1);
+  // DOC_TERMOS_R includes PES_SESS_CAND + bound subjects + folded PES_NEWBOUND without double counting!
+  const termosItem = sumR.itemsByInstrument.DOC_TERMOS_R;
+  a.equal(termosItem.confirmedCount + termosItem.declinedCount + termosItem.revokedCount + termosItem.pendingCount, termosItem.coveredCount);
+  a.equal(termosItem.confirmedCount, 1); // PES_NEWBOUND folded cleanly (UID_MEM DEFER stays pending)
+
+  // 3C-R03: Disable control -> History remains readable with version text & PDF for PES_NEWBOUND;
+  // formerly-BOARD PES_ADMIN no longer has access to BOARD_ONLY PDF or content!
+  f.docs['institutionalManifestationControl/current'] = { ...f.docs['institutionalManifestationControl/current'], enabled: false, blockingEnforced: false };
+  const offHistBound = (await handleManifestations({
+    db, auth: makeAuth(preUid, f.now + 300), appCheck, token: 'syn', appCheckToken: 'syn', origin: ORIGIN,
+    body: { action: 'documentManifestationHistory', request: {} }, hooks: { clock: () => f.now + 300 }
+  })).result;
+  a.equal(offHistBound.enabled, false);
+  a.equal(offHistBound.history.length, 3);
+  a.equal(offHistBound.history.every(h => h.canRevoke === false), true);
+  a.equal(offHistBound.history.find(h => h.instrumentId === 'DOC_TERMOS_R').versionReadable, true);
+  a.equal(offHistBound.history.find(h => h.instrumentId === 'DOC_TERMOS_R').structuredContent.sections[0].body, 'Texto oficial Termos 3C-R.');
+
+  // Pres (active BOARD) can still download DOC_BOARD_R historical PDF even when control is disabled;
+  // Admin (now no longer BOARD) gets AUTHORIZATION_DENIED & versionReadable: false!
+  await handleManifestations({
+    db, auth: makeAuth('UID_PRES', f.now + 310), appCheck, token: 'syn', appCheckToken: 'syn', origin: ORIGIN,
+    body: { action: 'documentManifestationRecord', request: { operationId: '8'.repeat(32), items: [{ instrumentId: 'DOC_BOARD_R', versionId: boardDocR.versionId, versionBindingKey: boardDocR.versionBindingKey, decision: 'CONFIRM' }] } },
+    hooks: { clock: () => f.now + 310 }
+  }).catch(() => {}); // skipped while control disabled; instead check PES_ADMIN who manifested while BOARD:
+  const offHistAdmin = (await handleManifestations({
+    db, auth: makeAuth('UID_ADMIN', f.now + 320), appCheck, token: 'syn', appCheckToken: 'syn', origin: ORIGIN,
+    body: { action: 'documentManifestationHistory', request: {} }, hooks: { clock: () => f.now + 320 }
+  })).result;
+  const boardHistEntry = offHistAdmin.history.find(h => h.instrumentId === 'DOC_BOARD_R');
+  a.equal(boardHistEntry.versionReadable, false);
+  a.equal(boardHistEntry.hasOfficialPdf, false);
+  await a.rejects(
+    handleManifestations({
+      db, auth: makeAuth('UID_ADMIN', f.now + 330), appCheck, token: 'syn', appCheckToken: 'syn', origin: ORIGIN,
+      body: { action: 'documentManifestationAttachment', request: { instrumentId: 'DOC_BOARD_R', versionId: boardDocR.versionId, fileId: boardDocR.officialFileId } },
+      hooks: { clock: () => f.now + 330, pdfProvider: f.provider }
+    }),
+    /AUTHORIZATION_DENIED/
+  );
+  // Restore Admin BOARD role -> historical PDF download works EVEN WHILE control disabled!
+  f.docs['memberFunctions/F_PES_ADMIN'] = { ...f.docs['memberFunctions/F_PES_ADMIN'], endDateReal: null };
+  const dlOff = (await handleManifestations({
+    db, auth: makeAuth('UID_ADMIN', f.now + 340), appCheck, token: 'syn', appCheckToken: 'syn', origin: ORIGIN,
+    body: { action: 'documentManifestationAttachment', request: { instrumentId: 'DOC_BOARD_R', versionId: boardDocR.versionId, fileId: boardDocR.officialFileId } },
+    hooks: { clock: () => f.now + 340, pdfProvider: f.provider }
+  })).result;
+  a.equal(dlOff.sha256, boardPdfR.sha256);
+
+  // 3C-R08: Commit-time gateRecheck aborts TOCTOU if Terms blocking turns ON before commit
+  const gateBefore = await enforceAccessGate({
+    db, auth: makeAuth('UID_MEM', f.now + 350), appCheck, token: 'syn', appCheckToken: 'syn', origin: ORIGIN,
+    body: { action: 'actRead', request: { route: '/admin/atividades', params: {} } },
+    hooks: { clock: () => f.now + 350 }
+  });
+  a.equal(gateBefore.blockingEnforced, false);
+  f.docs['institutionalManifestationControl/current'] = { ...f.docs['institutionalManifestationControl/current'], enabled: true, blockingEnforced: true };
+  await a.rejects(gateBefore.recheck(), /DOCUMENT_MANIFESTATION_REQUIRED/);
+});
+
+test('3C-R02: Individual presentation material public availability authorization (disabled default + opt-in policy)', async () => {
+  const f = setupManifestationFixture({ enabled: true, blockingEnforced: false, now: Date.parse('2026-12-16T14:00:00-04:00') });
+  const db = makeMemoryDb(f.docs);
+
+  await execDoc(db, 'UID_ADMIN', {
+    action: 'DOC_REGISTER', boardId: f.boardId, instrumentId: 'DOC_PA_MAT',
+    documentCategory: 'POLICY', documentSubtype: 'POLITICA_PRIVACIDADE', code: 'PA-MAT-01',
+    title: 'Politica de Disponibilizacao Publica de Materiais', description: 'Consentimento individual opcional.',
+    accessLevel: 'PUBLIC', publicOrder: 40, canonicalFormat: 'STRUCTURED_TEXT',
+    manifestationConfig: { mode: 'SPECIFIC_CONSENT', targetAudiences: ['ACTIVE_MEMBER'], blockingEnforced: false, purposeId: 'PRESENTATION_MATERIAL_PUBLIC_AVAILABILITY', purposeSummary: 'Disponibilizar material aprovado na area publica.' },
+    initialDraft: { summary: 'Consentimento específico de material.', approvalReference: 'ATA-3CR-PA', effectiveFrom: '2026-12-16', structuredContent: sc('1. Finalidade', 'Autorizacao individual por entrega.') }
+  }, f.now + 50, f.provider);
+  await execDoc(db, 'UID_PRES', { action: 'DOC_PUBLISH', boardId: f.boardId, instrumentId: 'DOC_PA_MAT', expectedInstrumentRevision: 1 }, f.now + 60, f.provider);
+
+  const runMem = new Map(Object.entries(f.docs));
+  const dom = createDomain(raw => {
+    const req = JSON.parse(raw);
+    if (req.kind === 'get') {
+      const v = runMem.get(req.path);
+      return JSON.stringify(v === undefined ? null : encode(v));
+    }
+    if (req.kind === 'getAll') {
+      return JSON.stringify(req.paths.map(p => {
+        const v = runMem.get(p);
+        return v === undefined ? null : encode(v);
+      }));
+    }
+    if (req.kind === 'pilotConfig') return JSON.stringify({ root: '', shared: true, executor: EXECUTOR, settings: { commands: [], policyIds: [], jobs: [] } });
+    if (req.kind === 'guard' || req.kind === 'inspect') return 'null';
+    throw new Error('UNEXPECTED_IO_' + req.kind);
+  });
+
+  // 1) Disabled flag (default): returns enabled: false and rejects publicAvailability on submit
+  const paOff = JSON.parse(dom.run('(t)=>f4DocumentManifestations_().presentationPublicAvailabilityPolicy(p=>{const v=nodeTx.get(p).data();return v;},{projectId:nodeConfig.projectId},t)', f.now + 100));
+  a.equal(paOff.enabled, false);
+  a.equal(paOff.policyAvailable, false);
+  a.equal(JSON.parse(dom.run('()=>f4ActivitiesContracts_().MATERIAL_SUBMIT.fields.includes("?publicAvailability")')), true);
+
+  // 2) Enabled flag: returns active SPECIFIC_CONSENT document with versionBindingKey
+  runMem.set('institutionalManifestationControl/current', { ...f.docs['institutionalManifestationControl/current'], presentationPublicAvailabilityEnabled: true });
+  const paOn = JSON.parse(dom.run('(t)=>f4DocumentManifestations_().presentationPublicAvailabilityPolicy(p=>nodeTx.get(p).data(),{projectId:nodeConfig.projectId},t)', f.now + 120));
+  a.equal(paOn.enabled, true);
+  a.equal(paOn.policyAvailable, true);
+  a.equal(paOn.document.instrumentId, 'DOC_PA_MAT');
+  a.equal(paOn.document.purposeId, 'PRESENTATION_MATERIAL_PUBLIC_AVAILABILITY');
+  a.match(paOn.document.versionBindingKey, /^[a-f0-9]{64}$/);
+});
+
 test('3C Emulator integration: live Firestore transaction & App Check isolation', {
   skip: process.env.GEAPA_MANIFESTATION_EMULATOR_TEST !== '1'
 }, async () => {
@@ -867,7 +1156,178 @@ test('3C Emulator integration: live Firestore transaction & App Check isolation'
 
     // Essential route + unblocked non-essential route succeed after acceptance
     await enforceAccessGate({ db, auth: makeAuth('UID_MEM', f.now + 450), appCheck, token: 'syn', appCheckToken: 'syn', origin: ORIGIN, body: { action: 'actRead', request: { route: '/admin/membros', params: {} } }, hooks: { clock: () => f.now + 450 } });
+
+    // 3C-R08 Emulator Atomic TOCTOU test: activating blocking concurrently before commit aborts institutional write atomically
+    await db.doc('institutionalManifestationControl/current').set({ ...f.docs['institutionalManifestationControl/current'], blockingEnforced: false });
+    const { manageNorms } = require('../src/institutional-norms.cjs');
+    const gateDisabled = await enforceAccessGate({
+      db, auth: makeAuth('UID_ADMIN', f.now + 500), appCheck, token: 'syn', appCheckToken: 'syn', origin: ORIGIN,
+      body: { action: 'institutionalNormPreview', request: { operationId: '6'.repeat(32), input: { action: 'DOC_REGISTER' } } },
+      hooks: { clock: () => f.now + 500 }
+    });
+    a.equal(gateDisabled.blockingEnforced, false);
+    const previewRes = await manageNorms({
+      db, auth: makeAuth('UID_ADMIN', f.now + 500), appCheck, token: 'syn', appCheckToken: 'syn', origin: ORIGIN,
+      body: {
+        action: 'institutionalNormPreview',
+        request: {
+          operationId: '6'.repeat(32),
+          input: {
+            action: 'DOC_REGISTER', boardId: f.boardId, instrumentId: 'DOC_TOCTOU_RACE',
+            documentCategory: 'POLICY', documentSubtype: 'POLITICA_PRIVACIDADE', code: 'RACE-01',
+            title: 'Corrida TOCTOU', description: 'Teste atomico.', accessLevel: 'PUBLIC', publicOrder: 50,
+            canonicalFormat: 'STRUCTURED_TEXT',
+            manifestationConfig: { mode: 'ACKNOWLEDGMENT', targetAudiences: ['ACTIVE_MEMBER'], blockingEnforced: false },
+            initialDraft: { summary: 'Race.', approvalReference: 'ATA-RACE', effectiveFrom: '2026-12-16', structuredContent: sc('1. Objeto', 'Race.') }
+          }
+        }
+      },
+      hooks: { clock: () => f.now + 500, pdfProvider: f.provider },
+      gateRecheck: gateDisabled.recheck
+    });
+    let flippedOnce = false;
+    await a.rejects(manageNorms({
+      db, auth: makeAuth('UID_ADMIN', f.now + 510), appCheck, token: 'syn', appCheckToken: 'syn', origin: ORIGIN,
+      body: { action: 'institutionalNormExecute', request: previewRes.result.request },
+      hooks: {
+        clock: () => f.now + 510,
+        pdfProvider: f.provider,
+        beforeCommit: async () => {
+          if (!flippedOnce) {
+            flippedOnce = true;
+            await db.doc('institutionalManifestationControl/current').set({ ...f.docs['institutionalManifestationControl/current'], enabled: true, blockingEnforced: true });
+          }
+        }
+      },
+      gateRecheck: gateDisabled.recheck
+    }), /DOCUMENT_MANIFESTATION_REQUIRED/);
+    a.equal((await db.doc('institutionalNormInstruments/DOC_TOCTOU_RACE').get()).exists, false);
   } finally {
     await db.terminate();
   }
+});
+
+test('Core Codex fixes: 3C-R01 voluntary actions, 3C-R03 App Check fail-closed, 3C-R04 session expiry & deactivated folding, 3C-R08 tx read-set', async () => {
+  // 1) 3C-R01: canonical members.voluntary.review actions only
+  for (const act of ['CANCEL_SELF', 'COMPLEMENT', 'START', 'REQUEST_COMPLEMENT', 'SCHEDULE', 'READY', 'CANCEL_ADMIN', 'DENY', 'APPROVE', 'START_SUSPENSION', 'RETURN']) {
+    a.equal(isFastAllowed('memberExecute', { commandType: 'members.voluntary.review', payload: { action: act } }), true, `${act} must be allowed`);
+  }
+  for (const badAct of ['REJECT', 'ACKNOWLEDGE']) {
+    a.equal(isFastAllowed('memberExecute', { commandType: 'members.voluntary.review', payload: { action: badAct } }), false, `${badAct} must not be in fast allowlist`);
+  }
+
+  // 2) 3C-R03: App Check fail-closed on history & summary when all controls are absent
+  const f = setupManifestationFixture({ enabled: true, blockingEnforced: false, now: Date.parse('2026-12-16T15:00:00-04:00') });
+  delete f.docs['institutionalManifestationControl/current'];
+  delete f.docs['projectionRecoveryControl/current'];
+  delete f.docs['institutionalNormUpdateControl/current'];
+  const noCtrlDb = makeMemoryDb(f.docs);
+  const badAppCheck = { async verifyToken() { throw Object.assign(new Error('invalid'), { code: 'APP_CHECK_REQUIRED' }); } };
+  const statusNoCtrl = (await handleManifestations({
+    db: noCtrlDb, auth: makeAuth('UID_MEM', f.now), appCheck: badAppCheck, token: 'syn', appCheckToken: '', origin: ORIGIN,
+    body: { action: 'documentManifestationStatus', request: {} }, hooks: { clock: () => f.now }
+  })).result;
+  a.equal(statusNoCtrl.enabled, false);
+  await a.rejects(handleManifestations({
+    db: noCtrlDb, auth: makeAuth('UID_MEM', f.now), appCheck: badAppCheck, token: 'syn', appCheckToken: '', origin: ORIGIN,
+    body: { action: 'documentManifestationHistory', request: {} }, hooks: { clock: () => f.now }
+  }), /APP_CHECK_REQUIRED/);
+  await a.rejects(handleManifestations({
+    db: noCtrlDb, auth: makeAuth('UID_ADMIN', f.now), appCheck: badAppCheck, token: 'syn', appCheckToken: '', origin: ORIGIN,
+    body: { action: 'documentManifestationSummary', request: {} }, hooks: { clock: () => f.now }
+  }), /APP_CHECK_REQUIRED/);
+
+  // 3) 3C-R04 & 3C-R07: expired/cancelled enrollment sessions excluded + deactivated binding folds UID_<hash> cleanly
+  const f2 = setupManifestationFixture({ enabled: true, blockingEnforced: false, now: Date.parse('2026-12-16T15:00:00-04:00') });
+  const db2 = makeMemoryDb(f2.docs);
+  await execDoc(db2, 'UID_ADMIN', {
+    action: 'DOC_REGISTER', boardId: f2.boardId, instrumentId: 'DOC_PRIV_FOLD',
+    documentCategory: 'POLICY', documentSubtype: 'POLITICA_PRIVACIDADE', code: 'PRIV-FOLD',
+    title: 'Politica Dobradura', description: 'Teste dobradura e sessao.', accessLevel: 'PUBLIC', publicOrder: 10,
+    canonicalFormat: 'STRUCTURED_TEXT',
+    manifestationConfig: { mode: 'ACKNOWLEDGMENT', targetAudiences: ['ALL_AUTHENTICATED'], blockingEnforced: false },
+    initialDraft: { summary: 'Dobradura.', approvalReference: 'ATA-FOLD', effectiveFrom: '2026-12-16', structuredContent: sc('1. Objeto', 'Dobradura.') }
+  }, f2.now + 10, f2.provider);
+  await execDoc(db2, 'UID_PRES', { action: 'DOC_PUBLISH', boardId: f2.boardId, instrumentId: 'DOC_PRIV_FOLD', expectedInstrumentRevision: 1 }, f2.now + 20, f2.provider);
+
+  // Add expired session (both session-expired and canonical numeric enrollment.expiresAt-expired) & CANCELLED enrollment
+  f2.docs['memberIdentities/PES_EXP'] = { schemaVersion: 'member-identity-v1', id: 'PES_EXP', active: true, technicalAccount: false };
+  f2.docs['memberEnrollments/f' + '0'.repeat(31)] = { schemaVersion: 'member-enrollment-v1', id: 'f' + '0'.repeat(31), personId: 'PES_EXP', status: 'INVITED', invitedAt: f2.now - 10000, expiresAt: f2.now + 100000 };
+  f2.docs['memberEnrollmentSessions/UID_EXP'] = {
+    schemaVersion: 'member-enrollment-session-v1', uid: 'UID_EXP', personId: 'PES_EXP',
+    enrollmentId: 'f' + '0'.repeat(31), revision: 1, emailClaimId: '0'.repeat(64),
+    projectId: PROJECT, environment: 'DEV', issuedAt: f2.ts(f2.now - 50000), expiresAt: f2.ts(f2.now - 1000)
+  };
+  f2.docs['memberIdentities/PES_ENREXP'] = { schemaVersion: 'member-identity-v1', id: 'PES_ENREXP', active: true, technicalAccount: false };
+  f2.docs['memberEnrollments/d' + '0'.repeat(31)] = { schemaVersion: 'member-enrollment-v1', id: 'd' + '0'.repeat(31), personId: 'PES_ENREXP', status: 'INVITED', invitedAt: f2.now - 20000, expiresAt: f2.now - 1000 };
+  f2.docs['memberEnrollmentSessions/UID_ENREXP'] = {
+    schemaVersion: 'member-enrollment-session-v1', uid: 'UID_ENREXP', personId: 'PES_ENREXP',
+    enrollmentId: 'd' + '0'.repeat(31), revision: 1, emailClaimId: '0'.repeat(64),
+    projectId: PROJECT, environment: 'DEV', issuedAt: f2.ts(f2.now - 10000), expiresAt: f2.ts(f2.now + 100000)
+  };
+  f2.docs['memberIdentities/PES_CANC'] = { schemaVersion: 'member-identity-v1', id: 'PES_CANC', active: true, technicalAccount: false };
+  f2.docs['memberEnrollments/' + 'e'.repeat(32)] = { schemaVersion: 'member-enrollment-v1', id: 'e'.repeat(32), personId: 'PES_CANC', status: 'CANCELLED', invitedAt: f2.ts(f2.now - 10000), expiresAt: f2.ts(f2.now + 100000) };
+  f2.docs['memberEnrollmentSessions/UID_CANC'] = {
+    schemaVersion: 'member-enrollment-session-v1', uid: 'UID_CANC', personId: 'PES_CANC',
+    enrollmentId: 'e'.repeat(32), revision: 1, emailClaimId: '0'.repeat(64),
+    projectId: PROJECT, environment: 'DEV', issuedAt: f2.ts(f2.now - 10000), expiresAt: f2.ts(f2.now + 100000)
+  };
+  // Pre-binding UID_FOLD accepts first, binds to PES_FOLD, accepts V2 or another record, then binding is deactivated
+  const stPre = (await handleManifestations({
+    db: db2, auth: makeAuth('UID_FOLD', f2.now + 30), appCheck, token: 'syn', appCheckToken: 'syn', origin: ORIGIN,
+    body: { action: 'documentManifestationStatus', request: {} }, hooks: { clock: () => f2.now + 30 }
+  })).result;
+  const item = stPre.pending[0];
+  await handleManifestations({
+    db: db2, auth: makeAuth('UID_FOLD', f2.now + 40), appCheck, token: 'syn', appCheckToken: 'syn', origin: ORIGIN,
+    body: { action: 'documentManifestationRecord', request: { operationId: '7'.repeat(32), items: [{ instrumentId: item.instrumentId, versionId: item.versionId, versionBindingKey: item.versionBindingKey, decision: 'CONFIRM' }] } },
+    hooks: { clock: () => f2.now + 40 }
+  });
+  f2.docs['memberIdentities/PES_FOLD'] = { schemaVersion: 'member-identity-v1', id: 'PES_FOLD', active: true, technicalAccount: false };
+  f2.docs['memberCurrentStates/PES_FOLD'] = { schemaVersion: 'member-current-state-v1', idPessoa: 'PES_FOLD', state: 'MEMBRO_EFETIVO' };
+  f2.docs['memberAuthBindings/UID_FOLD'] = { schemaVersion: 'member-auth-binding-v1', uid: 'UID_FOLD', idPessoa: 'PES_FOLD', active: true };
+  // Simulate second record stored directly under PES_FOLD (e.g. after binding) and subsequent deactivation
+  f2.docs['memberDocumentManifestations/' + '8'.repeat(32)] = {
+    schemaVersion: 'member-document-manifestation-v1', id: '8'.repeat(32), subjectKey: 'PES_FOLD', subjectKind: 'PERSON_ID',
+    actorUid: 'UID_FOLD', instrumentId: item.instrumentId, versionId: item.versionId, versionLabel: item.versionLabel,
+    versionNumber: item.versionNumber || null, versionBindingKey: item.versionBindingKey, contentSha256: item.contentSha256,
+    documentCategory: 'POLICY', mode: 'ACKNOWLEDGMENT', decision: 'CONFIRM', meaning: 'PRIVACY_POLICY_ACKNOWLEDGMENT_NOT_CONSENT_OR_WAIVER',
+    purposeId: null, effectiveFrom: '2026-12-16', recordedAt: f2.now + 50, recordedAtIso: '2026-12-16', timezone: 'America/Cuiaba',
+    operationId: '8'.repeat(32)
+  };
+  f2.docs['memberDocumentManifestationIndexes/PES_FOLD'] = {
+    schemaVersion: 'member-document-manifestation-index-v1', subjectKey: 'PES_FOLD', subjectKind: 'PERSON_ID',
+    uid: 'UID_FOLD', recordIds: ['8'.repeat(32)], latestByInstrument: { [item.instrumentId]: '8'.repeat(32) }, revision: 1, updatedAt: f2.now + 50
+  };
+  f2.docs['memberAuthBindings/UID_FOLD'].active = false;
+  delete f2.docs['memberAuthBindings/UID_FOLD']; // Keep doc inactive instead of deleted:
+  f2.docs['memberAuthBindings/UID_FOLD'] = { schemaVersion: 'member-auth-binding-v1', uid: 'UID_FOLD', idPessoa: 'PES_FOLD', active: false };
+
+  const sumFold = (await handleManifestations({
+    db: db2, auth: makeAuth('UID_ADMIN', f2.now + 100), appCheck, token: 'syn', appCheckToken: 'syn', origin: ORIGIN,
+    body: { action: 'documentManifestationSummary', request: {} }, hooks: { clock: () => f2.now + 100 }
+  })).result;
+  a.equal(sumFold.itemsByInstrument.DOC_PRIV_FOLD.coveredCount, 6); // Invalid/expired sessions excluded
+  a.equal(sumFold.itemsByInstrument.DOC_PRIV_FOLD.formerlyCoveredCount, 1); // Folded into single former respondent
+
+  // 4) 3C-R08: gateRecheck(tx) reads institutionalManifestationControl/current inside committing tx even when disabled
+  const disabledGate = await enforceAccessGate({
+    db: db2, auth: makeAuth('UID_MEM', f2.now + 110), appCheck, token: 'syn', appCheckToken: 'syn', origin: ORIGIN,
+    body: { action: 'institutionalNormExecute', request: {} }, hooks: { clock: () => f2.now + 110 }
+  });
+  const readPaths = [];
+  await db2.runTransaction(async tx => {
+    const origGet = tx.get.bind(tx);
+    tx.get = async ref => { readPaths.push(ref.path); return origGet(ref); };
+    await disabledGate.recheck(tx);
+  });
+  a.equal(readPaths.includes('institutionalManifestationControl/current'), true);
+
+  // 5) 3C-R08: flowPrepare, editorialMediaTransfer(start), and storage-transfer(acquire) invoke gateRecheck atomically before committing
+  const exSrc = fs.readFileSync(path.resolve(__dirname, '../src/executor.cjs'), 'utf8');
+  a.ok(exSrc.indexOf('store.beforeWrites=runBeforeWrites') < exSrc.indexOf('nodeFlowPrepare'), 'flowPrepare must arm beforeWrites before nodeFlowPrepare transaction');
+  const emSrc = fs.readFileSync(path.resolve(__dirname, '../src/editorial-media.cjs'), 'utf8');
+  a.match(emSrc, /runTransaction\(async tx => \{\s*if \(gateRecheck\) await gateRecheck\(tx\);/, 'editorialMediaTransfer start must invoke gateRecheck(tx) inside transaction');
+  const stSrc = fs.readFileSync(path.resolve(__dirname, '../src/storage-transfer.cjs'), 'utf8');
+  a.ok(stSrc.indexOf('store.beforeWrites=verifyBeforeWrites') < stSrc.indexOf("phase('acquire'"), 'storage-transfer must arm beforeWrites before acquire lease transaction');
 });

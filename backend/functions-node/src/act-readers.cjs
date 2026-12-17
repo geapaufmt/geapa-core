@@ -63,7 +63,7 @@ function contract(body){
  if(q.route==='/atividades/chamada'&&Object.hasOwn(q,'readOnly')&&typeof q.readOnly!=='boolean')fail('COMMAND_PAYLOAD_INVALID');
  return q;
 }
-async function readAct({db,auth,appCheck,token,appCheckToken,origin,body,hooks={},workspacePhase=null,telemetry=null}){
+async function readAct({db,auth,appCheck,token,appCheckToken,origin,body,hooks={},workspacePhase=null,telemetry=null,gateRecheck=null}){
  const started=performance.now(),request=contract(body),timing={authMs:0,authCalls:0};
  if(!fence().emulator&&Object.keys(hooks).length)fail('DESTINATION_INVALID');
  const verify=async()=>{const t=performance.now();timing.authCalls++;try{return await authenticate(auth,token);}finally{timing.authMs+=performance.now()-t;}};
@@ -81,8 +81,10 @@ async function readAct({db,auth,appCheck,token,appCheckToken,origin,body,hooks={
  if(!run('(commands)=>commands.every(c=>Object.prototype.hasOwnProperty.call(f4ActivitiesContracts_(),c))',pinned.readModelCommands))fail('PILOT_DISABLED');
  // All domain reads, policies and epochs use one consistent Firestore snapshot.
  // Token revocation is checked again before returning any private response.
+ store.beforeWrites=gateRecheck?(tx=>gateRecheck(tx)):null;
  store.beforeCommit=async()=>{
   await hooks.beforeReturn?.();await verify();const linked=require('./dev-linked-reader-scope.cjs').admitted(p=>store.hostRead(p),identity.uid,request.route,Date.now(),require('./environment.cjs').PRODUCTION);const selfMemberActive=Boolean(pinned?.selfMembersEnabled===true&&!pinned.actorUids?.includes(identity.uid)&&!linked&&isActiveSelfMember(p=>store.hostRead(p),identity.uid,Date.now(),{allowEgresso:true}));control(pinned,identity.uid,request.route,linked,selfMemberActive);
+  if(gateRecheck)await gateRecheck();
   // A read-only SDK transaction need not issue a commit. Explicitly recheck the
   // observed authorization/epoch versions after producing the DTO.
   const paths=[...store.active.touched].filter(p=>/^(editorialControl|canonicalEditorial|canonicalEditorialHistory|institutionalGovernance|institutionalOperationalParameters|institutionalParameter|institutionalDirectory|institutionalEditControl|institutionalIdentity|institutionalRegistry|institutionalNorm|institutionalCourseIndex\/|institutionalPresentation|institutionalVisibilityControl|institutionalPresidentialSubstitutions\/|activityPolicies\/|presentationCycles\/|commandExecutorRoutes\/|actFlowExecutorScopes\/|member|coreDevAdmins\/|coreDevAdministrativeGrants\/|coreDevLinkedReaderGrants\/|projectionRecoveryControl\/|actStorageControl\/|actHistoricalFile|presentationArtifacts\/|canonicalPresentations\/|canonicalActivities\/|activityRectificationProposals\/|activityExecutorControl\/|portalReaderControl\/|portalReaderResourceFences\/|activityAttendanceRegistry\/|presentationCapacityHeads\/registry$)/.test(p));

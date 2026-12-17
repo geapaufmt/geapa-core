@@ -86,7 +86,7 @@ class MemberCourseCatalogStore extends Store {
   }
 }
 
-async function manageMemberCourseCatalog({ db, auth, appCheck, token, appCheckToken, origin, body, hooks = {} }) {
+async function manageMemberCourseCatalog({ db, auth, appCheck, token, appCheckToken, origin, body, hooks = {}, gateRecheck = null }) {
   const started = performance.now();
   if (!fence().emulator && Object.keys(hooks).length) fail('DESTINATION_INVALID');
   if (
@@ -107,10 +107,12 @@ async function manageMemberCourseCatalog({ db, auth, appCheck, token, appCheckTo
   run('(x)=>{nodeIdentity(x);return null}', identity);
   await store.read(() => store.guard());
   await appCheckGate(appCheck, appCheckToken, store.control, origin);
+  store.beforeWrites = gateRecheck ? (tx => gateRecheck(tx)) : null;
   store.beforeCommit = async () => {
     await hooks.beforeCommit?.();
     await authenticate(auth, token);
     await appCheckGate(appCheck, appCheckToken, store.control, origin);
+    if (gateRecheck) await gateRecheck();
   };
   const result = await store.transaction(() => run(
     `(x)=>{
