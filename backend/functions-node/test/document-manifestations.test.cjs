@@ -2,6 +2,8 @@
 const { test, after } = require('node:test');
 const a = require('node:assert/strict');
 const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
 
 const savedEnv = {};
 const emuEnv = {

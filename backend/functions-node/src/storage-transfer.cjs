@@ -192,7 +192,7 @@ async function transfer(options){
     }finally{store.beforeWrites=null;store.beforeCommit=null;}
    }
   }
-  store.beforeWrites=verifyBeforeWrites;store.beforeCommit=()=>verifyBeforeCommit();
+  store.beforeWrites=verifyBeforeWrites;
   try{
   held=await phase('acquire',r.effectRef,crypto.randomBytes(16).toString('hex'),{includeClaimPlan:body.action==='storageStart'});
   if(held.status==='CONFIRMED'){
@@ -217,11 +217,13 @@ async function transfer(options){
    let uri=held.reservation.sessionUri,justInitiated=false;
    if(body.action==='storageStart'&&!uri){
     const created=await timedProvider('gcsInitiateMs',()=>provider.initiate(plan));
+    store.beforeCommit=()=>verifyBeforeCommit();
     await phase('saveSessionRelease',r.effectRef,held.lease,created.sessionUri);
-    leaseActive=false;
+    store.beforeCommit=null;leaseActive=false;
     uri=created.sessionUri;justInitiated=true;
    }
    if(body.action==='storageFinalize'){
+    store.beforeCommit=()=>verifyBeforeCommit();
     const observation=await timedProvider('gcsInspectMs',()=>provider.inspect(plan));
     if(observation.outcome!=='CONFIRMED'){await releaseLease(phase);return {state:'UNKNOWN',effectRef:r.effectRef,metrics:buildMetrics()};}
     await phase('digest',r.effectRef,observation);
