@@ -269,6 +269,7 @@
     "institutional/215_institutional_norm_management.gs",
     "institutional/216_institutional_registry.gs",
     "institutional/218_institutional_document_catalog.gs",
+    "institutional/219_document_manifestations.gs",
     "activities/v2/215_act_cycle_parameters.gs",
     "members/115_member_import_rectification.gs",
     "members/115_member_attendance_cases.gs",
