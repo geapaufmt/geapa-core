@@ -1033,9 +1033,12 @@ test('3D.3-R: single communication authority, bound phone confirmation, v2 direc
   a.equal(typeof expChecked.result.coverageAndLimitations.truncated.attendance, 'boolean');
 
   // 7. v2 directory approvedCategories=['MEMBER'] preserves category='MEMBRO' and omits DIRETORIA roles even for current director
-  docs['memberGovernanceBoards/DIR-001'] = { schemaVersion: 'm1-memberGovernanceBoards-v1', id: 'DIR-001', revision: 1, origin: 'SYN_ORIGIN', boardKey: 'DIRETORIA_SYN', startDate: '2026-01-01', endDate: '2027-12-31' };
-  docs['memberGovernanceTerms/VIG-001'] = { schemaVersion: 'm1-memberGovernanceTerms-v1', id: 'VIG-001', revision: 1, origin: 'SYN_ORIGIN', idDiretoria: 'DIR-001', idTermo: 'VIG-001', roleKey: 'DIRETOR_ADMINISTRATIVO', group: 'DIRETORIA', startDate: '2026-01-01', endDate: '2027-12-31' };
-  docs['memberFunctions/FN_EF_DIR'] = { schemaVersion: 'm1-memberFunctions-v1', id: 'FN_EF_DIR', revision: 1, origin: 'SYN_ORIGIN', idPessoa: 'PES_EF', idDiretoria: 'DIR-001', idTermo: 'VIG-001', roleKey: 'DIRETOR_ADMINISTRATIVO', group: 'DIRETORIA', startDate: '2026-01-01', endDatePlanned: '2027-12-31', endDateReal: null };
+  const seedDocs = require('./fixtures.cjs').seed().docs;
+  for (const [k, v] of Object.entries(seedDocs)) {
+    if (k.startsWith('memberRoleCatalog/')) docs[k] = decode({ mapValue: v });
+  }
+  const tplFn = decode({ mapValue: seedDocs['memberFunctions/VIG-001'] });
+  docs['memberFunctions/FN_EF_DIR'] = { ...tplFn, id: 'FN_EF_DIR', idPessoa: 'PES_EF', idVinculo: 'V_PES_EF', startDate: '2026-01-01', endDatePlanned: '2027-12-31', endDateReal: null };
   docs['memberAggregateHeads/PES_EF'].paths = [...docs['memberAggregateHeads/PES_EF'].paths, 'memberFunctions/FN_EF_DIR'];
   const v2DirMemberOnly = await callPrivacy(db, 'UID_EF', 'privacySelfPreferenceUpdate', {
     operationId: op('v2-dir-member-only'),
