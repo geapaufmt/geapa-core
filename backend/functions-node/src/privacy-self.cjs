@@ -179,7 +179,7 @@ async function handlePrivacySelf({db,auth,appCheck,token,appCheckToken,origin,bo
  });
  if(appCheckCtrl){
   await appCheckGate(appCheck,appCheckToken,appCheckCtrl,origin);
- }else if(body.action!=='privacySelfSummary'){
+ }else{
   fail('APP_CHECK_REQUIRED');
  }
 

@@ -510,6 +510,13 @@ test('3D.3-00: SELF authorization, DESLIGADO / revoked binding rejection, and ES
   docs['memberAuthzPolicies/' + selfPolicyId].active = false;
   await a.rejects(() => callPrivacy(db, 'UID_EF', 'privacySelfSummary', {}, now), e => ['M13_AUTHZ_DENIED', 'ACCESS_REVOKED', 'AUTHORIZATION_DENIED', 'DOMAIN_STATE_INVALID'].includes(e.code));
   await a.rejects(() => callPrivacy(db, 'UID_EF', 'privacySelfExport', {}, now), e => ['M13_AUTHZ_DENIED', 'ACCESS_REVOKED', 'AUTHORIZATION_DENIED', 'DOMAIN_STATE_INVALID'].includes(e.code));
+
+  // Missing qualifying App Check controls fails closed with APP_CHECK_REQUIRED even for privacySelfSummary
+  const noAppCheckDocs = { ...setupPrivacyFixture().docs };
+  delete noAppCheckDocs['memberPrivacyControl/current'];
+  delete noAppCheckDocs['projectionRecoveryControl/current'];
+  delete noAppCheckDocs['institutionalNormUpdateControl/current'];
+  await a.rejects(() => callPrivacy(makeMemoryDb(noAppCheckDocs), 'UID_EF', 'privacySelfSummary', {}, now), e => e.code === 'APP_CHECK_REQUIRED');
 });
 
 test('3D.3-01: self-service directory visibility and photoRevoked update publicMemberDirectory and preserve v2 metadata', async () => {
@@ -743,6 +750,30 @@ test('3D.3-04: granular optional communications block HISTORICAL_UNCONFIRMED wha
   a.equal(ok.result.communicationPreferences.channels.phoneWhatsapp, true);
   a.equal(docs['memberPrivateProfiles/PES_EF'].phoneConfirmationStatus, 'CONFIRMED');
   a.equal(docs['memberPrivateProfiles/PES_EF'].optionalCommunications, true);
+
+  // Legacy m1-memberPrivateProfiles-v1 profile upgrades cleanly to v2 when saving optionalEnabled: false
+  const v1Fx = setupPrivacyFixture();
+  v1Fx.docs['memberPrivateProfiles/PES_ING'] = {
+    schemaVersion: 'm1-memberPrivateProfiles-v1',
+    id: 'PES_ING',
+    revision: 1,
+    origin: 'SEED_IMPORT',
+    idPessoa: 'PES_ING',
+    contactEmail: 'ing@geapa.org.br',
+    academicReference: 'RGA 2026002'
+  };
+  const v1Res = await callPrivacy(makeMemoryDb(v1Fx.docs), 'UID_ING', 'privacySelfPreferenceUpdate', {
+    operationId: op('comm-v1-upgrade'),
+    communicationPreferences: {
+      expectedRevision: 0,
+      optionalEnabled: false,
+      categories: { ACADEMIC_EVENTS: false, OPPORTUNITIES_AND_PARTNERSHIPS: false, INSTITUTIONAL_NEWS: false, ALUMNI_AND_RECOGNITION: false },
+      channels: { email: false, portal: false, phoneWhatsapp: false }
+    }
+  }, v1Fx.now + 300);
+  a.equal(v1Res.ok, true);
+  a.equal(v1Fx.docs['memberPrivateProfiles/PES_ING'].schemaVersion, 'm1-memberPrivateProfiles-v2');
+  a.equal(v1Fx.docs['memberPrivateProfiles/PES_ING'].optionalCommunications, false);
 });
 
 test('3D.3-05 & 3D.3-06: Art. 18 JSON export excludes secrets/third-party internal fields, enforces audit/rate-limit, and EGRESSO accesses SELF own-profile & privacy without active-member commands', async () => {

@@ -535,6 +535,7 @@ function f4MemberPrivacySelf_(){
   }
 
   if(privChanged){
+   if(nextPriv.schemaVersion==='m1-memberPrivateProfiles-v1')nextPriv.schemaVersion='m1-memberPrivateProfiles-v2';
    nextPriv.revision=(priv.revision||0)+1;
    f4MemberProfileContract_().validate(nextPriv);
    writes.push({kind:'set',path:'memberPrivateProfiles/'+id,data:nextPriv});
