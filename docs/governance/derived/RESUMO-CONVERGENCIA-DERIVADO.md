@@ -12,14 +12,14 @@
 
 | Coleção | Quantidade |
 |---|---:|
-| Campanhas | 14 |
+| Campanhas | 15 |
 | Funcionalidades (Domínios A–J) | 56 |
 | Registros de Branches e Worktrees | 24 |
 | Dependências mapeadas | 14 |
 | Conflitos mapeados | 7 |
-| Decisões catalogadas | 22 |
+| Decisões catalogadas | 23 |
 | Baselines monitoradas | 9 |
-| Pendências registradas | 11 |
+| Pendências registradas | 12 |
 | Ondas do Roadmap | 6 |
 
 ## 2. Distribuição das Funcionalidades por Maturidade e Domínio
@@ -56,14 +56,14 @@
 | Categoria de Campanha | Quantidade |
 |---|---:|
 | `CONCLUIDA_OPERACIONAL` | 5 |
-| `CONCLUIDA_PARCIALMENTE_DESATIVADA` | 1 |
+| `CONCLUIDA_PARCIALMENTE_DESATIVADA` | 2 |
 | `ATIVA_EM_EXECUCAO` | 2 |
 | `SUBSTITUIDA` | 3 |
 | `ISOLADA_NAO_INTEGRADA` | 3 |
 
 | Status da Decisão | Quantidade |
 |---|---:|
-| `APPROVED` | 13 |
+| `APPROVED` | 14 |
 | `PENDING` | 5 |
 | `UNAPPROVED_PROPOSAL` | 3 |
 | `SUPERSEDED` | 1 |
@@ -86,6 +86,7 @@
 | `CAMP-12` | RH-FREQUENCY-NC01-LOCAL | `ISOLATED` | `ISOLATED` | `ISOLATED` | Não | `RECONCILE` |
 | `CAMP-13` | RH-EXCESS-ABSENCE-WORKFLOW-LOCAL | `SUPERSEDED` | `SUPERSEDED` | `SUPERSEDED` | Não | `SUPERSEDED` |
 | `CAMP-14` | DRAFT-PR27-FEEDBACK-EGRESSO-LEGADO | `SUPERSEDED` | `SUPERSEDED` | `SUPERSEDED` | Não | `ARCHIVE` |
+| `CAMP-15` | GEAPA-PORTAL-SETTINGS-V1 | `DEV_VALIDATED` | `DEV_VALIDATED` | `PLANNED` | Não | `INCORPORATE` |
 
 ## 5. Visão Tabular de Conflitos e Baselines
 
