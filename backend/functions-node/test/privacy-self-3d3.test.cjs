@@ -911,17 +911,15 @@ test('3D.3-R: single communication authority, bound phone confirmation, v2 direc
   // 4. member-team-preferences-v2 hide + re-show + photo revoke/restore preserve approvalRef, approvedCategories, biography & links
   docs['memberDirectoryPreferences/PES_EF'] = {
     schemaVersion: 'member-team-preferences-v2',
-    id: 'PES_EF',
     revision: 1,
-    idPessoa: 'PES_EF',
-    consentPublicDisplay: true,
-    consentPhotoDisplay: true,
+    publicKey: dirKeyEf,
+    hidden: false,
     photoUrl: 'https://cdn.example.org/ef.jpg',
-    biography: 'Pesquisa em pastagens.',
-    links: { lattes: 'https://lattes.cnpq.br/123456' },
-    approvedCategories: ['PESQUISA'],
+    photoRevoked: false,
     approvalRef: 'APROV_TEAM_01',
-    updatedAt: new Date(now - 5000).toISOString()
+    approvedCategories: ['MEMBER'],
+    biography: 'Pesquisa em pastagens.',
+    links: [{ label: 'Lattes', url: 'https://lattes.cnpq.br/123456' }]
   };
   const v2Hide = await callPrivacy(db, 'UID_EF', 'privacySelfPreferenceUpdate', {
     operationId: op('v2-hide'),
@@ -930,7 +928,7 @@ test('3D.3-R: single communication authority, bound phone confirmation, v2 direc
   a.equal(v2Hide.result.directoryPreferences.hidden, true);
   a.equal(docs['publicMemberDirectory/' + dirKeyEf], undefined);
   a.equal(docs['memberDirectoryPreferences/PES_EF'].approvalRef, 'APROV_TEAM_01');
-  a.deepEqual(docs['memberDirectoryPreferences/PES_EF'].approvedCategories, ['PESQUISA']);
+  a.deepEqual(docs['memberDirectoryPreferences/PES_EF'].approvedCategories, ['MEMBER']);
   a.equal(docs['memberDirectoryPreferences/PES_EF'].biography, 'Pesquisa em pastagens.');
 
   const v2Show = await callPrivacy(db, 'UID_EF', 'privacySelfPreferenceUpdate', {
@@ -938,8 +936,9 @@ test('3D.3-R: single communication authority, bound phone confirmation, v2 direc
     directoryPreferences: { expectedRevision: 2, hidden: false, photoRevoked: false }
   }, now + 60);
   a.equal(v2Show.result.directoryPreferences.hidden, false);
-  a.equal(docs['publicMemberDirectory/' + dirKeyEf].biography, 'Pesquisa em pastagens.');
   a.equal(docs['publicMemberDirectory/' + dirKeyEf].photoUrl, 'https://cdn.example.org/ef.jpg');
+  a.equal(docs['memberDirectoryPreferences/PES_EF'].approvalRef, 'APROV_TEAM_01');
+  a.deepEqual(docs['memberDirectoryPreferences/PES_EF'].approvedCategories, ['MEMBER']);
 
   // 5. Presentation multi-submission & projection rebuild preservation
   docs['presentationMaterialSubmissions/SUB_EF_PUBLISHED_OLD'] = {
