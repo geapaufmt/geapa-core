@@ -942,37 +942,31 @@ test('3D.3-R: single communication authority, bound phone confirmation, v2 direc
 
   // 5. Presentation multi-submission & projection rebuild preservation
   docs['presentationMaterialSubmissions/SUB_EF_PUBLISHED_OLD'] = {
-    schemaVersion: 'presentation-material-submission-v1',
     id: 'SUB_EF_PUBLISHED_OLD',
-    presentationId: 'APR_EF_1',
-    presenterPersonId: 'PES_EF',
-    isCurrentSubmission: false,
-    isPublishedSubmission: true,
-    revision: 1
+    presentationRef: { kind: 'presentation', id: 'APR_EF_1' },
+    personRef: { kind: 'person', id: 'PES_EF' },
+    cycleRef: { kind: 'cycle', id: 'CYC_2026_1' },
+    submittedAt: now - 300000,
+    notes: 'Submissao publicada anteriormente',
+    publicAvailabilityAuthorization: {
+      authorized: true,
+      meaning: 'PUBLIC_MATERIAL_AVAILABILITY_GRANTED',
+      instrumentId: 'DOC_PA',
+      versionId: 'VER_PA_1',
+      versionBindingKey: 'BIND_PA_1',
+      versionNumber: '1.0',
+      purposeId: 'PRESENTATION_MATERIAL_PUBLIC_AVAILABILITY',
+      recordedAt: now - 300000
+    }
   };
-  docs['publicPresentationMaterials/APR_EF_1'] = {
-    schemaVersion: 'public-presentation-material-v1',
-    id: 'APR_EF_1',
-    presentationId: 'APR_EF_1',
-    submissionId: 'SUB_EF_PUBLISHED_OLD',
-    title: 'Seminario 1'
-  };
-  docs['publicPresentations/APR_EF_1'] = {
-    schemaVersion: 'public-presentation-v1',
-    id: 'APR_EF_1',
-    presentationId: 'APR_EF_1',
-    materialUrl: 'https://public.geapa.org/ef1.pdf',
-    currentSubmissionId: 'SUB_EF_1'
-  };
-  docs['presentationMaterialAvailabilityStates/APR_EF_2'] = {
-    schemaVersion: 'presentation-material-availability-v1',
-    id: 'APR_EF_2',
-    idPessoa: 'PES_EF',
-    presentationId: 'APR_EF_2',
-    submissionId: 'SUB_EF_2',
-    status: 'AUTHORIZED',
-    revision: 1
-  };
+  docs['publicPresentationMaterials/APR_EF_1'].submissionId = 'SUB_EF_PUBLISHED_OLD';
+  docs['publicPresentations/APR_EF_1'].submissionId = 'SUB_EF_PUBLISHED_OLD';
+  const sumBeforeRev = await callPrivacy(db, 'UID_EF', 'privacySelfSummary', {}, now + 65);
+  const subOldItem = sumBeforeRev.result.presentationAuthorizations.find(x => x.submissionId === 'SUB_EF_PUBLISHED_OLD');
+  a.ok(subOldItem);
+  a.equal(subOldItem.isPublishedSubmission, true);
+  a.equal(subOldItem.isCurrentSubmission, false);
+
   const revSub1 = await callPrivacy(db, 'UID_EF', 'privacySelfPresentationAvailabilityRevoke', {
     operationId: op('rev-apr1-published-old'),
     presentationId: 'APR_EF_1',
@@ -981,7 +975,9 @@ test('3D.3-R: single communication authority, bound phone confirmation, v2 direc
   a.equal(revSub1.result.effectiveStatus, 'REVOKED');
   a.equal(docs['publicPresentationMaterials/APR_EF_1'], undefined);
   a.equal(docs['publicPresentations/APR_EF_1'].materialUrl, null);
-  a.equal(docs['presentationMaterialAvailabilityStates/APR_EF_2'].status, 'AUTHORIZED', 'Independent presentation must stay AUTHORIZED');
+  a.equal(docs['publicPresentations/APR_EF_1'].materialPubliclyAvailable, false);
+  a.equal(docs['publicPresentationMaterials/APR_EF_2'].authorized, true, 'Independent presentation material must stay active');
+  a.equal(docs['publicPresentations/APR_EF_2'].materialPubliclyAvailable, true, 'Independent public presentation must stay active');
 
   // 6. Export allowlist & indirect ownership verification (omittedUnownedCount for activityJustifications)
   docs['activityJustifications/JUST_OTHER'] = {
