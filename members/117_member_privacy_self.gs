@@ -430,12 +430,17 @@ function f4MemberPrivacySelf_(){
     if(idxOld||!plan.deletePaths.length){
      writes.push({kind:'set',path:'publicMemberDirectoryIndex/current',data:{schemaVersion:'public-member-directory-index-v1',keys:[...keys].sort()}});
     }
-   }else if(nextPref.hidden===true){
-    if(get(pubPath))writes.push({kind:'delete',path:pubPath});
-    if(get(proofPath))writes.push({kind:'delete',path:proofPath});
-    const idxOld=get('publicMemberDirectoryIndex/current');
-    if(idxOld&&Array.isArray(idxOld.keys)&&idxOld.keys.includes(pubKey)){
-     writes.push({kind:'set',path:'publicMemberDirectoryIndex/current',data:{schemaVersion:'public-member-directory-index-v1',keys:idxOld.keys.filter(k=>k!==pubKey)}});
+   }else{
+    const existingPub=pubKey?get(pubPath):null;
+    if(nextPref.hidden===true){
+     if(existingPub)writes.push({kind:'delete',path:pubPath});
+     if(get(proofPath))writes.push({kind:'delete',path:proofPath});
+     const idxOld=get('publicMemberDirectoryIndex/current');
+     if(idxOld&&Array.isArray(idxOld.keys)&&idxOld.keys.includes(pubKey)){
+      writes.push({kind:'set',path:'publicMemberDirectoryIndex/current',data:{schemaVersion:'public-member-directory-index-v1',keys:idxOld.keys.filter(k=>k!==pubKey)}});
+     }
+    }else if(nextPref.photoRevoked===true&&existingPub&&existingPub.photoUrl!==null){
+     writes.push({kind:'set',path:pubPath,data:{...existingPub,photoUrl:null}});
     }
    }
    writes.push({kind:'set',path:prefPath,data:nextPref});
@@ -597,9 +602,11 @@ function f4MemberPrivacySelf_(){
 
   const statePath='presentationMaterialAvailabilityStates/'+input.submissionId,oldState=get(statePath);
   needCode(oldState?.status!=='REVOKED','INVALID_STATE_TRANSITION');
+  const rq=pr.materialRequirementRef?get('presentationMaterialRequirements/'+pr.materialRequirementRef.id):null;
+  const isCurrentSubmission=!rq?.currentSubmissionRef?.id||rq.currentSubmissionRef.id===input.submissionId;
   // Perform all Firestore reads strictly before any write in this transaction.
-  const pubMatPath='publicPresentationMaterials/'+input.presentationId,hasPubMat=Boolean(get(pubMatPath));
-  const pubPresPath='publicPresentations/'+input.presentationId,pubPres=get(pubPresPath);
+  const pubMatPath='publicPresentationMaterials/'+input.presentationId,hasPubMat=isCurrentSubmission?Boolean(get(pubMatPath)):false;
+  const pubPresPath='publicPresentations/'+input.presentationId,pubPres=isCurrentSubmission?get(pubPresPath):null;
   const fencePath='portalReaderResourceFences/activities',oldFence=get(fencePath);
   const pmvPath='presentationMemberViews/'+id,oldPmv=get(pmvPath);
 
@@ -709,10 +716,11 @@ function f4MemberPrivacySelf_(){
   });
   const relations=get('memberInstitutionalRelations/'+id);
 
-  // Document manifestations via both personId and UID_* indexes.
+  // Document manifestations via personId, raw UID_*, and canonical hashed UID_* indexes.
   const dmDocs=[];
   const dmSeen=new Set();
-  for(const key of [id,'UID_'+identity.uid]){
+  const hashedUidKey='UID_'+C.hash({kind:'AUTH_UID_SUBJECT_V1',uid:identity.uid}).slice(0,24);
+  for(const key of [id,'UID_'+identity.uid,hashedUidKey]){
    const ix=get('memberDocumentManifestationIndexes/'+key);
    for(const recId of (ix?.recordIds||[])){
     if(dmSeen.has(recId))continue;
