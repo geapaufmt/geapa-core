@@ -4,9 +4,9 @@
 # Resumo Derivado de Convergência — Portal GEAPA
 
 - **Campanha / Missão:** `GEAPA-SYSTEM-CONVERGENCE-2026` · `MISSAO-02`
-- **Última verificação registrada:** `2026-12-17` (`schemaVersion: 2.0.0`)
-- **HEAD Core `main`:** `37d280464d2b36dd9ef8b7f168a9979da2378bfd`
-- **HEAD Portal `main`:** `f6ca3176170d828b69eb77d9da72c57e6e619b48`
+- **Última verificação registrada:** `2026-12-18` (`schemaVersion: 2.0.0`)
+- **HEAD Core `main`:** `f858201c4644e36a404eb747be7510922a2d33ea`
+- **HEAD Portal `main`:** `3c5e8fb822a2eec197b801a4fe03bb909733feb8`
 
 ## 1. Totais Canônicos
 
@@ -29,9 +29,9 @@
 | Estado | Quantidade |
 |---|---:|
 | `OPERATIONAL` | 24 |
-| `DEV_VALIDATED` | 10 |
-| `DESIGNED` | 5 |
+| `DEV_VALIDATED` | 11 |
 | `PLANNED` | 12 |
+| `DESIGNED` | 4 |
 | `DEFERRED` | 1 |
 | `ISOLATED` | 3 |
 | `SUPERSEDED` | 1 |
