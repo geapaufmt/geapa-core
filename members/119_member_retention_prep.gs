@@ -167,9 +167,10 @@ function f4MemberRetentionPrep_(){
    blockers.push('ACTIVE_OR_NON_TERMINAL_STATE:'+state.state);
   }
   const links=M.rows(d,'memberLinks');
-  const hasClosedLink=links.some(lk=>typeof lk.endDate==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(lk.endDate));
-  const hasOpenLink=links.some(lk=>lk.endDate===null||lk.endDate===undefined||lk.endDate==='');
-  if(!links.length||!hasClosedLink||hasOpenLink){
+  // EGRESSO/DESLIGADO links in GEAPA may represent terminal status with startDate+exitDate (endDate: null) or closed endDate.
+  const hasActiveMemberLink=links.some(lk=>['MEMBRO_EFETIVO','MEMBRO_INGRESSANTE'].includes(lk.type)&&!lk.endDate&&!lk.exitDate);
+  const hasTerminalEvidence=links.some(lk=>(TERMINAL_STATES.includes(lk.type)&&typeof lk.startDate==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(lk.startDate))||(typeof lk.endDate==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(lk.endDate))||(typeof lk.exitDate==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(lk.exitDate)));
+  if(!links.length||hasActiveMemberLink||!hasTerminalEvidence){
    blockers.push('LINK_TERMINATION_UNVERIFIED');
   }
 

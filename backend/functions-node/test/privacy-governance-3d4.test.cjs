@@ -513,7 +513,11 @@ test('3D.4 Fase B: Security incidents enforce Res. CD/ANPD 15/2024 3/20 business
   a.equal(inc.smallAgentApplied, false);
   a.equal(inc.initialBusinessDays, 3);
   a.equal(inc.complementBusinessDays, 20);
-  a.equal(new Date(inc.initialDeadlineAt).toISOString(), '2026-12-22T18:00:00.000Z');
+  // 2026-12-17 Thu (awarenessAt) -> +3 business days (Fri 18, Mon 21, Tue 22) ending 23:59:59.999 Cuiaba (-04:00) = 2026-12-23T03:59:59.999Z
+  a.equal(new Date(inc.initialDeadlineAt).toISOString(), '2026-12-23T03:59:59.999Z');
+  a.equal(inc.complementDeadlineAnchored, false);
+  a.equal(inc.complementDeadlineAt, null);
+  a.ok(inc.complementDeadlineEstimatedMaxAt > inc.initialDeadlineAt);
   a.equal(inc.retentionUntil, awarenessAt + 5 * 365 * 86400000);
 
   // CAS conflict rejects stale expectedRevision
@@ -560,6 +564,49 @@ test('3D.4 Fase B: Security incidents enforce Res. CD/ANPD 15/2024 3/20 business
   }, now);
   a.equal(upd1.result.incident.communicationsLog.length, 1);
   a.equal(upd1.result.incident.communicationsLog[0].dispatchedAutomatically, false);
+  a.equal(upd1.result.incident.complementDeadlineAnchored, true);
+  a.equal(upd1.result.incident.initialCommunicationAt, awarenessAt + 5000);
+  a.ok(upd1.result.incident.complementDeadlineAt > inc.initialDeadlineAt);
+
+  // Closing a RELEVANTE incident without TITULARES INICIAL communication MUST be rejected
+  await a.rejects(
+    () => callGov('UID_DA', 'privacyGovIncidentUpdate', {
+      operationId: op('inc-upd-close-missing-tit'),
+      incidentId: inc.id,
+      expectedRevision: 2,
+      status: 'ENCERRADO',
+      severity: 'MEDIO',
+      relevantRiskOrDamage: 'RELEVANTE',
+      containmentMeasures: upd1.result.incident.containmentMeasures,
+      actionTaken: 'Tentativa de encerramento sem aviso aos titulares.',
+      communicationDecision: 'COMUNICACAO_ANPD_E_TITULARES',
+      decisionRationale: upd1.result.incident.decisionRationale,
+      communicationEntry: null,
+      preventiveMeasures: 'Reforco dos testes automatizados.',
+      note: 'Bloqueio esperado por ausencia de comunicacao aos titulares.'
+    }, now),
+    e => e.code === 'INCIDENT_COMMUNICATION_REQUIRED'
+  );
+
+  // Also reject DISPENSADA_FUNDAMENTADA when risk is RELEVANTE
+  await a.rejects(
+    () => callGov('UID_DA', 'privacyGovIncidentUpdate', {
+      operationId: op('inc-upd-disp-rel'),
+      incidentId: inc.id,
+      expectedRevision: 2,
+      status: 'COMUNICACAO_DECIDIDA',
+      severity: 'MEDIO',
+      relevantRiskOrDamage: 'RELEVANTE',
+      containmentMeasures: upd1.result.incident.containmentMeasures,
+      actionTaken: 'Tentativa invalida.',
+      communicationDecision: 'DISPENSADA_FUNDAMENTADA',
+      decisionRationale: 'Justificativa invalida para risco relevante confirmado.',
+      communicationEntry: null,
+      preventiveMeasures: '',
+      note: 'Bloqueio esperado.'
+    }, now),
+    e => e.code === 'INCIDENT_COMMUNICATION_REQUIRED'
+  );
 
   const upd2 = await callGov('UID_DA', 'privacyGovIncidentUpdate', {
     operationId: op('inc-upd-close'),
@@ -569,10 +616,16 @@ test('3D.4 Fase B: Security incidents enforce Res. CD/ANPD 15/2024 3/20 business
     severity: 'MEDIO',
     relevantRiskOrDamage: 'RELEVANTE',
     containmentMeasures: upd1.result.incident.containmentMeasures,
-    actionTaken: 'Encerramento administrativo concluido.',
+    actionTaken: 'Encerramento administrativo concluido apos comunicacao manual a ANPD e titulares.',
     communicationDecision: 'COMUNICACAO_ANPD_E_TITULARES',
     decisionRationale: upd1.result.incident.decisionRationale,
-    communicationEntry: null,
+    communicationEntry: {
+      recipient: 'TITULARES',
+      kind: 'INICIAL',
+      recordedAt: awarenessAt + 10000,
+      protocolRef: 'SIM-TIT-2026-001',
+      summary: 'Registro simulado de comunicacao inicial aos titulares (sem envio real).'
+    },
     preventiveMeasures: 'Reforco dos testes automatizados de regras Firestore e higienizacao em CI.',
     note: 'Incidente encerrado mantendo retencao minima de 5 anos (Art. 10 Res. 15/2024).'
   }, now);
