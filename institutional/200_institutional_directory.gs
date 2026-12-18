@@ -87,6 +87,11 @@ function f4InstitutionalBootstrapContext_({get,identity,now}){
    }catch(e){if(!['AUTHORIZATION_DENIED','M13_AUTHZ_DENIED'].includes(e.code))throw e;}
   }
  }
+ if(typeof f4PrivacyGovernance_==='function'){
+  const pg=f4PrivacyGovernance_().canAccessAdmin(get,identity,now,null);
+  routes['institutional-privacy']=pg.allowed;
+  if(pg.allowed&&!authority)authority={actor:pg.identified};
+ }
  N(authority,'AUTHORIZATION_DENIED');const actor=authority.actor,personId=actor.actor.h.id,person=get('memberIdentities/'+personId),social=get('memberPortalProfiles/'+personId)?.socialName;N(person,'UNRESOLVED_DEPENDENCY');
  return {schemaVersion:'act-portal-context-v1',idPessoa:personId,nome:(typeof social==='string'&&social.trim())||person.displayName||'',accessProfile:null,board:false,materialOnly:false,institutionalOnly:true,
   navigation:{schemaVersion:'admin-navigation-hints-v1',director:actor.derived.currentDirectors.length>0,validUntil,routes},activityAgendaDirect:false,

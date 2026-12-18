@@ -26,7 +26,7 @@ function f4MemberEnrollmentPortal_({config,identity,clock=Date.now}){
    const today=Utilities.formatDate(new Date(now),'America/Cuiaba','yyyy-MM-dd');
    const knownCourse=v.profile?.courseId?get('memberCourseCatalog/'+v.profile.courseId):null;
    const rgaInfo=typeof f4MemberRga_==='function'?f4MemberRga_().inspect(get,v.registration.rga,{policy:s.policy,date:today,institution:knownCourse?.institution||'',campus:knownCourse?.campus||''}):null;
-   const entrySemester=core_parseEntrySemesterFromRga_(v.registration.rga);
+   const entrySemester=rgaInfo?.derivedEntrySemester||(typeof f4MemberRga_==='function'?f4MemberRga_().extractEntrySemester(v.registration.rga,null):null);
    const docInsts=typeof f4MemberRga_==='function'&&Array.isArray(s.policy?.documentaryInstitutions)?s.policy.documentaryInstitutions.map(f4MemberRga_().foldText):[];
    const docAuthorized=knownCourse&&knownCourse.supportsDocumentaryIdentification===true&&typeof f4MemberRga_==='function'&&docInsts.includes(f4MemberRga_().foldText(knownCourse.institution||''));
    const hasDocEvidence=v.academicContext?.identificationMethod==='DOCUMENT_DECLARATION'&&typeof v.academicContext?.documentaryReference==='string'&&v.academicContext.documentaryReference.trim().length>=4;

@@ -23,13 +23,65 @@ function f4MemberBindingAdmin_({config,identity,clock=Date.now}){
   N(!get('memberAuthBindings/'+v.account.uid)&&bindings(v.personId).length===0,'BINDING_CONFLICT');
   return v;
  }
+ function foldSignal(v){return String(v||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/\s+/g,' ').trim();}
+ function issueRecoveryChallenge(tx,input,account){
+  C.exact(input,['challengeId','personId','reference','signals','salt','nonceHash']);
+  C.exact(input.signals,['displayName','secondaryType','secondaryValue']);
+  N(C.id(input.challengeId)&&C.id(input.personId)&&C.id(input.reference),'COMMAND_PAYLOAD_INVALID');
+  N(typeof input.salt==='string'&&/^[a-f0-9]{16,64}$/.test(input.salt)&&typeof input.nonceHash==='string'&&/^[a-f0-9]{64}$/.test(input.nonceHash),'COMMAND_PAYLOAD_INVALID');
+  N(!['ID_PESSOA','INSTITUTIONAL_CODE'].includes(input.signals.secondaryType),'BINDING_EVIDENCE_REQUIRED');
+  N(['CANONICAL_EMAIL','CONTACT_EMAIL','INGRESS_ACADEMIC'].includes(input.signals.secondaryType)&&typeof input.signals.displayName==='string'&&typeof input.signals.secondaryValue==='string'&&input.signals.secondaryValue.trim().length>0&&input.signals.secondaryValue.length<=160,'BINDING_EVIDENCE_REQUIRED');
+  const get=p=>tx.get(p).data(),now=clock(),cPath='memberBindingChallenges/'+input.challengeId;
+  access(get,input.personId,null,account.uid);
+  const l=eligible(get,input.personId),state=l.M.derive(l.d,input.personId,l.h.revision,now).state;
+  N(state.state==='EGRESSO','MEMBER_NOT_ELIGIBLE');
+  N(!l.M.rows(l.d,'memberIdentifiers').some(v=>v.active&&['CPF','RGA'].includes(v.kind)),'BINDING_CONFLICT');
+  N(!get('memberEnrollmentIndexes/'+input.personId)?.activeEnrollmentId,'BINDING_CONFLICT');
+  N(!get('memberAuthBindings/'+account.uid)&&bindings(input.personId).length===0,'BINDING_CONFLICT');
+  N(!get(cPath),'OPERATION_CONFLICT');
+  const pIdentity=l.d['memberIdentities/'+input.personId];
+  N(pIdentity&&foldSignal(pIdentity.displayName)&&foldSignal(input.signals.displayName)===foldSignal(pIdentity.displayName),'BINDING_EVIDENCE_REQUIRED');
+  const secVal=input.signals.secondaryValue;
+  if(input.signals.secondaryType==='CANONICAL_EMAIL'){
+   const ok=l.M.rows(l.d,'memberIdentifiers').some(v=>v.active&&v.kind==='EMAIL'&&foldSignal(v.value)===foldSignal(secVal));
+   N(ok,'BINDING_EVIDENCE_REQUIRED');
+  }else if(input.signals.secondaryType==='CONTACT_EMAIL'){
+   const priv=get('memberPrivateProfiles/'+input.personId);
+   N(priv?.contactEmail&&foldSignal(priv.contactEmail)===foldSignal(secVal),'BINDING_EVIDENCE_REQUIRED');
+  }else{
+   const priv=get('memberPrivateProfiles/'+input.personId),links=l.M.rows(l.d,'memberLinks');
+   const matchesLink=links.some(lk=>secVal===(lk.startDate+'|'+(priv?.courseId||'')));
+   const matchesSem=!!(priv?.entrySemester&&priv?.courseId&&secVal===(priv.entrySemester+'|'+priv.courseId));
+   N(matchesLink||matchesSem,'BINDING_EVIDENCE_REQUIRED');
+  }
+  const expiresAt=now+86400000;
+  const doc={schemaVersion:'member-binding-challenge-v1',id:input.challengeId,ownerUid:identity.uid,projectId:config.projectId,personId:input.personId,personRevision:l.h.revision,targetUid:account.uid,targetEmail:account.email,secondaryType:input.signals.secondaryType,reference:input.reference,salt:input.salt,nonceHash:input.nonceHash,used:false,usedAt:null,usedOperationId:null,createdAt:T(now),expiresAt:T(expiresAt)};
+  tx.set(cPath,doc);
+  return {challengeId:doc.id,personId:doc.personId,email:doc.targetEmail,secondaryType:doc.secondaryType,reference:doc.reference,expiresAt};
+ }
  function verify(tx,input,account){
-  C.exact(input,['operationId','personId','evidence']);C.exact(input.evidence,['kind','value','reference','identityConfirmed']);
-  N(C.op(input.operationId)&&['CPF','RGA'].includes(input.evidence.kind)&&typeof input.evidence.value==='string'&&input.evidence.value.length<=40&&C.id(input.evidence.reference)&&input.evidence.identityConfirmed===true,'BINDING_EVIDENCE_REQUIRED');
+  C.exact(input,['operationId','personId','evidence']);
+  N(C.op(input.operationId),'BINDING_EVIDENCE_REQUIRED');
   const get=p=>tx.get(p).data(),now=clock(),op=input.operationId,path='memberBindingVerifications/'+op;
   access(get,input.personId);const l=eligible(get,input.personId);
-  const ids=l.M.rows(l.d,'memberIdentifiers').filter(v=>v.active&&v.kind===input.evidence.kind&&v.value===input.evidence.value);N(ids.length===1,'BINDING_EVIDENCE_REQUIRED');
-  const evidence={kind:input.evidence.kind,identifierId:ids[0].id,identifierRevision:ids[0].revision,reference:input.evidence.reference,confirmedBy:identity.uid},prior=get(path);
+  let evidence;
+  if(input.evidence?.kind==='EGRESSO_VERIFIED_RECOVERY'){
+   C.exact(input.evidence,['kind','challengeId','nonceHash','reference','identityConfirmed']);
+   N(C.id(input.evidence.challengeId)&&typeof input.evidence.nonceHash==='string'&&/^[a-f0-9]{64}$/.test(input.evidence.nonceHash)&&C.id(input.evidence.reference)&&input.evidence.identityConfirmed===true,'BINDING_CHALLENGE_INVALID');
+   const state=l.M.derive(l.d,input.personId,l.h.revision,now).state;
+   N(state.state==='EGRESSO','MEMBER_NOT_ELIGIBLE');
+   N(!l.M.rows(l.d,'memberIdentifiers').some(v=>v.active&&['CPF','RGA'].includes(v.kind)),'BINDING_CONFLICT');
+   const cPath='memberBindingChallenges/'+input.evidence.challengeId,ch=get(cPath);
+   N(ch?.schemaVersion==='member-binding-challenge-v1'&&ch.projectId===config.projectId&&ch.personId===input.personId&&ch.targetUid===account.uid&&ch.targetEmail===account.email&&ch.used===false&&now<C.ms(ch.expiresAt)&&ch.nonceHash===input.evidence.nonceHash&&ch.reference===input.evidence.reference,'BINDING_CHALLENGE_INVALID');
+   tx.set(cPath,{...ch,used:true,usedAt:T(now),usedOperationId:op});
+   evidence={kind:'EGRESSO_VERIFIED_RECOVERY',challengeId:ch.id,secondaryType:ch.secondaryType,reference:input.evidence.reference,confirmedBy:identity.uid};
+  }else{
+   C.exact(input.evidence,['kind','value','reference','identityConfirmed']);
+   N(['CPF','RGA'].includes(input.evidence.kind)&&typeof input.evidence.value==='string'&&input.evidence.value.length<=40&&C.id(input.evidence.reference)&&input.evidence.identityConfirmed===true,'BINDING_EVIDENCE_REQUIRED');
+   const ids=l.M.rows(l.d,'memberIdentifiers').filter(v=>v.active&&v.kind===input.evidence.kind&&v.value===input.evidence.value);N(ids.length===1,'BINDING_EVIDENCE_REQUIRED');
+   evidence={kind:input.evidence.kind,identifierId:ids[0].id,identifierRevision:ids[0].revision,reference:input.evidence.reference,confirmedBy:identity.uid};
+  }
+  const prior=get(path);
   if(prior){N(prior.ownerUid===identity.uid&&prior.personId===input.personId&&K.equal(prior.account,account)&&K.equal(prior.evidence,evidence),'OPERATION_CONFLICT');check(get,prior);return summary(prior);}
   const v={schemaVersion:'member-binding-verification-v1',operationId:op,ownerUid:identity.uid,projectId:config.projectId,personId:input.personId,personRevision:l.h.revision,account,evidence,createdAt:T(now),expiresAt:T(Math.min(now+300000,identity.expiresAt))};
   // Authorization of the exact server-resolved UID uses this protected record.
@@ -46,5 +98,5 @@ function f4MemberBindingAdmin_({config,identity,clock=Date.now}){
   const pending={['memberPreparedIntents/'+op]:{schemaVersion:'member-prepared-intent-v1',operationId:op,ownerUid:identity.uid,inputHash:C.hash(input),input:browser,createdAt:T(now),expiresAt:T(end)},['memberEvidenceContents/'+hash]:body,['memberEvidenceAttestations/MVE_'+op]:{schemaVersion:'member-evidence-attestation-v13',id:'MVE_'+op,revision:1,active:true,kind:'CADASTRAL_EVIDENCE',holderId:v.personId,linkId:null,targetResourceIds:resources(v.account.uid),effect:'ACCOUNT_BINDING',effectiveDate:Utilities.formatDate(new Date(now),'America/Cuiaba','yyyy-MM-dd'),issuerRef:identity.uid,approvalRef:r.decisionRef,contentHash:hash,verifiedAt:T(now),expiresAt:T(end)},['devProtectedInputs/'+op]:{schemaVersion:'core-dev-protected-input-v1',operationId:op,ownerUid:identity.uid,materialHash:C.hash(Object.fromEntries(['commandType','target','payload','evidenceRefs','decisionRef'].map(k=>[k,r[k]]))),expectedRevisions:r.expectedRevisions,authRequests:[q]}};
   for(const p of Object.keys(pending))N(!get(p),'OPERATION_CONFLICT');for(const [p,d]of Object.entries(pending))tx.set(p,d);return browser;
  }
- return {access,context,verify,prepare,check,bindings,eligible};
+ return {access,context,verify,issueRecoveryChallenge,prepare,check,bindings,eligible};
 }

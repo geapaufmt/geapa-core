@@ -17,6 +17,13 @@ function f4MemberProfileCorrections_(){
   if(p.action==='SUBMIT'){N(p.requestId===r.operationId,'COMMAND_PAYLOAD_INVALID');value(p.field,p.value,'9999-12-31');}else N(p.value===null,'COMMAND_PAYLOAD_INVALID');return true;
  }
  function record(v){
+  if(v?.schemaVersion==='member-profile-correction-v2-redacted'){
+   C.exact(v,['schemaVersion','id','personId','revision','field','previousValue','proposedValue','baseValueHash','status','createdAt','updatedAt','history','redactedAt','redactionOperationId','redactionPolicy']);
+   N(C.op(v.id)&&C.id(v.personId)&&C.rev(v.revision)&&v.revision>0&&['cpf','rga'].includes(v.field)&&terminal.includes(v.status)&&v.previousValue===null&&v.proposedValue===null&&v.baseValueHash==='0'.repeat(64),'SCHEMA_INVALID');
+   N(Number.isSafeInteger(v.redactedAt)&&v.redactedAt>=v.updatedAt&&C.op(v.redactionOperationId)&&v.redactionPolicy==='RET-05','SCHEMA_INVALID');
+   N(Number.isSafeInteger(v.createdAt)&&Number.isSafeInteger(v.updatedAt)&&v.createdAt<=v.updatedAt&&Array.isArray(v.history)&&v.history.length>=1&&v.history.length<=100,'SCHEMA_INVALID');
+   for(const h of v.history){C.exact(h,['operationId','actorUid','action','at','reason']);N(C.op(h.operationId)&&C.id(h.actorUid)&&[...own,...admin].includes(h.action)&&Number.isSafeInteger(h.at),'SCHEMA_INVALID');text(h.reason,1000,false);}return v;
+  }
   C.exact(v,['schemaVersion','id','personId','revision','field','previousValue','proposedValue','baseValueHash','status','createdAt','updatedAt','history']);
   N(v.schemaVersion==='member-profile-correction-v1'&&C.op(v.id)&&C.id(v.personId)&&C.rev(v.revision)&&v.revision>0&&fields.includes(v.field)&&statuses.includes(v.status)&&/^[a-f0-9]{64}$/.test(v.baseValueHash),'SCHEMA_INVALID');value(v.field,v.proposedValue,'9999-12-31');
   N((v.previousValue===null||typeof v.previousValue==='string'&&v.previousValue.length<=2000)&&v.baseValueHash===C.hash(v.previousValue),'SCHEMA_INVALID');
@@ -33,6 +40,13 @@ function f4MemberProfileCorrections_(){
  function paths(get,r){const p=r.payload,id=r.target.personId,out=['memberProfileCorrections/'+p.requestId,'memberProfileCorrectionIndexes/'+id];if(p.action==='APPLY'){const s=source(get,id,p.field);out.push(s.path||'memberIdentifiers/I_'+r.operationId);}return out;}
  function changes(get,r,now,profileChanges){
   validate(r);const p=r.payload,id=r.target.personId,path='memberProfileCorrections/'+p.requestId,ip='memberProfileCorrectionIndexes/'+id,old=get(path),ix=index(get(ip),id),s=source(get,id,p.field),today=Utilities.formatDate(new Date(now),'America/Cuiaba','yyyy-MM-dd');
+  if(['cpf','rga'].includes(p.field)&&['SUBMIT','APPLY'].includes(p.action)){
+   const tomb=get('memberPrivacyPurgeTombstones/'+id+'_'+p.field.toUpperCase());
+   if(tomb&&tomb.suppressReimport===true){
+    const curState=get('memberCurrentStates/'+id)?.state||null;
+    N(['MEMBRO_EFETIVO','MEMBRO_INGRESSANTE'].includes(curState),'RETENTION_TOMBSTONE_ACTIVE');
+   }
+  }
   let v;if(p.action==='SUBMIT'){
    const identity=get('memberIdentities/'+id);if(Object.hasOwn(identity||{},'givenNames'))N(p.field!=='displayName','COMMAND_PAYLOAD_INVALID');else N(!['givenNames','familyNames'].includes(p.field),'COMMAND_PAYLOAD_INVALID');
    N(!old&&!ix.activeByField[p.field]&&ix.requestIds.length<200,'OPERATION_CONFLICT');const proposed=value(p.field,p.value,today);N(!K.equal(proposed,s.value),'COMMAND_PAYLOAD_INVALID');
