@@ -146,10 +146,10 @@ class PrivacySelfStore extends Store{
 }
 
 function resolveAppCheckControl(store,ctrl){
- if(ctrl?.appCheck?.mode==='REQUIRED'&&Array.isArray(ctrl.appCheck.appIds))return ctrl;
+ if(ctrl?.browserEnabled===true&&ctrl?.appCheck?.mode==='REQUIRED'&&Array.isArray(ctrl.appCheck.appIds))return ctrl;
  for(const path of FALLBACK_APP_CHECK_CONTROLS){
   const c=store.hostRead(path);
-  if(c?.projectId===PROJECT&&c?.appCheck?.mode==='REQUIRED'&&Array.isArray(c.appCheck.appIds)&&c.appCheck.appIds.length){
+  if(c?.projectId===PROJECT&&c?.browserEnabled===true&&c?.appCheck?.mode==='REQUIRED'&&Array.isArray(c.appCheck.appIds)&&c.appCheck.appIds.length){
    return c;
   }
  }
