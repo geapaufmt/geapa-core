@@ -153,32 +153,53 @@ function f4PrivacyGovernance_(){
   return new Date(ms-4*3600000).toISOString().slice(0,10).replace(/-/g,'');
  }
 
- function addBusinessDaysCuiaba(startMs,businessDays){
+ function cuiabaDayStartMs(ms){
+  const offset=4*3600*1000;
+  const local=new Date(ms-offset);
+  return Date.UTC(local.getUTCFullYear(),local.getUTCMonth(),local.getUTCDate())+offset;
+ }
+
+ function cuiabaDateIso(ms){
+  return new Date(ms-4*3600000).toISOString().slice(0,10);
+ }
+
+ function addBusinessDaysCuiaba(startMs,businessDays,holidays){
   const offset=4*3600*1000; // Cuiaba UTC-04:00
-  let cur=startMs-offset;
+  const holidaySet=new Set(Array.isArray(holidays)?holidays.filter(h=>typeof h==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(h)):[]);
+  // Exclude the starting civil day in Cuiaba and end at 23:59:59.999-04:00 of the Nth business day.
+  let cur=cuiabaDayStartMs(startMs)-offset;
   let added=0;
   while(added<businessDays){
    cur+=86400000;
    const dow=new Date(cur).getUTCDay();
-   if(dow!==0&&dow!==6)added++;
+   const iso=new Date(cur).toISOString().slice(0,10);
+   if(dow!==0&&dow!==6&&!holidaySet.has(iso))added++;
   }
-  return cur+offset;
+  return cur+86399999+offset;
  }
 
- function computeIncidentDeadlines(awarenessAt,control){
+ function computeIncidentDeadlines(awarenessAt,control,initialCommunicationAt=null){
   // Strict compliance: do NOT presume small-agent doubling (6/40) unless formally declared and documented.
   const doubled=control?.smallAgentFormalized===true&&typeof control.smallAgentDeclarationRef==='string'&&control.smallAgentDeclarationRef.trim().length>=3;
+  const holidays=Array.isArray(control?.holidays)?control.holidays:[];
   const initialBusinessDays=doubled?6:3;
   const complementBusinessDays=doubled?40:20;
+  const initialDeadlineAt=addBusinessDaysCuiaba(awarenessAt,initialBusinessDays,holidays);
+  const complementDeadlineEstimatedMaxAt=addBusinessDaysCuiaba(initialDeadlineAt,complementBusinessDays,holidays);
+  const anchored=Number.isSafeInteger(initialCommunicationAt)&&initialCommunicationAt>=awarenessAt;
+  const complementDeadlineAt=anchored?addBusinessDaysCuiaba(initialCommunicationAt,complementBusinessDays,holidays):null;
   return {
    smallAgentApplied:doubled,
    initialBusinessDays,
    complementBusinessDays,
-   initialDeadlineAt:addBusinessDaysCuiaba(awarenessAt,initialBusinessDays),
-   complementDeadlineAt:addBusinessDaysCuiaba(awarenessAt,complementBusinessDays),
+   initialDeadlineAt,
+   initialCommunicationAt:anchored?initialCommunicationAt:null,
+   complementDeadlineAnchored:anchored,
+   complementDeadlineAt,
+   complementDeadlineEstimatedMaxAt,
    deadlineBasis:doubled
-    ? 'Resolução CD/ANPD nº 15/2024, Art. 6º, §8º e Art. 9º, §6º c/c Art. 14, II da Res. nº 2/2022 (contagem em dobro com enquadramento formalizado; dias úteis seg-sex Cuiabá -04:00).'
-    : 'Resolução CD/ANPD nº 15/2024, Art. 6º, caput (§3º) e Art. 9º, caput (prazo padrão de 3 e 20 dias úteis sem presunção de enquadramento de pequeno porte; dias úteis seg-sex Cuiabá -04:00).'
+    ? 'Resolução CD/ANPD nº 15/2024, Art. 6º, caput, §3º e §8º, e Art. 9º, §6º c/c Art. 14, II da Res. nº 2/2022 (contagem em dobro formalizada; prazo complementar contado a partir da comunicação inicial à ANPD; dias úteis seg-sex Cuiabá -04:00).'
+    : 'Resolução CD/ANPD nº 15/2024, Art. 6º, caput e §3º, e Art. 9º, caput (prazo padrão de 3 dias úteis para comunicação inicial e 20 dias úteis para complementação contados da comunicação inicial à ANPD, sem presunção de pequeno porte; dias úteis seg-sex Cuiabá -04:00).'
   };
  }
 
@@ -205,9 +226,9 @@ function f4PrivacyGovernance_(){
 
  function sanitizeIncidentDto(doc){
   if(!doc)return null;
-  return pick(doc,[
+  const base=pick(doc,[
    'schemaVersion','id','incidentCode','revision','title','summary','severity','status',
-   'detectedAt','awarenessAt','initialDeadlineAt','complementDeadlineAt',
+   'detectedAt','awarenessAt','initialDeadlineAt','initialCommunicationAt','complementDeadlineAnchored','complementDeadlineAt','complementDeadlineEstimatedMaxAt',
    'initialBusinessDays','complementBusinessDays','smallAgentApplied','deadlineBasis',
    'affectedSystems','affectedCategories','estimatedAffectedCount',
    'involvesSensitiveData','involvesMinorsOrElderlyUnknown','relevantRiskOrDamage',
@@ -215,6 +236,10 @@ function f4PrivacyGovernance_(){
    'communicationDecision','decisionRationale','communicationsLog',
    'preventiveMeasures','retentionUntil','createdAt','updatedAt','closedAt','history'
   ]);
+  if(base.initialCommunicationAt===undefined)base.initialCommunicationAt=null;
+  if(base.complementDeadlineAnchored===undefined)base.complementDeadlineAnchored=false;
+  if(base.complementDeadlineEstimatedMaxAt===undefined)base.complementDeadlineEstimatedMaxAt=doc.complementDeadlineAt||null;
+  return base;
  }
 
  function selfRequestList(get,identity,now,config){
@@ -561,7 +586,10 @@ function f4PrivacyGovernance_(){
    detectedAt:rawInput.detectedAt,
    awarenessAt:rawInput.awarenessAt,
    initialDeadlineAt:deadlines.initialDeadlineAt,
+   initialCommunicationAt:deadlines.initialCommunicationAt,
+   complementDeadlineAnchored:deadlines.complementDeadlineAnchored,
    complementDeadlineAt:deadlines.complementDeadlineAt,
+   complementDeadlineEstimatedMaxAt:deadlines.complementDeadlineEstimatedMaxAt,
    initialBusinessDays:deadlines.initialBusinessDays,
    complementBusinessDays:deadlines.complementBusinessDays,
    smallAgentApplied:deadlines.smallAgentApplied,
@@ -647,17 +675,35 @@ function f4PrivacyGovernance_(){
   N(cur&&cur.schemaVersion==='privacy-security-incident-v1','RESOURCE_NOT_FOUND');
   N(cur.status!=='ENCERRADO','INVALID_STATE_TRANSITION');
   C.expectedRevision(rawInput.expectedRevision,cur.revision);
-
-  if(['COMUNICACAO_DECIDIDA','ENCERRADO'].includes(rawInput.status)){
-   N(rawInput.communicationDecision!=='PENDENTE'&&decisionRationale.length>0,'COMMAND_PAYLOAD_INVALID');
-   N(rawInput.relevantRiskOrDamage!=='EM_AVALIACAO','COMMAND_PAYLOAD_INVALID');
-  }
-  if(rawInput.status==='ENCERRADO'){
-   N(preventiveMeasures.length>0,'COMMAND_PAYLOAD_INVALID');
+  if(commEntry){
+   N(commEntry.recordedAt>=cur.awarenessAt&&commEntry.recordedAt<=now+300000,'COMMAND_PAYLOAD_INVALID');
   }
 
   const nextActions=actionTaken?[...(cur.actionsTaken||[]).slice(-39),{at:now,actorRole:auth.role.roleKey,summary:actionTaken}]:(cur.actionsTaken||[]);
   const nextComms=commEntry?[...(cur.communicationsLog||[]).slice(-29),commEntry]:(cur.communicationsLog||[]);
+  const anpdInitialTimes=nextComms.filter(c=>c.recipient==='ANPD'&&c.kind==='INICIAL'&&Number.isSafeInteger(c.recordedAt)).map(c=>c.recordedAt);
+  if(Number.isSafeInteger(cur.initialCommunicationAt))anpdInitialTimes.push(cur.initialCommunicationAt);
+  const earliestAnpdInitialAt=anpdInitialTimes.length?Math.min(...anpdInitialTimes):null;
+  const deadlines=computeIncidentDeadlines(cur.awarenessAt,auth.control,earliestAnpdInitialAt);
+
+  if(['COMUNICACAO_DECIDIDA','ENCERRADO'].includes(rawInput.status)){
+   N(rawInput.communicationDecision!=='PENDENTE'&&decisionRationale.length>0,'COMMAND_PAYLOAD_INVALID');
+   N(rawInput.relevantRiskOrDamage!=='EM_AVALIACAO','COMMAND_PAYLOAD_INVALID');
+   if(rawInput.relevantRiskOrDamage==='RELEVANTE'){
+    N(rawInput.communicationDecision==='COMUNICACAO_ANPD_E_TITULARES','INCIDENT_COMMUNICATION_REQUIRED');
+   }
+   if(rawInput.communicationDecision==='DISPENSADA_FUNDAMENTADA'){
+    N(rawInput.relevantRiskOrDamage==='NAO_RELEVANTE'&&decisionRationale.length>=20,'COMMAND_PAYLOAD_INVALID');
+   }
+  }
+  if(rawInput.status==='ENCERRADO'){
+   N(preventiveMeasures.length>0,'COMMAND_PAYLOAD_INVALID');
+   if(rawInput.relevantRiskOrDamage==='RELEVANTE'||rawInput.communicationDecision==='COMUNICACAO_ANPD_E_TITULARES'){
+    const hasAnpdInitial=Number.isSafeInteger(cur.initialCommunicationAt)||nextComms.some(c=>c.recipient==='ANPD'&&c.kind==='INICIAL'&&(String(c.protocolRef||'').trim().length>0||String(c.summary||'').trim().length>0));
+    const hasTitularesInitial=nextComms.some(c=>c.recipient==='TITULARES'&&c.kind==='INICIAL'&&String(c.summary||'').trim().length>0);
+    N(hasAnpdInitial&&hasTitularesInitial,'INCIDENT_COMMUNICATION_REQUIRED');
+   }
+  }
 
   const next={
    ...cur,
@@ -665,6 +711,15 @@ function f4PrivacyGovernance_(){
    status:rawInput.status,
    severity:rawInput.severity,
    relevantRiskOrDamage:rawInput.relevantRiskOrDamage,
+   initialDeadlineAt:deadlines.initialDeadlineAt,
+   initialCommunicationAt:deadlines.initialCommunicationAt,
+   complementDeadlineAnchored:deadlines.complementDeadlineAnchored,
+   complementDeadlineAt:deadlines.complementDeadlineAt,
+   complementDeadlineEstimatedMaxAt:deadlines.complementDeadlineEstimatedMaxAt,
+   initialBusinessDays:deadlines.initialBusinessDays,
+   complementBusinessDays:deadlines.complementBusinessDays,
+   smallAgentApplied:deadlines.smallAgentApplied,
+   deadlineBasis:deadlines.deadlineBasis,
    containmentMeasures,
    actionsTaken:nextActions,
    communicationDecision:rawInput.communicationDecision,

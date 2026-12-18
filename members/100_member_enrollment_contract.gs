@@ -131,6 +131,15 @@ function f4MemberEnrollmentContract_(){
   return {schemaVersion:'member-enrollment-v1',id,personId,revision:1,registration:quick(registration),approval:approval===null?null:{...approval},...(approval===null?{draft:true}:{}),createdBy:actorUid,createdAt:now,updatedAt:now,expiresAt,uid:null,status:'PRE_REGISTERED',invitedAt:null,respondedAt:null,completedAt:null,profile:{},normAcknowledgement:null,imageManifestation:null};
  }
  function validate(v){
+  if(v?.schemaVersion==='member-enrollment-v2-redacted'){
+   C.exact(v,['schemaVersion','id','personId','revision','status','decidedAt','normAcknowledgement','imageManifestation','courseId','entrySemester','redactedAt','redactionOperationId','redactionPolicy']);
+   N(C.op(v.id)&&C.id(v.personId)&&C.rev(v.revision)&&v.revision>0&&['COMPLETED','DECLINED','CANCELLED'].includes(v.status)&&v.redactionPolicy==='RET-05'&&C.op(v.redactionOperationId),'SCHEMA_INVALID');
+   const decidedMs=Number.isSafeInteger(v.decidedAt)?v.decidedAt:C.ms(v.decidedAt);
+   N(Number.isSafeInteger(decidedMs)&&Number.isSafeInteger(v.redactedAt)&&v.redactedAt>=decidedMs,'SCHEMA_INVALID');
+   N(v.courseId===null||(typeof v.courseId==='string'&&C.id(v.courseId)),'SCHEMA_INVALID');
+   N(v.entrySemester===null||(typeof v.entrySemester==='string'&&/^\d{4}\/[12]$/.test(v.entrySemester)),'SCHEMA_INVALID');
+   return v;
+  }
   C.exact(v,['schemaVersion','id','personId','revision','registration','approval','createdBy','createdAt','updatedAt','expiresAt','uid','status','invitedAt','respondedAt','completedAt','profile','normAcknowledgement','imageManifestation',...(Object.hasOwn(v,'academicContext')?['academicContext']:[]),...(Object.hasOwn(v,'review')?['review']:[]),...(Object.hasOwn(v,'approvalId')?['approvalId']:[]),...(Object.hasOwn(v,'draft')?['draft']:[])]);
   if(Object.hasOwn(v,'academicContext'))validateAcademicContext(v.academicContext);
   if(Object.hasOwn(v,'draft'))N(v.draft===true,'SCHEMA_INVALID');

@@ -181,9 +181,9 @@ function setupRetentionFixture() {
   docs['memberIdentifiers/ID_CPF_OK'] = { schemaVersion: 'm1-memberIdentifiers-v1', id: 'ID_CPF_OK', revision: 1, origin: 'SYNTHETIC_3D4', idPessoa: 'PES_RET_OK', kind: 'CPF', value: cpfVal, active: true };
   docs['memberIdentifiers/ID_RGA_OK'] = { schemaVersion: 'm1-memberIdentifiers-v1', id: 'ID_RGA_OK', revision: 1, origin: 'SYNTHETIC_3D4', idPessoa: 'PES_RET_OK', kind: 'RGA', value: rgaVal, active: true };
   docs['memberIdentifiers/ID_MAIL_OK'] = { schemaVersion: 'm1-memberIdentifiers-v1', id: 'ID_MAIL_OK', revision: 1, origin: 'SYNTHETIC_3D4', idPessoa: 'PES_RET_OK', kind: 'EMAIL', value: emailVal, active: true };
-  docs[cpfClaim] = { idPessoa: 'PES_RET_OK', identifierId: 'ID_CPF_OK', active: true };
-  docs[rgaClaim] = { idPessoa: 'PES_RET_OK', identifierId: 'ID_RGA_OK', active: true };
-  docs[emailClaim] = { idPessoa: 'PES_RET_OK', identifierId: 'ID_MAIL_OK', active: true };
+  docs[cpfClaim] = { idPessoa: 'PES_RET_OK', identifierId: 'ID_CPF_OK', kind: 'CPF', active: true };
+  docs[rgaClaim] = { idPessoa: 'PES_RET_OK', identifierId: 'ID_RGA_OK', kind: 'RGA', active: true };
+  docs[emailClaim] = { idPessoa: 'PES_RET_OK', identifierId: 'ID_MAIL_OK', kind: 'EMAIL', active: true };
 
   docs['memberLinks/L_RET_OK'] = { schemaVersion: 'm1-memberLinks-v1', id: 'L_RET_OK', revision: 1, origin: 'SYNTHETIC_3D4', idPessoa: 'PES_RET_OK', type: 'EGRESSO', startDate: '2026-06-01', endDate: null, exitDate: '2026-05-31' };
   docs['memberAggregateHeads/PES_RET_OK'] = {
@@ -206,8 +206,8 @@ function setupRetentionFixture() {
 
   // Admission approval digest (D1)
   const apDigest = crypto.createHash('sha256').update(JSON.stringify({ email: emailVal, rga: rgaVal })).digest('hex');
-  docs['memberAdmissionApprovals/AP_REQ_1'] = { schemaVersion: 'm1-approval-v1', id: 'AP_REQ_1', revision: 1, registrationDigest: apDigest };
-  docs['memberAdmissionApprovalIndexes/AP_' + apDigest.slice(0, 40)] = { approvalId: 'AP_REQ_1' };
+  docs['memberAdmissionApprovals/AP_REQ_1'] = { schemaVersion: 'm1-approval-v1', id: 'AP_REQ_1', personId: 'PES_RET_OK', active: false, revision: 1, registrationDigest: apDigest };
+  docs['memberAdmissionApprovalIndexes/AP_' + apDigest.slice(0, 40)] = { personId: 'PES_RET_OK', registrationDigest: apDigest, approvalIds: ['AP_REQ_1'] };
 
   // EGRESSO missing materialized academic info (must stay BLOCKED_INCONCLUSIVE_ACADEMIC for RGA purge!)
   docs['memberIdentities/PES_RET_INC'] = { schemaVersion: 'm1-memberIdentities-v1', id: 'PES_RET_INC', revision: 1, origin: 'SYNTHETIC_3D4', idPessoa: 'PES_RET_INC', institutionalCode: 'GEAPA-990702', displayName: 'Egresso Sem Curso', technicalAccount: false, active: true };
@@ -239,8 +239,13 @@ test('3D.4 D1-D4, D6 & D9: academic independence check blocks incomplete RGA pur
     e => e.code === 'RETENTION_BLOCKED'
   );
 
-  // Certification pending hold blocks CPF purge (RET-03)
-  const heldReadiness = await evaluateRetentionReadiness(db, 'PES_RET_OK', { now, certificationPending: true });
+  // Certification pending hold blocks CPF purge (RET-03) and missing positive confirmations block!
+  const unverifiedReadiness = await evaluateRetentionReadiness(db, 'PES_RET_OK', { now });
+  a.equal(unverifiedReadiness.cpf.status, 'BLOCKED');
+  a.ok(unverifiedReadiness.cpf.blockers.includes('CERTIFICATION_STATUS_UNVERIFIED'));
+  a.ok(unverifiedReadiness.cpf.blockers.includes('ADMIN_HOLD_STATUS_UNVERIFIED'));
+
+  const heldReadiness = await evaluateRetentionReadiness(db, 'PES_RET_OK', { now, certificationPending: true, administrativeHoldClear: true });
   a.equal(heldReadiness.cpf.status, 'BLOCKED');
   a.ok(heldReadiness.cpf.blockers.includes('CERTIFICATION_PENDING'));
 
@@ -252,8 +257,10 @@ test('3D.4 D1-D4, D6 & D9: academic independence check blocks incomplete RGA pur
     scopes: ['CPF', 'RGA'],
     now,
     certificationPending: false,
+    certificationClear: true,
     activeHold: false,
-    approvalIds: ['AP_REQ_1']
+    administrativeHoldClear: true,
+    approvalIds: []
   });
   a.equal(purgeRes.status, 'SYNTHETIC_PURGE_APPLIED');
 
@@ -536,7 +543,27 @@ test('3D.4 D7: EGRESSO without CPF/RGA links account via multi-signal challenge 
   a.ok(/^[a-f0-9]{24}$/.test(issued.result.challengeCode));
   a.equal(JSON.stringify(docs['memberBindingChallenges/CHG_EG_1']).includes(issued.result.challengeCode), false);
 
-  // 4. Verify using challengeCode marks challenge used & writes memberBindingVerifications
+  // 4. Verify rejects stale personRevision (A5) before accepting the matching revision
+  const origRev = docs['memberAggregateHeads/PES_RET_OK'].revision;
+  docs['memberAggregateHeads/PES_RET_OK'].revision = 99;
+  await a.rejects(
+    () => callBind('memberBindingVerify', {
+      operationId: op('bind-eg-stale-rev'),
+      personId: 'PES_RET_OK',
+      email: targetEmail,
+      evidence: {
+        kind: 'EGRESSO_VERIFIED_RECOVERY',
+        challengeId: 'CHG_EG_1',
+        challengeCode: issued.result.challengeCode,
+        reference: 'PRVREQ_1',
+        identityConfirmed: true
+      }
+    }),
+    e => e.code === 'REVISION_CONFLICT'
+  );
+  docs['memberAggregateHeads/PES_RET_OK'].revision = origRev;
+
+  // Verify using challengeCode marks challenge used & writes memberBindingVerifications
   const opBind = op('bind-eg-recovery');
   const ver = await callBind('memberBindingVerify', {
     operationId: opBind,
