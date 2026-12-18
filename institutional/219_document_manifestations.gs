@@ -871,6 +871,7 @@ function f4DocumentManifestationGate_(){
  const ALWAYS_ALLOWED_ACTIONS=[
   'documentManifestationStatus','documentManifestationRecord','documentManifestationHistory','documentManifestationSummary','documentManifestationAttachment',
   'privacySelfSummary','privacySelfPreferenceUpdate','privacySelfImageManifestationRecord','privacySelfPresentationAvailabilityRevoke','privacySelfExport',
+  'privacyGovSelfRequestList','privacyGovSelfRequestSubmit','privacyGovAdminSummary','privacyGovRequestCreate','privacyGovRequestUpdate','privacyGovIncidentCreate','privacyGovIncidentUpdate',
   'status','recover','memberStatus','memberRecover','storageStatus','storageNotice',
   'institutionalNormStatus','institutionalNormAttachment',
   'institutionalRegistryStatus','institutionalGovernanceStatus','institutionalParameterStatus','institutionalVisibilityStatus','institutionalStatus',

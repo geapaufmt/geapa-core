@@ -443,6 +443,9 @@ function f4AdministrativeNavigationHints_({get,identity,now,board,probe}){
    try{const auth=f4InstitutionalPolicies_(get,identity,now,edControl.policyIds,'PUBLIC_CONTENT_MANAGE',resPath);if(auth.mask.includes(resPath==='canonicalEditorial/timeline'?'timeline':'pages')){routes['admin-conteudo-publico']=true;validUntil=Math.min(validUntil,auth.validUntil);}}catch{}
   }
  }
+ if(typeof f4PrivacyGovernance_==='function'){
+  routes['institutional-privacy']=f4PrivacyGovernance_().canAccessAdmin(get,identity,now,null).allowed;
+ }
  return {schemaVersion:'admin-navigation-hints-v1',director,validUntil,routes};
 }
 

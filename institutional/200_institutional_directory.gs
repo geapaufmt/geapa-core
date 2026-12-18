@@ -68,7 +68,8 @@ function f4InstitutionalBootstrapContext_({get,identity,now}){
  const N=f4MemberAuthzContracts_().need,control=get('institutionalDirectoryControl/current'),edControl=get('editorialControl/current');
  const dirEnabled=control?.schemaVersion==='institutional-directory-control-v1'&&control.enabled===true;
  const edEnabled=edControl?.schemaVersion==='editorial-control-v1'&&edControl.enabled===true&&f4ServiceAvailability_().live(edControl,now)&&edControl.actorUids?.includes(identity.uid);
- N(dirEnabled||edEnabled,'AUTHORIZATION_DENIED');
+ const pg=typeof f4PrivacyGovernance_==='function'?f4PrivacyGovernance_().canAccessAdmin(get,identity,now,null):{allowed:false};
+ N(dirEnabled||edEnabled||pg.allowed,'AUTHORIZATION_DENIED');
  const routes={'admin-atividades':false,'admin-justificativas':false,'admin-eixos-tematicos':false,'diretoria-competencias':false,'perfis-permissoes':false,'admin-apresentacoes':false};
  let authority=null,validUntil=Math.min(identity.expiresAt,now+60000);
  if(dirEnabled){
@@ -86,6 +87,12 @@ function f4InstitutionalBootstrapContext_({get,identity,now}){
     if(auth.mask.includes(resPath==='canonicalEditorial/timeline'?'timeline':'pages')){authority=authority||auth;routes['admin-conteudo-publico']=true;validUntil=Math.min(validUntil,auth.validUntil,f4ServiceAvailability_().bound(edControl,now+60000));}
    }catch(e){if(!['AUTHORIZATION_DENIED','M13_AUTHZ_DENIED'].includes(e.code))throw e;}
   }
+ }
+ if(pg.allowed){
+  routes['institutional-privacy']=true;
+  if(!authority)authority={actor:pg.identified};
+ }else if(typeof f4PrivacyGovernance_==='function'){
+  routes['institutional-privacy']=false;
  }
  N(authority,'AUTHORIZATION_DENIED');const actor=authority.actor,personId=actor.actor.h.id,person=get('memberIdentities/'+personId),social=get('memberPortalProfiles/'+personId)?.socialName;N(person,'UNRESOLVED_DEPENDENCY');
  return {schemaVersion:'act-portal-context-v1',idPessoa:personId,nome:(typeof social==='string'&&social.trim())||person.displayName||'',accessProfile:null,board:false,materialOnly:false,institutionalOnly:true,

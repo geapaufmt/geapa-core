@@ -985,6 +985,7 @@ function f4MemberPrivacySelf_(){
   const justRows=[];
   let attTruncated=false;
   let omittedUnownedCount=0;
+  let inconclusiveJustificationsCount=0;
   if(typeof query==='function'){
    const qAtt=query({
     collection:'activityAttendance',
@@ -997,6 +998,10 @@ function f4MemberPrivacySelf_(){
    for(const r of qAtt){
     const att=r?.data;
     if(!att||att.ownerPersonRef!==id)continue;
+    if(att.personRef?.id&&att.personRef.id!==id){
+     omittedUnownedCount++;
+     continue;
+    }
     const act=att.activityRef?.id?get('canonicalActivities/'+att.activityRef.id):null;
     attRows.push(exportPick({id:att.id,activityId:att.activityRef?.id||null,activityTitle:act?.title||null,civilDate:act?.civilDate||null,status:att.status,modality:att.modality||null,officialRecordedAt:att.officialRecordedAt||null},['id','activityId','activityTitle','civilDate','status','modality','officialRecordedAt']));
     for(const jRef of [att.pendingJustificationRef,att.lastJustificationRef,att.justificationDecisionRef]){
@@ -1004,10 +1009,16 @@ function f4MemberPrivacySelf_(){
      seenJust.add(jRef.id);
      const jDoc=get('activityJustifications/'+jRef.id);
      if(!jDoc)continue;
-     const jOwnerMatches=(!jDoc.ownerPersonRef&&!jDoc.personId)||jDoc.ownerPersonRef===id||jDoc.personId===id;
-     const jAttMatches=!jDoc.attendanceRef?.id||jDoc.attendanceRef.id===att.id;
-     if(!jOwnerMatches||!jAttMatches){
+     // Never assume ownership when canonical fields are missing: require positive owner match AND canonical attendanceRef linkage.
+     const hasExplicitOwner=jDoc.ownerPersonRef===id||jDoc.personRef?.id===id;
+     const hasConflictingOwner=(jDoc.ownerPersonRef&&jDoc.ownerPersonRef!==id)||(jDoc.personRef?.id&&jDoc.personRef.id!==id)||(jDoc.personId&&jDoc.personId!==id);
+     const hasCanonicalAttendanceMatch=!!att.id&&jDoc.attendanceRef?.id===att.id;
+     const hasConsistentActivity=!att.activityRef?.id||!jDoc.activityRef?.id||jDoc.activityRef.id===att.activityRef.id;
+     if(!hasExplicitOwner||hasConflictingOwner||!hasCanonicalAttendanceMatch||!hasConsistentActivity){
       omittedUnownedCount++;
+      if(!hasConflictingOwner){
+       inconclusiveJustificationsCount++;
+      }
       continue;
      }
      justRows.push(exportPick({id:jDoc.id,attendanceId:att.id,state:jDoc.state,reason:jDoc.reason,reasonCode:jDoc.reasonCode||null,submittedAt:jDoc.submittedAt,decisionReason:jDoc.decisionReason||null,decidedAt:jDoc.decidedAt||null,late:jDoc.late===true},['id','attendanceId','state','reason','reasonCode','submittedAt','decisionReason','decidedAt','late']));
@@ -1108,10 +1119,15 @@ function f4MemberPrivacySelf_(){
      presentationAuthorizations:pres.items.length
     },
     omittedUnownedCount,
+    inconclusiveJustificationsCount,
     truncated:exportTruncated,
     truncationNotice:anyTruncated?'Algumas coleções atingiram o limite de leitura por consulta nesta exportação automática. Solicite a extração complementar pelo canal oficial secretaria.geapaufmt@gmail.com.':'Todos os registros elegíveis dentro dos limites de consulta automática foram incluídos.',
     excludedBySecurityAndPrivacy:['Credenciais, tokens App Check/Auth, UIDs internos, chaves criptográficas e hashes de verificação','Notas e pareceres internos da Diretoria (internalReason, observacaoInterna, review.note) e UIDs de terceiros','Registros de auditoria de segurança (memberAudit), contadores e infraestrutura de comandos'],
-    administrativeHandlingRequired:buildTransparencySummary().exportCoverage.administrativeHandlingRequired
+    administrativeHandlingRequired:inconclusiveJustificationsCount>0
+     ? buildTransparencySummary().exportCoverage.administrativeHandlingRequired.concat([
+        'Justificativas com vínculo canônico inconclusivo ('+inconclusiveJustificationsCount+' registro(s) omitido(s) preventivamente): solicitar conferência administrativa pelo protocolo oficial em Meu Perfil ou via secretaria.geapaufmt@gmail.com.'
+       ])
+     : buildTransparencySummary().exportCoverage.administrativeHandlingRequired
    }
   };
  }
