@@ -26,7 +26,7 @@ function f4PortalReadModels_(options) {
  options.proofs?.push(auth);check([auth]);
  if(wants('self')){
  const self={};let selfEnd=identity.expiresAt;
- for(const view of [...(technical||['MEMBRO_EFETIVO','MEMBRO_INGRESSANTE'].includes(actor.state.state)?['profile']:[]),'status','functions','directors','functionHistory']){const v=f4MemberOwnReader_().read(get,identity,{view},now);self[view]=f4MemberOwnReader_().wire(v);selfEnd=Math.min(selfEnd,v.validUntil);}
+ for(const view of [...(technical||['MEMBRO_EFETIVO','MEMBRO_INGRESSANTE','EGRESSO'].includes(actor.state.state)?['profile']:[]),'status','functions','directors','functionHistory']){const v=f4MemberOwnReader_().read(get,identity,{view},now);self[view]=f4MemberOwnReader_().wire(v);selfEnd=Math.min(selfEnd,v.validUntil);}
  add('self',basis(actor.control.selfReadPolicy.policyId,'MEMBERS_SELF_READ',technical?'DEV_ADMIN':'SELF',selfEnd),self);
  }
  const b=basis(auth.q.sourceId,auth.q.capability,auth.q.kind,C.ms(auth.proof.expiresAt));

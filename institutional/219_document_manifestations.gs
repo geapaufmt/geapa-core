@@ -870,6 +870,7 @@ function f4DocumentManifestationGate_(){
  const C=f4Core_(),N=C.need,DM=f4DocumentManifestations_();
  const ALWAYS_ALLOWED_ACTIONS=[
   'documentManifestationStatus','documentManifestationRecord','documentManifestationHistory','documentManifestationSummary','documentManifestationAttachment',
+  'privacySelfSummary','privacySelfPreferenceUpdate','privacySelfImageManifestationRecord','privacySelfPresentationAvailabilityRevoke','privacySelfExport',
   'status','recover','memberStatus','memberRecover','storageStatus','storageNotice',
   'institutionalNormStatus','institutionalNormAttachment',
   'institutionalRegistryStatus','institutionalGovernanceStatus','institutionalParameterStatus','institutionalVisibilityStatus','institutionalStatus',

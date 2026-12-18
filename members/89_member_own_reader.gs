@@ -60,7 +60,7 @@ function f4MemberOwnReader_(){
   const get=p=>tx.get(p).data(),answer=readTransaction(tx,identity,input,now),gate=get('portalReaderControl/current');
   N(gate?.enabled&&gate.operationalWrites&&f4ServiceAvailability_().live(gate,now),'ACCESS_REVOKED');
   const technical=f4DevAdmin_().profile(get,identity.uid,now),actor=technical?f4DevAdmin_().identify(get,identity.uid,now):A.identify(get,identity.uid,now),control=actor.control;
-  const data={},views=[...(technical||['MEMBRO_EFETIVO','MEMBRO_INGRESSANTE'].includes(actor.state.state)?['profile']:[]),'status','functions','directors','functionHistory','tenures'];let expiresAt=f4ServiceAvailability_().bound(gate,identity.expiresAt);
+  const data={},views=[...(technical||['MEMBRO_EFETIVO','MEMBRO_INGRESSANTE','EGRESSO'].includes(actor.state.state)?['profile']:[]),'status','functions','directors','functionHistory','tenures'];let expiresAt=f4ServiceAvailability_().bound(gate,identity.expiresAt);
   for(const view of views){const result=view===input.view?answer:read(get,identity,{view},now);data[view]=wire(result);expiresAt=Math.min(expiresAt,result.validUntil);}
   const basis={generation:gate.generation,ownerUid:identity.uid,personId:actor.binding.idPessoa,bindingVersion:actor.binding.bindingVersion,personRevision:actor.actor.h.revision,authorityEpoch:control.epoch,kind:technical?'DEV_ADMIN':'SELF',capability:'MEMBERS_SELF_READ',issuedAt:F.Timestamp.fromMillis(now)};
   if(technical){basis.profileRevision=technical.revision;expiresAt=Math.min(expiresAt,C.ms(technical.expiresAt));}
