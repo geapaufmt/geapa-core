@@ -40,7 +40,9 @@ function f4ActivitiesPresentationCompat_(options){
   const submission=doc(rq?.currentSubmissionRef);if(submission?.artifactRefs?.length===1){dto.canonicalMaterialFile=true;dto.acoesMembro.podeAbrirMaterial=true;}
   if(submission?.publicAvailabilityAuthorization){
    const paAuth=submission.publicAvailabilityAuthorization;
-   dto.publicAvailabilityAuthorization={authorized:paAuth.authorized===true,meaning:paAuth.meaning||'',instrumentId:paAuth.instrumentId||'',versionId:paAuth.versionId||'',...(paAuth.versionNumber?{versionNumber:paAuth.versionNumber}:{}),versionBindingKey:paAuth.versionBindingKey||'',purposeId:paAuth.purposeId||'',recordedAt:paAuth.recordedAt?new Date(M.ms(paAuth.recordedAt)).toISOString():null};
+   const avState=submission.id?get('presentationMaterialAvailabilityStates/'+submission.id):null;
+   const revoked=avState?.status==='REVOKED';
+   dto.publicAvailabilityAuthorization={authorized:revoked?false:(paAuth.authorized===true),originalAuthorized:paAuth.authorized===true,effectiveStatus:revoked?'REVOKED':(paAuth.authorized===true?'AUTHORIZED':'DECLINED'),meaning:revoked?'PUBLIC_MATERIAL_AVAILABILITY_REVOKED':(paAuth.meaning||''),instrumentId:paAuth.instrumentId||'',versionId:paAuth.versionId||'',...(paAuth.versionNumber?{versionNumber:paAuth.versionNumber}:{}),versionBindingKey:paAuth.versionBindingKey||'',purposeId:paAuth.purposeId||'',recordedAt:paAuth.recordedAt?new Date(M.ms(paAuth.recordedAt)).toISOString():null,...(revoked&&avState?.revokedAt?{revokedAt:new Date(M.ms(avState.revokedAt)).toISOString(),revocationId:avState.revocationId||null}:{})};
   }
   if(!opts.listProjection&&typeof f4DocumentManifestations_==='function'){
    const paPolicy=f4DocumentManifestations_().presentationPublicAvailabilityPolicy(get,options.config,clock());

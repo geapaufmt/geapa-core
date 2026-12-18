@@ -34,7 +34,7 @@ return {control,binding:b,actor,person,state,subject,derived};}
     // Minha atuacao exposes only the actor's sanitized function records. This
     // read does not make an ingressante/egresso eligible for a ROLE command.
     const ownFunctions=target.fieldMask.length===f4MemberContracts_().dtoFields.length&&target.fieldMask.every(f=>f4MemberContracts_().dtoFields.includes(f))&&target.resources.every(p=>p==='memberCurrentStates/'+b.idPessoa||p.startsWith('memberFunctions/')&&actor.d[p]?.idPessoa===b.idPessoa);
-    if(!ownFunctions&&state.state==='MEMBRO_INGRESSANTE')K.subset(target.fieldMask,['idPessoa','state','displayLabel','profileDetails','contactEmail']);if(!ownFunctions&&state.state==='EGRESSO')K.subset(target.fieldMask,['idPessoa','state','egressEndsAtExclusive']);}
+    if(!ownFunctions&&state.state==='MEMBRO_INGRESSANTE')K.subset(target.fieldMask,['idPessoa','state','displayLabel','profileDetails','contactEmail']);if(!ownFunctions&&state.state==='EGRESSO')K.subset(target.fieldMask,['idPessoa','state','egressEndsAtExclusive','displayLabel','profileDetails','contactEmail']);}
    else if(cap==='MEMBERS_VOLUNTARY_REQUEST'){N(['MEMBRO_EFETIVO','MEMBRO_INGRESSANTE'].includes(state.state)&&target.fieldMask.length===0);}
    else{N(['MEMBRO_EFETIVO','MEMBRO_INGRESSANTE'].includes(state.state));const correction=f4MemberProfileCorrections_().selfTarget(get,target,b.idPessoa);if(correction)Object.assign(extra,correction);else{K.subset(target.fieldMask,f4MemberProfileContract_().editable);const profile=actor.d['memberPrivateProfiles/'+b.idPessoa];N(target.resources.length===1&&target.resources[0]==='memberPrivateProfiles/'+b.idPessoa);extra.profileId=b.idPessoa;extra.profileRevision=profile?.revision||0;extra.fields=target.fieldMask;}}
    }
