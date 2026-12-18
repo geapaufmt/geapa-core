@@ -1,13 +1,21 @@
 // Technical preparation for temporal retention (RET-01..RET-08 / D1..D9).
-// Enforces academic independence (D3/D4), coordinated CPF/RGA purge planning (D1/D2),
-// projection invalidation (D6), tombstones & post-restore suppression (D9),
-// and command/payload sanitization (D5). Strictly blocked against PROD execution here.
+// Enforces positive eligibility (A1), academic independence & residual inventory (A2),
+// coordinated CPF/RGA purge planning (D1/D2), projection invalidation (D6),
+// external-ledger-backed post-restore suppression (A4/D9), and command/payload sanitization (D5).
+// Strictly blocked against destructive execution in PROD here.
 function f4MemberRetentionPrep_(){
  const C=f4Core_(),N=C.need,F=f4Firestore_(),T=F.Timestamp.fromMillis,A=f4MemberAuthz_();
  const CONTROL='retentionPrepControl/current';
  const LEGACY_NON_CANONICAL_COLLECTIONS=Object.freeze(['activityPrivate','presentationPrivate','certificates']);
  const REDACTED_HASH_SENTINEL='0'.repeat(64);
+ const RET_05_MS=90*86400000;
+ const TERMINAL_STATES=Object.freeze(['EGRESSO','DESLIGADO']);
+ const TERMINAL_ENROLLMENT_STATUSES=Object.freeze(['COMPLETED','DECLINED','CANCELLED']);
+ const TERMINAL_PRIVACY_STATUSES=Object.freeze(['ENCAMINHADA_FLUXO_EXISTENTE','RESPONDIDA','ENCERRADA']);
+ const TERMINAL_VOLUNTARY_STATUSES=Object.freeze(['CONCLUIDA','DEFERIDA','INDEFERIDA','CANCELADA','REJEITADA','COMPLETED','DECLINED','CANCELLED']);
+ const TERMINAL_CORRECTION_STATUSES=Object.freeze(['INDEFERIDA','CANCELADA','APLICADA']);
  const clone=v=>v===undefined?undefined:F.decode(F.encode(v));
+
  function asMs(v){
   if(Number.isSafeInteger(v))return v;
   if(v&&typeof v.toMillis==='function')return v.toMillis();
@@ -21,15 +29,86 @@ function f4MemberRetentionPrep_(){
   return String(v||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/\s+/g,' ').trim();
  }
 
+ function containsRawIdentifier(text,rawValues){
+  if(typeof text!=='string'||!text)return false;
+  const f=fold(text);
+  for(const rv of rawValues){
+   if(!rv)continue;
+   if(f.includes(fold(rv)))return true;
+   const digits=String(rv).replace(/\D+/g,'');
+   if(digits.length>=8&&f.replace(/\D+/g,'').includes(digits))return true;
+  }
+  return false;
+ }
+
  function validateControl(ctrl,config){
   N(ctrl&&ctrl.schemaVersion==='retention-prep-control-v1'&&ctrl.enabled===true,'PILOT_DISABLED');
   if(config?.projectId)N(ctrl.projectId===config.projectId,'PILOT_DISABLED');
   if(config?.environment==='PROD'||config?.projectId==='portal-geapa'){
-   // Etapa 3D.4 never performs physical destructive retention in PROD.
+   // Etapa 3D.5-A/B never performs physical destructive retention in PROD.
    N(ctrl.prodPurgeBlocked===true,'PILOT_DISABLED');
    C.fail('RETENTION_BLOCKED');
   }
   return ctrl;
+ }
+
+ function discoverApprovalsForPerson(get,personId,loaded,externalIds,knownEnrollments,knownApprovals){
+  const found=new Map();
+  const M=loaded.M,d=loaded.d;
+  const emails=M.rows(d,'memberIdentifiers').filter(v=>v.kind==='EMAIL'&&v.value).map(v=>String(v.value).trim().toLowerCase());
+  const rgas=M.rows(d,'memberIdentifiers').filter(v=>v.kind==='RGA'&&v.value).map(v=>String(v.value).trim().toUpperCase().replace(/[.\s\/-]+/g,''));
+  const candidateIndexIds=new Set();
+  for(const em of emails){
+   for(const rg of rgas){
+    candidateIndexIds.add('AP_'+C.hash({email:em,rga:rg}).slice(0,40));
+   }
+  }
+  for(const e of (knownEnrollments||[])){
+   if(!e||e.personId!==personId)continue;
+   if(e.approvalId&&C.id(e.approvalId)){
+    const ap=get('memberAdmissionApprovals/'+e.approvalId);
+    if(ap)found.set(ap.id,ap);
+   }
+   if(e.registration?.email&&e.registration?.rga){
+    const em=String(e.registration.email).trim().toLowerCase();
+    const rg=String(e.registration.rga).trim().toUpperCase().replace(/[.\s\/-]+/g,'');
+    candidateIndexIds.add('AP_'+C.hash({email:em,rga:rg}).slice(0,40));
+   }
+  }
+  for(const ap of (knownApprovals||[])){
+   if(!ap)continue;
+   if(ap.personId!==personId)continue;
+   found.set(ap.id,ap);
+  }
+  for(const idxId of candidateIndexIds){
+   const idx=get('memberAdmissionApprovalIndexes/'+idxId);
+   if(idx&&Array.isArray(idx.approvalIds)){
+    if(idx.personId&&idx.personId!==personId)C.fail('OWNERSHIP_MISMATCH');
+    for(const aid of idx.approvalIds){
+     if(!C.id(aid))continue;
+     const ap=get('memberAdmissionApprovals/'+aid);
+     if(ap){
+      if(ap.personId!==personId)C.fail('OWNERSHIP_MISMATCH');
+      found.set(ap.id,ap);
+     }
+    }
+   }
+   const legacyAp=get('memberAdmissionApprovals/'+idxId);
+   if(legacyAp){
+    if(legacyAp.personId!==personId)C.fail('OWNERSHIP_MISMATCH');
+    found.set(legacyAp.id,legacyAp);
+   }
+  }
+  // External approvalIds are strictly cross-check hints, NEVER trusted blindly.
+  const externalList=Array.isArray(externalIds)?externalIds:[];
+  for(const aid of externalList){
+   N(C.id(aid),'COMMAND_PAYLOAD_INVALID');
+   const ap=get('memberAdmissionApprovals/'+aid);
+   if(!ap)continue;
+   if(ap.personId!==personId)C.fail('OWNERSHIP_MISMATCH');
+   found.set(ap.id,ap);
+  }
+  return [...found.values()].sort((a,b)=>String(a.id).localeCompare(String(b.id)));
  }
 
  function evaluateAcademicIndependence(get,personId){
@@ -48,7 +127,7 @@ function f4MemberRetentionPrep_(){
 
   const missingFields=[];
   if(!courseId)missingFields.push('courseId');
-  else if(!courseDoc||!String(courseDoc.institution||'').trim()||!String(courseDoc.campus||'').trim()){
+  else if(!courseDoc||!String(courseDoc.name||'').trim()||!String(courseDoc.institution||'').trim()||!String(courseDoc.campus||'').trim()){
    missingFields.push('courseCatalogInstitutionOrCampus');
   }
   if(!entrySemester)missingFields.push('entrySemester');
@@ -69,66 +148,288 @@ function f4MemberRetentionPrep_(){
   };
  }
 
- function evaluateCpfPurgeEligibility(get,query,personId,options={}){
-  N(C.id(personId),'COMMAND_PAYLOAD_INVALID');
+ function evaluateCommonPurgeImpediments(get,query,personId,options={}){
+  const now=Number.isSafeInteger(options.now)?options.now:Date.now();
   const control=f4MemberAuthority_().validate(get('memberAuthorityControl/MEMBERS'));
   const loaded=A.load(get,personId,control);
-  const state=loaded.M.derive(loaded.d,personId,loaded.h.revision,options.now||Date.now()).state;
-  const cpfIds=loaded.M.rows(loaded.d,'memberIdentifiers').filter(v=>v.active&&v.kind==='CPF');
+  const M=loaded.M,d=loaded.d,h=loaded.h;
+  const person=d['memberIdentities/'+personId];
+  const state=M.derive(d,personId,h.revision,now).state;
   const blockers=[];
 
-  if(!['EGRESSO','DESLIGADO'].includes(state.state)){
+  if(!person||person.active!==true||person.technicalAccount===true){
+   blockers.push('IDENTITY_INACTIVE_OR_TECHNICAL');
+  }
+  if(state.blocked===true){
+   blockers.push('PERSON_STATE_BLOCKED');
+  }
+  if(!TERMINAL_STATES.includes(state.state)){
    blockers.push('ACTIVE_OR_NON_TERMINAL_STATE:'+state.state);
   }
+  const links=M.rows(d,'memberLinks');
+  const hasClosedLink=links.some(lk=>typeof lk.endDate==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(lk.endDate));
+  const hasOpenLink=links.some(lk=>lk.endDate===null||lk.endDate===undefined||lk.endDate==='');
+  if(!links.length||!hasClosedLink||hasOpenLink){
+   blockers.push('LINK_TERMINATION_UNVERIFIED');
+  }
+
   const enrollIx=get('memberEnrollmentIndexes/'+personId);
   if(enrollIx?.activeEnrollmentId)blockers.push('ACTIVE_ENROLLMENT');
+  if(Array.isArray(options.knownEnrollments)){
+   for(const e of options.knownEnrollments){
+    if(e&&e.personId===personId&&!TERMINAL_ENROLLMENT_STATUSES.includes(e.status)){
+     blockers.push('OPEN_ENROLLMENT:'+(e.id||'UNKNOWN'));
+    }
+   }
+  }
+
   const corrIx=get('memberProfileCorrectionIndexes/'+personId);
-  if(corrIx?.activeByField&&Object.keys(corrIx.activeByField).length>0)blockers.push('ACTIVE_PROFILE_CORRECTION');
-  if(options.certificationPending===true)blockers.push('CERTIFICATION_PENDING');
-  if(options.activeHold===true)blockers.push('EXPLICIT_PRIVACY_HOLD');
+  if(corrIx!==undefined&&corrIx!==null){
+   if(!corrIx.activeByField||typeof corrIx.activeByField!=='object'||Array.isArray(corrIx.activeByField)){
+    blockers.push('PROFILE_CORRECTION_INDEX_INCONCLUSIVE');
+   }else if(Object.keys(corrIx.activeByField).length>0){
+    blockers.push('ACTIVE_PROFILE_CORRECTION');
+   }
+  }
+
+  const volIx=get('memberVoluntaryIndexes/'+personId);
+  if(volIx!==undefined&&volIx!==null){
+   if(volIx.activeRequestId)blockers.push('ACTIVE_VOLUNTARY_REQUEST');
+   else if(Array.isArray(volIx.requestIds)){
+    for(const vid of volIx.requestIds){
+     const vq=get('memberVoluntaryRequests/'+vid);
+     if(!vq){
+      blockers.push('VOLUNTARY_REQUEST_INDEX_INCONCLUSIVE:'+vid);
+     }else if(!TERMINAL_VOLUNTARY_STATUSES.includes(vq.status)){
+      blockers.push('OPEN_VOLUNTARY_REQUEST:'+vid);
+     }
+    }
+   }
+  }
 
   const reqIx=get('privacyTitularPersonIndex/'+personId);
-  for(const rid of (reqIx?.requestIds||[])){
-   const rq=get('privacyTitularRequests/'+rid);
-   if(rq&&!['ENCAMINHADA_FLUXO_EXISTENTE','RESPONDIDA','ENCERRADA'].includes(rq.status)){
-    blockers.push('OPEN_PRIVACY_REQUEST:'+rid);
+  if(reqIx!==undefined&&reqIx!==null){
+   if(!Array.isArray(reqIx.requestIds)){
+    blockers.push('PRIVACY_REQUEST_INDEX_INCONCLUSIVE');
+   }else{
+    for(const rid of reqIx.requestIds){
+     const rq=get('privacyTitularRequests/'+rid);
+     if(!rq){
+      blockers.push('PRIVACY_REQUEST_INDEX_INCONCLUSIVE:'+rid);
+     }else if(!TERMINAL_PRIVACY_STATUSES.includes(rq.status)){
+      blockers.push('OPEN_PRIVACY_REQUEST:'+rid);
+     }
+    }
+   }
+  }
+
+  if(options.activeHold===true){
+   blockers.push('EXPLICIT_PRIVACY_HOLD');
+  }else if(options.administrativeHoldClear!==true){
+   blockers.push('ADMIN_HOLD_STATUS_UNVERIFIED');
+  }
+
+  const approvals=discoverApprovalsForPerson(get,personId,loaded,options.approvalIds,options.knownEnrollments,options.knownApprovals);
+  for(const ap of approvals){
+   if(ap.active===true)blockers.push('ACTIVE_ADMISSION_APPROVAL:'+ap.id);
+  }
+
+  return {loaded,state,blockers,approvals};
+ }
+
+ function evaluateCpfPurgeEligibility(get,query,personId,options={}){
+  N(C.id(personId),'COMMAND_PAYLOAD_INVALID');
+  const common=evaluateCommonPurgeImpediments(get,query,personId,options);
+  const blockers=[...common.blockers];
+  if(options.certificationPending===true){
+   blockers.push('CERTIFICATION_PENDING');
+  }else if(options.certificationClear!==true){
+   blockers.push('CERTIFICATION_STATUS_UNVERIFIED');
+  }
+  if(Array.isArray(options.attendanceCases)){
+   for(const ac of options.attendanceCases){
+    if(ac&&ac.personId===personId&&ac.status&&!['CLOSED','RESOLVED','CANCELLED','FINALIZED'].includes(ac.status)){
+     blockers.push('OPEN_ATTENDANCE_CASE:'+(ac.id||'UNKNOWN'));
+    }
+   }
+  }
+  const cpfIds=common.loaded.M.rows(common.loaded.d,'memberIdentifiers').filter(v=>v.active&&v.kind==='CPF');
+  return {
+   personId,
+   state:common.state.state,
+   status:blockers.length===0?'READY_FOR_CPF_PURGE':'BLOCKED',
+   blockers,
+   hasActiveCpf:cpfIds.length>0,
+   discoveredApprovalIds:common.approvals.map(a=>a.id),
+   preservedHistoricalAssets:{
+    idPessoa:personId,
+    institutionalCode:common.loaded.d['memberIdentities/'+personId]?.institutionalCode||null,
+    linksCount:common.loaded.M.rows(common.loaded.d,'memberLinks').length,
+    eventsCount:common.loaded.M.rows(common.loaded.d,'memberEvents').length
+   }
+  };
+ }
+
+ function evaluateRgaPurgeEligibility(get,query,personId,options={}){
+  N(C.id(personId),'COMMAND_PAYLOAD_INVALID');
+  const common=evaluateCommonPurgeImpediments(get,query,personId,options);
+  const acad=evaluateAcademicIndependence(get,personId);
+  const blockers=[...common.blockers];
+  if(acad.status!=='READY_FOR_RGA_PURGE'){
+   blockers.push('BLOCKED_INCONCLUSIVE_ACADEMIC:'+acad.missingFields.join(','));
+  }
+  return {
+   personId,
+   state:common.state.state,
+   status:blockers.length===0?'READY_FOR_RGA_PURGE':'BLOCKED',
+   blockers,
+   hasActiveRga:acad.hasActiveRga,
+   academicReferenceContainsRga:acad.academicReferenceContainsRga,
+   materializedCourse:acad.materializedCourse,
+   entrySemester:acad.entrySemester,
+   discoveredApprovalIds:common.approvals.map(a=>a.id),
+   preservedHistoricalAssets:{
+    idPessoa:personId,
+    institutionalCode:common.loaded.d['memberIdentities/'+personId]?.institutionalCode||null,
+    linksCount:common.loaded.M.rows(common.loaded.d,'memberLinks').length,
+    eventsCount:common.loaded.M.rows(common.loaded.d,'memberEvents').length
+   }
+  };
+ }
+
+ function inventoryResidualCopies(get,query,personId,options={}){
+  N(C.id(personId),'COMMAND_PAYLOAD_INVALID');
+  const now=Number.isSafeInteger(options.now)?options.now:Date.now();
+  const control=f4MemberAuthority_().validate(get('memberAuthorityControl/MEMBERS'));
+  const loaded=A.load(get,personId,control);
+  const M=loaded.M,d=loaded.d;
+  const targetIds=M.rows(d,'memberIdentifiers').filter(v=>['CPF','RGA'].includes(v.kind));
+  const rawValues=targetIds.map(v=>v.value);
+  const claims=[];
+  for(const ident of targetIds){
+   const cPath='memberIdentifierClaims/'+C.hash({kind:ident.kind,value:ident.value});
+   const c=get(cPath);
+   if(c)claims.push({path:cPath,kind:ident.kind,ownershipValid:c.idPessoa===personId&&c.kind===ident.kind});
+  }
+  const priv=get('memberPrivateProfiles/'+personId);
+  const academicRef=typeof priv?.academicReference==='string'?priv.academicReference.trim():'';
+  const approvals=discoverApprovalsForPerson(get,personId,loaded,options.approvalIds,options.knownEnrollments,options.knownApprovals);
+  const approvalEntries=approvals.map(ap=>({
+   id:ap.id,
+   active:ap.active===true,
+   digestRedacted:ap.registrationDigest===REDACTED_HASH_SENTINEL,
+   indexExists:Boolean(ap.registrationDigest&&ap.registrationDigest!==REDACTED_HASH_SENTINEL&&get('memberAdmissionApprovalIndexes/AP_'+String(ap.registrationDigest).slice(0,40)))
+  }));
+
+  const classifyRet05=(doc,statusKey,terminalList,ts)=>{
+   if(String(doc.schemaVersion||'').endsWith('-v2-redacted'))return 'ALREADY_REDACTED';
+   if(!terminalList.includes(doc[statusKey]))return 'ACTIVE';
+   if(!Number.isFinite(ts)||(ts+RET_05_MS)>now)return 'RET05_WINDOW_OPEN';
+   return 'RET05_ELIGIBLE_FOR_REDACTION';
+  };
+
+  const retainedUnderRet05=[];
+  const corrections=(Array.isArray(options.knownCorrections)?options.knownCorrections:[]).filter(c=>c&&c.personId===personId&&['cpf','rga'].includes(c.field)).map(c=>{
+   const cls=classifyRet05(c,'status',TERMINAL_CORRECTION_STATUSES,asMs(c.updatedAt));
+   if(cls==='RET05_WINDOW_OPEN')retainedUnderRet05.push('memberProfileCorrections/'+c.id);
+   return {id:c.id,field:c.field,classification:cls};
+  });
+  const enrollments=(Array.isArray(options.knownEnrollments)?options.knownEnrollments:[]).filter(e=>e&&e.personId===personId).map(e=>{
+   const decided=asMs(e.decidedAt)||asMs(e.completedAt)||asMs(e.updatedAt);
+   const cls=classifyRet05(e,'status',TERMINAL_ENROLLMENT_STATUSES,decided);
+   if(cls==='RET05_WINDOW_OPEN')retainedUnderRet05.push('memberEnrollments/'+e.id);
+   return {id:e.id,classification:cls};
+  });
+
+  const projectionsWithRaw=[];
+  for(const pCol of ['memberPortalProfiles','memberPublicProfiles','memberCurrentStates','memberStatusViews']){
+   const pDoc=get(pCol+'/'+personId);
+   if(pDoc&&containsRawIdentifier(JSON.stringify(pDoc),rawValues)){
+    projectionsWithRaw.push(pCol+'/'+personId);
    }
   }
 
   return {
    personId,
-   state:state.state,
-   status:blockers.length===0?'READY_FOR_CPF_PURGE':'BLOCKED',
-   blockers,
-   hasActiveCpf:cpfIds.length>0,
-   preservedHistoricalAssets:{
-    idPessoa:personId,
-    institutionalCode:loaded.d['memberIdentities/'+personId]?.institutionalCode||null,
-    linksCount:loaded.M.rows(loaded.d,'memberLinks').length,
-    eventsCount:loaded.M.rows(loaded.d,'memberEvents').length
-   }
+   identifierPaths:targetIds.map(v=>({path:'memberIdentifiers/'+v.id,kind:v.kind})),
+   claims,
+   academicReferenceResidual:academicRef.length>0,
+   approvals:approvalEntries,
+   corrections,
+   enrollments,
+   retainedUnderRet05,
+   projectionsWithRaw
   };
  }
 
+ function validateApprovalOwnershipForPurge(get,personId,loaded,externalApprovalIds,knownEnrollments,knownApprovals){
+  const approvals=discoverApprovalsForPerson(get,personId,loaded,externalApprovalIds,knownEnrollments,knownApprovals);
+  const deletes=[];
+  const sets=[];
+  const seenIdx=new Set();
+  for(const ap of approvals){
+   if(ap.personId!==personId)C.fail('OWNERSHIP_MISMATCH');
+   if(ap.active===true)C.fail('RETENTION_BLOCKED');
+   if(ap.registrationDigest&&ap.registrationDigest!==REDACTED_HASH_SENTINEL){
+    const idxPath='memberAdmissionApprovalIndexes/AP_'+String(ap.registrationDigest).slice(0,40);
+    if(!seenIdx.has(idxPath)){
+     seenIdx.add(idxPath);
+     const idx=get(idxPath);
+     if(idx){
+      if(idx.personId!==personId||idx.registrationDigest!==ap.registrationDigest)C.fail('OWNERSHIP_MISMATCH');
+      if(Array.isArray(idx.approvalIds)){
+       for(const refId of idx.approvalIds){
+        const refAp=get('memberAdmissionApprovals/'+refId);
+        if(refAp&&refAp.personId!==personId)C.fail('OWNERSHIP_MISMATCH');
+       }
+      }
+      deletes.push({path:idxPath,kind:'delete',data:null});
+     }
+    }
+    sets.push({path:'memberAdmissionApprovals/'+ap.id,kind:'set',data:{...clone(ap),revision:(ap.revision||0)+1,registrationDigest:REDACTED_HASH_SENTINEL}});
+   }
+  }
+  return {approvals,deletes,sets};
+ }
+
  function planIdentifierPurge(get,query,input){
-  C.exact(input,['personId','operationId','approvalRef','scopes','now','certificationPending','activeHold','approvalIds']);
+  C.exact(input,['personId','operationId','approvalRef','scopes','now','certificationPending','activeHold','approvalIds',
+   ...(Object.hasOwn(input,'certificationClear')?['certificationClear']:[]),
+   ...(Object.hasOwn(input,'administrativeHoldClear')?['administrativeHoldClear']:[]),
+   ...(Object.hasOwn(input,'knownEnrollments')?['knownEnrollments']:[]),
+   ...(Object.hasOwn(input,'knownApprovals')?['knownApprovals']:[]),
+   ...(Object.hasOwn(input,'attendanceCases')?['attendanceCases']:[]),
+   ...(Object.hasOwn(input,'isPostRestoreSuppression')?['isPostRestoreSuppression']:[])
+  ]);
   N(C.id(input.personId)&&C.op(input.operationId)&&C.id(input.approvalRef)&&Number.isSafeInteger(input.now),'COMMAND_PAYLOAD_INVALID');
   N(Array.isArray(input.scopes)&&input.scopes.length>0&&input.scopes.every(s=>['CPF','RGA'].includes(s)),'COMMAND_PAYLOAD_INVALID');
 
   const scopes=[...new Set(input.scopes)];
+  const postRestore=input.isPostRestoreSuppression===true;
   const control=f4MemberAuthority_().validate(get('memberAuthorityControl/MEMBERS'));
   const loaded=A.load(get,input.personId,control);
   const M=loaded.M,d=loaded.d,h=loaded.h;
-  const derived=M.derive(d,input.personId,h.revision,input.now);
-  N(['EGRESSO','DESLIGADO'].includes(derived.state.state),'RETENTION_BLOCKED');
+  const evalOpts={
+   now:input.now,
+   certificationPending:input.certificationPending,
+   certificationClear:input.certificationClear,
+   activeHold:input.activeHold,
+   administrativeHoldClear:input.administrativeHoldClear,
+   approvalIds:input.approvalIds,
+   knownEnrollments:input.knownEnrollments,
+   knownApprovals:input.knownApprovals,
+   attendanceCases:input.attendanceCases
+  };
 
-  if(scopes.includes('CPF')){
-   const cpfEval=evaluateCpfPurgeEligibility(get,query,input.personId,{now:input.now,certificationPending:input.certificationPending,activeHold:input.activeHold});
-   N(cpfEval.status==='READY_FOR_CPF_PURGE','RETENTION_BLOCKED');
-  }
-  if(scopes.includes('RGA')){
-   const acadEval=evaluateAcademicIndependence(get,input.personId);
-   N(acadEval.status==='READY_FOR_RGA_PURGE','RETENTION_BLOCKED');
+  if(!postRestore){
+   if(scopes.includes('CPF')){
+    const cpfEval=evaluateCpfPurgeEligibility(get,query,input.personId,evalOpts);
+    N(cpfEval.status==='READY_FOR_CPF_PURGE','RETENTION_BLOCKED');
+   }
+   if(scopes.includes('RGA')){
+    const rgaEval=evaluateRgaPurgeEligibility(get,query,input.personId,evalOpts);
+    N(rgaEval.status==='READY_FOR_RGA_PURGE','RETENTION_BLOCKED');
+   }
   }
 
   const allIds=M.rows(d,'memberIdentifiers');
@@ -138,28 +439,24 @@ function f4MemberRetentionPrep_(){
   const deletedPaths=new Set();
 
   for(const ident of targetIds){
+   N(ident.idPessoa===input.personId,'OWNERSHIP_MISMATCH');
    const iPath='memberIdentifiers/'+ident.id;
    deletes.push({path:iPath,kind:'delete',data:null});
    deletedPaths.add(iPath);
-   // D1: Physically delete deterministic unsalted claim hash (never leave active:false hash).
+   // D1: Verify claim ownership before physically deleting deterministic unsalted hash.
    const claimPath='memberIdentifierClaims/'+C.hash({kind:ident.kind,value:ident.value});
-   if(get(claimPath)){
+   const claim=get(claimPath);
+   if(claim){
+    if(claim.idPessoa!==input.personId||claim.kind!==ident.kind)C.fail('OWNERSHIP_MISMATCH');
     deletes.push({path:claimPath,kind:'delete',data:null});
    }
   }
 
-  // D1: Sanitize registrationDigest and delete AP_<hash40> index in terminal memberAdmissionApprovals if passed.
-  const approvalIds=Array.isArray(input.approvalIds)?input.approvalIds:[];
-  for(const aid of approvalIds){
-   N(C.id(aid),'COMMAND_PAYLOAD_INVALID');
-   const apPath='memberAdmissionApprovals/'+aid;
-   const ap=get(apPath);
-   if(!ap)continue;
-   if(ap.registrationDigest&&ap.registrationDigest!==REDACTED_HASH_SENTINEL){
-    const idxPath='memberAdmissionApprovalIndexes/AP_'+String(ap.registrationDigest).slice(0,40);
-    if(get(idxPath))deletes.push({path:idxPath,kind:'delete',data:null});
-    sets.push({path:apPath,kind:'set',data:{...clone(ap),revision:(ap.revision||0)+1,registrationDigest:REDACTED_HASH_SENTINEL,sanitizedByRetentionOpId:input.operationId,sanitizedAt:input.now}});
-   }
+  // D1: Authoritative approval discovery + strict ownership validation (never trust external approvalIds blindly).
+  const apRes=validateApprovalOwnershipForPurge(get,input.personId,loaded,input.approvalIds,input.knownEnrollments,input.knownApprovals);
+  for(const dItem of apRes.deletes)deletes.push(dItem);
+  for(const sItem of apRes.sets){
+   sets.push({path:sItem.path,kind:'set',data:{...sItem.data,sanitizedByRetentionOpId:input.operationId,sanitizedAt:input.now}});
   }
 
   // D3: Remove RGA leakage from academicReference while preserving courseId, institution, campus, entrySemester.
@@ -205,26 +502,42 @@ function f4MemberRetentionPrep_(){
   sets.push({path:fencePath,kind:'set',data:{schemaVersion:'portal-reader-resource-fence-v1',id:'members_operations',revision:(oldFence?.revision||0)+1,updatedAt:T(input.now)}});
 
   // D9: Write PII-free, hash-free suppression tombstones to prevent backup/PITR/import reintroduction.
+  const tombstones=[];
   for(const scope of scopes){
    const tid=input.personId+'_'+scope;
-   sets.push({
-    path:'memberPrivacyPurgeTombstones/'+tid,
-    kind:'set',
-    data:{
-     schemaVersion:'member-privacy-purge-tombstone-v1',
-     id:tid,
-     personId:input.personId,
-     scope,
-     purgedAt:input.now,
-     policyCode:'RET-03',
-     operationId:input.operationId,
-     approvalRef:input.approvalRef,
-     personRevisionAtPurge:nextRev,
-     purgedPathsCount:deletedPaths.size,
-     suppressReimport:true
-    }
-   });
+   const tDoc={
+    schemaVersion:'member-privacy-purge-tombstone-v1',
+    id:tid,
+    personId:input.personId,
+    scope,
+    purgedAt:input.now,
+    policyCode:'RET-03',
+    operationId:input.operationId,
+    approvalRef:input.approvalRef,
+    personRevisionAtPurge:nextRev,
+    purgedPathsCount:deletedPaths.size,
+    suppressReimport:true
+   };
+   tombstones.push(tDoc);
+   sets.push({path:'memberPrivacyPurgeTombstones/'+tid,kind:'set',data:tDoc});
   }
+
+  // Zero-PII retention audit trail.
+  const auditId=C.hash({kind:'MEMBER_RETENTION_PURGE',personId:input.personId,op:input.operationId}).slice(0,32);
+  sets.push({
+   path:'memberAudit/'+auditId,
+   kind:'set',
+   data:{
+    schemaVersion:'member-retention-audit-v1',
+    event:postRestore?'POST_RESTORE_SUPPRESSION_APPLIED':'IDENTIFIER_PURGE_APPLIED',
+    personId:input.personId,
+    scopes,
+    operationId:input.operationId,
+    approvalRef:input.approvalRef,
+    deletedCount:deletes.length,
+    purgedAt:input.now
+   }
+  });
 
   return {
    personId:input.personId,
@@ -232,6 +545,7 @@ function f4MemberRetentionPrep_(){
    scopes,
    deletedIdentifierPaths:[...deletedPaths],
    invalidatedUidCaches:[...boundUids],
+   tombstones,
    sets,
    deletes
   };
@@ -248,29 +562,46 @@ function f4MemberRetentionPrep_(){
    personId:plan.personId,
    scopes:plan.scopes,
    deletedCount:plan.deletes.length,
-   writtenCount:plan.sets.length
+   writtenCount:plan.sets.length,
+   tombstones:plan.tombstones
   };
  }
 
- // D9: Detect and re-suppress CPF/RGA fields/claims accidentally reintroduced by backup/PITR restore.
+ // A4/D9: Detect and re-suppress CPF/RGA fields/claims accidentally reintroduced by backup/PITR restore,
+ // including when 100% of Firestore tombstones were lost and supplied from an external zero-PII ledger.
  function planPostRestoreSuppression(get,query,input){
-  C.exact(input,['personId','operationId','now','approvalIds']);
+  C.exact(input,['personId','operationId','now','approvalIds',
+   ...(Object.hasOwn(input,'externalTombstones')?['externalTombstones']:[]),
+   ...(Object.hasOwn(input,'knownEnrollments')?['knownEnrollments']:[]),
+   ...(Object.hasOwn(input,'knownApprovals')?['knownApprovals']:[])
+  ]);
   N(C.id(input.personId)&&C.op(input.operationId)&&Number.isSafeInteger(input.now),'COMMAND_PAYLOAD_INVALID');
-  const activeScopes=[];
+  const scopeSet=new Set();
+  const missingInFirestore=[];
   for(const scope of ['CPF','RGA']){
    const tomb=get('memberPrivacyPurgeTombstones/'+input.personId+'_'+scope);
    if(tomb?.schemaVersion==='member-privacy-purge-tombstone-v1'&&tomb.suppressReimport===true){
-    activeScopes.push(scope);
+    scopeSet.add(scope);
    }
   }
-  if(!activeScopes.length)return {needed:false,activeScopes:[],sets:[],deletes:[]};
+  const extList=Array.isArray(input.externalTombstones)?input.externalTombstones:[];
+  for(const et of extList){
+   if(et&&et.personId===input.personId&&['CPF','RGA'].includes(et.scope)&&et.suppressReimport===true){
+    if(!get('memberPrivacyPurgeTombstones/'+input.personId+'_'+et.scope))missingInFirestore.push(et.scope);
+    scopeSet.add(et.scope);
+   }
+  }
+  const activeScopes=[...scopeSet].sort();
+  if(!activeScopes.length)return {needed:false,activeScopes:[],restoredTombstones:[],sets:[],deletes:[]};
   const control=f4MemberAuthority_().validate(get('memberAuthorityControl/MEMBERS'));
   const loaded=A.load(get,input.personId,control);
   const reintroduced=loaded.M.rows(loaded.d,'memberIdentifiers').filter(v=>activeScopes.includes(v.kind));
   const priv=get('memberPrivateProfiles/'+input.personId);
   const hasRgaRef=activeScopes.includes('RGA')&&typeof priv?.academicReference==='string'&&priv.academicReference.trim().length>0;
-  if(!reintroduced.length&&!hasRgaRef){
-   return {needed:false,activeScopes,sets:[],deletes:[]};
+  const approvals=discoverApprovalsForPerson(get,input.personId,loaded,input.approvalIds,input.knownEnrollments,input.knownApprovals);
+  const hasUnsanitizedApproval=approvals.some(ap=>ap.registrationDigest&&ap.registrationDigest!==REDACTED_HASH_SENTINEL);
+  if(!reintroduced.length&&!hasRgaRef&&!hasUnsanitizedApproval&&!missingInFirestore.length){
+   return {needed:false,activeScopes,restoredTombstones:[],sets:[],deletes:[]};
   }
   const subPlan=planIdentifierPurge(get,query,{
    personId:input.personId,
@@ -280,9 +611,12 @@ function f4MemberRetentionPrep_(){
    now:input.now,
    certificationPending:false,
    activeHold:false,
-   approvalIds:input.approvalIds||[]
+   approvalIds:input.approvalIds||[],
+   knownEnrollments:input.knownEnrollments||[],
+   knownApprovals:input.knownApprovals||[],
+   isPostRestoreSuppression:true
   });
-  return {needed:true,activeScopes,...subPlan};
+  return {needed:true,activeScopes,restoredTombstones:missingInFirestore,...subPlan};
  }
 
  // D5: Safe collector planning for expired commandRequests (RET-07) preserving tombstones & active leases.
@@ -334,7 +668,6 @@ function f4MemberRetentionPrep_(){
  // D5: Redact raw CPF/RGA in completed workflows after RET-05 (90d) while preserving administrative proofs.
  function planOperationalPayloadSanitization(docs,operationId,now){
   N(C.op(operationId)&&Number.isSafeInteger(now),'COMMAND_PAYLOAD_INVALID');
-  const RET_05_MS=90*86400000;
   const writes=[];
   const skipped=[];
 
@@ -343,13 +676,14 @@ function f4MemberRetentionPrep_(){
     skipped.push({path:'memberProfileCorrections/'+c.id,reason:'ALREADY_REDACTED'});
     continue;
    }
-   if(!['cpf','rga'].includes(c.field)||!['INDEFERIDA','CANCELADA','APLICADA'].includes(c.status)||!Number.isSafeInteger(c.updatedAt)||(c.updatedAt+RET_05_MS)>now){
+   if(!['cpf','rga'].includes(c.field)||!TERMINAL_CORRECTION_STATUSES.includes(c.status)||!Number.isSafeInteger(c.updatedAt)||(c.updatedAt+RET_05_MS)>now){
     skipped.push({path:'memberProfileCorrections/'+c.id,reason:'NOT_ELIGIBLE_OR_WINDOW_OPEN'});
     continue;
    }
    writes.push({
     path:'memberProfileCorrections/'+c.id,
     kind:'set',
+    expectedRevision:c.revision,
     data:{
      schemaVersion:'member-profile-correction-v2-redacted',
      id:c.id,
@@ -376,13 +710,14 @@ function f4MemberRetentionPrep_(){
     continue;
    }
    const decidedAt=asMs(e.decidedAt)||asMs(e.completedAt)||asMs(e.updatedAt);
-   if(!['COMPLETED','DECLINED','CANCELLED'].includes(e.status)||!Number.isFinite(decidedAt)||(decidedAt+RET_05_MS)>now){
+   if(!TERMINAL_ENROLLMENT_STATUSES.includes(e.status)||!Number.isFinite(decidedAt)||(decidedAt+RET_05_MS)>now){
     skipped.push({path:'memberEnrollments/'+e.id,reason:'NOT_ELIGIBLE_OR_WINDOW_OPEN'});
     continue;
    }
    writes.push({
     path:'memberEnrollments/'+e.id,
     kind:'set',
+    expectedRevision:e.revision||1,
     data:{
      schemaVersion:'member-enrollment-v2-redacted',
      id:e.id,
@@ -409,7 +744,10 @@ function f4MemberRetentionPrep_(){
   LEGACY_NON_CANONICAL_COLLECTIONS,
   REDACTED_HASH_SENTINEL,
   evaluateAcademicIndependence,
+  evaluateCommonPurgeImpediments,
   evaluateCpfPurgeEligibility,
+  evaluateRgaPurgeEligibility,
+  inventoryResidualCopies,
   planIdentifierPurge,
   executeIdentifierPurge,
   planPostRestoreSuppression,

@@ -23,7 +23,7 @@ class BindingStore extends MemberStore{
    const d=decode(w.data);
    if(w.mode!=='set'||d.personId!==this.personId||d.schemaVersion!=='member-binding-challenge-v1')fail('PILOT_WRITE_DENIED');
    if(this.phase==='challenge'){if(this.hostRead(w.path)||d.ownerUid!==this.identity.uid)fail('PILOT_WRITE_DENIED');}
-   else if(this.phase==='verify'){const cur=this.hostRead(w.path);if(!cur||d.used!==true||d.usedOperationId!==this.operationId)fail('PILOT_WRITE_DENIED');}
+   else if(this.phase==='verify'){const cur=this.hostRead(w.path);if(!cur||cur.ownerUid!==this.identity.uid||d.used!==true||d.usedOperationId!==this.operationId)fail('PILOT_WRITE_DENIED');}
    else fail('PILOT_WRITE_DENIED');
   }
   super.validateWrites({...s,writes:s.writes.filter(w=>!extra.includes(w)&&!chWrites.includes(w))});
@@ -46,7 +46,7 @@ async function bindingAdmin(options){
  let result;
  if(body.action==='memberBindingContext'){
   const c=await store.transaction(()=>call('context',[q.personId]));let email=null;if(c.uid){try{const linked=await googleAccount(auth,(await auth.getUser(c.uid)).email);if(linked.uid!==c.uid)fail('BINDING_ACCOUNT_CHANGED');email=linked.email;}catch(e){if(!['BINDING_ACCOUNT_NOT_FOUND','BINDING_EMAIL_UNVERIFIED','BINDING_GOOGLE_REQUIRED','BINDING_ACCOUNT_DISABLED'].includes(e.code)&&e.code!=='auth/user-not-found')throw e;}}
-  const after=await store.transaction(()=>call('context',[q.personId]));if(after.uid!==c.uid)fail('BINDING_CONFLICT');result={canManage:c.canManage,state:c.state,email};
+  const after=await store.transaction(()=>call('context',[q.personId]));if(after.uid!==c.uid)fail('BINDING_CONFLICT');result={canManage:c.canManage,state:c.state,email,memberState:c.memberState,egressoRecoveryAvailable:c.egressoRecoveryAvailable===true};
  }else if(body.action==='memberBindingChallengeIssue'){
   await store.read(()=>run('(p)=>{f4MemberBindingAdmin_({config:nodeConfig,identity:nodeActor}).eligible(nodeRead,p);return null}',q.personId));
   const account=await googleAccount(auth,q.email);

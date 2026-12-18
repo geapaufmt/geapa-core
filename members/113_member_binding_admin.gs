@@ -15,7 +15,7 @@ function f4MemberBindingAdmin_({config,identity,clock=Date.now}){
  }
  function bindings(personId){return db.query({collection:'memberAuthBindings',filters:[{field:'idPessoa',op:'EQUAL',value:personId}],order:[{field:'__name__',direction:'ASCENDING'}],limit:2}).map(v=>v.data);}
  function eligible(get,personId){const control=f4MemberAuthority_().validate(get('memberAuthorityControl/MEMBERS')),l=A.load(get,personId,control),p=l.d['memberIdentities/'+personId],state=l.M.derive(l.d,personId,l.h.revision,clock()).state;N(p.active&&!p.technicalAccount&&!state.blocked&&['MEMBRO_EFETIVO','MEMBRO_INGRESSANTE','EGRESSO'].includes(state.state),'MEMBER_NOT_ELIGIBLE');return l;}
- function context(personId){return db.transaction(tx=>{const get=p=>tx.get(p).data();access(get,personId);eligible(get,personId);const rows=bindings(personId);N(rows.length<=1,'BINDING_CONFLICT');return {canManage:true,state:rows.length?(rows[0].active?'ASSOCIATED':'REVOKED'):'UNASSOCIATED',uid:rows[0]?.uid||null};});}
+ function context(personId){return db.transaction(tx=>{const get=p=>tx.get(p).data();access(get,personId);const l=eligible(get,personId),state=l.M.derive(l.d,personId,l.h.revision,clock()).state;const rows=bindings(personId);N(rows.length<=1,'BINDING_CONFLICT');const hasCpfOrRga=l.M.rows(l.d,'memberIdentifiers').some(v=>v.active&&['CPF','RGA'].includes(v.kind));return {canManage:true,state:rows.length?(rows[0].active?'ASSOCIATED':'REVOKED'):'UNASSOCIATED',uid:rows[0]?.uid||null,memberState:state.state,egressoRecoveryAvailable:state.state==='EGRESSO'&&!hasCpfOrRga};});}
  function check(get,v){
   N(v?.ownerUid===identity.uid&&v.projectId===config.projectId,'ACCESS_REVOKED');access(get,v.personId,v.operationId,v.account.uid);
   N(clock()<C.ms(v.expiresAt),'BINDING_VERIFICATION_EXPIRED');const l=eligible(get,v.personId);N(l.h.revision===v.personRevision,'REVISION_CONFLICT');
@@ -75,6 +75,8 @@ function f4MemberBindingAdmin_({config,identity,clock=Date.now}){
    const cPath='memberBindingChallenges/'+input.evidence.challengeId,ch=get(cPath);
    const sameOpReplay=!!(ch?.used===true&&ch.usedOperationId===op&&prior&&prior.ownerUid===identity.uid&&prior.personId===input.personId);
    N(ch?.schemaVersion==='member-binding-challenge-v1'&&ch.projectId===config.projectId&&ch.personId===input.personId&&ch.targetUid===account.uid&&ch.targetEmail===account.email&&(ch.used===false||sameOpReplay)&&(sameOpReplay||now<C.ms(ch.expiresAt))&&ch.nonceHash===input.evidence.nonceHash&&ch.reference===input.evidence.reference,'BINDING_CHALLENGE_INVALID');
+   N(ch.ownerUid===identity.uid,'ACCESS_REVOKED');
+   N(ch.personRevision===l.h.revision,'REVISION_CONFLICT');
    if(!sameOpReplay)tx.set(cPath,{...ch,used:true,usedAt:T(now),usedOperationId:op});
    evidence={kind:'EGRESSO_VERIFIED_RECOVERY',challengeId:ch.id,secondaryType:ch.secondaryType,reference:input.evidence.reference,confirmedBy:identity.uid};
   }else{
