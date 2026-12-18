@@ -543,7 +543,27 @@ test('3D.4 D7: EGRESSO without CPF/RGA links account via multi-signal challenge 
   a.ok(/^[a-f0-9]{24}$/.test(issued.result.challengeCode));
   a.equal(JSON.stringify(docs['memberBindingChallenges/CHG_EG_1']).includes(issued.result.challengeCode), false);
 
-  // 4. Verify using challengeCode marks challenge used & writes memberBindingVerifications
+  // 4. Verify rejects stale personRevision (A5) before accepting the matching revision
+  const origRev = docs['memberAggregateHeads/PES_RET_OK'].revision;
+  docs['memberAggregateHeads/PES_RET_OK'].revision = 99;
+  await a.rejects(
+    () => callBind('memberBindingVerify', {
+      operationId: op('bind-eg-stale-rev'),
+      personId: 'PES_RET_OK',
+      email: targetEmail,
+      evidence: {
+        kind: 'EGRESSO_VERIFIED_RECOVERY',
+        challengeId: 'CHG_EG_1',
+        challengeCode: issued.result.challengeCode,
+        reference: 'PRVREQ_1',
+        identityConfirmed: true
+      }
+    }),
+    e => e.code === 'REVISION_CONFLICT'
+  );
+  docs['memberAggregateHeads/PES_RET_OK'].revision = origRev;
+
+  // Verify using challengeCode marks challenge used & writes memberBindingVerifications
   const opBind = op('bind-eg-recovery');
   const ver = await callBind('memberBindingVerify', {
     operationId: opBind,
