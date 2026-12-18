@@ -88,7 +88,52 @@ function f4MemberPrivacySelf_(){
   const identified=technical?f4DevAdmin_().identify(get,identity.uid,now):A.identify(get,identity.uid,now);
   const id=identified.binding.idPessoa,person=identified.person,state=identified.derived.state.state;
   N(person&&person.active===true&&!person.technicalAccount&&!identified.derived.state.blocked&&ELIGIBLE_STATES.includes(state),'ACCESS_REVOKED');
-  return {identified,id,person,state,technical:Boolean(technical)};
+  let authRequest=null,authProof=null;
+  if(!technical){
+   const control=identified.control,sp=control.selfReadPolicy;
+   N(sp&&C.id(sp.policyId),'ACCESS_REVOKED');
+   const mask=Array.isArray(sp.fieldMasks?.MEMBERS_SELF_READ)&&sp.fieldMasks.MEMBERS_SELF_READ.length?(sp.fieldMasks.MEMBERS_SELF_READ.includes('idPessoa')?['idPessoa']:[sp.fieldMasks.MEMBERS_SELF_READ[0]]):['idPessoa'];
+   authRequest={
+    schemaVersion:'member-authz-request-v13',
+    uid:identity.uid,
+    kind:'SELF',
+    capability:'MEMBERS_SELF_READ',
+    sourceId:sp.policyId,
+    functionId:null,
+    actorScope:null,
+    expected:{
+     authorityEpoch:control.epoch,
+     policyEpoch:control.policyEpoch,
+     readAuthzEpoch:control.readAuthzEpoch,
+     subjectEpoch:identified.subject.authzEpoch,
+     bindingVersion:identified.binding.bindingVersion,
+     personRevision:identified.actor.h.revision,
+     authorizationRevision:sp.policyRevision
+    },
+    tokenExpiresAt:F.Timestamp.fromMillis(identity.expiresAt),
+    admissionExpiresAt:F.Timestamp.fromMillis(identity.expiresAt),
+    target:{
+     personId:id,
+     scopeKey:null,
+     boardId:null,
+     roleKey:null,
+     resources:['memberCurrentStates/'+id],
+     caseId:null,
+     purpose:null,
+     fieldMask:mask,
+     linkId:null,
+     effect:null,
+     effectiveDate:null
+    },
+    evidenceRefs:[]
+   };
+   authProof=A.authorize(get,authRequest,now).proof;
+  }
+  return {identified,id,person,state,technical:Boolean(technical),authRequest,authProof};
+ }
+
+ function recheckSubjectAuthz(get,sub,now){
+  if(sub?.authRequest&&sub?.authProof)A.recheck(get,sub.authRequest,sub.authProof,now);
  }
 
  function loadEnrollments(get,id,enrollmentIds){
@@ -323,6 +368,10 @@ function f4MemberPrivacySelf_(){
   const course=priv?.courseId?get('memberCourseCatalog/'+priv.courseId):null;
   const nom=f4MemberNames_().present(person,priv);
   const pres=listPresentationSubmissions(get,query,id);
+  const directory=buildDirectorySummary(get,id,person,state,identified.derived.state.blocked,priv);
+  const imageAuth=resolveImageAuthorizationState(get,id,options.enrollmentIds||[]);
+  const communications=buildCommunicationSummary(get,id,priv);
+  recheckSubjectAuthz(get,sub,now);
   return {
    schemaVersion:'member-privacy-self-summary-v1',
    evaluatedAt:iso(now),
@@ -341,10 +390,10 @@ function f4MemberPrivacySelf_(){
     phoneConfirmationStatus:priv?.phoneConfirmationStatus||null,
     courseName:course?.name||null
    },
-   directoryPreferences:buildDirectorySummary(get,id,person,state,identified.derived.state.blocked,priv),
-   imageAuthorization:resolveImageAuthorizationState(get,id,options.enrollmentIds||[]),
+   directoryPreferences:directory,
+   imageAuthorization:imageAuth,
    presentationAuthorizations:pres.items,
-   communicationPreferences:buildCommunicationSummary(get,id,priv),
+   communicationPreferences:communications,
    transparency:buildTransparencySummary()
   };
  }
@@ -511,6 +560,7 @@ function f4MemberPrivacySelf_(){
   };
   writes.push({kind:'set',path:rcpCheck.ownPath,data:{schemaVersion:'command-executor-owner-v1',id:input.operationId,ownerUid:identity.uid,executor:f4CommandExecutorId_(),commandType:'privacy.self.preferences',createdAt:now}});
   writes.push({kind:'set',path:rcpCheck.rcpPath,data:{schemaVersion:'member-privacy-receipt-v1',id:input.operationId,ownerUid:identity.uid,personId:id,kind:'PREFERENCE_UPDATE',requestDigest,result,createdAt:now}});
+  recheckSubjectAuthz(get,sub,now);
   for(const w of writes){
    if(w.kind==='delete')tx.delete(w.path);else tx.set(w.path,w.data);
   }
@@ -553,6 +603,7 @@ function f4MemberPrivacySelf_(){
    at:now
   };
   const nextIds=[...(oldIx?.manifestationIds||[]),manifestId].slice(-100);
+  recheckSubjectAuthz(get,sub,now);
   tx.set('memberPrivacyImageManifestations/'+manifestId,doc);
   tx.set(ixPath,{
    schemaVersion:'member-privacy-image-index-v1',
@@ -605,10 +656,13 @@ function f4MemberPrivacySelf_(){
   const rq=pr.materialRequirementRef?get('presentationMaterialRequirements/'+pr.materialRequirementRef.id):null;
   const isCurrentSubmission=!rq?.currentSubmissionRef?.id||rq.currentSubmissionRef.id===input.submissionId;
   // Perform all Firestore reads strictly before any write in this transaction.
-  const pubMatPath='publicPresentationMaterials/'+input.presentationId,hasPubMat=isCurrentSubmission?Boolean(get(pubMatPath)):false;
-  const pubPresPath='publicPresentations/'+input.presentationId,pubPres=isCurrentSubmission?get(pubPresPath):null;
+  const pubMatPath='publicPresentationMaterials/'+input.presentationId,pubMat=isCurrentSubmission?get(pubMatPath):null;
+  const hasPubMat=Boolean(pubMat&&(!pubMat.submissionId||pubMat.submissionId===input.submissionId));
+  const pubPresPath='publicPresentations/'+input.presentationId,pubPresRaw=isCurrentSubmission?get(pubPresPath):null;
+  const pubPres=pubPresRaw&&(!pubPresRaw.submissionId||pubPresRaw.submissionId===input.submissionId)?pubPresRaw:null;
   const fencePath='portalReaderResourceFences/activities',oldFence=get(fencePath);
   const pmvPath='presentationMemberViews/'+id,oldPmv=get(pmvPath);
+  recheckSubjectAuthz(get,sub,now);
 
   const revId=C.hash({kind:'presentation-material-availability-revocation-v1',personId:id,presentationId:input.presentationId,submissionId:input.submissionId,operationId:input.operationId}).slice(0,32);
   tx.set('presentationMaterialAvailabilityRevocations/'+revId,{
@@ -719,7 +773,8 @@ function f4MemberPrivacySelf_(){
   // Document manifestations via personId, raw UID_*, and canonical hashed UID_* indexes.
   const dmDocs=[];
   const dmSeen=new Set();
-  const hashedUidKey='UID_'+C.hash({kind:'AUTH_UID_SUBJECT_V1',uid:identity.uid}).slice(0,24);
+  const dmMod=typeof f4DocumentManifestations_==='function'?f4DocumentManifestations_():null;
+  const hashedUidKey=dmMod?.uidSubjectKeyFor?dmMod.uidSubjectKeyFor(identity.uid):('UID_'+C.hash({kind:'AUTH_UID_SUBJECT_V1',uid:identity.uid}).slice(0,24));
   for(const key of [id,'UID_'+identity.uid,hashedUidKey]){
    const ix=get('memberDocumentManifestationIndexes/'+key);
    for(const recId of (ix?.recordIds||[])){
@@ -803,6 +858,7 @@ function f4MemberPrivacySelf_(){
   const directory=buildDirectorySummary(get,id,person,state,identified.derived.state.blocked,priv);
   const communications=buildCommunicationSummary(get,id,priv);
   const imageAuth=resolveImageAuthorizationState(get,id,options.enrollmentIds||[]);
+  recheckSubjectAuthz(get,sub,now);
 
   const nextRateRev=(prevRate?.revision||0)+1;
   tx.set(ratePath,{schemaVersion:'member-privacy-rate-v1',id:rateId,uid:identity.uid,revision:nextRateRev,windowStart,count,updatedAt:now});
