@@ -379,6 +379,7 @@ function f4PrivacyGovernance_(){
   const reqId='PRVREQ_'+rawInput.operationId.slice(0,24);
   const protocolCode='LGPD-'+cuiabaDateCompact(now)+'-'+rawInput.operationId.slice(0,6).toUpperCase();
   const idx=get(REQ_INDEX)||{schemaVersion:'privacy-titular-request-index-v1',revision:0,ids:[]};
+  const pIx=personId?(get('privacyTitularPersonIndex/'+personId)||{schemaVersion:'privacy-titular-person-index-v1',personId,revision:0,requestIds:[]}):null;
   const deadlineAt=rawInput.deadlineMode==='SIMPLIFIED_IMMEDIATE'?now+86400000:now+15*86400000;
   const doc={
    schemaVersion:'privacy-titular-request-v1',
@@ -423,7 +424,6 @@ function f4PrivacyGovernance_(){
   tx.set('privacyTitularRequests/'+reqId,doc);
   tx.set(REQ_INDEX,{schemaVersion:'privacy-titular-request-index-v1',revision:(idx.revision||0)+1,ids:[...(idx.ids||[]).filter(x=>x!==reqId),reqId].slice(-300)});
   if(personId){
-   const pIx=get('privacyTitularPersonIndex/'+personId)||{schemaVersion:'privacy-titular-person-index-v1',personId,revision:0,requestIds:[]};
    tx.set('privacyTitularPersonIndex/'+personId,{schemaVersion:'privacy-titular-person-index-v1',personId,revision:(pIx.revision||0)+1,requestIds:[...(pIx.requestIds||[]).filter(x=>x!==reqId),reqId].slice(-100)});
   }
   tx.set(recPath,{schemaVersion:'privacy-governance-receipt-v1',operationId:rawInput.operationId,ownerUid:identity.uid,digest:reqDigest,resourceType:'privacyTitularRequests',resourceId:reqId,state:'COMPLETED',at:now});
