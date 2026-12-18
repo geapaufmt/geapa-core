@@ -2,7 +2,7 @@
   "schemaVersion": "2.0.0",
   "campaign": "GEAPA-SYSTEM-CONVERGENCE-2026",
   "mission": "MISSAO-02",
-  "generatedAt": "2026-12-18T19:25:00-04:00",
+  "generatedAt": "2026-12-18T18:05:00-04:00",
   "lastVerifiedAt": "2026-12-18",
   "authorities": {
     "core": "https://github.com/geapaufmt/geapa-core",
@@ -1014,6 +1014,75 @@
         "geapa-portal:src/session/navigation.mjs (#/avaliacao-egresso)"
       ],
       "lastVerifiedAt": "2026-12-15",
+      "verificationSource": "DIRECT_VERIFICATION"
+    },
+    {
+      "id": "CAMP-15",
+      "nome": "GEAPA-PORTAL-SETTINGS-V1",
+      "categoria": "CONCLUIDA_PARCIALMENTE_DESATIVADA",
+      "state": "DEV_VALIDATED",
+      "scope": "Criar área global de Configurações (#/configuracoes) e sistema multi-tema (Claro, Escuro e Sistema) com persistência exclusivamente local no navegador (geapa.ui.theme), evoluindo o Design System V2 sem alterações funcionais no Core.",
+      "owner": "Portal / Design System V2",
+      "provenance": "feature/portal-settings-v1 (SET-01 a SET-05)",
+      "repositorio": "geapa-portal (sem alterações funcionais em geapa-core)",
+      "branchWorktree": "feature/portal-settings-v1 (worktree dedicada geapa-portal-settings-v1)",
+      "shaOrigem": "f6ca3176170d828b69eb77d9da72c57e6e619b48",
+      "shaFinal": "Portal PR #109 (007f892c8ca6d3be518e70e325c6976c888f9eb0)",
+      "estadoArvore": "CLEAN (integrada em main; worktree preservada)",
+      "funcionalidadesDesenvolvidas": "Rota pública global #/configuracoes (patternSettings) com acesso na base da sidebar (expandida, trilho recolhido 68px e drawer mobile), modos Claro, Escuro e Sistema, motor único síncrono CSP-safe sem FOUC (src/session/theme-init.js) com retenção em memória sob falha de storage, persistência local (geapa.ui.theme), sincronização entre abas, proteção de impressão (@media print), guardrails independentes WCAG 2.2 AA para ambos os temas e changelog editorial 2026.12.18.1.",
+      "dependencies": [
+        "CAMP-01",
+        "CAMP-03"
+      ],
+      "blockers": [
+        "Publicação em PROD Hosting pendente da convergência operacional entre Portal main (Etapas 3C-R/3D.3/3D.4) e Core PROD (atualmente em 3A-3B, d589f3b)."
+      ],
+      "testesExistentes": "npm run verify (674/674), check-reproducible.cjs PASS, test:e2e:local (2/2 incluindo localStorage negado), verificar-entrega-dev (211/211 SHA-256), test:e2e:dev (1/1) e homologação pública/autenticada DEV.",
+      "deploymentAndEnablement": {
+        "dev": "DEV_VALIDATED",
+        "prod": "PLANNED",
+        "enabledInProd": false,
+        "note": "Homologada em DEV (releaseId 8d5cd8a33936, editorial 2026.12.18.1) e preservada em builds DEV subsequentes; integrada à main pelo PR #109 (007f892c). Publicação em PROD permanece pendente da convergência operacional com Core PROD."
+      },
+      "conflitos": "Reconciliada sem conflitos com CAMP-07 (PRs #106, #107, #108) e preservada pelos PRs #110-#112. Impõe obrigatoriedade de compatibilidade integral com os temas Claro e Escuro em todas as futuras evoluções de interface (DEC-SIS-23).",
+      "reuseStrategy": "INCORPORATE",
+      "reuseNote": "Integrada em geapa-portal main (PR #109) como extensão canônica multi-tema do Design System V2; zero alterações funcionais no Core.",
+      "axes": {
+        "codeMaturity": {
+          "state": "PROD_READY",
+          "note": "674/674 testes, build reproduzível, E2E Chromium e revisão PR #109 concluída sem achados."
+        },
+        "repoIntegration": {
+          "state": "INTEGRATED",
+          "note": "Integrada à main de geapa-portal via PR #109 (007f892c8ca6d3be518e70e325c6976c888f9eb0); zero alterações funcionais no Core."
+        },
+        "artifactDeployment": {
+          "state": "DEV_DEPLOYED",
+          "note": "Publicada e validada em Hosting DEV (releaseId 8d5cd8a33936 e builds DEV posteriores); não publicada em PROD."
+        },
+        "operationalConfig": {
+          "state": "NOT_APPLICABLE",
+          "note": "Preferência visual exclusivamente local no navegador (geapa.ui.theme); sem alterações em OpConfig, Firestore ou Core."
+        },
+        "dataMigration": {
+          "state": "NOT_APPLICABLE"
+        },
+        "featureEnablement": {
+          "state": "DEV_VALIDATED",
+          "note": "Disponível para visitantes e autenticados em DEV; publicação PROD pendente."
+        },
+        "homologation": {
+          "state": "DEV_VALIDATED",
+          "note": "Homologação pública, autenticada (desktop e mobile) e sob localStorage bloqueado concluída em DEV com 0 erros de console e 0 violações CSP."
+        }
+      },
+      "evidence": [
+        "geapa-portal:PR #109 (007f892c8ca6d3be518e70e325c6976c888f9eb0)",
+        "geapa-portal:docs/DESIGN-SYSTEM.md",
+        "geapa-portal:docs/settings-v1/SET-04-RELATORIO-ENCERRAMENTO.md",
+        "geapa-portal:docs/settings-v1/SET-04-R-RELATORIO-SANEAMENTO.md"
+      ],
+      "lastVerifiedAt": "2026-12-18",
       "verificationSource": "DIRECT_VERIFICATION"
     }
   ],
@@ -4988,6 +5057,22 @@
       "lastVerifiedAt": "2026-12-15",
       "verificationSource": "DIRECT_VERIFICATION",
       "provenance": "Separação entre escopo conceitual aprovado e especificação técnica pendente (15/12/2026)"
+    },
+    {
+      "id": "DEC-SIS-23",
+      "tema": "Obrigatoriedade de compatibilidade multi-tema (Claro e Escuro) no Design System V2 e persistência exclusivamente local de preferências visuais",
+      "status": "APPROVED",
+      "owner": "Portal / Design System V2",
+      "resumo": "Toda nova interface ou alteração no Portal GEAPA deve operar integralmente nos temas Claro (:root) e Escuro (:root[data-theme='dark']) usando exclusivamente tokens semânticos de src/styles/tokens.css (proibidos hexadecimais literais, tokens primitivos --geapa-p-* e tokens de preenchimento de marca como foreground textual), preservando validação independente de contraste WCAG 2.2 AA nos dois temas e impressão em tema claro (@media print). Preferências visuais permanecem exclusivamente locais no navegador (geapa.ui.theme), sem operações no Core ou Firestore.",
+      "evidence": [
+        "geapa-portal:PR #109",
+        "geapa-portal:AGENTS.md",
+        "geapa-portal:docs/DESIGN-SYSTEM.md",
+        "geapa-portal:tests/design-system-v2.test.cjs"
+      ],
+      "lastVerifiedAt": "2026-12-18",
+      "verificationSource": "DIRECT_VERIFICATION",
+      "provenance": "Campanha GEAPA-PORTAL-SETTINGS-V1 (CAMP-15, PR #109 integrado em 2026-12-18)"
     }
   ],
   "baselines": [
@@ -5180,6 +5265,15 @@
       "status": "OPEN",
       "descricao": "Etapa 3A-3B (FUNC-G05 / FUNC-B06) publicada em PROD; Etapas 3C, 3C-R, 3D.3, 3D.3-R e 3D.4 homologadas em DEV e integradas em main (Core PR #118, Portal PR #110-#112), incluindo protocolo Art. 18, registro de incidentes Res. ANPD 15/2024 e saneamento técnico pré-temporalidade D1-D9. Pendente aprovação formal pela Diretoria (DEC-SIS-11) e portão PROD específico na Etapa 3D.5.",
       "bloqueador": "Deliberação formal da Diretoria (DEC-SIS-11) + autorização PROD Bloco 3C",
+      "lastVerifiedAt": "2026-12-18"
+    },
+    {
+      "id": "PEND-12",
+      "frente": "Publicação PROD — Configurações Globais e Sistema Multi-Tema (CAMP-15)",
+      "prioridade": "P2_MEDIA",
+      "status": "OPEN",
+      "descricao": "Área global de Configurações (#/configuracoes) e modos Claro, Escuro e Sistema integrados em geapa-portal main (PR #109, 007f892c) e homologados em DEV, mas mantidos pendentes de publicação em PROD Hosting até o alinhamento operacional entre Portal main (Etapas 3C-R/3D.3/3D.4) e Core PROD (atualmente em 3A-3B, d589f3b).",
+      "bloqueador": "Convergência operacional Core PROD + Portal main (PEND-11) e autorização explícita de publicação PROD Hosting",
       "lastVerifiedAt": "2026-12-18"
     }
   ],
