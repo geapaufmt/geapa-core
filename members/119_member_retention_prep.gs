@@ -189,7 +189,7 @@ function f4MemberRetentionPrep_(){
 
   const boundUids=new Set();
   if(typeof query==='function'){
-   const bRows=query({collection:'memberAuthBindings',filters:[{field:'idPessoa',op:'EQUAL',value:input.personId}],limit:10,order:[{field:'__name__',direction:'ASCENDING'}]});
+   const bRows=query({collection:'memberAuthBindings',filters:[{field:'idPessoa',op:'EQUAL',value:input.personId}],limit:2,order:[{field:'__name__',direction:'ASCENDING'}]});
    for(const row of bRows){
     if(row?.data?.uid)boundUids.add(row.data.uid);
    }
