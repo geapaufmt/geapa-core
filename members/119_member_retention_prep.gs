@@ -12,6 +12,7 @@ function f4MemberRetentionPrep_(){
   if(Number.isSafeInteger(v))return v;
   if(v&&typeof v.toMillis==='function')return v.toMillis();
   if(v&&Number.isSafeInteger(v.seconds))return v.seconds*1000+Math.floor((v.nanoseconds||0)/1e6);
+  if(v&&Number.isSafeInteger(v._seconds))return v._seconds*1000+Math.floor((v._nanoseconds||0)/1e6);
   if(v&&typeof v.timestampValue==='string')return Date.parse(v.timestampValue);
   return NaN;
  }
