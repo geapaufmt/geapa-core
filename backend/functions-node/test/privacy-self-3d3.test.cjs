@@ -771,7 +771,7 @@ test('3D.3-04: granular optional communications block HISTORICAL_UNCONFIRMED wha
       channels: { email: false, portal: false, phoneWhatsapp: false }
     }
   }, v1Fx.now + 300);
-  a.equal(v1Res.ok, true);
+  a.equal(v1Res.result.ok, true);
   a.equal(v1Fx.docs['memberPrivateProfiles/PES_ING'].schemaVersion, 'm1-memberPrivateProfiles-v2');
   a.equal(v1Fx.docs['memberPrivateProfiles/PES_ING'].optionalCommunications, false);
 });
