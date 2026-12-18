@@ -64,6 +64,7 @@ function f4MemberBindingAdmin_({config,identity,clock=Date.now}){
   N(C.op(input.operationId),'BINDING_EVIDENCE_REQUIRED');
   const get=p=>tx.get(p).data(),now=clock(),op=input.operationId,path='memberBindingVerifications/'+op;
   access(get,input.personId);const l=eligible(get,input.personId);
+  const prior=get(path);
   let evidence;
   if(input.evidence?.kind==='EGRESSO_VERIFIED_RECOVERY'){
    C.exact(input.evidence,['kind','challengeId','nonceHash','reference','identityConfirmed']);
@@ -72,8 +73,9 @@ function f4MemberBindingAdmin_({config,identity,clock=Date.now}){
    N(state.state==='EGRESSO','MEMBER_NOT_ELIGIBLE');
    N(!l.M.rows(l.d,'memberIdentifiers').some(v=>v.active&&['CPF','RGA'].includes(v.kind)),'BINDING_CONFLICT');
    const cPath='memberBindingChallenges/'+input.evidence.challengeId,ch=get(cPath);
-   N(ch?.schemaVersion==='member-binding-challenge-v1'&&ch.projectId===config.projectId&&ch.personId===input.personId&&ch.targetUid===account.uid&&ch.targetEmail===account.email&&ch.used===false&&now<C.ms(ch.expiresAt)&&ch.nonceHash===input.evidence.nonceHash&&ch.reference===input.evidence.reference,'BINDING_CHALLENGE_INVALID');
-   tx.set(cPath,{...ch,used:true,usedAt:T(now),usedOperationId:op});
+   const sameOpReplay=!!(ch?.used===true&&ch.usedOperationId===op&&prior&&prior.ownerUid===identity.uid&&prior.personId===input.personId);
+   N(ch?.schemaVersion==='member-binding-challenge-v1'&&ch.projectId===config.projectId&&ch.personId===input.personId&&ch.targetUid===account.uid&&ch.targetEmail===account.email&&(ch.used===false||sameOpReplay)&&(sameOpReplay||now<C.ms(ch.expiresAt))&&ch.nonceHash===input.evidence.nonceHash&&ch.reference===input.evidence.reference,'BINDING_CHALLENGE_INVALID');
+   if(!sameOpReplay)tx.set(cPath,{...ch,used:true,usedAt:T(now),usedOperationId:op});
    evidence={kind:'EGRESSO_VERIFIED_RECOVERY',challengeId:ch.id,secondaryType:ch.secondaryType,reference:input.evidence.reference,confirmedBy:identity.uid};
   }else{
    C.exact(input.evidence,['kind','value','reference','identityConfirmed']);
@@ -81,7 +83,6 @@ function f4MemberBindingAdmin_({config,identity,clock=Date.now}){
    const ids=l.M.rows(l.d,'memberIdentifiers').filter(v=>v.active&&v.kind===input.evidence.kind&&v.value===input.evidence.value);N(ids.length===1,'BINDING_EVIDENCE_REQUIRED');
    evidence={kind:input.evidence.kind,identifierId:ids[0].id,identifierRevision:ids[0].revision,reference:input.evidence.reference,confirmedBy:identity.uid};
   }
-  const prior=get(path);
   if(prior){N(prior.ownerUid===identity.uid&&prior.personId===input.personId&&K.equal(prior.account,account)&&K.equal(prior.evidence,evidence),'OPERATION_CONFLICT');check(get,prior);return summary(prior);}
   const v={schemaVersion:'member-binding-verification-v1',operationId:op,ownerUid:identity.uid,projectId:config.projectId,personId:input.personId,personRevision:l.h.revision,account,evidence,createdAt:T(now),expiresAt:T(Math.min(now+300000,identity.expiresAt))};
   // Authorization of the exact server-resolved UID uses this protected record.

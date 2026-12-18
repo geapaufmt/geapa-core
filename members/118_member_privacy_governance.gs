@@ -256,7 +256,8 @@ function f4PrivacyGovernance_(){
    return {replayed:true,request:sanitizeSelfRequestDto(get('privacyTitularRequests/'+oldReceipt.resourceId))};
   }
 
-  const reqId='PRVREQ_'+rawInput.operationId.slice(0,24);
+  const reqId='PRVREQ_'+rawInput.operationId;
+  N(!get('privacyTitularRequests/'+reqId),'OPERATION_CONFLICT');
   const protocolCode='LGPD-'+cuiabaDateCompact(now)+'-'+rawInput.operationId.slice(0,6).toUpperCase();
   const idx=get(REQ_INDEX)||{schemaVersion:'privacy-titular-request-index-v1',revision:0,ids:[]};
   const pIx=get('privacyTitularPersonIndex/'+s.personId)||{schemaVersion:'privacy-titular-person-index-v1',personId:s.personId,revision:0,requestIds:[]};
@@ -376,7 +377,8 @@ function f4PrivacyGovernance_(){
    return {replayed:true,request:sanitizeRequestDto(get('privacyTitularRequests/'+oldReceipt.resourceId))};
   }
 
-  const reqId='PRVREQ_'+rawInput.operationId.slice(0,24);
+  const reqId='PRVREQ_'+rawInput.operationId;
+  N(!get('privacyTitularRequests/'+reqId),'OPERATION_CONFLICT');
   const protocolCode='LGPD-'+cuiabaDateCompact(now)+'-'+rawInput.operationId.slice(0,6).toUpperCase();
   const idx=get(REQ_INDEX)||{schemaVersion:'privacy-titular-request-index-v1',revision:0,ids:[]};
   const pIx=personId?(get('privacyTitularPersonIndex/'+personId)||{schemaVersion:'privacy-titular-person-index-v1',personId,revision:0,requestIds:[]}):null;
@@ -540,7 +542,8 @@ function f4PrivacyGovernance_(){
   }
 
   const deadlines=computeIncidentDeadlines(rawInput.awarenessAt,auth.control);
-  const incId='PRVINC_'+rawInput.operationId.slice(0,24);
+  const incId='PRVINC_'+rawInput.operationId;
+  N(!get('privacySecurityIncidents/'+incId),'OPERATION_CONFLICT');
   const incidentCode='INC-'+cuiabaDateCompact(rawInput.awarenessAt)+'-'+rawInput.operationId.slice(0,6).toUpperCase();
   const idx=get(INC_INDEX)||{schemaVersion:'privacy-security-incident-index-v1',revision:0,ids:[]};
   const retentionUntil=rawInput.awarenessAt+5*365*86400000;
