@@ -4,6 +4,7 @@
 function f4MemberPrivacySelf_(){
  const C=f4Core_(),F=f4Firestore_(),A=f4MemberAuthz_(),N=C.need;
  const CONTROL='memberPrivacyControl/current';
+ const needCode=(ok,code)=>{if(!ok){const e=new Error(code);e.code=code;throw e;}};
  const ELIGIBLE_STATES=['MEMBRO_EFETIVO','MEMBRO_INGRESSANTE','EGRESSO'];
  const COMM_CATEGORIES=['ACADEMIC_EVENTS','OPPORTUNITIES_AND_PARTNERSHIPS','INSTITUTIONAL_NEWS','ALUMNI_AND_RECOGNITION'];
  const COMM_CHANNELS=['email','portal','phoneWhatsapp'];
@@ -375,6 +376,7 @@ function f4MemberPrivacySelf_(){
 
   const updatedSections=[];
   const touched={};
+  const writes=[];
   let nextPriv=priv?{...priv}:null;
   let privChanged=false;
 
@@ -423,20 +425,20 @@ function f4MemberPrivacySelf_(){
     const idxOld=get('publicMemberDirectoryIndex/current');
     const keys=new Set(idxOld?.keys||[]);
     if(plan.deletePaths.length)keys.delete(pubKey);else keys.add(pubKey);
-    for(const p of plan.deletePaths)if(get(p))tx.delete(p);
-    for(const [p,d] of Object.entries(plan.documents))tx.set(p,d);
+    for(const p of plan.deletePaths)if(get(p))writes.push({kind:'delete',path:p});
+    for(const [p,d] of Object.entries(plan.documents))writes.push({kind:'set',path:p,data:d});
     if(idxOld||!plan.deletePaths.length){
-     tx.set('publicMemberDirectoryIndex/current',{schemaVersion:'public-member-directory-index-v1',keys:[...keys].sort()});
+     writes.push({kind:'set',path:'publicMemberDirectoryIndex/current',data:{schemaVersion:'public-member-directory-index-v1',keys:[...keys].sort()}});
     }
    }else if(nextPref.hidden===true){
-    if(get(pubPath))tx.delete(pubPath);
-    if(get(proofPath))tx.delete(proofPath);
+    if(get(pubPath))writes.push({kind:'delete',path:pubPath});
+    if(get(proofPath))writes.push({kind:'delete',path:proofPath});
     const idxOld=get('publicMemberDirectoryIndex/current');
     if(idxOld&&Array.isArray(idxOld.keys)&&idxOld.keys.includes(pubKey)){
-     tx.set('publicMemberDirectoryIndex/current',{schemaVersion:'public-member-directory-index-v1',keys:idxOld.keys.filter(k=>k!==pubKey)});
+     writes.push({kind:'set',path:'publicMemberDirectoryIndex/current',data:{schemaVersion:'public-member-directory-index-v1',keys:idxOld.keys.filter(k=>k!==pubKey)}});
     }
    }
-   tx.set(prefPath,nextPref);
+   writes.push({kind:'set',path:prefPath,data:nextPref});
    updatedSections.push('DIRECTORY_PREFERENCES');
    directoryResult={revision:nextPref.revision,hidden:nextPref.hidden,photoRevoked:nextPref.photoRevoked};
   }
@@ -454,7 +456,7 @@ function f4MemberPrivacySelf_(){
    for(const k of COMM_CATEGORIES)N(typeof cp.categories[k]==='boolean','COMMAND_PAYLOAD_INVALID');
    for(const k of COMM_CHANNELS)N(typeof cp.channels[k]==='boolean','COMMAND_PAYLOAD_INVALID');
    const phoneOk=canUsePhoneForCommunication(privChanged?nextPriv:priv);
-   if(cp.channels.phoneWhatsapp===true)N(phoneOk,'PHONE_CONFIRMATION_REQUIRED');
+   if(cp.channels.phoneWhatsapp===true)needCode(phoneOk,'PHONE_CONFIRMATION_REQUIRED');
    const commPath='memberCommunicationPreferences/'+id,oldComm=get(commPath);
    N((oldComm?.revision||0)===cp.expectedRevision,'REVISION_CONFLICT');
    const normalizedCategories=cp.optionalEnabled?{...cp.categories}:Object.fromEntries(COMM_CATEGORIES.map(k=>[k,false]));
@@ -469,7 +471,7 @@ function f4MemberPrivacySelf_(){
     channels:normalizedChannels,
     updatedAt:now
    };
-   tx.set(commPath,nextComm);
+   writes.push({kind:'set',path:commPath,data:nextComm});
    if(priv.optionalCommunications!==cp.optionalEnabled){
     nextPriv.optionalCommunications=cp.optionalEnabled;
     privChanged=true;
@@ -481,13 +483,13 @@ function f4MemberPrivacySelf_(){
   if(privChanged){
    nextPriv.revision=(priv.revision||0)+1;
    f4MemberProfileContract_().validate(nextPriv);
-   tx.set('memberPrivateProfiles/'+id,nextPriv);
+   writes.push({kind:'set',path:'memberPrivateProfiles/'+id,data:nextPriv});
   }
   const selfViewPath='portalReaderViews/'+identity.uid+'/items/self';
-  if(get(selfViewPath))tx.delete(selfViewPath);
+  if(get(selfViewPath))writes.push({kind:'delete',path:selfViewPath});
 
   const auditId=C.hash({kind:'PRIVACY_PREFERENCE_UPDATE',uid:identity.uid,personId:id,operationId:input.operationId}).slice(0,32);
-  tx.set('memberAudit/'+auditId,{
+  writes.push({kind:'set',path:'memberAudit/'+auditId,data:{
    schemaVersion:'member-privacy-audit-v1',
    id:auditId,
    action:'PRIVACY_PREFERENCE_UPDATE',
@@ -496,14 +498,17 @@ function f4MemberPrivacySelf_(){
    operationId:input.operationId,
    updatedSections,
    createdAt:F.Timestamp.fromMillis(now)
-  });
+  }});
   const result={
    directoryPreferences:directoryResult,
    communicationPreferences:commResult,
    phoneConfirmed:canUsePhoneForCommunication(nextPriv)
   };
-  tx.set(rcpCheck.ownPath,{schemaVersion:'command-executor-owner-v1',id:input.operationId,ownerUid:identity.uid,executor:f4CommandExecutorId_(),commandType:'privacy.self.preferences',createdAt:now});
-  tx.set(rcpCheck.rcpPath,{schemaVersion:'member-privacy-receipt-v1',id:input.operationId,ownerUid:identity.uid,personId:id,kind:'PREFERENCE_UPDATE',requestDigest,result,createdAt:now});
+  writes.push({kind:'set',path:rcpCheck.ownPath,data:{schemaVersion:'command-executor-owner-v1',id:input.operationId,ownerUid:identity.uid,executor:f4CommandExecutorId_(),commandType:'privacy.self.preferences',createdAt:now}});
+  writes.push({kind:'set',path:rcpCheck.rcpPath,data:{schemaVersion:'member-privacy-receipt-v1',id:input.operationId,ownerUid:identity.uid,personId:id,kind:'PREFERENCE_UPDATE',requestDigest,result,createdAt:now}});
+  for(const w of writes){
+   if(w.kind==='delete')tx.delete(w.path);else tx.set(w.path,w.data);
+  }
   return {ok:true,idempotentReplay:false,...result};
  }
 
@@ -592,6 +597,12 @@ function f4MemberPrivacySelf_(){
 
   const statePath='presentationMaterialAvailabilityStates/'+input.submissionId,oldState=get(statePath);
   N(oldState?.status!=='REVOKED','INVALID_STATE_TRANSITION');
+  // Perform all Firestore reads strictly before any write in this transaction.
+  const pubMatPath='publicPresentationMaterials/'+input.presentationId,hasPubMat=Boolean(get(pubMatPath));
+  const pubPresPath='publicPresentations/'+input.presentationId,pubPres=get(pubPresPath);
+  const fencePath='portalReaderResourceFences/activities',oldFence=get(fencePath);
+  const pmvPath='presentationMemberViews/'+id,oldPmv=get(pmvPath);
+
   const revId=C.hash({kind:'presentation-material-availability-revocation-v1',personId:id,presentationId:input.presentationId,submissionId:input.submissionId,operationId:input.operationId}).slice(0,32);
   tx.set('presentationMaterialAvailabilityRevocations/'+revId,{
    schemaVersion:'presentation-material-availability-revocation-v1',
@@ -623,13 +634,11 @@ function f4MemberPrivacySelf_(){
   });
 
   // Real downstream effect on public material projections & member/activity caches.
-  const pubMatPath='publicPresentationMaterials/'+input.presentationId;
   let pubMaterialRemoved=false;
-  if(get(pubMatPath)){
+  if(hasPubMat){
    tx.delete(pubMatPath);
    pubMaterialRemoved=true;
   }
-  const pubPresPath='publicPresentations/'+input.presentationId,pubPres=get(pubPresPath);
   let pubPresUpdated=false;
   if(pubPres&&['materialUrl','publicMaterialRef','materialAvailable','materialPubliclyAvailable','publicAvailabilityAuthorization','materialArtifactRef'].some(k=>Object.hasOwn(pubPres,k))){
    const cleaned={...pubPres,revision:(pubPres.revision||0)+1,materialPubliclyAvailable:false};
@@ -641,11 +650,9 @@ function f4MemberPrivacySelf_(){
    tx.set(pubPresPath,cleaned);
    pubPresUpdated=true;
   }
-  const fencePath='portalReaderResourceFences/activities',oldFence=get(fencePath);
   if(oldFence){
    tx.set(fencePath,{...oldFence,revision:(oldFence.revision||0)+1,updatedAt:F.Timestamp.fromMillis(now)});
   }
-  const pmvPath='presentationMemberViews/'+id,oldPmv=get(pmvPath);
   if(oldPmv&&oldPmv.state!=='INVALIDATED'){
    tx.set(pmvPath,{...oldPmv,state:'INVALIDATED',viewEpoch:(oldPmv.viewEpoch||0)+1});
   }
@@ -785,6 +792,10 @@ function f4MemberPrivacySelf_(){
    return pr?sanitizeExportValue_({presentationId:pr.id,cycleId:pr.cycleRef?.id||u.cycleRef?.id||null,title:pr.title||null,realizationState:pr.realizationState||null,occurrenceCivilDate:pr.occurrenceCivilDate||null}):null;
   }).filter(Boolean);
 
+  const directory=buildDirectorySummary(get,id,person,state,identified.derived.state.blocked,priv);
+  const communications=buildCommunicationSummary(get,id,priv);
+  const imageAuth=resolveImageAuthorizationState(get,id,options.enrollmentIds||[]);
+
   const nextRateRev=(prevRate?.revision||0)+1;
   tx.set(ratePath,{schemaVersion:'member-privacy-rate-v1',id:rateId,uid:identity.uid,revision:nextRateRev,windowStart,count,updatedAt:now});
   const auditId=C.hash({kind:'PRIVACY_DATA_EXPORT',uid:identity.uid,personId:id,rateRevision:nextRateRev,count}).slice(0,32);
@@ -797,10 +808,6 @@ function f4MemberPrivacySelf_(){
    result:'ALLOWED',
    createdAt:F.Timestamp.fromMillis(now)
   });
-
-  const directory=buildDirectorySummary(get,id,person,state,identified.derived.state.blocked,priv);
-  const communications=buildCommunicationSummary(get,id,priv);
-  const imageAuth=resolveImageAuthorizationState(get,id,options.enrollmentIds||[]);
 
   return {
    schemaVersion:'member-data-export-v1',
