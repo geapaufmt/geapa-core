@@ -335,6 +335,61 @@ test('3D.5 A4: external zero-PII ledger rejects forbidden fields/digests and res
   }
 });
 
+test('3D.5 A1: canonical DESLIGADO (state.blocked=true) remains eligible for RET-03 CPF/RGA purge when impediments are cleared', async () => {
+  const { docs, now } = makeBaseDocs();
+  const db = makeMemoryDb(docs);
+  const pid = 'PES_3D5_DESL';
+  const cpfVal = '39053344705';
+  const rgaVal = '202211109001';
+  const emailVal = 'desligado.3d5@example.invalid';
+  const cpfClaim = 'memberIdentifierClaims/' + sha({ kind: 'CPF', value: cpfVal });
+  const rgaClaim = 'memberIdentifierClaims/' + sha({ kind: 'RGA', value: rgaVal });
+  docs[`memberIdentities/${pid}`] = { schemaVersion: 'm1-memberIdentities-v1', id: pid, revision: 1, origin: 'SYNTHETIC_3D5', idPessoa: pid, institutionalCode: 'GEAPA-990802', displayName: 'Desligado Canonico', givenNames: 'Desligado', familyNames: 'Canonico', technicalAccount: false, active: true };
+  docs[`memberPrivateProfiles/${pid}`] = { schemaVersion: 'm1-memberPrivateProfiles-v2', id: pid, revision: 1, origin: 'SYNTHETIC_3D5', idPessoa: pid, contactEmail: emailVal, academicReference: rgaVal, courseId: 'CRS_AGRO', entrySemester: '2022/1', entrySemesterSource: 'DECLARED' };
+  docs[`memberIdentifiers/ID_CPF_DESL`] = { schemaVersion: 'm1-memberIdentifiers-v1', id: 'ID_CPF_DESL', revision: 1, origin: 'SYNTHETIC_3D5', idPessoa: pid, kind: 'CPF', value: cpfVal, active: true };
+  docs[`memberIdentifiers/ID_RGA_DESL`] = { schemaVersion: 'm1-memberIdentifiers-v1', id: 'ID_RGA_DESL', revision: 1, origin: 'SYNTHETIC_3D5', idPessoa: pid, kind: 'RGA', value: rgaVal, active: true };
+  docs[`memberIdentifiers/ID_MAIL_DESL`] = { schemaVersion: 'm1-memberIdentifiers-v1', id: 'ID_MAIL_DESL', revision: 1, origin: 'SYNTHETIC_3D5', idPessoa: pid, kind: 'EMAIL', value: emailVal, active: true };
+  docs[cpfClaim] = { idPessoa: pid, identifierId: 'ID_CPF_DESL', kind: 'CPF', active: true };
+  docs[rgaClaim] = { idPessoa: pid, identifierId: 'ID_RGA_DESL', kind: 'RGA', active: true };
+  docs[`memberLinks/L_DESL`] = { schemaVersion: 'm1-memberLinks-v1', id: 'L_DESL', revision: 1, origin: 'SYNTHETIC_3D5', idPessoa: pid, type: 'MEMBRO_EFETIVO', startDate: '2024-01-01', endDate: '2026-05-31', exitDate: null };
+  docs[`memberEvents/EV_DESL`] = { schemaVersion: 'm1-memberEvents-v1', id: 'EV_DESL', revision: 1, origin: 'SYNTHETIC_3D5', idPessoa: pid, idVinculo: 'L_DESL', type: 'DESLIGAMENTO', effect: 'DESLIGAMENTO', effectiveDate: '2026-05-31', endDate: null, supersedes: null, correctionPath: null, prior: null };
+  docs[`memberAggregateHeads/${pid}`] = { schemaVersion: 'm11-head-v1', id: pid, kind: 'PERSON', revision: 1, paths: [`memberIdentities/${pid}`, `memberPrivateProfiles/${pid}`, 'memberIdentifiers/ID_CPF_DESL', 'memberIdentifiers/ID_RGA_DESL', 'memberIdentifiers/ID_MAIL_DESL', 'memberLinks/L_DESL', 'memberEvents/EV_DESL'] };
+
+  // P1 guard: a future open-ended MEMBRO_EFETIVO link MUST block even if a previous link was dismissed!
+  docs[`memberLinks/L_FUTURE`] = { schemaVersion: 'm1-memberLinks-v1', id: 'L_FUTURE', revision: 1, origin: 'SYNTHETIC_3D5', idPessoa: pid, type: 'MEMBRO_EFETIVO', startDate: '2027-01-01', endDate: null, exitDate: null };
+  docs[`memberAggregateHeads/${pid}`].paths.push('memberLinks/L_FUTURE');
+  const blockedFuture = await evaluateRetentionReadiness(db, pid, { now, certificationClear: true, administrativeHoldClear: true });
+  a.equal(blockedFuture.cpf.status, 'BLOCKED');
+  a.ok(blockedFuture.cpf.blockers.includes('LINK_TERMINATION_UNVERIFIED'));
+  a.equal(blockedFuture.rga.status, 'BLOCKED');
+  delete docs[`memberLinks/L_FUTURE`];
+  docs[`memberAggregateHeads/${pid}`].paths = docs[`memberAggregateHeads/${pid}`].paths.filter(p => p !== 'memberLinks/L_FUTURE');
+
+  const ready = await evaluateRetentionReadiness(db, pid, { now, certificationClear: true, administrativeHoldClear: true });
+  a.equal(ready.cpf.state, 'DESLIGADO');
+  a.equal(ready.cpf.status, 'READY_FOR_CPF_PURGE');
+  a.equal(ready.rga.status, 'READY_FOR_RGA_PURGE');
+  const purged = await runSyntheticPurge(db, {
+    personId: pid,
+    operationId: op('purge-desligado'),
+    approvalRef: 'APR_DESL_TEST',
+    scopes: ['CPF', 'RGA'],
+    now,
+    certificationPending: false,
+    certificationClear: true,
+    activeHold: false,
+    administrativeHoldClear: true,
+    approvalIds: []
+  });
+  a.equal(purged.status, 'SYNTHETIC_PURGE_APPLIED');
+  a.equal(docs['memberIdentifiers/ID_CPF_DESL'], undefined);
+  a.equal(docs['memberIdentifiers/ID_RGA_DESL'], undefined);
+  a.equal(docs[cpfClaim], undefined);
+  a.equal(docs[rgaClaim], undefined);
+  a.equal(docs[`memberCurrentStates/${pid}`].state, 'DESLIGADO');
+  a.equal(docs[`memberCurrentStates/${pid}`].blocked, true);
+});
+
 test('3D.5 A3/A2: collector manifest digest stability and enrollment v2-redacted contract compatibility', () => {
   const manifest = {
     schemaVersion: 'retention-command-collector-manifest-v1',
