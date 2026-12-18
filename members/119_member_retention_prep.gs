@@ -8,6 +8,13 @@ function f4MemberRetentionPrep_(){
  const LEGACY_NON_CANONICAL_COLLECTIONS=Object.freeze(['activityPrivate','presentationPrivate','certificates']);
  const REDACTED_HASH_SENTINEL='0'.repeat(64);
  const clone=v=>v===undefined?undefined:F.decode(F.encode(v));
+ function asMs(v){
+  if(Number.isSafeInteger(v))return v;
+  if(v&&typeof v.toMillis==='function')return v.toMillis();
+  if(v&&Number.isSafeInteger(v.seconds))return v.seconds*1000+Math.floor((v.nanoseconds||0)/1e6);
+  if(v&&typeof v.timestampValue==='string')return Date.parse(v.timestampValue);
+  return NaN;
+ }
 
  function fold(v){
   return String(v||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/\s+/g,' ').trim();
@@ -296,7 +303,7 @@ function f4MemberRetentionPrep_(){
     skipped.push({path:'commandRequests/'+op,reason:'LEDGER_NOT_TERMINAL'});
     continue;
    }
-   const purgeAfter=C.ms(led.requestPurgeAfter);
+   const purgeAfter=asMs(led.requestPurgeAfter);
    if(!(purgeAfter<=now)){
     skipped.push({path:'commandRequests/'+op,reason:'RETENTION_WINDOW_NOT_ELAPSED'});
     continue;
@@ -313,7 +320,7 @@ function f4MemberRetentionPrep_(){
   }
 
   for(const tr of (snapshot.transientDocs||[])){
-   const exp=C.ms(tr.expiresAt);
+   const exp=asMs(tr.expiresAt);
    if(Number.isFinite(exp)&&exp<=now){
     eligible.push({path:tr.path,kind:'delete',reason:'EXPIRED_TRANSIENT_PAYLOAD'});
    }else{
@@ -367,7 +374,7 @@ function f4MemberRetentionPrep_(){
     skipped.push({path:'memberEnrollments/'+e.id,reason:'ALREADY_REDACTED'});
     continue;
    }
-   const decidedAt=C.ms(e.decidedAt)||C.ms(e.completedAt)||C.ms(e.updatedAt);
+   const decidedAt=asMs(e.decidedAt)||asMs(e.completedAt)||asMs(e.updatedAt);
    if(!['COMPLETED','DECLINED','CANCELLED'].includes(e.status)||!Number.isFinite(decidedAt)||(decidedAt+RET_05_MS)>now){
     skipped.push({path:'memberEnrollments/'+e.id,reason:'NOT_ELIGIBLE_OR_WINDOW_OPEN'});
     continue;
