@@ -149,6 +149,10 @@ function f4PrivacyGovernance_(){
   return {role,identified,control:ctrl};
  }
 
+ function cuiabaDateCompact(ms){
+  return new Date(ms-4*3600000).toISOString().slice(0,10).replace(/-/g,'');
+ }
+
  function addBusinessDaysCuiaba(startMs,businessDays){
   const offset=4*3600*1000; // Cuiaba UTC-04:00
   let cur=startMs-offset;
@@ -253,7 +257,7 @@ function f4PrivacyGovernance_(){
   }
 
   const reqId='PRVREQ_'+rawInput.operationId.slice(0,24);
-  const protocolCode='LGPD-'+Utilities.formatDate(new Date(now),'America/Cuiaba','yyyyMMdd')+'-'+rawInput.operationId.slice(0,6).toUpperCase();
+  const protocolCode='LGPD-'+cuiabaDateCompact(now)+'-'+rawInput.operationId.slice(0,6).toUpperCase();
   const idx=get(REQ_INDEX)||{schemaVersion:'privacy-titular-request-index-v1',revision:0,ids:[]};
   const pIx=get('privacyTitularPersonIndex/'+s.personId)||{schemaVersion:'privacy-titular-person-index-v1',personId:s.personId,revision:0,requestIds:[]};
   const deadlineMode=rawInput.requestType==='ACCESS'?'COMPLETE_15_DAYS':'COMPLETE_15_DAYS';
@@ -373,7 +377,7 @@ function f4PrivacyGovernance_(){
   }
 
   const reqId='PRVREQ_'+rawInput.operationId.slice(0,24);
-  const protocolCode='LGPD-'+Utilities.formatDate(new Date(now),'America/Cuiaba','yyyyMMdd')+'-'+rawInput.operationId.slice(0,6).toUpperCase();
+  const protocolCode='LGPD-'+cuiabaDateCompact(now)+'-'+rawInput.operationId.slice(0,6).toUpperCase();
   const idx=get(REQ_INDEX)||{schemaVersion:'privacy-titular-request-index-v1',revision:0,ids:[]};
   const deadlineAt=rawInput.deadlineMode==='SIMPLIFIED_IMMEDIATE'?now+86400000:now+15*86400000;
   const doc={
@@ -537,7 +541,7 @@ function f4PrivacyGovernance_(){
 
   const deadlines=computeIncidentDeadlines(rawInput.awarenessAt,auth.control);
   const incId='PRVINC_'+rawInput.operationId.slice(0,24);
-  const incidentCode='INC-'+Utilities.formatDate(new Date(rawInput.awarenessAt),'America/Cuiaba','yyyyMMdd')+'-'+rawInput.operationId.slice(0,6).toUpperCase();
+  const incidentCode='INC-'+cuiabaDateCompact(rawInput.awarenessAt)+'-'+rawInput.operationId.slice(0,6).toUpperCase();
   const idx=get(INC_INDEX)||{schemaVersion:'privacy-security-incident-index-v1',revision:0,ids:[]};
   const retentionUntil=rawInput.awarenessAt+5*365*86400000;
   const status=containmentMeasures.length>0?'EM_CONTENCAO':'DETECTADO';
