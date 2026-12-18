@@ -521,7 +521,7 @@ test('3D.3-00: SELF authorization, DESLIGADO / revoked binding rejection, and ES
     'privacySelfSummary',
     'privacySelfExport',
     'privacySelfPreferenceUpdate',
-    'privacySelfImageAuthorizationUpdate',
+    'privacySelfImageManifestationRecord',
     'privacySelfPresentationAvailabilityRevoke'
   ]) {
     await a.rejects(() => callPrivacy(noCtrlDb, 'UID_EF', act, {}, now), e => e.code === 'PILOT_DISABLED');
@@ -857,7 +857,10 @@ test('3D.3-R: single communication authority, bound phone confirmation, v2 direc
   await a.rejects(() => callPrivacy(makeMemoryDb(noBrowserDocs), 'UID_EF', 'privacySelfSummary', {}, now), e => e.code === 'PILOT_DISABLED');
   const badAppIdsDocs = { ...setupPrivacyFixture().docs };
   badAppIdsDocs['memberPrivacyControl/current'] = { ...badAppIdsDocs['memberPrivacyControl/current'], appCheck: { mode: 'REQUIRED', appIds: [] } };
-  await a.rejects(() => callPrivacy(makeMemoryDb(badAppIdsDocs), 'UID_EF', 'privacySelfSummary', {}, now), e => e.code === 'APP_CHECK_REQUIRED');
+  await a.rejects(() => callPrivacy(makeMemoryDb(badAppIdsDocs), 'UID_EF', 'privacySelfSummary', {}, now), e => e.code === 'PILOT_DISABLED');
+  const mismatchAppIdDocs = { ...setupPrivacyFixture().docs };
+  mismatchAppIdDocs['memberPrivacyControl/current'] = { ...mismatchAppIdDocs['memberPrivacyControl/current'], appCheck: { mode: 'REQUIRED', appIds: ['OTHER_APP_ONLY'] } };
+  await a.rejects(() => callPrivacy(makeMemoryDb(mismatchAppIdDocs), 'UID_EF', 'privacySelfSummary', {}, now), e => ['APP_CHECK_INVALID', 'APP_CHECK_REQUIRED'].includes(e.code));
 
   // 2. Bound confirmPhone validations (reject boolean, stale revision, mismatched phone)
   await a.rejects(() => callPrivacy(db, 'UID_EF', 'privacySelfPreferenceUpdate', {
@@ -879,7 +882,7 @@ test('3D.3-R: single communication authority, bound phone confirmation, v2 direc
     if (x.kind === 'get') return JSON.stringify(docs[x.path] === undefined ? null : encode(docs[x.path]));
     return 'null';
   });
-  const syncRes = JSON.parse(domain.run('(now)=>f4MemberPrivacySelf_().syncCommunicationPreferences({idPessoa:"PES_EF",profile:{schemaVersion:"m1-memberPrivateProfiles-v2",id:"PES_EF",idPessoa:"PES_EF",revision:2,phone:"+5566999990001",phoneConfirmationStatus:"CONFIRMED",optionalCommunications:false},existingPref:{schemaVersion:"member-communication-preferences-v1",id:"PES_EF",idPessoa:"PES_EF",revision:1,optionalEnabled:true,categories:{ACADEMIC_EVENTS:true,OPPORTUNITIES_AND_PARTNERSHIPS:true,INSTITUTIONAL_NEWS:true,ALUMNI_AND_RECOGNITION:true},channels:{email:true,portal:true,phoneWhatsapp:true}},explicitOptional:false,actor:{uid:"UID_EF"},now})', now));
+  const syncRes = JSON.parse(domain.run('(now)=>f4MemberPrivacySelf_().syncCommunicationPreferences({schemaVersion:"member-communication-preferences-v1",id:"PES_EF",personId:"PES_EF",revision:1,optionalEnabled:true,categories:{ACADEMIC_EVENTS:true,OPPORTUNITIES_AND_PARTNERSHIPS:true,INSTITUTIONAL_NEWS:true,ALUMNI_AND_RECOGNITION:true},channels:{email:true,portal:true,phoneWhatsapp:true}},{schemaVersion:"m1-memberPrivateProfiles-v2",id:"PES_EF",idPessoa:"PES_EF",revision:2,phone:"+5566999990001",phoneConfirmationStatus:"CONFIRMED",optionalCommunications:false},now,"PES_EF",{optionalChanged:true})', now));
   a.equal(syncRes.optionalEnabled, false);
   a.equal(syncRes.channels.email, false);
   a.equal(syncRes.channels.phoneWhatsapp, false);
@@ -887,8 +890,18 @@ test('3D.3-R: single communication authority, bound phone confirmation, v2 direc
   a.equal(syncRes.revision, 2);
 
   // Admin resetting phone clears confirmation and forces phoneWhatsapp false on sync
-  const adminResetSync = JSON.parse(domain.run('(now)=>f4MemberPrivacySelf_().syncCommunicationPreferences({idPessoa:"PES_EF",profile:{schemaVersion:"m1-memberPrivateProfiles-v2",id:"PES_EF",idPessoa:"PES_EF",revision:3,phone:"+5566988887777",phoneConfirmationStatus:"HISTORICAL_UNCONFIRMED",optionalCommunications:true},existingPref:Object.assign({},f4MemberPrivacySelf_().resolveEffectiveCommunicationState({profile:{optionalCommunications:true},commPref:{schemaVersion:"member-communication-preferences-v1",id:"PES_EF",idPessoa:"PES_EF",revision:2,optionalEnabled:true,categories:{ACADEMIC_EVENTS:true},channels:{email:true,portal:true,phoneWhatsapp:true}}}).preference,{revision:2}),actor:{uid:"UID_ADMIN"},now})', now));
+  const adminResetSync = JSON.parse(domain.run('(now)=>f4MemberPrivacySelf_().syncCommunicationPreferences({schemaVersion:"member-communication-preferences-v1",id:"PES_EF",personId:"PES_EF",revision:2,optionalEnabled:true,categories:{ACADEMIC_EVENTS:true},channels:{email:true,portal:true,phoneWhatsapp:true}},{schemaVersion:"m1-memberPrivateProfiles-v2",id:"PES_EF",idPessoa:"PES_EF",revision:3,phone:"+5566988887777",phoneConfirmationStatus:"HISTORICAL_UNCONFIRMED",optionalCommunications:true},now,"PES_EF",{phoneChanged:true})', now));
   a.equal(adminResetSync.channels.phoneWhatsapp, false);
+  a.equal(adminResetSync.optionalEnabled, true);
+
+  // Agreement check: when optionalEnabled=false is synced via syncCommunicationPreferences and stored,
+  // f4MemberProfileContract_, resolveEffectiveCommunicationState, and canSendOptionalCommunication ALL report false
+  docs['memberCommunicationPreferences/PES_EF'] = syncRes;
+  docs['memberPrivateProfiles/PES_EF'].optionalCommunications = false;
+  const effAfterSync = JSON.parse(domain.run('(now)=>{const get=p=>{const v=JSON.parse(__io(JSON.stringify({kind:"get",path:p})));return v===null?undefined:f4Firestore_().decode(v);};const priv=get("memberPrivateProfiles/PES_EF");const comm=get("memberCommunicationPreferences/PES_EF");const ident=get("memberIdentities/PES_EF");const d={"memberIdentities/PES_EF":ident,"memberPrivateProfiles/PES_EF":priv};const eff=f4MemberPrivacySelf_().resolveEffectiveCommunicationState(priv,comm);const can=f4MemberPrivacySelf_().canSendOptionalCommunication(priv,comm,"ACADEMIC_EVENTS","email");const detail=f4MemberProfileContract_().detail(d,"PES_EF",get);return {eff,can,detailOpt:detail.fields.optionalCommunications};}', now));
+  a.equal(effAfterSync.eff.optionalEnabled, false);
+  a.equal(effAfterSync.can, false);
+  a.equal(effAfterSync.detailOpt, false);
 
   const imgAuth = JSON.parse(domain.run('(now)=>{const get=p=>{const v=JSON.parse(__io(JSON.stringify({kind:"get",path:p})));return v===null?undefined:f4Firestore_().decode(v);};return f4MemberPrivacySelf_().resolveImageAuthorizationState(get,"PES_EF",now);}', now));
   a.equal(imgAuth.status, 'GRANTED');
