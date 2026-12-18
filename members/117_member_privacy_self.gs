@@ -596,7 +596,7 @@ function f4MemberPrivacySelf_(){
   N(orig&&orig.authorized===true,'MANIFESTATION_NOT_REVOCABLE');
 
   const statePath='presentationMaterialAvailabilityStates/'+input.submissionId,oldState=get(statePath);
-  N(oldState?.status!=='REVOKED','INVALID_STATE_TRANSITION');
+  needCode(oldState?.status!=='REVOKED','INVALID_STATE_TRANSITION');
   // Perform all Firestore reads strictly before any write in this transaction.
   const pubMatPath='publicPresentationMaterials/'+input.presentationId,hasPubMat=Boolean(get(pubMatPath));
   const pubPresPath='publicPresentations/'+input.presentationId,pubPres=get(pubPresPath);
