@@ -6,6 +6,29 @@
 // an explicit future 3D.5 operational gate is authorized.
 const { planExpiredCommandRequests } = require('../src/retention-prep.cjs');
 
+function toMs(v) {
+  if (!v) return null;
+  if (typeof v === 'number') return v;
+  if (typeof v.toMillis === 'function') return v.toMillis();
+  if (typeof v._seconds === 'number') return v._seconds * 1000;
+  const p = Date.parse(String(v));
+  return Number.isFinite(p) ? p : null;
+}
+
+function isLeaseActive(ld, now = Date.now()) {
+  if (!ld) return false;
+  if (ld.state === 'TERMINAL' || ld.active === false) return false;
+  if (ld.state === 'CLAIMED' || ld.state === 'RECONCILIATION_REQUIRED') return true;
+  const dl = toMs(ld.deadline ?? ld.leaseUntil);
+  if (ld.state === 'RELEASED') return dl !== null && dl > now;
+  return dl === null ? true : dl > now;
+}
+
+function isReconciliationActive(rd) {
+  if (!rd) return false;
+  return rd.active !== false && rd.pending !== false;
+}
+
 function parseArgs(argv) {
   const args = { dryRun: true, project: process.env.GCLOUD_PROJECT || process.env.GOOGLE_CLOUD_PROJECT || 'geapa-convergencia-dev', limit: 200 };
   for (let i = 0; i < argv.length; i++) {
@@ -38,6 +61,8 @@ async function runCollector(opts = {}) {
   const activeLeasesByOp = {};
   const reconciliationByOp = {};
 
+  const now = Number.isSafeInteger(args.now) ? args.now : Date.now();
+
   for (let i = 0; i < ops.length; i += 100) {
     const batch = ops.slice(i, i + 100);
     const [ledDocs, tombDocs, leaseDocs, recDocs] = await Promise.all([
@@ -49,8 +74,8 @@ async function runCollector(opts = {}) {
     batch.forEach((op, idx) => {
       if (ledDocs[idx].exists) ledgerByOp[op] = ledDocs[idx].data();
       if (tombDocs[idx].exists) commandTombstonesByOp[op] = tombDocs[idx].data();
-      if (leaseDocs[idx].exists && leaseDocs[idx].data().active !== false) activeLeasesByOp[op] = true;
-      if (recDocs[idx].exists && recDocs[idx].data().pending !== false) reconciliationByOp[op] = true;
+      if (leaseDocs[idx].exists && isLeaseActive(leaseDocs[idx].data(), now)) activeLeasesByOp[op] = true;
+      if (recDocs[idx].exists && isReconciliationActive(recDocs[idx].data())) reconciliationByOp[op] = true;
     });
   }
 
@@ -61,8 +86,6 @@ async function runCollector(opts = {}) {
       transientDocs.push({ path: `${col}/${d.id}`, expiresAt: d.data().expiresAt || null });
     }
   }
-
-  const now = Number.isSafeInteger(args.now) ? args.now : Date.now();
   const plan = planExpiredCommandRequests({
     commandRequests,
     commandLedgerByOp: ledgerByOp,
@@ -109,4 +132,4 @@ if (require.main === module) {
     });
 }
 
-module.exports = { runCollector, parseArgs };
+module.exports = { runCollector, parseArgs, isLeaseActive, isReconciliationActive };

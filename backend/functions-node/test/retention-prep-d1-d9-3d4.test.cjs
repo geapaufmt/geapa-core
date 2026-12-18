@@ -554,7 +554,22 @@ test('3D.4 D7: EGRESSO without CPF/RGA links account via multi-signal challenge 
   a.equal(docs['memberBindingChallenges/CHG_EG_1'].used, true);
   a.equal(docs['memberBindingVerifications/' + opBind].evidence.kind, 'EGRESSO_VERIFIED_RECOVERY');
 
-  // Reusing consumed single-use challenge fails closed
+  // Retrying the SAME operationId succeeds idempotently even after challenge marked used
+  const verReplay = await callBind('memberBindingVerify', {
+    operationId: opBind,
+    personId: 'PES_RET_OK',
+    email: targetEmail,
+    evidence: {
+      kind: 'EGRESSO_VERIFIED_RECOVERY',
+      challengeId: 'CHG_EG_1',
+      challengeCode: issued.result.challengeCode,
+      reference: 'PRVREQ_1',
+      identityConfirmed: true
+    }
+  });
+  a.equal(verReplay.result.operationId, opBind);
+
+  // Reusing consumed single-use challenge under a DIFFERENT operationId fails closed
   await a.rejects(
     () => callBind('memberBindingVerify', {
       operationId: op('bind-eg-replay-ch'),
@@ -570,4 +585,16 @@ test('3D.4 D7: EGRESSO without CPF/RGA links account via multi-signal challenge 
     }),
     e => e.code === 'BINDING_CHALLENGE_INVALID'
   );
+});
+
+test('retention collector classifies canonical TERMINAL leases and resolved active=false reconciliations cleanly', () => {
+  const { isLeaseActive, isReconciliationActive } = require('../scripts/retention-command-collector.cjs');
+  const now = Date.UTC(2026, 11, 18, 12, 0, 0);
+  a.equal(isLeaseActive({ state: 'TERMINAL', deadline: now + 60000 }, now), false);
+  a.equal(isLeaseActive({ state: 'CLAIMED', deadline: now + 60000 }, now), true);
+  a.equal(isLeaseActive({ state: 'RECONCILIATION_REQUIRED', deadline: now - 60000 }, now), true);
+  a.equal(isLeaseActive({ state: 'RELEASED', deadline: now - 1000 }, now), false);
+  a.equal(isLeaseActive({ state: 'RELEASED', deadline: now + 60000 }, now), true);
+  a.equal(isReconciliationActive({ active: false }), false);
+  a.equal(isReconciliationActive({ active: true }), true);
 });

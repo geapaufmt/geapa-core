@@ -587,6 +587,38 @@ test('3D.4 Fase B: Security incidents enforce Res. CD/ANPD 15/2024 3/20 business
   const daHint = JSON.parse(domain.run('(now)=>f4InstitutionalBootstrapContext_({get:p=>{const v=JSON.parse(__io(JSON.stringify({kind:"get",path:p})));return v===null?undefined:f4Firestore_().decode(v);},identity:{uid:"UID_DA",expiresAt:now+60000},now}).navigation.routes["institutional-privacy"]', now));
   a.equal(daHint, true);
 
+  // Prefix-sharing 32-hex operation IDs across users must produce distinct IDs and never overwrite
+  const prefix24 = 'deadbeefcafe1234567890ab';
+  const opA = prefix24 + '00000001';
+  const opB = prefix24 + '00000002';
+  const reqA = await callGov('UID_EG', 'privacyGovSelfRequestSubmit', {
+    operationId: opA,
+    requestType: 'ACCESS',
+    subjectSummary: 'Pedido A com prefixo de 24 caracteres compartilhado.',
+    preferredChannel: 'titularA@example.invalid',
+    reusedExistingFlow: 'NONE',
+    linkedFlowRef: ''
+  }, now);
+  const reqB = await callGov('UID_DA', 'privacyGovRequestCreate', {
+    operationId: opB,
+    requesterType: 'DESLIGADO',
+    intakeChannel: 'EMAIL_SECRETARIA',
+    requesterName: 'Desligado Prefixo B',
+    contactChannel: 'titularB@example.invalid',
+    personId: null,
+    institutionalCode: null,
+    verificationMethod: 'Conferencia e-mail institucional',
+    requestType: 'ACCESS',
+    reusedExistingFlow: 'NONE',
+    linkedFlowRef: '',
+    subjectSummary: 'Pedido B com mesmo prefixo de 24 caracteres.',
+    routedAuthority: 'DIRETOR_ADMINISTRATIVO',
+    deadlineMode: 'COMPLETE_15_DAYS'
+  }, now);
+  a.notEqual(reqA.result.request.id, reqB.result.request.id);
+  a.equal(reqA.result.request.id, 'PRVREQ_' + opA);
+  a.equal(reqB.result.request.id, 'PRVREQ_' + opB);
+
   // Fail-closed when privacyGovernanceControl/current is disabled or missing
   docs['privacyGovernanceControl/current'].enabled = false;
   await a.rejects(() => callGov('UID_DA', 'privacyGovAdminSummary', {}), e => e.code === 'PILOT_DISABLED');
