@@ -634,10 +634,10 @@ function f4MemberPrivacySelf_(){
   });
 
   // Real downstream effect on public material projections & member/activity caches.
-  let pubMaterialRemoved=false;
+  let publicMaterialRemoved=false;
   if(hasPubMat){
    tx.delete(pubMatPath);
-   pubMaterialRemoved=true;
+   publicMaterialRemoved=true;
   }
   let pubPresUpdated=false;
   if(pubPres&&['materialUrl','publicMaterialRef','materialAvailable','materialPubliclyAvailable','publicAvailabilityAuthorization','materialArtifactRef'].some(k=>Object.hasOwn(pubPres,k))){
