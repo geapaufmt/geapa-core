@@ -15,6 +15,7 @@ const {
   mergeLedgerEntries,
   readLedgerFile,
   writeLedgerFile,
+  readLedgerGcs,
   writeLedgerGcs
 } = require('../src/retention-ledger.cjs');
 
@@ -132,8 +133,15 @@ async function runIdentifierPurgeCli(opts = {}) {
 
   let ledgerResult = null;
   if (args.ledgerOut || args.gcsUri) {
-    const existing = args.ledgerOut && fs.existsSync(args.ledgerOut) ? readLedgerFile(args.ledgerOut).entries : [];
-    const merged = mergeLedgerEntries(existing, result.tombstones || []);
+    const fileExisting = args.ledgerOut && fs.existsSync(args.ledgerOut) ? readLedgerFile(args.ledgerOut).entries : [];
+    let gcsExisting = [];
+    let gcsGen = 0;
+    if (args.gcsUri) {
+      const priorGcs = await readLedgerGcs(args.gcsUri, { allowMissing: true, withGeneration: true });
+      gcsExisting = priorGcs.ledger ? priorGcs.ledger.entries : [];
+      gcsGen = priorGcs.generation || 0;
+    }
+    const merged = mergeLedgerEntries(mergeLedgerEntries(fileExisting, gcsExisting), result.tombstones || []);
     const ledger = buildLedger({
       environment: resolvedEnv,
       projectId: args.project,
@@ -142,7 +150,7 @@ async function runIdentifierPurgeCli(opts = {}) {
       exportedAt: now
     });
     if (args.ledgerOut) ledgerResult = writeLedgerFile(args.ledgerOut, ledger);
-    if (args.gcsUri) ledgerResult = { ...(ledgerResult || {}), gcs: await writeLedgerGcs(args.gcsUri, ledger) };
+    if (args.gcsUri) ledgerResult = { ...(ledgerResult || {}), gcs: await writeLedgerGcs(args.gcsUri, ledger, { ifGenerationMatch: gcsGen }) };
   }
 
   return {

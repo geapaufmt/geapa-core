@@ -682,6 +682,7 @@ function f4PrivacyGovernance_(){
   const nextActions=actionTaken?[...(cur.actionsTaken||[]).slice(-39),{at:now,actorRole:auth.role.roleKey,summary:actionTaken}]:(cur.actionsTaken||[]);
   const nextComms=commEntry?[...(cur.communicationsLog||[]).slice(-29),commEntry]:(cur.communicationsLog||[]);
   const anpdInitialTimes=nextComms.filter(c=>c.recipient==='ANPD'&&c.kind==='INICIAL'&&Number.isSafeInteger(c.recordedAt)).map(c=>c.recordedAt);
+  if(Number.isSafeInteger(cur.initialCommunicationAt))anpdInitialTimes.push(cur.initialCommunicationAt);
   const earliestAnpdInitialAt=anpdInitialTimes.length?Math.min(...anpdInitialTimes):null;
   const deadlines=computeIncidentDeadlines(cur.awarenessAt,auth.control,earliestAnpdInitialAt);
 
@@ -698,7 +699,7 @@ function f4PrivacyGovernance_(){
   if(rawInput.status==='ENCERRADO'){
    N(preventiveMeasures.length>0,'COMMAND_PAYLOAD_INVALID');
    if(rawInput.relevantRiskOrDamage==='RELEVANTE'||rawInput.communicationDecision==='COMUNICACAO_ANPD_E_TITULARES'){
-    const hasAnpdInitial=nextComms.some(c=>c.recipient==='ANPD'&&c.kind==='INICIAL'&&(String(c.protocolRef||'').trim().length>0||String(c.summary||'').trim().length>0));
+    const hasAnpdInitial=Number.isSafeInteger(cur.initialCommunicationAt)||nextComms.some(c=>c.recipient==='ANPD'&&c.kind==='INICIAL'&&(String(c.protocolRef||'').trim().length>0||String(c.summary||'').trim().length>0));
     const hasTitularesInitial=nextComms.some(c=>c.recipient==='TITULARES'&&c.kind==='INICIAL'&&String(c.summary||'').trim().length>0);
     N(hasAnpdInitial&&hasTitularesInitial,'INCIDENT_COMMUNICATION_REQUIRED');
    }

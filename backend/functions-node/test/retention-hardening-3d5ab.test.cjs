@@ -228,6 +228,17 @@ test('3D.5 A1/A2: ownership mismatch, external approval spoofing, positive confi
   a.ok(readWithOpenRet05.inventory.retainedUnderRet05.some(p => p.startsWith('memberProfileCorrections/')));
   a.equal(readWithOpenRet05.inventory.enrollments[0].classification, 'RET05_ELIGIBLE_FOR_REDACTION');
 
+  // Also verify voluntary workflow canonical terminal status is accepted and active blocks
+  docs['memberVoluntaryRequests/VOL_DONE'] = { schemaVersion: 'member-voluntary-request-v1', id: 'VOL_DONE', personId: 'PES_3D5_OK', status: 'CONCLUIDO' };
+  docs['memberVoluntaryIndexes/PES_3D5_OK'] = { schemaVersion: 'member-voluntary-index-v1', id: 'PES_3D5_OK', requestIds: ['VOL_DONE'] };
+  const readVolDone = await evaluateRetentionReadiness(db, 'PES_3D5_OK', { now, certificationClear: true, administrativeHoldClear: true });
+  a.equal(readVolDone.cpf.status, 'READY_FOR_CPF_PURGE');
+  docs['memberVoluntaryRequests/VOL_DONE'].status = 'EM_ANALISE';
+  const readVolOpen = await evaluateRetentionReadiness(db, 'PES_3D5_OK', { now, certificationClear: true, administrativeHoldClear: true });
+  a.ok(readVolOpen.cpf.blockers.some(b => b.startsWith('OPEN_VOLUNTARY_REQUEST:')));
+  delete docs['memberVoluntaryRequests/VOL_DONE'];
+  delete docs['memberVoluntaryIndexes/PES_3D5_OK'];
+
   // Passing an approvalId belonging to another person MUST throw OWNERSHIP_MISMATCH
   await a.rejects(
     () => runSyntheticPurge(db, {

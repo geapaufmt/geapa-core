@@ -12,7 +12,7 @@ function f4MemberRetentionPrep_(){
  const TERMINAL_STATES=Object.freeze(['EGRESSO','DESLIGADO']);
  const TERMINAL_ENROLLMENT_STATUSES=Object.freeze(['COMPLETED','DECLINED','CANCELLED']);
  const TERMINAL_PRIVACY_STATUSES=Object.freeze(['ENCAMINHADA_FLUXO_EXISTENTE','RESPONDIDA','ENCERRADA']);
- const TERMINAL_VOLUNTARY_STATUSES=Object.freeze(['CONCLUIDA','DEFERIDA','INDEFERIDA','CANCELADA','REJEITADA','COMPLETED','DECLINED','CANCELLED']);
+ const TERMINAL_VOLUNTARY_STATUSES=Object.freeze(typeof f4MemberVoluntaryWorkflow_==='function'?f4MemberVoluntaryWorkflow_().terminal:['CONCLUIDO','EXECUTADO','INDEFERIDO','CANCELADO_PELO_MEMBRO','CANCELADO_PELA_DIRETORIA']);
  const TERMINAL_CORRECTION_STATUSES=Object.freeze(['INDEFERIDA','CANCELADA','APLICADA']);
  const clone=v=>v===undefined?undefined:F.decode(F.encode(v));
 
@@ -75,10 +75,13 @@ function f4MemberRetentionPrep_(){
     candidateIndexIds.add('AP_'+C.hash({email:em,rga:rg}).slice(0,40));
    }
   }
-  for(const ap of (knownApprovals||[])){
-   if(!ap)continue;
-   if(ap.personId!==personId)continue;
-   found.set(ap.id,ap);
+  for(const apHint of (knownApprovals||[])){
+   const aid=typeof apHint==='string'?apHint:apHint?.id;
+   if(!aid||!C.id(aid))continue;
+   const freshAp=get('memberAdmissionApprovals/'+aid);
+   if(!freshAp)continue;
+   if(freshAp.personId!==personId)continue;
+   found.set(freshAp.id,freshAp);
   }
   for(const idxId of candidateIndexIds){
    const idx=get('memberAdmissionApprovalIndexes/'+idxId);

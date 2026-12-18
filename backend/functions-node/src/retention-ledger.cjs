@@ -148,12 +148,12 @@ function parseGcsUri(uri) {
   return { bucket: m[1], objectPath: m[2] };
 }
 
-async function writeLedgerGcs(gcsUri, ledger) {
+async function writeLedgerGcs(gcsUri, ledger, options = {}) {
   assertZeroPiiLedger(ledger);
   const { bucket, objectPath } = parseGcsUri(gcsUri);
   const { getStorage } = require('firebase-admin/storage');
   const file = getStorage().bucket(bucket).file(objectPath);
-  await file.save(JSON.stringify(ledger, null, 2) + '\n', {
+  const saveOpts = {
     contentType: 'application/json; charset=utf-8',
     resumable: false,
     metadata: {
@@ -164,16 +164,28 @@ async function writeLedgerGcs(gcsUri, ledger) {
         entryCount: String(ledger.entryCount)
       }
     }
-  });
+  };
+  if (options.ifGenerationMatch !== undefined && options.ifGenerationMatch !== null) {
+    saveOpts.preconditionOpts = { ifGenerationMatch: options.ifGenerationMatch };
+  }
+  await file.save(JSON.stringify(ledger, null, 2) + '\n', saveOpts);
   return { gcsUri, ledgerDigest: ledger.ledgerDigest, entryCount: ledger.entryCount };
 }
 
-async function readLedgerGcs(gcsUri) {
+async function readLedgerGcs(gcsUri, options = {}) {
   const { bucket, objectPath } = parseGcsUri(gcsUri);
   const { getStorage } = require('firebase-admin/storage');
-  const [buf] = await getStorage().bucket(bucket).file(objectPath).download();
-  const ledger = JSON.parse(buf.toString('utf8'));
-  return assertZeroPiiLedger(ledger);
+  const file = getStorage().bucket(bucket).file(objectPath);
+  const [exists] = await file.exists();
+  if (!exists) {
+    if (options.allowMissing) return { ledger: null, generation: 0 };
+    throw new Error('LEDGER_GCS_NOT_FOUND');
+  }
+  const [meta] = await file.getMetadata();
+  const [buf] = await file.download();
+  const ledger = assertZeroPiiLedger(JSON.parse(buf.toString('utf8')));
+  if (options.withGeneration) return { ledger, generation: meta.generation || 0 };
+  return ledger;
 }
 
 module.exports = {
