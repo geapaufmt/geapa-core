@@ -14,15 +14,6 @@ const ACTIONS=[
  'privacySelfPresentationAvailabilityRevoke',
  'privacySelfExport'
 ];
-const FALLBACK_APP_CHECK_CONTROLS=[
- CONTROL,
- 'projectionRecoveryControl/current',
- 'memberExecutorControl/current',
- 'institutionalManifestationControl/current',
- 'institutionalNormUpdateControl/current',
- 'activityExecutorControl/current'
-];
-
 class PrivacySelfStore extends Store{
  constructor(db,identity,options={}){
   super(db,identity);
@@ -32,8 +23,7 @@ class PrivacySelfStore extends Store{
  }
  guard(){
   const raw=this.hostRead(CONTROL);
-  if(!raw)return null;
-  if(raw.schemaVersion!=='member-privacy-control-v1'||raw.projectId!==PROJECT||raw.executor!==EXECUTOR||raw.enabled===false){
+  if(!raw||raw.schemaVersion!=='member-privacy-control-v1'||raw.projectId!==PROJECT||raw.executor!==EXECUTOR||raw.enabled!==true||raw.browserEnabled!==true||raw.appCheck?.mode!=='REQUIRED'||!Array.isArray(raw.appCheck.appIds)||!raw.appCheck.appIds.length){
    fail('PILOT_DISABLED');
   }
   if(this.pinned&&JSON.stringify(raw)!==this.pinned)fail('ACCESS_REVOKED');
@@ -145,18 +135,7 @@ class PrivacySelfStore extends Store{
  }
 }
 
-function resolveAppCheckControl(store,ctrl){
- if(ctrl?.browserEnabled===true&&ctrl?.appCheck?.mode==='REQUIRED'&&Array.isArray(ctrl.appCheck.appIds))return ctrl;
- for(const path of FALLBACK_APP_CHECK_CONTROLS){
-  const c=store.hostRead(path);
-  if(c?.projectId===PROJECT&&c?.browserEnabled===true&&c?.appCheck?.mode==='REQUIRED'&&Array.isArray(c.appCheck.appIds)&&c.appCheck.appIds.length){
-   return c;
-  }
- }
- return null;
-}
-
-async function handlePrivacySelf({db,auth,appCheck,token,appCheckToken,origin,body,hooks={},telemetry=null}){
+ async function handlePrivacySelf({db,auth,appCheck,token,appCheckToken,origin,body,hooks={},telemetry=null}){
  const started=performance.now();
  if(!fence().emulator&&Object.keys(hooks).length)fail('DESTINATION_INVALID');
  if(!body||Object.keys(body).sort().join()!=='action,request'||!ACTIONS.includes(body.action)||!body.request||typeof body.request!=='object'||Array.isArray(body.request))fail('COMMAND_TYPE_INVALID');
@@ -172,21 +151,17 @@ async function handlePrivacySelf({db,auth,appCheck,token,appCheckToken,origin,bo
 
  let appCheckCtrl=null;
  await store.read(()=>{
-  const ctrl=store.guard();
-  appCheckCtrl=resolveAppCheckControl(store,ctrl);
+  appCheckCtrl=store.guard();
   const binding=store.hostRead('memberAuthBindings/'+identity.uid);
   store.personId=binding?.idPessoa||null;
  });
- if(appCheckCtrl){
-  await appCheckGate(appCheck,appCheckToken,appCheckCtrl,origin);
- }else{
-  fail('APP_CHECK_REQUIRED');
- }
+ await appCheckGate(appCheck,appCheckToken,appCheckCtrl,origin);
 
  store.beforeCommit=async()=>{
   await hooks.beforeCommit?.();
   await authenticate(auth,token);
-  if(appCheckCtrl)await appCheckGate(appCheck,appCheckToken,appCheckCtrl,origin);
+  const latestCtrl=store.guard();
+  await appCheckGate(appCheck,appCheckToken,latestCtrl,origin);
  };
 
  // Bounded read of own memberEnrollments ids only for actions that display/link historical enrollment image manifestations.
