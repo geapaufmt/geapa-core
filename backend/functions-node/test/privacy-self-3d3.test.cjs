@@ -504,6 +504,12 @@ test('3D.3-00: SELF authorization, DESLIGADO / revoked binding rejection, and ES
   }
   const gateRes = await enforceAccessGate({ db, auth: makeAuth('UID_EF'), appCheck, token: 'syn', appCheckToken: 'syn', origin: ORIGIN, body: { action: 'privacySelfExport', request: {} } });
   a.equal(gateRes.allowed, true);
+
+  // Disabling the canonical SELF read policy fails closed for summary & export (enforced via A.authorize / A.recheck)
+  const selfPolicyId = docs['memberAuthorityControl/MEMBERS'].selfReadPolicy.policyId;
+  docs['memberAuthzPolicies/' + selfPolicyId].active = false;
+  await a.rejects(() => callPrivacy(db, 'UID_EF', 'privacySelfSummary', {}, now), e => ['M13_AUTHZ_DENIED', 'ACCESS_REVOKED', 'AUTHORIZATION_DENIED', 'DOMAIN_STATE_INVALID'].includes(e.code));
+  await a.rejects(() => callPrivacy(db, 'UID_EF', 'privacySelfExport', {}, now), e => ['M13_AUTHZ_DENIED', 'ACCESS_REVOKED', 'AUTHORIZATION_DENIED', 'DOMAIN_STATE_INVALID'].includes(e.code));
 });
 
 test('3D.3-01: self-service directory visibility and photoRevoked update publicMemberDirectory and preserve v2 metadata', async () => {
