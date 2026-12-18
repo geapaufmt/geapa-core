@@ -326,6 +326,7 @@ function setupPrivacyFixture(opts = {}) {
   docs['activityAttendance/ATT_EF_1'] = {
     id: 'ATT_EF_1',
     ownerPersonRef: 'PES_EF',
+    personRef: { kind: 'person', id: 'PES_EF' },
     activityRef: { kind: 'activity', id: 'ACT_1' },
     status: 'JUSTIFIED_ABSENCE',
     modality: 'REGULAR',
@@ -334,6 +335,10 @@ function setupPrivacyFixture(opts = {}) {
   };
   docs['activityJustifications/JUST_EF_1'] = {
     id: 'JUST_EF_1',
+    ownerPersonRef: 'PES_EF',
+    personRef: { kind: 'person', id: 'PES_EF' },
+    attendanceRef: { kind: 'attendance', id: 'ATT_EF_1' },
+    activityRef: { kind: 'activity', id: 'ACT_1' },
     state: 'APPROVED',
     reason: 'Compromisso academico comprovado',
     reasonCode: 'ACADEMICO',
@@ -1047,4 +1052,52 @@ test('3D.3-R: single communication authority, bound phone confirmation, v2 direc
   a.equal(v2DirMemberOnly.result.directoryPreferences.hidden, false);
   a.equal(docs['publicMemberDirectory/' + dirKeyEf].category, 'MEMBRO');
   a.deepEqual(docs['publicMemberDirectory/' + dirKeyEf].functions, []);
+});
+
+test('3D.4 Fase 0 #2: justification ownership rejects absent owner/attendance fields as inconclusive and forwards to administrative handling', async () => {
+  const { docs, now } = setupPrivacyFixture();
+  // Missing ownerPersonRef & personRef (even when referenced by attendance) -> MUST NOT be assumed owned!
+  docs['activityAttendance/ATT_EF_INC1'] = {
+    id: 'ATT_EF_INC1',
+    ownerPersonRef: 'PES_EF',
+    personRef: { kind: 'person', id: 'PES_EF' },
+    activityRef: { kind: 'activity', id: 'ACT_1' },
+    status: 'ABSENT',
+    lastJustificationRef: { kind: 'justification', id: 'JUST_INC_NO_OWNER' }
+  };
+  docs['activityJustifications/JUST_INC_NO_OWNER'] = {
+    id: 'JUST_INC_NO_OWNER',
+    attendanceRef: { kind: 'attendance', id: 'ATT_EF_INC1' },
+    state: 'PENDING',
+    reason: 'Ausencia sem identificadores no doc de justificativa',
+    submittedAt: now - 40000
+  };
+  // Missing attendanceRef -> MUST NOT pass canonical association check!
+  docs['activityAttendance/ATT_EF_INC2'] = {
+    id: 'ATT_EF_INC2',
+    ownerPersonRef: 'PES_EF',
+    personRef: { kind: 'person', id: 'PES_EF' },
+    activityRef: { kind: 'activity', id: 'ACT_1' },
+    status: 'ABSENT',
+    pendingJustificationRef: { kind: 'justification', id: 'JUST_INC_NO_ATT' }
+  };
+  docs['activityJustifications/JUST_INC_NO_ATT'] = {
+    id: 'JUST_INC_NO_ATT',
+    ownerPersonRef: 'PES_EF',
+    personRef: { kind: 'person', id: 'PES_EF' },
+    state: 'PENDING',
+    reason: 'Sem attendanceRef canonica',
+    submittedAt: now - 30000
+  };
+
+  const exp = await callPrivacy(makeMemoryDb(docs), 'UID_EF', 'privacySelfExport', {}, now + 200);
+  a.equal(exp.result.activitiesAndWorkflows.justifications.length, 1);
+  a.equal(exp.result.activitiesAndWorkflows.justifications[0].id, 'JUST_EF_1');
+  a.equal(exp.result.coverageAndLimitations.inconclusiveJustificationsCount, 2);
+  a.ok(exp.result.coverageAndLimitations.omittedUnownedCount >= 2);
+  a.ok(
+    exp.result.coverageAndLimitations.administrativeHandlingRequired.some(
+      line => /inconclusivo/i.test(line) && /secretaria\.geapaufmt@gmail\.com/i.test(line)
+    )
+  );
 });
