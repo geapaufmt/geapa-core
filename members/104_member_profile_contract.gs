@@ -109,6 +109,12 @@ function f4MemberProfileContract_() {
     for (const k of ['contactEmail', 'academicReference', ...extra]) {
       fields[k] = p && Object.hasOwn(p, k) ? p[k] : null;
     }
+    const comm = get('memberCommunicationPreferences/' + id);
+    if (comm || (p && typeof p.optionalCommunications === 'boolean')) {
+      fields.optionalCommunications = typeof f4MemberPrivacySelf_ === 'function'
+        ? f4MemberPrivacySelf_().resolveEffectiveCommunicationState(p, comm).optionalEnabled
+        : (comm ? comm.optionalEnabled === true && p?.optionalCommunications !== false : p?.optionalCommunications === true);
+    }
     const rgaVal = one('RGA');
     const cpfVal = one('CPF');
     const course = fields.courseId ? get('memberCourseCatalog/' + fields.courseId) : null;

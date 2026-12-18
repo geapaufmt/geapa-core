@@ -215,7 +215,10 @@ function f4PeopleCadastralReader_({config,identity,clock=Date.now,auditClock=clo
     out.demographicsAccess=demographicsAccess;
    }
    if(mask.includes('individualAuthorizations')){
-    out.individualAuthorizations=priv?{optionalCommunications:typeof priv.optionalCommunications==='boolean'?priv.optionalCommunications:null}:null;
+    const comm=get('memberCommunicationPreferences/'+p.personId);
+    const hasOpt=Boolean(comm)||typeof priv?.optionalCommunications==='boolean';
+    const optVal=hasOpt?(typeof f4MemberPrivacySelf_==='function'?f4MemberPrivacySelf_().resolveEffectiveCommunicationState(priv,comm).optionalEnabled:(comm?comm.optionalEnabled===true&&priv?.optionalCommunications!==false:priv?.optionalCommunications===true)):null;
+    out.individualAuthorizations=(priv||comm)?{optionalCommunications:optVal}:null;
    }
 
    const categories=[];

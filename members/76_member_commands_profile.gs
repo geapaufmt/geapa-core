@@ -38,11 +38,24 @@ function f4MemberProfileCommands_(){
    const revision=f4MemberFamilyInputs_().revision(r,path);N((old?.revision||0)===revision,'REVISION_CONFLICT');
    const data={...(old?copy(old):{schemaVersion:'m1-memberPrivateProfiles-v2',id:r.target.personId,idPessoa:r.target.personId,origin:'M13_COMMAND',contactEmail:'',academicReference:''}),revision:revision+1};if(col==='memberPrivateProfiles'&&applied.some(f=>f4MemberProfileContract_().extra.includes(f)))data.schemaVersion='m1-memberPrivateProfiles-v2';for(const f of applied)data[f]=patch[f];
    if(col==='memberPrivateProfiles'){
+    const selfCmd=r&&r.commandType==='members.self.update';
     if(Object.hasOwn(patch,'birthplace')){
      Object.assign(data,f4MemberGeo_().syncFlatFields(patch.birthplace));
     }
-    if(Object.hasOwn(patch,'phone')||patch.phoneConfirmationStatus==='CONFIRMED'){
-     if(data.phone){data.phoneConfirmationStatus='CONFIRMED';data.phoneConfirmedAt=now;}
+    if(Object.hasOwn(patch,'phone')||Object.hasOwn(patch,'phoneConfirmationStatus')){
+     if(!data.phone){
+      N(patch.phoneConfirmationStatus!=='CONFIRMED','COMMAND_PAYLOAD_INVALID');
+      delete data.phoneConfirmationStatus;
+      delete data.phoneConfirmedAt;
+     }else if(patch.phoneConfirmationStatus==='CONFIRMED'||(selfCmd&&Object.hasOwn(patch,'phone')&&!Object.hasOwn(patch,'phoneConfirmationStatus'))){
+      data.phoneConfirmationStatus='CONFIRMED';
+      data.phoneConfirmedAt=now;
+     }else if(!selfCmd&&Object.hasOwn(patch,'phone')&&!Object.hasOwn(patch,'phoneConfirmationStatus')){
+      data.phoneConfirmationStatus='HISTORICAL_UNCONFIRMED';
+      delete data.phoneConfirmedAt;
+     }else if(Object.hasOwn(patch,'phoneConfirmationStatus')&&data.phoneConfirmationStatus!=='CONFIRMED'){
+      delete data.phoneConfirmedAt;
+     }
     }
     if(Object.hasOwn(patch,'entrySemester')&&!Object.hasOwn(patch,'entrySemesterSource')){
      data.entrySemesterSource='DECLARED';

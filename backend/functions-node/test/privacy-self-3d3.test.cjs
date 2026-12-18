@@ -511,12 +511,21 @@ test('3D.3-00: SELF authorization, DESLIGADO / revoked binding rejection, and ES
   await a.rejects(() => callPrivacy(db, 'UID_EF', 'privacySelfSummary', {}, now), e => ['M13_AUTHZ_DENIED', 'ACCESS_REVOKED', 'AUTHORIZATION_DENIED', 'DOMAIN_STATE_INVALID'].includes(e.code));
   await a.rejects(() => callPrivacy(db, 'UID_EF', 'privacySelfExport', {}, now), e => ['M13_AUTHZ_DENIED', 'ACCESS_REVOKED', 'AUTHORIZATION_DENIED', 'DOMAIN_STATE_INVALID'].includes(e.code));
 
-  // Missing qualifying App Check controls fails closed with APP_CHECK_REQUIRED even for privacySelfSummary
+  // Missing memberPrivacyControl/current fails closed with PILOT_DISABLED across all actions (no fallback App Check controls)
   const noAppCheckDocs = { ...setupPrivacyFixture().docs };
   delete noAppCheckDocs['memberPrivacyControl/current'];
   delete noAppCheckDocs['projectionRecoveryControl/current'];
   delete noAppCheckDocs['institutionalNormUpdateControl/current'];
-  await a.rejects(() => callPrivacy(makeMemoryDb(noAppCheckDocs), 'UID_EF', 'privacySelfSummary', {}, now), e => e.code === 'APP_CHECK_REQUIRED');
+  const noCtrlDb = makeMemoryDb(noAppCheckDocs);
+  for (const act of [
+    'privacySelfSummary',
+    'privacySelfExport',
+    'privacySelfPreferenceUpdate',
+    'privacySelfImageManifestationRecord',
+    'privacySelfPresentationAvailabilityRevoke'
+  ]) {
+    await a.rejects(() => callPrivacy(noCtrlDb, 'UID_EF', act, {}, now), e => e.code === 'PILOT_DISABLED');
+  }
 });
 
 test('3D.3-01: self-service directory visibility and photoRevoked update publicMemberDirectory and preserve v2 metadata', async () => {
@@ -735,10 +744,10 @@ test('3D.3-04: granular optional communications block HISTORICAL_UNCONFIRMED wha
   a.equal(helperBlocked.phoneOk, false);
   a.equal(helperBlocked.sendOk, false);
 
-  // Explicit phone confirmation + granular update succeeds and syncs memberPrivateProfiles.optionalCommunications
+  // Explicit bound phone confirmation (phone + profile revision) + granular update succeeds and syncs optionalCommunications
   const ok = await callPrivacy(db, 'UID_EF', 'privacySelfPreferenceUpdate', {
     operationId: op('comm-confirm-and-save'),
-    confirmPhone: true,
+    confirmPhone: { expectedPhone: '+5566999990001', expectedProfileRevision: 1 },
     communicationPreferences: {
       expectedRevision: 0,
       optionalEnabled: true,
@@ -833,4 +842,209 @@ test('3D.3-05 & 3D.3-06: Art. 18 JSON export excludes secrets/third-party intern
     await callPrivacy(db, 'UID_EF', 'privacySelfExport', {}, now + 100 + i);
   }
   await a.rejects(() => callPrivacy(db, 'UID_EF', 'privacySelfExport', {}, now + 120), e => e.code === 'RATE_LIMIT_EXCEEDED');
+});
+
+test('3D.3-R: single communication authority, bound phone confirmation, v2 directory restore, multi-submission revocation, fail-closed control & export allowlist', async () => {
+  const { docs, now, dirKeyEf } = setupPrivacyFixture();
+  const db = makeMemoryDb(docs);
+
+  // 1. Fail closed when memberPrivacyControl/current has enabled: false or browserEnabled: false or missing appIds
+  const disabledDocs = { ...setupPrivacyFixture().docs };
+  disabledDocs['memberPrivacyControl/current'] = { ...disabledDocs['memberPrivacyControl/current'], enabled: false };
+  await a.rejects(() => callPrivacy(makeMemoryDb(disabledDocs), 'UID_EF', 'privacySelfSummary', {}, now), e => e.code === 'PILOT_DISABLED');
+  const noBrowserDocs = { ...setupPrivacyFixture().docs };
+  noBrowserDocs['memberPrivacyControl/current'] = { ...noBrowserDocs['memberPrivacyControl/current'], browserEnabled: false };
+  await a.rejects(() => callPrivacy(makeMemoryDb(noBrowserDocs), 'UID_EF', 'privacySelfSummary', {}, now), e => e.code === 'PILOT_DISABLED');
+  const badAppIdsDocs = { ...setupPrivacyFixture().docs };
+  badAppIdsDocs['memberPrivacyControl/current'] = { ...badAppIdsDocs['memberPrivacyControl/current'], appCheck: { mode: 'REQUIRED', appIds: [] } };
+  await a.rejects(() => callPrivacy(makeMemoryDb(badAppIdsDocs), 'UID_EF', 'privacySelfSummary', {}, now), e => e.code === 'PILOT_DISABLED');
+  const mismatchAppIdDocs = { ...setupPrivacyFixture().docs };
+  mismatchAppIdDocs['memberPrivacyControl/current'] = { ...mismatchAppIdDocs['memberPrivacyControl/current'], appCheck: { mode: 'REQUIRED', appIds: ['OTHER_APP_ONLY'] } };
+  await a.rejects(() => callPrivacy(makeMemoryDb(mismatchAppIdDocs), 'UID_EF', 'privacySelfSummary', {}, now), e => ['APP_CHECK_INVALID', 'APP_CHECK_REQUIRED'].includes(e.code));
+
+  // 2. Bound confirmPhone validations (reject boolean, stale revision, mismatched phone)
+  await a.rejects(() => callPrivacy(db, 'UID_EF', 'privacySelfPreferenceUpdate', {
+    operationId: op('bad-bool-confirm'),
+    confirmPhone: true
+  }, now + 10), e => e.code === 'COMMAND_PAYLOAD_INVALID');
+  await a.rejects(() => callPrivacy(db, 'UID_EF', 'privacySelfPreferenceUpdate', {
+    operationId: op('bad-rev-confirm'),
+    confirmPhone: { expectedPhone: '+5566999990001', expectedProfileRevision: 99 }
+  }, now + 11), e => e.code === 'REVISION_CONFLICT');
+  await a.rejects(() => callPrivacy(db, 'UID_EF', 'privacySelfPreferenceUpdate', {
+    operationId: op('bad-phone-confirm'),
+    confirmPhone: { expectedPhone: '+5566999999999', expectedProfileRevision: 1 }
+  }, now + 12), e => e.code === 'REVISION_CONFLICT');
+
+  // 3. Domain syncCommunicationPreferences & resolveImageAuthorizationState + 104/116 agreement
+  const domain = createDomain(raw => {
+    const x = JSON.parse(raw);
+    if (x.kind === 'get') return JSON.stringify(docs[x.path] === undefined ? null : encode(docs[x.path]));
+    return 'null';
+  });
+  const syncRes = JSON.parse(domain.run('(now)=>f4MemberPrivacySelf_().syncCommunicationPreferences({schemaVersion:"member-communication-preferences-v1",id:"PES_EF",personId:"PES_EF",revision:1,optionalEnabled:true,categories:{ACADEMIC_EVENTS:true,OPPORTUNITIES_AND_PARTNERSHIPS:true,INSTITUTIONAL_NEWS:true,ALUMNI_AND_RECOGNITION:true},channels:{email:true,portal:true,phoneWhatsapp:true}},{schemaVersion:"m1-memberPrivateProfiles-v2",id:"PES_EF",idPessoa:"PES_EF",revision:2,phone:"+5566999990001",phoneConfirmationStatus:"CONFIRMED",optionalCommunications:false},now,"PES_EF",{optionalChanged:true})', now));
+  a.equal(syncRes.optionalEnabled, false);
+  a.equal(syncRes.channels.email, false);
+  a.equal(syncRes.channels.phoneWhatsapp, false);
+  a.equal(syncRes.categories.ACADEMIC_EVENTS, false);
+  a.equal(syncRes.revision, 2);
+
+  // Admin resetting phone clears confirmation and forces phoneWhatsapp false on sync
+  const adminResetSync = JSON.parse(domain.run('(now)=>f4MemberPrivacySelf_().syncCommunicationPreferences({schemaVersion:"member-communication-preferences-v1",id:"PES_EF",personId:"PES_EF",revision:2,optionalEnabled:true,categories:{ACADEMIC_EVENTS:true},channels:{email:true,portal:true,phoneWhatsapp:true}},{schemaVersion:"m1-memberPrivateProfiles-v2",id:"PES_EF",idPessoa:"PES_EF",revision:3,phone:"+5566988887777",phoneConfirmationStatus:"HISTORICAL_UNCONFIRMED",optionalCommunications:true},now,"PES_EF",{phoneChanged:true})', now));
+  a.equal(adminResetSync.channels.phoneWhatsapp, false);
+  a.equal(adminResetSync.optionalEnabled, true);
+
+  // Agreement check: when optionalEnabled=false is synced via syncCommunicationPreferences and stored,
+  // f4MemberProfileContract_, resolveEffectiveCommunicationState, and canSendOptionalCommunication ALL report false
+  docs['memberCommunicationPreferences/PES_EF'] = syncRes;
+  docs['memberPrivateProfiles/PES_EF'].optionalCommunications = false;
+  const effAfterSync = JSON.parse(domain.run('(now)=>{const get=p=>{const v=JSON.parse(__io(JSON.stringify({kind:"get",path:p})));return v===null?undefined:f4Firestore_().decode(v);};const priv=get("memberPrivateProfiles/PES_EF");const comm=get("memberCommunicationPreferences/PES_EF");const ident=get("memberIdentities/PES_EF");const d={"memberIdentities/PES_EF":ident,"memberPrivateProfiles/PES_EF":priv};const eff=f4MemberPrivacySelf_().resolveEffectiveCommunicationState(priv,comm);const can=f4MemberPrivacySelf_().canSendOptionalCommunication(priv,comm,"ACADEMIC_EVENTS","email");const detail=f4MemberProfileContract_().detail(d,"PES_EF",get);return {eff,can,detailOpt:detail.fields.optionalCommunications};}', now));
+  a.equal(effAfterSync.eff.optionalEnabled, false);
+  a.equal(effAfterSync.can, false);
+  a.equal(effAfterSync.detailOpt, false);
+
+  const enrIds = Object.keys(docs).filter(k => k.startsWith('memberEnrollments/') && docs[k].personId === 'PES_EF').map(k => docs[k].id);
+  const imgAuth = JSON.parse(domain.run('(inp)=>{const get=p=>{const v=JSON.parse(__io(JSON.stringify({kind:"get",path:p})));return v===null?undefined:f4Firestore_().decode(v);};return f4MemberPrivacySelf_().resolveImageAuthorizationState(get,"PES_EF",inp.enrIds);}', { enrIds }));
+  a.equal(imgAuth.effectiveState, 'GRANTED');
+  a.equal(imgAuth.canRevoke, true);
+
+  // 4. member-team-preferences-v2 hide + re-show + photo revoke/restore preserve approvalRef, approvedCategories, biography & links
+  docs['memberDirectoryPreferences/PES_EF'] = {
+    schemaVersion: 'member-team-preferences-v2',
+    revision: 1,
+    publicKey: dirKeyEf,
+    hidden: false,
+    photoUrl: 'https://cdn.example.org/ef.jpg',
+    photoRevoked: false,
+    approvalRef: 'APROV_TEAM_01',
+    approvedCategories: ['MEMBER'],
+    biography: 'Pesquisa em pastagens.',
+    links: [{ label: 'Lattes', url: 'https://lattes.cnpq.br/123456' }]
+  };
+  const v2Hide = await callPrivacy(db, 'UID_EF', 'privacySelfPreferenceUpdate', {
+    operationId: op('v2-hide'),
+    directoryPreferences: { expectedRevision: 1, hidden: true, photoRevoked: true }
+  }, now + 50);
+  a.equal(v2Hide.result.directoryPreferences.hidden, true);
+  a.equal(docs['publicMemberDirectory/' + dirKeyEf], undefined);
+  a.equal(docs['memberDirectoryPreferences/PES_EF'].approvalRef, 'APROV_TEAM_01');
+  a.deepEqual(docs['memberDirectoryPreferences/PES_EF'].approvedCategories, ['MEMBER']);
+  a.equal(docs['memberDirectoryPreferences/PES_EF'].biography, 'Pesquisa em pastagens.');
+
+  const v2Show = await callPrivacy(db, 'UID_EF', 'privacySelfPreferenceUpdate', {
+    operationId: op('v2-show'),
+    directoryPreferences: { expectedRevision: 2, hidden: false, photoRevoked: false }
+  }, now + 60);
+  a.equal(v2Show.result.directoryPreferences.hidden, false);
+  a.equal(docs['publicMemberDirectory/' + dirKeyEf].photoUrl, 'https://cdn.example.org/ef.jpg');
+  a.equal(docs['memberDirectoryPreferences/PES_EF'].approvalRef, 'APROV_TEAM_01');
+  a.deepEqual(docs['memberDirectoryPreferences/PES_EF'].approvedCategories, ['MEMBER']);
+
+  // 5. Presentation multi-submission & projection rebuild preservation
+  docs['presentationMaterialSubmissions/SUB_EF_PUBLISHED_OLD'] = {
+    id: 'SUB_EF_PUBLISHED_OLD',
+    presentationRef: { kind: 'presentation', id: 'APR_EF_1' },
+    personRef: { kind: 'person', id: 'PES_EF' },
+    cycleRef: { kind: 'cycle', id: 'CYC_2026_1' },
+    submittedAt: now - 300000,
+    notes: 'Submissao publicada anteriormente',
+    publicAvailabilityAuthorization: {
+      authorized: true,
+      meaning: 'PUBLIC_MATERIAL_AVAILABILITY_GRANTED',
+      instrumentId: 'DOC_PA',
+      versionId: 'VER_PA_1',
+      versionBindingKey: 'BIND_PA_1',
+      versionNumber: '1.0',
+      purposeId: 'PRESENTATION_MATERIAL_PUBLIC_AVAILABILITY',
+      recordedAt: now - 300000
+    }
+  };
+  docs['publicPresentationMaterials/APR_EF_1'].submissionId = 'SUB_EF_PUBLISHED_OLD';
+  docs['publicPresentations/APR_EF_1'].submissionId = 'SUB_EF_PUBLISHED_OLD';
+  const sumBeforeRev = await callPrivacy(db, 'UID_EF', 'privacySelfSummary', {}, now + 65);
+  const subOldItem = sumBeforeRev.result.presentationAuthorizations.find(x => x.submissionId === 'SUB_EF_PUBLISHED_OLD');
+  a.ok(subOldItem);
+  a.equal(subOldItem.isPublishedSubmission, true);
+  a.equal(subOldItem.isCurrentSubmission, false);
+
+  const revSub1 = await callPrivacy(db, 'UID_EF', 'privacySelfPresentationAvailabilityRevoke', {
+    operationId: op('rev-apr1-published-old'),
+    presentationId: 'APR_EF_1',
+    submissionId: 'SUB_EF_PUBLISHED_OLD'
+  }, now + 70);
+  a.equal(revSub1.result.effectiveStatus, 'REVOKED');
+  a.equal(docs['publicPresentationMaterials/APR_EF_1'], undefined);
+  a.equal(docs['publicPresentations/APR_EF_1'].materialUrl ?? null, null);
+  a.equal(docs['publicPresentations/APR_EF_1'].materialPubliclyAvailable, false);
+  a.equal(docs['publicPresentationMaterials/APR_EF_2'].authorized, true, 'Independent presentation material must stay active');
+  a.equal(docs['publicPresentations/APR_EF_2'].materialPubliclyAvailable, true, 'Independent public presentation must stay active');
+
+  // 6. Export allowlist, canonical profileCorrections projection & indirect ownership verification
+  const corrId = op('corr-canon-1');
+  docs['memberProfileCorrectionIndexes/PES_EF'] = {
+    schemaVersion: 'member-profile-corrections-index-v1',
+    id: 'PES_EF',
+    revision: 1,
+    requestIds: [corrId],
+    activeByField: {}
+  };
+  docs['memberProfileCorrections/' + corrId] = {
+    schemaVersion: 'member-profile-correction-v1',
+    id: corrId,
+    personId: 'PES_EF',
+    revision: 2,
+    field: 'courseId',
+    previousValue: 'AGRONOMIA_ANTIGO',
+    proposedValue: 'CRS_AGRO',
+    baseValueHash: sha('AGRONOMIA_ANTIGO'),
+    status: 'APLICADA',
+    createdAt: now - 50000,
+    updatedAt: now - 40000,
+    history: [
+      { operationId: op('corr-sub'), actorUid: 'UID_EF', action: 'SUBMIT', at: now - 50000, reason: 'Curso atualizado' },
+      { operationId: op('corr-app'), actorUid: 'UID_ADMIN_THIRD_PARTY', action: 'APPLY', at: now - 40000, reason: 'Deferido pela Secretaria' }
+    ]
+  };
+  docs['activityJustifications/JUST_OTHER'] = {
+    schemaVersion: 'activity-justification-v1',
+    id: 'JUST_OTHER',
+    ownerPersonRef: 'PES_OUTRO',
+    reason: 'SEGREDO_TERCEIRO_JUSTIFICATIVA',
+    state: 'APPROVED'
+  };
+  docs['activityJustifications/JUST_EF_1'].unallowedLeakProp = 'LEAK_TEST_SHOULD_NOT_EXPORT';
+  docs['memberCommunicationPreferences/PES_EF'].extraSecret = 'LEAK_COMM_SECRET';
+  docs['activityAttendance/ATT_EF_1'].pendingJustificationRef = { kind: 'justification', id: 'JUST_OTHER' };
+  const expChecked = await callPrivacy(db, 'UID_EF', 'privacySelfExport', {}, now + 80);
+  const expJson = JSON.stringify(expChecked.result);
+  a.equal(expJson.includes('LEAK_TEST_SHOULD_NOT_EXPORT'), false);
+  a.equal(expJson.includes('LEAK_COMM_SECRET'), false);
+  a.equal(expJson.includes('SEGREDO_TERCEIRO_JUSTIFICATIVA'), false);
+  a.equal(expChecked.result.activitiesAndWorkflows.profileCorrections.length, 1);
+  const corrExp = expChecked.result.activitiesAndWorkflows.profileCorrections[0];
+  a.equal(corrExp.previousValue, 'AGRONOMIA_ANTIGO');
+  a.equal(corrExp.proposedValue, 'CRS_AGRO');
+  a.equal(corrExp.history.length, 2);
+  a.equal(corrExp.history[1].action, 'APPLY');
+  a.equal(corrExp.history[1].reason, 'Deferido pela Secretaria');
+  a.equal(Object.hasOwn(corrExp.history[1], 'actorUid'), false);
+  a.equal(expChecked.result.activitiesAndWorkflows.justifications.length, 1);
+  a.ok(expChecked.result.coverageAndLimitations.omittedUnownedCount >= 1);
+  a.equal(typeof expChecked.result.coverageAndLimitations.truncated.attendance, 'boolean');
+
+  // 7. v2 directory approvedCategories=['MEMBER'] preserves category='MEMBRO' and omits DIRETORIA roles even for current director
+  const seedDocs = require('./fixtures.cjs').seed().docs;
+  for (const [k, v] of Object.entries(seedDocs)) {
+    if (k.startsWith('memberRoleCatalog/')) docs[k] = decode({ mapValue: v });
+  }
+  const tplFn = decode({ mapValue: seedDocs['memberFunctions/VIG-001'] });
+  docs['memberFunctions/FN_EF_DIR'] = { ...tplFn, id: 'FN_EF_DIR', idPessoa: 'PES_EF', idVinculo: 'V_PES_EF', startDate: '2026-01-01', endDatePlanned: '2027-12-31', endDateReal: null };
+  docs['memberAggregateHeads/PES_EF'].paths = [...docs['memberAggregateHeads/PES_EF'].paths, 'memberFunctions/FN_EF_DIR'];
+  const v2DirMemberOnly = await callPrivacy(db, 'UID_EF', 'privacySelfPreferenceUpdate', {
+    operationId: op('v2-dir-member-only'),
+    directoryPreferences: { expectedRevision: 3, hidden: false, photoRevoked: true }
+  }, now + 90);
+  a.equal(v2DirMemberOnly.result.directoryPreferences.hidden, false);
+  a.equal(docs['publicMemberDirectory/' + dirKeyEf].category, 'MEMBRO');
+  a.deepEqual(docs['publicMemberDirectory/' + dirKeyEf].functions, []);
 });
