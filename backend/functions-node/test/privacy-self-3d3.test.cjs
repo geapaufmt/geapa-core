@@ -787,6 +787,13 @@ test('3D.3-05 & 3D.3-06: Art. 18 JSON export excludes secrets/third-party intern
   a.equal(revEg.result.effectiveStatus, 'REVOKED');
   a.equal(docs['publicPresentationMaterials/APR_EG_1'], undefined);
 
-  // EGRESSO MUST still be denied active-member MEMBERS_SELF_UPDATE in Core f4MemberAuthz_
+  // EGRESSO MUST still be denied active-member MEMBERS_SELF_UPDATE and MEMBERS_VOLUNTARY_REQUEST in Core f4MemberAuthz_
   a.throws(() => domain.run('(now)=>{const get=p=>{const v=JSON.parse(__io(JSON.stringify({kind:"get",path:p})));return v===null?undefined:f4Firestore_().decode(v);};const F=f4Firestore_();return f4MemberAuthz_().authorize(get,{schemaVersion:"member-authz-request-v13",uid:"UID_EG",kind:"SELF",capability:"MEMBERS_SELF_UPDATE",sourceId:"POL_SELF_UPDATE",functionId:null,actorScope:null,expected:{authorityEpoch:1,policyEpoch:1,readAuthzEpoch:1,subjectEpoch:1,bindingVersion:1,personRevision:1,authorizationRevision:1},tokenExpiresAt:F.Timestamp.fromMillis(now+60000),admissionExpiresAt:F.Timestamp.fromMillis(now+60000),target:{personId:"PES_EG",scopeKey:null,boardId:null,roleKey:null,resources:["memberPrivateProfiles/PES_EG"],caseId:null,purpose:null,fieldMask:["nickname"],linkId:null,effect:null,effectiveDate:null},evidenceRefs:[]},now);}', now), /Error/);
+  a.throws(() => domain.run('(now)=>{const get=p=>{const v=JSON.parse(__io(JSON.stringify({kind:"get",path:p})));return v===null?undefined:f4Firestore_().decode(v);};const F=f4Firestore_();return f4MemberAuthz_().authorize(get,{schemaVersion:"member-authz-request-v13",uid:"UID_EG",kind:"SELF",capability:"MEMBERS_VOLUNTARY_REQUEST",sourceId:"POL_SELF_UPDATE",functionId:null,actorScope:null,expected:{authorityEpoch:1,policyEpoch:1,readAuthzEpoch:1,subjectEpoch:1,bindingVersion:1,personRevision:1,authorizationRevision:1},tokenExpiresAt:F.Timestamp.fromMillis(now+60000),admissionExpiresAt:F.Timestamp.fromMillis(now+60000),target:{personId:"PES_EG",scopeKey:null,boardId:null,roleKey:null,resources:[],caseId:null,purpose:null,fieldMask:[],linkId:null,effect:null,effectiveDate:null},evidenceRefs:[]},now);}', now), /Error/);
+
+  // 11th privacySelfExport within 10m window fails closed with RATE_LIMIT_EXCEEDED
+  for (let i = 2; i <= 10; i++) {
+    await callPrivacy(db, 'UID_EF', 'privacySelfExport', {}, now + 100 + i);
+  }
+  await a.rejects(() => callPrivacy(db, 'UID_EF', 'privacySelfExport', {}, now + 120), e => e.code === 'RATE_LIMIT_EXCEEDED');
 });
