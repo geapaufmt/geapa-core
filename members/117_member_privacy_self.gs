@@ -575,6 +575,16 @@ function f4MemberPrivacySelf_(){
      const dir=f4MemberDirectory_();
      const vGet=p=>p===prefPath?v1CompatPref:(Object.hasOwn(touched,p)?touched[p]:get(p));
      const plan=dir.project(vGet,id,now);
+     if(!plan.deletePaths.length&&plan.documents[pubPath]&&teamProj.dto){
+      const allowBoard=Array.isArray(teamProj.dto.categories)&&teamProj.dto.categories.includes('BOARD');
+      const allowedRoles=Array.isArray(teamProj.dto.roles)?[...new Set(teamProj.dto.roles.map(r=>String(r.roleKey||'').replaceAll('_',' ')).filter(Boolean))]:[];
+      if(!allowBoard){
+       plan.documents[pubPath]={...plan.documents[pubPath],category:'MEMBRO',functions:allowedRoles};
+      }else{
+       plan.documents[pubPath]={...plan.documents[pubPath],functions:allowedRoles};
+      }
+      if(plan.documents[proofPath])plan.documents[proofPath]={...plan.documents[proofPath],dto:plan.documents[pubPath]};
+     }
      const idxOld=get('publicMemberDirectoryIndex/current');
      const keys=new Set(idxOld?.keys||[]);
      if(plan.deletePaths.length)keys.delete(pubKey);else keys.add(pubKey);
@@ -942,7 +952,11 @@ function f4MemberPrivacySelf_(){
   for(const cid of (corrIx?.requestIds||[]).slice(-100)){
    const cDoc=get('memberProfileCorrections/'+cid);
    if(cDoc&&cDoc.personId===id){
-    corrRows.push(exportPick(cDoc,['id','field','status','currentValue','requestedValue','justification','createdAt','submittedAt','decidedAt','decisionReason']));
+    const safeHistory=Array.isArray(cDoc.history)?cDoc.history.map(h=>exportPick(h,['action','at','reason'])):[];
+    corrRows.push({
+     ...exportPick(cDoc,['id','field','status','previousValue','proposedValue','createdAt','updatedAt']),
+     history:safeHistory
+    });
    }
   }
 

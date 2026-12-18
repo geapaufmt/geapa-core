@@ -979,7 +979,32 @@ test('3D.3-R: single communication authority, bound phone confirmation, v2 direc
   a.equal(docs['publicPresentationMaterials/APR_EF_2'].authorized, true, 'Independent presentation material must stay active');
   a.equal(docs['publicPresentations/APR_EF_2'].materialPubliclyAvailable, true, 'Independent public presentation must stay active');
 
-  // 6. Export allowlist & indirect ownership verification (omittedUnownedCount for activityJustifications)
+  // 6. Export allowlist, canonical profileCorrections projection & indirect ownership verification
+  const corrId = op('corr-canon-1');
+  docs['memberProfileCorrectionIndexes/PES_EF'] = {
+    schemaVersion: 'member-profile-corrections-index-v1',
+    id: 'PES_EF',
+    revision: 1,
+    requestIds: [corrId],
+    activeByField: {}
+  };
+  docs['memberProfileCorrections/' + corrId] = {
+    schemaVersion: 'member-profile-correction-v1',
+    id: corrId,
+    personId: 'PES_EF',
+    revision: 2,
+    field: 'courseId',
+    previousValue: 'AGRONOMIA_ANTIGO',
+    proposedValue: 'CRS_AGRO',
+    baseValueHash: sha('AGRONOMIA_ANTIGO'),
+    status: 'APLICADA',
+    createdAt: now - 50000,
+    updatedAt: now - 40000,
+    history: [
+      { operationId: op('corr-sub'), actorUid: 'UID_EF', action: 'SUBMIT', at: now - 50000, reason: 'Curso atualizado' },
+      { operationId: op('corr-app'), actorUid: 'UID_ADMIN_THIRD_PARTY', action: 'APPLY', at: now - 40000, reason: 'Deferido pela Secretaria' }
+    ]
+  };
   docs['activityJustifications/JUST_OTHER'] = {
     schemaVersion: 'activity-justification-v1',
     id: 'JUST_OTHER',
@@ -995,7 +1020,28 @@ test('3D.3-R: single communication authority, bound phone confirmation, v2 direc
   a.equal(expJson.includes('LEAK_TEST_SHOULD_NOT_EXPORT'), false);
   a.equal(expJson.includes('LEAK_COMM_SECRET'), false);
   a.equal(expJson.includes('SEGREDO_TERCEIRO_JUSTIFICATIVA'), false);
+  a.equal(expChecked.result.activitiesAndWorkflows.profileCorrections.length, 1);
+  const corrExp = expChecked.result.activitiesAndWorkflows.profileCorrections[0];
+  a.equal(corrExp.previousValue, 'AGRONOMIA_ANTIGO');
+  a.equal(corrExp.proposedValue, 'CRS_AGRO');
+  a.equal(corrExp.history.length, 2);
+  a.equal(corrExp.history[1].action, 'APPLY');
+  a.equal(corrExp.history[1].reason, 'Deferido pela Secretaria');
+  a.equal(Object.hasOwn(corrExp.history[1], 'actorUid'), false);
   a.equal(expChecked.result.activitiesAndWorkflows.justifications.length, 1);
   a.ok(expChecked.result.coverageAndLimitations.omittedUnownedCount >= 1);
   a.equal(typeof expChecked.result.coverageAndLimitations.truncated.attendance, 'boolean');
+
+  // 7. v2 directory approvedCategories=['MEMBER'] preserves category='MEMBRO' and omits DIRETORIA roles even for current director
+  docs['memberGovernanceBoards/DIR-001'] = { schemaVersion: 'm1-memberGovernanceBoards-v1', id: 'DIR-001', revision: 1, origin: 'SYN_ORIGIN', boardKey: 'DIRETORIA_SYN', startDate: '2026-01-01', endDate: '2027-12-31' };
+  docs['memberGovernanceTerms/VIG-001'] = { schemaVersion: 'm1-memberGovernanceTerms-v1', id: 'VIG-001', revision: 1, origin: 'SYN_ORIGIN', idDiretoria: 'DIR-001', idTermo: 'VIG-001', roleKey: 'DIRETOR_ADMINISTRATIVO', group: 'DIRETORIA', startDate: '2026-01-01', endDate: '2027-12-31' };
+  docs['memberFunctions/FN_EF_DIR'] = { schemaVersion: 'm1-memberFunctions-v1', id: 'FN_EF_DIR', revision: 1, origin: 'SYN_ORIGIN', idPessoa: 'PES_EF', idDiretoria: 'DIR-001', idTermo: 'VIG-001', roleKey: 'DIRETOR_ADMINISTRATIVO', group: 'DIRETORIA', startDate: '2026-01-01', endDatePlanned: '2027-12-31', endDateReal: null };
+  docs['memberAggregateHeads/PES_EF'].paths = [...docs['memberAggregateHeads/PES_EF'].paths, 'memberFunctions/FN_EF_DIR'];
+  const v2DirMemberOnly = await callPrivacy(db, 'UID_EF', 'privacySelfPreferenceUpdate', {
+    operationId: op('v2-dir-member-only'),
+    directoryPreferences: { expectedRevision: 3, hidden: false, photoRevoked: true }
+  }, now + 90);
+  a.equal(v2DirMemberOnly.result.directoryPreferences.hidden, false);
+  a.equal(docs['publicMemberDirectory/' + dirKeyEf].category, 'MEMBRO');
+  a.deepEqual(docs['publicMemberDirectory/' + dirKeyEf].functions, []);
 });
