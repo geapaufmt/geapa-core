@@ -903,9 +903,10 @@ test('3D.3-R: single communication authority, bound phone confirmation, v2 direc
   a.equal(effAfterSync.can, false);
   a.equal(effAfterSync.detailOpt, false);
 
-  const imgAuth = JSON.parse(domain.run('(now)=>{const get=p=>{const v=JSON.parse(__io(JSON.stringify({kind:"get",path:p})));return v===null?undefined:f4Firestore_().decode(v);};return f4MemberPrivacySelf_().resolveImageAuthorizationState(get,"PES_EF",now);}', now));
-  a.equal(imgAuth.status, 'GRANTED');
-  a.equal(imgAuth.allowsPublicPhoto, true);
+  const enrIds = Object.keys(docs).filter(k => k.startsWith('memberEnrollments/') && docs[k].personId === 'PES_EF').map(k => docs[k].id);
+  const imgAuth = JSON.parse(domain.run('(inp)=>{const get=p=>{const v=JSON.parse(__io(JSON.stringify({kind:"get",path:p})));return v===null?undefined:f4Firestore_().decode(v);};return f4MemberPrivacySelf_().resolveImageAuthorizationState(get,"PES_EF",inp.enrIds);}', { enrIds }));
+  a.equal(imgAuth.effectiveState, 'GRANTED');
+  a.equal(imgAuth.canRevoke, true);
 
   // 4. member-team-preferences-v2 hide + re-show + photo revoke/restore preserve approvalRef, approvedCategories, biography & links
   docs['memberDirectoryPreferences/PES_EF'] = {
@@ -987,18 +988,17 @@ test('3D.3-R: single communication authority, bound phone confirmation, v2 direc
   docs['activityJustifications/JUST_OTHER'] = {
     schemaVersion: 'activity-justification-v1',
     id: 'JUST_OTHER',
-    idPessoa: 'PES_OUTRO',
-    meetingId: 'REU_2026_02',
+    ownerPersonRef: 'PES_OUTRO',
     reason: 'SEGREDO_TERCEIRO_JUSTIFICATIVA',
-    status: 'APPROVED'
+    state: 'APPROVED'
   };
   docs['memberPrivateProfiles/PES_EF'].unallowedLeakProp = 'LEAK_TEST_SHOULD_NOT_EXPORT';
-  docs['memberPrivateProfiles/PES_EF'].justificationRefs = ['JUST_1', 'JUST_OTHER'];
+  docs['activityAttendance/ATT_EF_1'].pendingJustificationRef = { kind: 'justification', id: 'JUST_OTHER' };
   const expChecked = await callPrivacy(db, 'UID_EF', 'privacySelfExport', {}, now + 80);
   const expJson = JSON.stringify(expChecked.result);
   a.equal(expJson.includes('LEAK_TEST_SHOULD_NOT_EXPORT'), false);
   a.equal(expJson.includes('SEGREDO_TERCEIRO_JUSTIFICATIVA'), false);
   a.equal(expChecked.result.activitiesAndWorkflows.justifications.length, 1);
-  a.ok(expChecked.result.coverage.omittedUnownedCount >= 1);
-  a.equal(typeof expChecked.result.truncated.justifications, 'boolean');
+  a.ok(expChecked.result.coverageAndLimitations.omittedUnownedCount >= 1);
+  a.equal(typeof expChecked.result.coverageAndLimitations.truncated.attendance, 'boolean');
 });
