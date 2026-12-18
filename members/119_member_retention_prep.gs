@@ -172,10 +172,11 @@ function f4MemberRetentionPrep_(){
   }
   const links=M.rows(d,'memberLinks');
   const events=M.rows(d,'memberEvents');
-  const hasDismissalEvent=events.some(ev=>ev.effect==='DESLIGAMENTO');
-  // EGRESSO/DESLIGADO links in GEAPA may represent terminal status with startDate+exitDate, closed endDate, or DESLIGAMENTO event.
-  const hasActiveMemberLink=links.some(lk=>['MEMBRO_EFETIVO','MEMBRO_INGRESSANTE'].includes(lk.type)&&!lk.endDate&&!lk.exitDate&&!(state.state==='DESLIGADO'&&hasDismissalEvent));
-  const hasTerminalEvidence=(state.state==='DESLIGADO'&&hasDismissalEvent)||links.some(lk=>(TERMINAL_STATES.includes(lk.type)&&typeof lk.startDate==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(lk.startDate))||(typeof lk.endDate==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(lk.endDate))||(typeof lk.exitDate==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(lk.exitDate)));
+  // Scope effective, non-superseded DESLIGAMENTO events to their exact idVinculo (never exempt a different/future link).
+  const supersededIds=new Set(events.filter(ev=>ev.supersedes).map(ev=>ev.supersedes));
+  const dismissedLinkIds=new Set(events.filter(ev=>ev.effect==='DESLIGAMENTO'&&!supersededIds.has(ev.id)&&ev.idVinculo&&typeof ev.effectiveDate==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(ev.effectiveDate)&&C.civilStart(ev.effectiveDate)<=now).map(ev=>ev.idVinculo));
+  const hasActiveMemberLink=links.some(lk=>['MEMBRO_EFETIVO','MEMBRO_INGRESSANTE'].includes(lk.type)&&!lk.endDate&&!lk.exitDate&&!(state.state==='DESLIGADO'&&dismissedLinkIds.has(lk.id)));
+  const hasTerminalEvidence=(state.state==='DESLIGADO'&&dismissedLinkIds.size>0)||links.some(lk=>(TERMINAL_STATES.includes(lk.type)&&typeof lk.startDate==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(lk.startDate))||(typeof lk.endDate==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(lk.endDate))||(typeof lk.exitDate==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(lk.exitDate)));
   if(!links.length||hasActiveMemberLink||!hasTerminalEvidence){
    blockers.push('LINK_TERMINATION_UNVERIFIED');
   }

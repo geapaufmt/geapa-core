@@ -355,6 +355,16 @@ test('3D.5 A1: canonical DESLIGADO (state.blocked=true) remains eligible for RET
   docs[`memberEvents/EV_DESL`] = { schemaVersion: 'm1-memberEvents-v1', id: 'EV_DESL', revision: 1, origin: 'SYNTHETIC_3D5', idPessoa: pid, idVinculo: 'L_DESL', type: 'DESLIGAMENTO', effect: 'DESLIGAMENTO', effectiveDate: '2026-05-31', endDate: null, supersedes: null, correctionPath: null, prior: null };
   docs[`memberAggregateHeads/${pid}`] = { schemaVersion: 'm11-head-v1', id: pid, kind: 'PERSON', revision: 1, paths: [`memberIdentities/${pid}`, `memberPrivateProfiles/${pid}`, 'memberIdentifiers/ID_CPF_DESL', 'memberIdentifiers/ID_RGA_DESL', 'memberIdentifiers/ID_MAIL_DESL', 'memberLinks/L_DESL', 'memberEvents/EV_DESL'] };
 
+  // P1 guard: a future open-ended MEMBRO_EFETIVO link MUST block even if a previous link was dismissed!
+  docs[`memberLinks/L_FUTURE`] = { schemaVersion: 'm1-memberLinks-v1', id: 'L_FUTURE', revision: 1, origin: 'SYNTHETIC_3D5', idPessoa: pid, type: 'MEMBRO_EFETIVO', startDate: '2027-01-01', endDate: null, exitDate: null };
+  docs[`memberAggregateHeads/${pid}`].paths.push('memberLinks/L_FUTURE');
+  const blockedFuture = await evaluateRetentionReadiness(db, pid, { now, certificationClear: true, administrativeHoldClear: true });
+  a.equal(blockedFuture.cpf.status, 'BLOCKED');
+  a.ok(blockedFuture.cpf.blockers.includes('LINK_TERMINATION_UNVERIFIED'));
+  a.equal(blockedFuture.rga.status, 'BLOCKED');
+  delete docs[`memberLinks/L_FUTURE`];
+  docs[`memberAggregateHeads/${pid}`].paths = docs[`memberAggregateHeads/${pid}`].paths.filter(p => p !== 'memberLinks/L_FUTURE');
+
   const ready = await evaluateRetentionReadiness(db, pid, { now, certificationClear: true, administrativeHoldClear: true });
   a.equal(ready.cpf.state, 'DESLIGADO');
   a.equal(ready.cpf.status, 'READY_FOR_CPF_PURGE');
