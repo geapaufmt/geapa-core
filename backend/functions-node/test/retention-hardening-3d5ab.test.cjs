@@ -1,14 +1,39 @@
 'use strict';
 
-const test = require('node:test');
+const { test, after } = require('node:test');
 const a = require('node:assert/strict');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+
+const savedEnv = {};
+const emuEnv = {
+  GEAPA_RUNTIME: 'EMULATOR',
+  GEAPA_PILOT_MODE: 'SHARED_DEV',
+  GCLOUD_PROJECT: 'demo-geapa-functions-local',
+  FUNCTIONS_EMULATOR: 'true',
+  FIRESTORE_EMULATOR_HOST: '127.0.0.1:8187',
+  FIREBASE_AUTH_EMULATOR_HOST: '127.0.0.1:9197',
+  GEAPA_MEMBERS_ENABLED: 'true',
+  GEAPA_ACT_READERS_ENABLED: 'true'
+};
+for (const [k, v] of Object.entries(emuEnv)) {
+  savedEnv[k] = process.env[k];
+  if (!process.env[k]) process.env[k] = v;
+}
+after(() => {
+  for (const [k, v] of Object.entries(savedEnv)) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+});
+
 const { Timestamp } = require('firebase-admin/firestore');
 const { createDomain } = require('../src/domain.cjs');
-const { encode } = require('../src/firestore.cjs');
+const { encode, decode } = require('../src/firestore.cjs');
+const { PROJECT, DEMO } = require('../src/environment.cjs');
+const { seed } = require('./fixtures.cjs');
 const {
   evaluateRetentionReadiness,
   runSyntheticPurge,
@@ -27,105 +52,100 @@ const op = s => crypto.createHash('sha256').update(s).digest('hex').slice(0, 32)
 const sha = v => crypto.createHash('sha256').update(JSON.stringify(v)).digest('hex');
 
 function makeMemoryDb(docs) {
-  function snap(p) {
-    const val = docs[p];
-    return { exists: val !== undefined, id: p.split('/').pop(), data: () => (val === undefined ? undefined : val) };
+  const cloneDoc = v => (v === undefined ? undefined : decode(encode(v)));
+  const deepEq = (x, y) => JSON.stringify(x) === JSON.stringify(y);
+  function filterMatch(data, wheres) {
+    return wheres.every(w => {
+      if (w.op === '==' || w.op === 'EQUAL') {
+        const val = data?.[w.field];
+        return val === w.value || (val && w.value && typeof val === 'object' && deepEq(val, w.value));
+      }
+      return true;
+    });
   }
-  const db = {
-    doc: p => ({ path: p, get: async () => snap(p) }),
-    collection: col => ({
-      where(field, _op, val) {
-        return {
-          _filters: [{ field, val }],
-          where(f2, _o2, v2) { this._filters.push({ field: f2, val: v2 }); return this; },
-          orderBy() { return this; },
-          limit() { return this; },
-          async get() {
-            const matches = Object.keys(docs)
-              .filter(k => k.startsWith(col + '/') && !k.slice(col.length + 1).includes('/'))
-              .filter(k => this._filters.every(f => docs[k]?.[f.field] === f.val))
-              .sort()
-              .map(k => ({ id: k.slice(col.length + 1), data: () => docs[k], ref: { path: k } }));
-            return { empty: matches.length === 0, docs: matches };
-          }
-        };
-      },
-      orderBy() { return { limit() { return { async get() { return { empty: true, docs: [] }; } }; } }; }
+  function makeQuery(collection, wheres = [], limitVal = 500, startAfterPath = null) {
+    return {
+      where(field, opName, value) { return makeQuery(collection, [...wheres, { field, op: opName, value }], limitVal, startAfterPath); },
+      orderBy() { return makeQuery(collection, wheres, limitVal, startAfterPath); },
+      startAfter(cursor) { return makeQuery(collection, wheres, limitVal, cursor?.ref?.path || cursor?.path || null); },
+      limit(n) { return makeQuery(collection, wheres, n, startAfterPath); },
+      async get() {
+        const prefix = collection + '/';
+        const matched = Object.entries(docs)
+          .filter(([k]) => k.startsWith(prefix) && !k.slice(prefix.length).includes('/'))
+          .sort(([aKey], [bKey]) => (aKey < bKey ? -1 : aKey > bKey ? 1 : 0))
+          .filter(([k, v]) => v && filterMatch(v, wheres) && (!startAfterPath || k > startAfterPath))
+          .slice(0, limitVal)
+          .map(([k, v]) => ({ id: k.slice(prefix.length), ref: { path: k }, data: () => cloneDoc(v), updateTime: Timestamp.fromMillis(1000) }));
+        return { docs: matched, size: matched.length, empty: matched.length === 0 };
+      }
+    };
+  }
+  return {
+    projectId: DEMO || PROJECT,
+    collection: col => makeQuery(col),
+    doc: pathStr => ({
+      path: pathStr,
+      async get() {
+        const v = docs[pathStr];
+        return { exists: v !== undefined, ref: { path: pathStr }, data: () => cloneDoc(v), updateTime: Timestamp.fromMillis(1000) };
+      }
     }),
+    async getAll(...refs) {
+      return refs.map(r => {
+        const v = docs[r.path];
+        return { exists: v !== undefined, ref: { path: r.path }, data: () => cloneDoc(v), updateTime: Timestamp.fromMillis(1000) };
+      });
+    },
     async runTransaction(fn) {
-      const staged = new Map();
+      const staged = [];
       const tx = {
-        get: async ref => {
-          const p = typeof ref === 'string' ? ref : ref.path;
-          if (staged.has(p)) {
-            const sv = staged.get(p);
-            return { exists: sv !== null, id: p.split('/').pop(), data: () => (sv === null ? undefined : sv) };
+        get: async target => {
+          if (target?.path) {
+            const v = docs[target.path];
+            return { exists: v !== undefined, ref: { path: target.path }, data: () => cloneDoc(v), updateTime: Timestamp.fromMillis(1000) };
           }
-          return snap(p);
+          return target.get();
         },
-        set: (ref, data) => staged.set(typeof ref === 'string' ? ref : ref.path, data),
-        update: (ref, data) => {
-          const p = typeof ref === 'string' ? ref : ref.path;
-          staged.set(p, { ...(staged.get(p) ?? docs[p]), ...data });
-        },
-        delete: ref => staged.set(typeof ref === 'string' ? ref : ref.path, null)
+        getAll: async (...refs) => refs.map(r => {
+          const v = docs[r.path];
+          return { exists: v !== undefined, ref: { path: r.path }, data: () => cloneDoc(v), updateTime: Timestamp.fromMillis(1000) };
+        }),
+        set: (ref, data) => staged.push({ op: 'set', path: ref.path, data: cloneDoc(data) }),
+        update: (ref, data) => staged.push({ op: 'update', path: ref.path, data: cloneDoc(data) }),
+        delete: ref => staged.push({ op: 'delete', path: ref.path })
       };
       const out = await fn(tx);
-      for (const [p, v] of staged.entries()) {
-        if (v === null) delete docs[p];
-        else docs[p] = v;
+      for (const s of staged) {
+        if (s.op === 'delete') delete docs[s.path];
+        else if (s.op === 'update') docs[s.path] = { ...(docs[s.path] || {}), ...s.data };
+        else docs[s.path] = s.data;
       }
       return out;
     }
   };
-  return db;
 }
 
-function makeBaseDocs(now) {
-  const ts = ms => Timestamp.fromMillis(ms);
-  const docs = {
-    'retentionPrepControl/current': {
-      schemaVersion: 'retention-prep-control-v1',
-      projectId: 'geapa-convergencia-dev',
-      enabled: true,
-      prodPurgeBlocked: true
-    },
-    'memberAuthorityControl/MEMBERS': {
-      schemaVersion: 'member-authority-control-v1',
-      id: 'MEMBERS',
-      revision: 1,
-      epoch: 1,
-      policyEpoch: 1,
-      readAuthzEpoch: 1,
-      environment: 'DEV',
-      projectId: 'geapa-convergencia-dev',
-      state: 'ACTIVE',
-      selfReadPolicy: { enabled: true, eligibleStates: ['MEMBRO_EFETIVO', 'MEMBRO_INGRESSANTE', 'EGRESSO'] },
-      governance: { directors: [] }
-    },
-    'memberCourseCatalog/CRS_AGRO': {
-      schemaVersion: 'member-course-v1',
-      id: 'CRS_AGRO',
-      revision: 1,
-      active: true,
-      name: 'Agronomia',
-      institution: 'UFMT',
-      campus: 'Cuiabá',
-      rgaRequired: true
-    },
-    'portalReaderControl/current': {
-      schemaVersion: 'portal-reader-control-v1',
-      id: 'current',
-      generation: 1,
-      enabled: true,
-      updatedAt: ts(now)
-    },
-    'portalReaderResourceFences/members_operations': {
-      schemaVersion: 'portal-reader-resource-fence-v1',
-      id: 'members_operations',
-      revision: 1,
-      updatedAt: ts(now)
-    }
+function makeBaseDocs() {
+  const s = seed();
+  const docs = {};
+  for (const [k, v] of Object.entries(s.docs)) docs[k] = decode({ mapValue: v });
+  const now = s.now;
+  docs['retentionPrepControl/current'] = {
+    schemaVersion: 'retention-prep-control-v1',
+    projectId: PROJECT,
+    executor: 'SYNTHETIC_LOCAL',
+    enabled: true,
+    prodPurgeBlocked: true
+  };
+  docs['memberCourseCatalog/CRS_AGRO'] = {
+    schemaVersion: 'member-course-catalog-v1',
+    id: 'CRS_AGRO',
+    revision: 1,
+    active: true,
+    name: 'Agronomia',
+    institution: 'UFMT',
+    campus: 'Sinop'
   };
 
   const cpfVal = '52998224725';
@@ -179,12 +199,11 @@ function makeBaseDocs(now) {
   docs['memberAdmissionApprovalIndexes/AP_' + apDigest.slice(0, 40)] = { schemaVersion: 'member-admission-approval-index-v1', id: 'AP_' + apDigest.slice(0, 40), personId: 'PES_3D5_OK', revision: 1, registrationDigest: apDigest, approvalIds: ['AP_3D5_OK'] };
   docs['memberAdmissionApprovals/AP_OTHER_PERSON'] = { schemaVersion: 'member-admission-approval-v1', id: 'AP_OTHER_PERSON', personId: 'PES_OTHER', active: false, revision: 1, registrationDigest: sha({ email: 'other@example.invalid', rga: '202299999999' }) };
 
-  return { docs, cpfVal, rgaVal, emailVal, cpfClaim, rgaClaim, apDigest };
+  return { docs, now, cpfVal, rgaVal, emailVal, cpfClaim, rgaClaim, apDigest };
 }
 
 test('3D.5 A1/A2: ownership mismatch, external approval spoofing, positive confirmation flags and RET-03 vs RET-05 inventory reconciliation', async () => {
-  const now = Date.UTC(2026, 11, 18, 12, 0, 0);
-  const { docs } = makeBaseDocs(now);
+  const { docs, now } = makeBaseDocs();
   const db = makeMemoryDb(docs);
 
   // Missing positive flags MUST block BOTH CPF and RGA
@@ -228,8 +247,7 @@ test('3D.5 A1/A2: ownership mismatch, external approval spoofing, positive confi
 });
 
 test('3D.5 A4: external zero-PII ledger rejects forbidden fields/digests and restores lost tombstones after PITR simulation', async () => {
-  const now = Date.UTC(2026, 11, 18, 12, 0, 0);
-  const { docs, cpfVal, rgaVal, cpfClaim, rgaClaim, apDigest } = makeBaseDocs(now);
+  const { docs, now, cpfVal, rgaVal, cpfClaim, rgaClaim, apDigest } = makeBaseDocs();
   const db = makeMemoryDb(docs);
 
   const purgeRes = await runSyntheticPurge(db, {
@@ -248,7 +266,7 @@ test('3D.5 A4: external zero-PII ledger rejects forbidden fields/digests and res
 
   const ledger = buildLedger({
     environment: 'DEV',
-    projectId: 'geapa-convergencia-dev',
+    projectId: PROJECT,
     entries: mergeLedgerEntries([], purgeRes.tombstones),
     exportedAt: now
   });
@@ -260,6 +278,7 @@ test('3D.5 A4: external zero-PII ledger rejects forbidden fields/digests and res
   a.throws(() => assertZeroPiiLedger({ ...ledger, ledgerDigest: 'f'.repeat(64) }), /LEDGER_DIGEST_MISMATCH/);
   a.throws(() => assertZeroPiiLedger({
     ...ledger,
+    entryCount: 1,
     entries: [{ ...ledger.entries[0], cpf: cpfVal }]
   }), /LEDGER_FORBIDDEN_FIELD/);
 
@@ -270,7 +289,7 @@ test('3D.5 A4: external zero-PII ledger rejects forbidden fields/digests and res
     const loaded = readLedgerFile(tmpFile);
     a.equal(loaded.ledgerDigest, ledger.ledgerDigest);
 
-    // Simulate total PITR rollback losing BOTH Firestore tombstones AND reintroducing CPF/RGA/claims/approval digest
+    // Simulate total PITR rollback losing BOTH Firestore tombstones AND reintroducing CPF/RGA/claims/approval digest + index
     delete docs['memberPrivacyPurgeTombstones/PES_3D5_OK_CPF'];
     delete docs['memberPrivacyPurgeTombstones/PES_3D5_OK_RGA'];
     docs['memberIdentifiers/ID_CPF_3D5'] = { schemaVersion: 'm1-memberIdentifiers-v1', id: 'ID_CPF_3D5', revision: 1, origin: 'PITR', idPessoa: 'PES_3D5_OK', kind: 'CPF', value: cpfVal, active: true };
@@ -280,6 +299,7 @@ test('3D.5 A4: external zero-PII ledger rejects forbidden fields/digests and res
     docs['memberAggregateHeads/PES_3D5_OK'].paths.push('memberIdentifiers/ID_CPF_3D5', 'memberIdentifiers/ID_RGA_3D5');
     docs['memberPrivateProfiles/PES_3D5_OK'].academicReference = rgaVal;
     docs['memberAdmissionApprovals/AP_3D5_OK'].registrationDigest = apDigest;
+    docs['memberAdmissionApprovalIndexes/AP_' + apDigest.slice(0, 40)] = { schemaVersion: 'member-admission-approval-index-v1', id: 'AP_' + apDigest.slice(0, 40), personId: 'PES_3D5_OK', revision: 1, registrationDigest: apDigest, approvalIds: ['AP_3D5_OK'] };
 
     const sup = await runPostRestoreSuppression(db, {
       personId: 'PES_3D5_OK',
@@ -296,6 +316,7 @@ test('3D.5 A4: external zero-PII ledger rejects forbidden fields/digests and res
     a.equal(docs[rgaClaim], undefined);
     a.equal(docs['memberPrivateProfiles/PES_3D5_OK'].academicReference, '');
     a.equal(docs['memberAdmissionApprovals/AP_3D5_OK'].registrationDigest, '0'.repeat(64));
+    a.equal(docs['memberAdmissionApprovalIndexes/AP_' + apDigest.slice(0, 40)], undefined);
     a.equal(docs['memberPrivacyPurgeTombstones/PES_3D5_OK_CPF'].suppressReimport, true);
     a.equal(docs['memberPrivacyPurgeTombstones/PES_3D5_OK_RGA'].suppressReimport, true);
   } finally {
