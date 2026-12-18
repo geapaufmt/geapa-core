@@ -32,7 +32,7 @@ function f4MemberBindingAdmin_({config,identity,clock=Date.now}){
   N(!['ID_PESSOA','INSTITUTIONAL_CODE'].includes(input.signals.secondaryType),'BINDING_EVIDENCE_REQUIRED');
   N(['CANONICAL_EMAIL','CONTACT_EMAIL','INGRESS_ACADEMIC'].includes(input.signals.secondaryType)&&typeof input.signals.displayName==='string'&&typeof input.signals.secondaryValue==='string'&&input.signals.secondaryValue.trim().length>0&&input.signals.secondaryValue.length<=160,'BINDING_EVIDENCE_REQUIRED');
   const get=p=>tx.get(p).data(),now=clock(),cPath='memberBindingChallenges/'+input.challengeId;
-  access(get,input.personId,null,account.uid);
+  access(get,input.personId);
   const l=eligible(get,input.personId),state=l.M.derive(l.d,input.personId,l.h.revision,now).state;
   N(state.state==='EGRESSO','MEMBER_NOT_ELIGIBLE');
   N(!l.M.rows(l.d,'memberIdentifiers').some(v=>v.active&&['CPF','RGA'].includes(v.kind)),'BINDING_CONFLICT');
