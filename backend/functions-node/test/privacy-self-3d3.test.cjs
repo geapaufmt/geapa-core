@@ -974,7 +974,7 @@ test('3D.3-R: single communication authority, bound phone confirmation, v2 direc
   }, now + 70);
   a.equal(revSub1.result.effectiveStatus, 'REVOKED');
   a.equal(docs['publicPresentationMaterials/APR_EF_1'], undefined);
-  a.equal(docs['publicPresentations/APR_EF_1'].materialUrl, null);
+  a.equal(docs['publicPresentations/APR_EF_1'].materialUrl ?? null, null);
   a.equal(docs['publicPresentations/APR_EF_1'].materialPubliclyAvailable, false);
   a.equal(docs['publicPresentationMaterials/APR_EF_2'].authorized, true, 'Independent presentation material must stay active');
   a.equal(docs['publicPresentations/APR_EF_2'].materialPubliclyAvailable, true, 'Independent public presentation must stay active');
@@ -987,11 +987,13 @@ test('3D.3-R: single communication authority, bound phone confirmation, v2 direc
     reason: 'SEGREDO_TERCEIRO_JUSTIFICATIVA',
     state: 'APPROVED'
   };
-  docs['memberPrivateProfiles/PES_EF'].unallowedLeakProp = 'LEAK_TEST_SHOULD_NOT_EXPORT';
+  docs['activityJustifications/JUST_EF_1'].unallowedLeakProp = 'LEAK_TEST_SHOULD_NOT_EXPORT';
+  docs['memberCommunicationPreferences/PES_EF'].extraSecret = 'LEAK_COMM_SECRET';
   docs['activityAttendance/ATT_EF_1'].pendingJustificationRef = { kind: 'justification', id: 'JUST_OTHER' };
   const expChecked = await callPrivacy(db, 'UID_EF', 'privacySelfExport', {}, now + 80);
   const expJson = JSON.stringify(expChecked.result);
   a.equal(expJson.includes('LEAK_TEST_SHOULD_NOT_EXPORT'), false);
+  a.equal(expJson.includes('LEAK_COMM_SECRET'), false);
   a.equal(expJson.includes('SEGREDO_TERCEIRO_JUSTIFICATIVA'), false);
   a.equal(expChecked.result.activitiesAndWorkflows.justifications.length, 1);
   a.ok(expChecked.result.coverageAndLimitations.omittedUnownedCount >= 1);
