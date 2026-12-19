@@ -661,7 +661,7 @@ test('3D.5-C Fase B.4: purged CPF/RGA tombstones prevent false ESSENTIAL_PENDING
   }`, { pid, paths: [`memberIdentities/${pid}`, `memberPrivateProfiles/${pid}`] }));
   a.equal(detPending.completeness.status, 'ESSENTIAL_PENDING');
   a.deepEqual(detPending.completeness.essentialMissing.sort(), ['cpf', 'rga']);
-  a.deepEqual(detPending.purgedIdentifiers, []);
+  a.equal(Object.hasOwn(detPending, 'purgedIdentifiers'), false, 'Empty purgedIdentifiers must be omitted for backward compatibility with Portal 3A-3B');
 
   // (b) With lawful RET-03 purge tombstones (suppressReimport: true), CPF/RGA are NOT reported as pending
   docs[`memberPrivacyPurgeTombstones/${pid}_CPF`] = {
