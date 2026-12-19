@@ -185,7 +185,9 @@ function f4PeopleCadastralReader_({config,identity,clock=Date.now,auditClock=clo
    const declinedComplementary=Array.isArray(priv?.declinedComplementary)?priv.declinedComplementary.slice():[];
    if(mask.includes('profileCompleteness')){
     const courseForCompleteness=priv?.courseId?(course||get('memberCourseCatalog/'+priv.courseId)):null;
-    const comp=f4MemberProfileContract_().computeCompleteness(target.person,priv||{},pickId('CPF'),pickId('RGA'),courseForCompleteness);
+    const cpfPurged=get('memberPrivacyPurgeTombstones/'+p.personId+'_CPF')?.suppressReimport===true;
+    const rgaPurged=get('memberPrivacyPurgeTombstones/'+p.personId+'_RGA')?.suppressReimport===true;
+    const comp=f4MemberProfileContract_().computeCompleteness(target.person,priv||{},pickId('CPF'),pickId('RGA'),courseForCompleteness,{cpfPurged,rgaPurged});
     out.profileCompleteness={
      complete:comp.status==='COMPLETE',
      status:comp.status,

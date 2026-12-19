@@ -636,3 +636,95 @@ test('3D.5 A3/A2: collector manifest digest stability and enrollment v2-redacted
   a.equal(validated.schemaVersion, 'member-enrollment-v2-redacted');
   a.equal(validated.redactionPolicy, 'RET-05');
 });
+
+test('3D.5-C Fase B.4: purged CPF/RGA tombstones prevent false ESSENTIAL_PENDING while unpurged missing identifiers stay pending', () => {
+  const { docs } = makeBaseDocs();
+  const pid = 'PES_3D5_OK';
+  delete docs['memberIdentifiers/ID_CPF_3D5'];
+  delete docs['memberIdentifiers/ID_RGA_3D5'];
+  docs['memberPrivateProfiles/' + pid].phone = '+5566999990702';
+  docs['memberPrivateProfiles/' + pid].phoneConfirmationStatus = 'CONFIRMED';
+
+  const makeDomainFor = (store) => createDomain((raw) => {
+    const q = JSON.parse(raw);
+    if (q.kind === 'get' && store[q.path] !== undefined) return JSON.stringify(encode(store[q.path]));
+    return 'null';
+  });
+
+  // (a) Without purge tombstones, missing CPF/RGA MUST remain ESSENTIAL_PENDING
+  const dNoTomb = makeDomainFor(docs);
+  const detPending = JSON.parse(dNoTomb.run(`(x)=>{
+    const get = (p) => { const v = JSON.parse(__io(JSON.stringify({ kind: 'get', path: p }))); return v === null ? null : f4Firestore_().decode(v); };
+    const docMap = {};
+    for (const p of x.paths) { const v = get(p); if (v) docMap[p] = v; }
+    return f4MemberProfileContract_().detail(docMap, x.pid, get);
+  }`, { pid, paths: [`memberIdentities/${pid}`, `memberPrivateProfiles/${pid}`] }));
+  a.equal(detPending.completeness.status, 'ESSENTIAL_PENDING');
+  a.deepEqual(detPending.completeness.essentialMissing.sort(), ['cpf', 'rga']);
+  a.deepEqual(detPending.purgedIdentifiers, []);
+
+  // (b) With lawful RET-03 purge tombstones (suppressReimport: true), CPF/RGA are NOT reported as pending
+  docs[`memberPrivacyPurgeTombstones/${pid}_CPF`] = {
+    schemaVersion: 'member-privacy-purge-tombstone-v1', id: `${pid}_CPF`, personId: pid, scope: 'CPF', suppressReimport: true
+  };
+  docs[`memberPrivacyPurgeTombstones/${pid}_RGA`] = {
+    schemaVersion: 'member-privacy-purge-tombstone-v1', id: `${pid}_RGA`, personId: pid, scope: 'RGA', suppressReimport: true
+  };
+  const dPurged = makeDomainFor(docs);
+  const detPurged = JSON.parse(dPurged.run(`(x)=>{
+    const get = (p) => { const v = JSON.parse(__io(JSON.stringify({ kind: 'get', path: p }))); return v === null ? null : f4Firestore_().decode(v); };
+    const docMap = {};
+    for (const p of x.paths) { const v = get(p); if (v) docMap[p] = v; }
+    return f4MemberProfileContract_().detail(docMap, x.pid, get);
+  }`, { pid, paths: [`memberIdentities/${pid}`, `memberPrivateProfiles/${pid}`] }));
+  a.equal(detPurged.completeness.essentialMissing.length, 0);
+  a.notEqual(detPurged.completeness.status, 'ESSENTIAL_PENDING');
+  a.deepEqual(detPurged.purgedIdentifiers.sort(), ['CPF', 'RGA']);
+});
+
+test('3D.5-C Fase D: bidirectional optionalCommunications transition and rollback compatibility', () => {
+  const { now } = makeBaseDocs();
+  const pid = 'PES_3D5C_COMM';
+  const domain = createDomain(() => 'null');
+  const res = JSON.parse(domain.run(`(x)=>{
+    const P = f4MemberPrivacySelf_();
+    // 1) Old Portal 3A-3B writes optionalCommunications=true with HISTORICAL_UNCONFIRMED phone
+    const oldPrivOn = { phone: '+5566999990702', phoneConfirmationStatus: 'HISTORICAL_UNCONFIRMED', optionalCommunications: true };
+    const commAfterOldOn = P.syncCommunicationPreferences(null, oldPrivOn, x.now, x.pid, { optionalChanged: true, phoneChanged: false });
+    const effAfterOldOn = P.resolveEffectiveCommunicationState(oldPrivOn, commAfterOldOn);
+
+    // 2) Phone confirmed + granular update under G2/G4 (user disables phoneWhatsapp & one category)
+    const privConfirmed = { ...oldPrivOn, phoneConfirmationStatus: 'CONFIRMED', optionalCommunications: true };
+    const commGranular = {
+      ...commAfterOldOn,
+      revision: commAfterOldOn.revision + 1,
+      categories: { ...commAfterOldOn.categories, ALUMNI_AND_RECOGNITION: false },
+      channels: { email: true, portal: true, phoneWhatsapp: false }
+    };
+    const effGranular = P.resolveEffectiveCommunicationState(privConfirmed, commGranular);
+
+    // 3) Rollback read without toggling preserves granular prefs identically
+    const effRollbackRead = P.resolveEffectiveCommunicationState(privConfirmed, commGranular);
+
+    // 4) Rollback write optionalCommunications=false revokes all categories/channels fail-closed (single authority)
+    const privRollbackOff = { ...privConfirmed, optionalCommunications: false };
+    const effRollbackOff = P.resolveEffectiveCommunicationState(privRollbackOff, commGranular);
+    const commAfterOff = P.syncCommunicationPreferences(commGranular, privRollbackOff, x.now + 1000, x.pid, { optionalChanged: true, phoneChanged: false });
+
+    // 5) Re-reading after opt-out keeps everything disabled until explicit re-opt-in
+    const effAfterSyncOff = P.resolveEffectiveCommunicationState(privRollbackOff, commAfterOff);
+
+    return { effAfterOldOn, effGranular, effRollbackRead, effRollbackOff, commAfterOff, effAfterSyncOff };
+  }`, { now, pid }));
+
+  a.equal(res.effAfterOldOn.optionalEnabled, true);
+  a.equal(res.effAfterOldOn.channels.phoneWhatsapp, false, 'HISTORICAL_UNCONFIRMED phone must stay blocked');
+  a.equal(res.effGranular.categories.ALUMNI_AND_RECOGNITION, false);
+  a.equal(res.effGranular.channels.phoneWhatsapp, false);
+  a.deepEqual(res.effRollbackRead, res.effGranular, 'Rollback read without toggling must preserve granular preferences');
+  a.equal(res.effRollbackOff.optionalEnabled, false, 'Rollback false must immediately revoke effective opt-in');
+  a.equal(res.commAfterOff.optionalEnabled, false);
+  a.equal(res.commAfterOff.categories.ALUMNI_AND_RECOGNITION, false);
+  a.equal(res.commAfterOff.channels.phoneWhatsapp, false);
+  a.equal(res.effAfterSyncOff.optionalEnabled, false);
+});
