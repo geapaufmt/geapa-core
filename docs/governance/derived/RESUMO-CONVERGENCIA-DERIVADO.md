@@ -4,9 +4,9 @@
 # Resumo Derivado de Convergência — Portal GEAPA
 
 - **Campanha / Missão:** `GEAPA-SYSTEM-CONVERGENCE-2026` · `MISSAO-02`
-- **Última verificação registrada:** `2026-12-18` (`schemaVersion: 2.0.0`)
-- **HEAD Core `main`:** `0587d8be8c8a9374029642017676212e38b678d8`
-- **HEAD Portal `main`:** `6ae128654cf8c4a2cd0aab1e1b7750d05968c68a`
+- **Última verificação registrada:** `2026-12-19` (`schemaVersion: 2.0.0`)
+- **HEAD Core `main`:** `3a61a43df2f0695be97b749c6478e441046a8fbf`
+- **HEAD Portal `main`:** `2707afaf38c524db2383583c90b41b95cba32158`
 
 ## 1. Totais Canônicos
 
@@ -29,7 +29,8 @@
 | Estado | Quantidade |
 |---|---:|
 | `OPERATIONAL` | 24 |
-| `DEV_VALIDATED` | 12 |
+| `DEV_VALIDATED` | 11 |
+| `PROD_DEPLOYED` | 1 |
 | `PLANNED` | 12 |
 | `DESIGNED` | 3 |
 | `DEFERRED` | 1 |
@@ -102,11 +103,11 @@
 
 | ID | Componente | `main` | DEV Live | PROD Live |
 |---|---|---|---|---|
-| `BASE-01` | Repositório geapa-core (main) | 0587d8be8c8a9374029642017676212e38b678d8 (Core PR #122 sobre #121/#118; inclui CAMP-15 PR #120) | 0587d8be8c8a9374029642017676212e38b678d8 (implantado em DEV 00236-yuc / 00026-tuf) | d589f3b674d02b270444687be9860617304808cc (runtime PROD 3A-3B 5cda4e348dbe61051da5c0e28e0913656cc89197 inalterado em geapacommand-00074-zos; prodWritesPerformed: 0) |
-| `BASE-02` | Repositório geapa-portal (main) | 6ae128654cf8c4a2cd0aab1e1b7750d05968c68a (Portal PR #115 sobre #114/#113/#109) | 6ae128654cf8c4a2cd0aab1e1b7750d05968c68a (editorial 2026.12.18.1, releaseId e9368ad71207) | e23cebc21b24880190f7c6dc1cd9263abf933c68 (changelog 2026.12.15.1, releaseId 254d54bab9a0, PROD Hosting 826639cd054c644f) |
+| `BASE-01` | Repositório geapa-core (main) | 3a61a43df2f0695be97b749c6478e441046a8fbf (Core PR #124 sobre #122/#121/#118; inclui CAMP-15 PR #120) | 0587d8be8c8a9374029642017676212e38b678d8 (Cloud Run DEV 00236-yuc / 00026-tuf; scripts PR #124 validados fisicamente contra DEV) | d589f3b674d02b270444687be9860617304808cc (runtime PROD 3A-3B 5cda4e348dbe61051da5c0e28e0913656cc89197 inalterado em geapacommand-00074-zos; prodWritesPerformed: 0) |
+| `BASE-02` | Repositório geapa-portal (main) | 2707afaf38c524db2383583c90b41b95cba32158 (Portal PR #116 sobre #115/#114/#113/#109) | 2707afaf38c524db2383583c90b41b95cba32158 (editorial 2026.12.18.1, releaseId b0596dc13cb3) | e23cebc21b24880190f7c6dc1cd9263abf933c68 (changelog 2026.12.15.1, releaseId 254d54bab9a0, PROD Hosting 826639cd054c644f) |
 | `BASE-03` | Cloud Run / Functions API | backend/functions-node/src/index.cjs | geapacommanddevpilot-00236-yuc (Verificacao Direta deploy-dev-core, sha 0587d8be8c8a, envPreserved=true) | geapacommand-00074-zos (Verificação Direta gcloud/REST, release/d589f3b674d0-prod inalterado) |
 | `BASE-04` | Cloud Run / Worker Consequências | board/norm automation | geapacommanddevpilotboardconsequences-00026-tuf (Verificacao Direta deploy-dev-core, sha 0587d8be8c8a, envPreserved=true) | geapacommandboardconsequences-00016-zay (Verificação Direta gcloud/REST, release/d589f3b674d0-prod inalterado) |
-| `BASE-05` | Firebase Hosting | dist/<ambiente> | releaseId e9368ad71207 / editorial 2026.12.18.1 (6ae12865, 216 assets) | versionId 826639cd054c644f / release 1797376306717000 / releaseId 254d54bab9a0 / editorial 2026.12.15.1 (e23cebc2) |
+| `BASE-05` | Firebase Hosting | dist/<ambiente> | releaseId b0596dc13cb3 / editorial 2026.12.18.1 (2707afaf, 216 assets) | versionId 826639cd054c644f / release 1797376306717000 / releaseId 254d54bab9a0 / editorial 2026.12.15.1 (e23cebc2) |
 | `BASE-06` | Regras Firestore & Incorporação Grupo B | backend/functions-node/scripts/compose-editorial-rules.cjs + incorporate-institutional-identity.cjs (#96) | Rules DEV rulesets/553f8813-78c0-4dbd-ac3f-441f29e89adb (composed sha256 2053e991fc29df0bca7c62bfdbb21c1a6cf69a229306f41f1337fad7a47c6a05; 35 chaves publicDocuments) | Rules PROD rulesets/7c42811b-8ad2-4aad-8261-8c2259880295 (composed sha256 d96042d09ecf74686b622345bd91d66abe2f82877bf7f999ccb7ded3a5dcfb09; 35 chaves publicDocuments) |
 | `BASE-07` | Capacidades Desativadas e Consulta Cadastral | GEAPA_* flags & Control Docs | GEAPA_ACT_WORKSPACE_ENABLED=false; consulta cadastral homologada em DEV | GEAPA_ACT_WORKSPACE_ENABLED=false; PEOPLE_CADASTRAL_READ desativada (cadastralRouteEnabledInPrc: false, cadastralPoliciesCount: 0); notifications.mode=DRY_RUN; cotas/incidencia bloqueadas |
 | `BASE-08` | Paired Portal Fixture (Core CI) | 48714e72137cec72dae52b12824cd76593467e6a (09/12) | N/A | N/A |

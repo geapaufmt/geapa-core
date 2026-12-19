@@ -3,12 +3,12 @@
   "campaign": "GEAPA-SYSTEM-CONVERGENCE-2026",
   "mission": "MISSAO-02",
   "generatedAt": "2026-12-18T18:05:00-04:00",
-  "lastVerifiedAt": "2026-12-18",
+  "lastVerifiedAt": "2026-12-19",
   "authorities": {
     "core": "https://github.com/geapaufmt/geapa-core",
     "portal": "https://github.com/geapaufmt/geapa-portal",
-    "coreMainHead": "0587d8be8c8a9374029642017676212e38b678d8",
-    "portalMainHead": "6ae128654cf8c4a2cd0aab1e1b7750d05968c68a"
+    "coreMainHead": "3a61a43df2f0695be97b749c6478e441046a8fbf",
+    "portalMainHead": "2707afaf38c524db2383583c90b41b95cba32158"
   },
   "vocabularies": {
     "maturityStates": [
@@ -456,11 +456,11 @@
       "owner": "Privacidade / Dados / Cadastro",
       "provenance": "Campanha ativa oficial (Etapas 1, 2A, 2B-2D publicadas em PROD + Frentes B-res/D/E pendentes)",
       "repositorio": "geapa-core + geapa-portal",
-      "branchWorktree": "main (Core PRs #90-#96, #98, #99, #101-#106, #108, #110, #113, #114, #116, #118, #121, #122; Portal PRs #92-#99, #101-#108, #110-#115)",
+      "branchWorktree": "main (Core PRs #90-#96, #98, #99, #101-#106, #108, #110, #113, #114, #116, #118, #121-#124; Portal PRs #92-#99, #101-#108, #110-#116)",
       "shaOrigem": "66d7732e1ff0104bc9828db300df4028b4482cdd / ef68acaa63a450fcacc572ce1fc48adcb7cecde9",
-      "shaFinal": "0587d8be8c8a9374029642017676212e38b678d8 (Core main PR #122; runtime PROD 3AB 5cda4e348dbe61051da5c0e28e0913656cc89197 inalterado em geapacommand-00074-zos) / 6ae128654cf8c4a2cd0aab1e1b7750d05968c68a (Portal main PR #115; Hosting PROD 3AB 826639cd054c644f / 254d54bab9a0 inalterado)",
+      "shaFinal": "3a61a43df2f0695be97b749c6478e441046a8fbf (Core main PR #124; runtime PROD 3A-3B 5cda4e348dbe61051da5c0e28e0913656cc89197 inalterado em geapacommand-00074-zos) / 2707afaf38c524db2383583c90b41b95cba32158 (Portal main PR #116; Hosting PROD 3A-3B 826639cd054c644f / 254d54bab9a0 inalterado)",
       "estadoArvore": "CLEAN em main (origin/main atualizado e sincronizado)",
-      "funcionalidadesDesenvolvidas": "Etapa 1 (9 entregáveis + minutas LGPD); Etapa 2A (nominal 102/102 em PROD); Etapa 2B-2D + Grupo B PUBLICADOS EM PROD sob ref GEAPA-DATA-PRIVACY-2BCD-PROD-20261215 (OpConfig 29415f0d..., Incorp 1c414ce7..., Cenário B 6805906d... 91/242 + reparos PR #99/#101). | Etapa 3A-3B PUBLICADA EM PROD sob ref GEAPA-DATA-PRIVACY-3AB-PROD-20261215 (API 00074-zos / Worker 00016-zay, Hosting 826639cd054c644f / 254d54bab9a0, Rules 7c42811b... / d96042d0...). | Etapas 3C e 3C-R INTEGRADAS EM MAIN E HOMOLOGADAS EXCLUSIVAMENTE EM DEV (Core PR #108/#110, Portal PR #103-#105). | Etapa 3D.2 saneada (Fase A + correção Art. 5º Política Interna para Art. 6º, §8º e Art. 9º, §6º da Res. CD/ANPD nº 15/2024 + estado canônico EGRESSO). | Etapas 3D.3 e 3D.3-R INTEGRADAS EM MAIN E HOMOLOGADAS EM DEV (Core PR #114/#116, Portal PR #106-#108). | Etapa 3D.4 (Gestão Administrativa da Privacidade + Saneamento Técnico D1-D9 Pré-Temporalidade) INTEGRADA EM MAIN E HOMOLOGADA EXCLUSIVAMENTE EM DEV (Core PR #118 3fc04714... em 00234-cef / 00024-hat, Portal PR #110-#112 34519526... em Hosting DEV releaseId 35afac258ebf / editorial 2026.12.18.1): protocolo Art. 18 (118_member_privacy_governance.gs + privacy-governance.cjs) com solicitantes internos/externos, prazos e resposta fundamentada, registro restrito de incidentes ANPD Res. 15/2024 (3/20 dias úteis, smallAgentApplied=false, zero disparo automático), controle fail-closed privacyGovernanceControl/current (0 adições a portal.policyIds=14), endurecimento de activityJustifications por vínculo canônico à frequência, e preparação técnica D1-D9 (119_member_retention_prep.gs, retention-prep.cjs, retention-command-collector.cjs, academicReference vazio em EGRESSO, parser RGA sem legacy/, contrato v2 redatado para correção, vínculo EGRESSO sem CPF/RGA, tombstones PITR-seguros). Zero escritas ou deploys em PROD (prodWritesPerformed: 0, prodDeploysPerformed: 0). | Etapa 3D.5-A/B (Endurecimento D1-D9, ledger externo zero-PII, coletor RET-07 paginado, sanitizador RET-05, reconciliacao pos-PITR, ANPD Art. 6o p.3 e recuperacao EGRESSO sem CPF/RGA) INTEGRADA EM MAIN E HOMOLOGADA FISICAMENTE EM DEV (Core PR #121/#122 0587d8be... em 00236-yuc / 00026-tuf, Portal PR #113 53b72356...). | Etapa 3D.5-UX (Reorganizacao da Area Pessoal e Centralizacao das Configuracoes) INTEGRADA EM MAIN E HOMOLOGADA EM DEV (Portal PR #114/#115 6ae12865... em Hosting DEV releaseId e9368ad71207, 683/683 pass, REPRODUCIBLE_BUILD_PASS): evolui #/configuracoes com 4 categorias publicas e 4 categorias pessoais protegidas por sessao, redireciona #/app/preferencias para #/configuracoes/notificacoes, remove numeracao rigida de Meu Perfil e adiciona atalhos contextuais sem duplicar formularios nem consumir policyIds (PROD 14/16, prodWritesPerformed: 0, prodDeploysPerformed: 0).",
+      "funcionalidadesDesenvolvidas": "Etapa 1 (9 entregáveis + minutas LGPD); Etapa 2A (nominal 102/102 em PROD); Etapa 2B-2D + Grupo B PUBLICADOS EM PROD sob ref GEAPA-DATA-PRIVACY-2BCD-PROD-20261215 (OpConfig 29415f0d..., Incorp 1c414ce7..., Cenário B 6805906d... 91/242 + reparos PR #99/#101). | Etapa 3A-3B PUBLICADA EM PROD sob ref GEAPA-DATA-PRIVACY-3AB-PROD-20261215 (API 00074-zos / Worker 00016-zay, Hosting 826639cd054c644f / 254d54bab9a0, Rules 7c42811b... / d96042d0...). | Etapas 3C e 3C-R INTEGRADAS EM MAIN E HOMOLOGADAS EXCLUSIVAMENTE EM DEV (Core PR #108/#110, Portal PR #103-#105). | Etapa 3D.2 saneada (Fase A + correção Art. 5º Política Interna para Art. 6º, §8º e Art. 9º, §6º da Res. CD/ANPD nº 15/2024 + estado canônico EGRESSO). | Etapas 3D.3 e 3D.3-R INTEGRADAS EM MAIN E HOMOLOGADAS EM DEV (Core PR #114/#116, Portal PR #106-#108). | Etapa 3D.4 (Gestão Administrativa da Privacidade + Saneamento Técnico D1-D9 Pré-Temporalidade) INTEGRADA EM MAIN E HOMOLOGADA EXCLUSIVAMENTE EM DEV (Core PR #118 3fc04714... em 00234-cef / 00024-hat, Portal PR #110-#112 34519526... em Hosting DEV releaseId 35afac258ebf / editorial 2026.12.18.1): protocolo Art. 18 (118_member_privacy_governance.gs + privacy-governance.cjs) com solicitantes internos/externos, prazos e resposta fundamentada, registro restrito de incidentes ANPD Res. 15/2024 (3/20 dias úteis, smallAgentApplied=false, zero disparo automático), controle fail-closed privacyGovernanceControl/current (0 adições a portal.policyIds=14), endurecimento de activityJustifications por vínculo canônico à frequência, e preparação técnica D1-D9 (119_member_retention_prep.gs, retention-prep.cjs, retention-command-collector.cjs, academicReference vazio em EGRESSO, parser RGA sem legacy/, contrato v2 redatado para correção, vínculo EGRESSO sem CPF/RGA, tombstones PITR-seguros). Zero escritas ou deploys em PROD (prodWritesPerformed: 0, prodDeploysPerformed: 0). | Etapa 3D.5-A/B (Endurecimento D1-D9, ledger externo zero-PII, coletor RET-07 paginado, sanitizador RET-05, reconciliacao pos-PITR, ANPD Art. 6o p.3 e recuperacao EGRESSO sem CPF/RGA) INTEGRADA EM MAIN E HOMOLOGADA FISICAMENTE EM DEV (Core PR #121/#122 0587d8be... em 00236-yuc / 00026-tuf, Portal PR #113 53b72356...). | Etapa 3D.5-UX (Reorganizacao da Area Pessoal e Centralizacao das Configuracoes) INTEGRADA EM MAIN E HOMOLOGADA EM DEV (Portal PR #114/#115 6ae12865... em Hosting DEV releaseId e9368ad71207, 683/683 pass, REPRODUCIBLE_BUILD_PASS): evolui #/configuracoes com 4 categorias publicas e 4 categorias pessoais protegidas por sessao, redireciona #/app/preferencias para #/configuracoes/notificacoes, remove numeracao rigida de Meu Perfil e adiciona atalhos contextuais sem duplicar formularios nem consumir policyIds (PROD 14/16, prodWritesPerformed: 0, prodDeploysPerformed: 0). | Etapa 3D.5-R (Revisao integrada, durabilidade do ledger externo, paridade dry-run/apply, saneamento de sessao em Configuracoes, homologacao integrada DEV e manifesto consolidado de 7 portoes PROD) CONCLUIDA EM MAIN E DEV (Core PR #124 3a61a43d com correcoes P1 de recibo pendente; Portal PR #116 2707afaf em Hosting DEV releaseId b0596dc13cb3): validacao fisica de paridade knownCorrections orfas, LEDGER_SYNC_PENDING -> --reconcile-ledger, preservacao de curso/semestre pos-descarte, supressao PITR e sessoes reais em navegador (Visitante, ING, EF, EG pos-descarte, DES, DA, RH), limpeza total (deletedDocs: 163, deletedUsers: 6, restored: 8, residueCount: 0). PROD permanece integralmente intacto na baseline 3A-3B (prodWritesPerformed: 0, prodDeploysPerformed: 0, portalPolicyIdsCount: 14).",
       "dependencies": [
         "CAMP-06"
       ],
@@ -1293,8 +1293,8 @@
     {
       "id": "FUNC-A05",
       "dominio": "A. Identidade pessoal e cadastro",
-      "nome": "Perfil pessoal editável (6 seções, Essencial/Complementar/Facultativo, opt-out demográfico, confirmação 1-clique telefone)",
-      "state": "DEV_VALIDATED",
+      "nome": "Perfil pessoal editavel (Essencial/Complementar/Facultativo, opt-out demografico, confirmacao 1-clique telefone; secoes sem numeracao rigida em DEV 3D.5-UX/3D.5-R)",
+      "state": "PROD_DEPLOYED",
       "scope": "Core + Portal",
       "campaignId": "CAMP-07",
       "owner": "Privacidade / Cadastro",
@@ -1303,14 +1303,13 @@
         "FUNC-A03"
       ],
       "blockers": [
-        "Promoção Etapa 2B-2D para PROD",
-        "Lote H3 PHONE_E164 (DEC-SIS-19)"
+        "Ativacao em PROD da reorganizacao UX 3D.5-UX/3D.5-R (avaliar impacto da remocao do toggle de optionalCommunications em Meu Perfil enquanto memberPrivacyControl/current estiver desligado)"
       ],
       "deploymentAndEnablement": {
         "dev": "DEV_VALIDATED",
-        "prod": "PARTIAL",
-        "enabledInProd": false,
-        "note": "Versão v1 em PROD; consolidação 2B-2D ativa apenas em DEV"
+        "prod": "PROD_DEPLOYED",
+        "enabledInProd": true,
+        "note": "Etapa 2B-2D e regularizacao historica H3 (Cenario B, 91 perfis / 242 ocorrencias / 85 HISTORICAL_UNCONFIRMED) publicadas em PROD em 15/12/2026 sob ref GEAPA-DATA-PRIVACY-2BCD-PROD-20261215; reorganizacao sem numeracao rigida e atalhos para #/configuracoes homologados exclusivamente em DEV (3D.5-UX/3D.5-R, Hosting releaseId b0596dc13cb3)."
       },
       "axes": {
         "codeMaturity": {
@@ -1320,20 +1319,22 @@
           "state": "INTEGRATED"
         },
         "artifactDeployment": {
-          "state": "DEV_DEPLOYED"
+          "state": "PROD_DEPLOYED",
+          "note": "2B-2D em PROD (3A-3B baseline e23cebc2 / d589f3b6); 3D.5-UX/3D.5-R apenas em DEV (b0596dc13cb3)"
         },
         "operationalConfig": {
-          "state": "DEV_DEPLOYED"
+          "state": "PROD_DEPLOYED"
         },
         "dataMigration": {
-          "state": "PLANNED",
-          "note": "H3 PHONE_E164 em --dry-run"
+          "state": "PROD_DEPLOYED",
+          "note": "Cenario B aplicado em PROD (91 perfis, 242 ocorrencias, 85 HISTORICAL_UNCONFIRMED, audit 1ea32d63...)"
         },
         "featureEnablement": {
-          "state": "DEV_DEPLOYED"
+          "state": "PROD_DEPLOYED"
         },
         "homologation": {
-          "state": "DEV_VALIDATED"
+          "state": "DEV_VALIDATED",
+          "note": "Sessoes reais em DEV 3D.5-R confirmaram secoes sem numeracao e atalhos; botao 1-clique em Meu Perfil depende da politica SELF_EDIT em editableFields (fail-closed)"
         }
       },
       "evidence": [
@@ -1341,9 +1342,14 @@
         "Core PR #95",
         "Portal PR #93",
         "Portal PR #96",
-        "Relatorio:RELATORIO-HOMOLOGACAO-COMPLEMENTAR-ETAPA-2BCD-GEAPA.md"
+        "Relatorio:RELATORIO-HOMOLOGACAO-COMPLEMENTAR-ETAPA-2BCD-GEAPA.md",
+        "Portal PR #114",
+        "Portal PR #115",
+        "Portal PR #116",
+        "Relatorio:RELATORIO-REVISAO-INTEGRADA-3D5R-GEAPA.md",
+        "Relatorio:MATRIZ-HOMOLOGACAO-INTEGRADA-PRIVACIDADE-UX-GEAPA.md"
       ],
-      "lastVerifiedAt": "2026-12-15",
+      "lastVerifiedAt": "2026-12-19",
       "verificationSource": "MIXED"
     },
     {
@@ -1509,7 +1515,7 @@
     {
       "id": "FUNC-A09",
       "dominio": "A. Identidade pessoal e cadastro",
-      "nome": "Autoclassificação de preferredName legado e hub Privacidade e Meus Dados",
+      "nome": "Autoclassificacao de preferredName legado e hub Privacidade e Meus Dados (centralizado em #/configuracoes na Etapa 3D.5-UX/3D.5-R)",
       "state": "DEV_VALIDATED",
       "scope": "Core + Portal",
       "campaignId": "CAMP-07",
@@ -1562,11 +1568,16 @@
         "Core PR #116",
         "Portal PR #108",
         "Relatorio:RELATORIO-ENCERRAMENTO-3D3R-GEAPA.md",
-        "Relatorio:PARECER-PRONTIDAO-CONTINUIDADE-3D4-GEAPA.md"
+        "Relatorio:PARECER-PRONTIDAO-CONTINUIDADE-3D4-GEAPA.md",
+        "Portal PR #114",
+        "Portal PR #115",
+        "Portal PR #116",
+        "Relatorio:RELATORIO-IMPLEMENTACAO-ETAPA-3D5-UX-GEAPA.md",
+        "Relatorio:RELATORIO-REVISAO-INTEGRADA-3D5R-GEAPA.md"
       ],
-      "lastVerifiedAt": "2026-12-18",
+      "lastVerifiedAt": "2026-12-19",
       "verificationSource": "DIRECT_VERIFICATION",
-      "observacoes": "Hub Privacidade e Meus Dados (3D.3-01..3D.3-06) e fechamento funcional/segurança 3D.3-R implementados em main (Core PR #114/#116, Portal PR #106-#108) e homologados integralmente em DEV (00233-vos / Hosting d16598f5e9a8), incluindo sessão real de EGRESSO sintético; autoclassificação de preferredName legado permanece preservada separadamente após DEC-SIS-04; ausência de infraestrutura pública de binários para materiais de apresentação documentada em 3D.3-R; 3D.3-06 (EGRESSO) requer inclusão de EGRESSO em selfReadPolicy.eligibleStates na futura publicação PROD."
+      "observacoes": "Hub Privacidade e Meus Dados (3D.3-01..3D.3-06), saneamento 3D.3-R e centralizacao em #/configuracoes (3D.5-UX/3D.5-R, Portal PR #114/#115/#116) integrados em main e homologados em DEV (Hosting releaseId b0596dc13cb3), incluindo limpeza imediata de estado privado no logout, desmontagem de modais e EGRESSO pos-descarte somente leitura; autoclassificacao de preferredName legado preservada separadamente apos DEC-SIS-04; entrega binaria publica de apresentacoes segue como dependencia aberta; 3D.3-06 (EGRESSO) requer inclusao de EGRESSO em selfReadPolicy.eligibleStates em PROD."
     },
     {
       "id": "FUNC-B01",
@@ -3404,7 +3415,7 @@
     {
       "id": "FUNC-H03",
       "dominio": "H. Comunicações",
-      "nome": "Preferências individuais de comunicação (optionalCommunications no perfil e rota #/app/preferencias)",
+      "nome": "Preferencias individuais de comunicacao (rota #/app/preferencias redirecionada para #/configuracoes/notificacoes em DEV 3D.5-UX/3D.5-R)",
       "state": "DEV_VALIDATED",
       "scope": "Core + Portal",
       "campaignId": "CAMP-07",
@@ -3415,13 +3426,13 @@
         "FUNC-H01"
       ],
       "blockers": [
-        "Publicação PROD da Etapa 3D.3"
+        "Publicacao coordenada em PROD da Etapa 3D.3/3D.5-UX e ativacao de memberPrivacyControl/current (evitar regressao do toggle booleano de optionalCommunications ainda presente em Meu Perfil na baseline PROD 3A-3B)"
       ],
       "deploymentAndEnablement": {
         "dev": "DEV_VALIDATED",
         "prod": "PARTIAL",
         "enabledInProd": false,
-        "note": "Etapas 3D.3-04 e 3D.3-R consolidaram autoridade única entre optionalCommunications e memberCommunicationPreferences, confirmação telefônica vinculada a número e revisão, #/app/preferencias em Meu perfil e upgrade v1->v2 homologados em DEV; PROD segue na baseline 2B-2D (apenas optionalCommunications booleano)."
+        "note": "Etapas 3D.3-04, 3D.3-R, 3D.5-UX e 3D.5-R consolidaram autoridade unica entre optionalCommunications e memberCommunicationPreferences, confirmacao telefonica vinculada a numero e revisao, redirecionamento de #/app/preferencias para #/configuracoes/notificacoes e protecao de sessao em DEV (Hosting b0596dc13cb3); PROD segue na baseline 3A-3B (e23cebc2) editando optionalCommunications booleano diretamente em Meu Perfil."
       },
       "axes": {
         "codeMaturity": {
@@ -3452,9 +3463,14 @@
         "Core PR #114",
         "Portal PR #106",
         "Portal PR #107",
-        "geapa-portal:src/session/navigation.mjs (#/app/preferencias)"
+        "geapa-portal:src/session/navigation.mjs (#/app/preferencias)",
+        "Portal PR #114",
+        "Portal PR #115",
+        "Portal PR #116",
+        "Relatorio:MATRIZ-REDISTRIBUICAO-FUNCIONAL-MEU-PERFIL-CONFIGURACOES-GEAPA.md",
+        "Relatorio:PARECER-FINAL-PRONTIDAO-PROD-CAMP07-GEAPA.md"
       ],
-      "lastVerifiedAt": "2026-12-18",
+      "lastVerifiedAt": "2026-12-19",
       "verificationSource": "DIRECT_VERIFICATION"
     },
     {
@@ -3582,7 +3598,7 @@
         "dev": "DEV_VALIDATED",
         "prod": "PLANNED",
         "enabledInProd": false,
-        "note": "Infraestrutura Core/Portal (Etapas 3C e 3C-R) integrada em main e homologada com dados sintéticos em DEV (00231-den / 00021-yep / Hosting d5aa326cf5e4dddf / releaseId ef7f6c4bb4f6) seguida de limpeza DEV; PROD inalterado (institutionalManifestationControl ausente/404, 0 textos publicados, prodWritesPerformed: 0)"
+        "note": "Infraestrutura Core/Portal (Etapas 3C, 3C-R, 3D.3, 3D.3-R, 3D.5-UX e 3D.5-R) integrada em main e homologada com dados sinteticos em DEV (Hosting b0596dc13cb3 / limpeza residueCount: 0); PROD inalterado (institutionalManifestationControl ausente/null, memberPrivacyControl/current ausente, 0 textos publicados, prodWritesPerformed: 0)."
       },
       "axes": {
         "codeMaturity": {
@@ -3636,26 +3652,32 @@
         "Core PR #116",
         "Portal PR #108",
         "Relatorio:RELATORIO-ENCERRAMENTO-3D3R-GEAPA.md",
-        "Relatorio:PARECER-PRONTIDAO-CONTINUIDADE-3D4-GEAPA.md"
+        "Relatorio:PARECER-PRONTIDAO-CONTINUIDADE-3D4-GEAPA.md",
+        "Portal PR #114",
+        "Portal PR #115",
+        "Portal PR #116",
+        "Relatorio:RELATORIO-REVISAO-INTEGRADA-3D5R-GEAPA.md",
+        "Relatorio:MANIFESTO-CONSOLIDADO-PUBLICACAO-PROD-CAMP07-GEAPA.md",
+        "Relatorio:PARECER-FINAL-PRONTIDAO-PROD-CAMP07-GEAPA.md"
       ],
-      "lastVerifiedAt": "2026-12-18",
+      "lastVerifiedAt": "2026-12-19",
       "verificationSource": "DIRECT_VERIFICATION"
     },
     {
       "id": "FUNC-I04",
       "dominio": "I. Privacidade, segurança e auditoria",
-      "nome": "Política Interna de Gestão de Dados (2.0-minuta), Registro ROPA, retenção/expurgo LGPD e fluxo Art. 18/incidentes (Frentes D/E — Etapa 3D.2)",
+      "nome": "Politica Interna de Gestao de Dados (2.0-minuta), Registro ROPA, retencao/expurgo LGPD (D1-D9 homologado fisicamente em DEV 3D.5-A/B e 3D.5-R) e fluxo Art. 18/incidentes",
       "state": "DEV_VALIDATED",
       "scope": "Core + Jobs",
       "campaignId": "CAMP-07",
       "owner": "Privacidade / Diretoria",
-      "provenance": "CAMP-07 (Etapas 1, 3D.2, 3D.4 — Core PR #118, Portal PR #110-#112)",
+      "provenance": "CAMP-07 (Etapas 1, 3D.2, 3D.4, 3D.5-A/B, 3D.5-R — Core PRs #118, #121, #122, #124; Portal PRs #110-#116)",
       "dependencies": [
         "FUNC-I03"
       ],
       "blockers": [
-        "Aprovação formal da Política Interna e Tabela de Retenção (DEC-SIS-11)",
-        "Autorização operacional específica para publicação e execução assistida de retenção em PROD na Etapa 3D.5"
+        "Aprovacao formal da Politica Interna e Tabela de Retencao pela Diretoria (DEC-SIS-11)",
+        "Autorizacao operacional especifica para publicacao e execucao assistida de retencao em PROD (PROD permanece bloqueado por RETENTION_BLOCKED)"
       ],
       "deploymentAndEnablement": {
         "dev": "DEV_VALIDATED",
@@ -3665,15 +3687,15 @@
       "axes": {
         "codeMaturity": {
           "state": "DEV_VALIDATED",
-          "note": "Infraestrutura Art. 18, registro restrito de incidentes (Res. CD/ANPD nº 15/2024, 3/20d úteis) e preparação técnica D1-D9 implementadas em main (Core PR #118, Portal PR #110-#112); infraestrutura pública de entrega binária de arquivos de apresentação registrada como dependência aberta fora do escopo 3D.4"
+          "note": "Infraestrutura Art. 18, incidentes ANPD (Res. CD/ANPD 15/2024, 3/20d uteis, art. 6o p.3), endurecimento D1-D9, ledger externo zero-PII com validacao de recibo pendente (LEDGER_PENDING_UNSATISFIED), destino duravel obrigatorio para recibo pendente em GCS-only e paridade dry-run/apply para knownCorrections orfas integrados em main (Core PRs #118, #121, #122, #124)."
         },
         "repoIntegration": {
           "state": "INTEGRATED",
-          "note": "Core PRs #118/#121/#122 e Portal PRs #110-#115 integrados em main com CI verde"
+          "note": "Core PRs #118/#121/#122/#124 e Portal PRs #110-#116 integrados em main com CI verde"
         },
         "artifactDeployment": {
           "state": "DEV_DEPLOYED",
-          "note": "Implantado exclusivamente em DEV (00236-yuc / 00026-tuf / Hosting e9368ad71207); PROD inalterado (prodDeploysPerformed: 0)"
+          "note": "DEV Core em 00236-yuc / 00026-tuf e DEV Hosting em b0596dc13cb3; PR #124 validado em testes e scripts contra DEV fisico; PROD inalterado (prodDeploysPerformed: 0)"
         },
         "operationalConfig": {
           "state": "DISABLED_IN_PROD",
@@ -3681,15 +3703,15 @@
         },
         "dataMigration": {
           "state": "DEV_VALIDATED",
-          "note": "Entregáveis 3D.2 saneados (Art. 6º, §8º e Art. 9º, §6º da Res. CD/ANPD nº 15/2024, RET-02 sem prazo automático de 2 anos, RET-03 vinculado ao fim do vínculo/pendências concretas, DEC-SIS-07, estado canônico EGRESSO); pré-requisitos técnicos D1-D9 implementados em código e validados por testes e dry-run do coletor em DEV, sem descarte real de dados (Etapa 3D.5)"
+          "note": "Entregaveis 3D.2 saneados (RET-02 sem prazo automatico de 2 anos, RET-03 vinculado ao fim do vinculo e pendencias concretas, DEC-SIS-07, estado canonico EGRESSO); expurgo RET-03 CPF/RGA com ledger externo, LEDGER_SYNC_PENDING, --reconcile-ledger, paridade de knownCorrections orfas e supressao pos-PITR homologados fisicamente em DEV com massa sintetica (limpeza residueCount: 0). PROD permanece intacto e bloqueado (RETENTION_BLOCKED)."
         },
         "featureEnablement": {
           "state": "DISABLED_IN_PROD",
-          "note": "Ativação em DEV validada (incluindo teste fail-closed após disable-gov); PROD permanece integralmente desativado até DEC-SIS-11 e Etapa 3D.5"
+          "note": "Controles privacyGovernanceControl/current, retentionPrepControl/current e memberPrivacyControl/current ausentes em PROD (fail-closed) e portal.policyIds inalterado em 14/16."
         },
         "homologation": {
           "state": "DEV_VALIDATED",
-          "note": "Homologação real autenticada em DEV concluída (protocolos internos/externos, incidente 3/20d úteis, modal pós-PR #112, fail-closed e dry-run D1-D9) com limpeza total (residueCount: 0)"
+          "note": "Homologacao integrada fisica + navegador em DEV (3D.5-A/B e 3D.5-R): Visitante, ING, EF, EG pos-descarte, DES bloqueado, DA e RH em #/admin/gestao-institucional/privacy, ledger externo + reconciliacao + PITR, seguida de limpeza completa (deletedDocs: 163, deletedUsers: 6, restored: 8, residueCount: 0)."
         }
       },
       "evidence": [
@@ -3710,9 +3732,23 @@
         "Relatorio:MATRIZ-RESOLUCAO-DEPENDENCIAS-RETENCAO-D1-D9-GEAPA.md",
         "Relatorio:MATRIZ-HOMOLOGACAO-GESTAO-PRIVACIDADE-3D4-GEAPA.md",
         "Relatorio:PLANO-OPERACIONAL-RETENCAO-DESCARTE-3D5-GEAPA.md",
-        "Relatorio:PARECER-PRONTIDAO-CONTINUIDADE-3D5-GEAPA.md"
+        "Relatorio:PARECER-PRONTIDAO-CONTINUIDADE-3D5-GEAPA.md",
+        "Core PR #121",
+        "Core PR #122",
+        "Core PR #124",
+        "Portal PR #113",
+        "Portal PR #114",
+        "Portal PR #115",
+        "Portal PR #116",
+        "backend/functions-node/src/retention-ledger.cjs",
+        "backend/functions-node/scripts/retention-identifier-purge.cjs",
+        "Relatorio:RELATORIO-REVISAO-INTEGRADA-3D5R-GEAPA.md",
+        "Relatorio:MATRIZ-HOMOLOGACAO-INTEGRADA-PRIVACIDADE-UX-GEAPA.md",
+        "Relatorio:MANIFESTO-CONSOLIDADO-PUBLICACAO-PROD-CAMP07-GEAPA.md",
+        "Relatorio:PENDENCIAS-DELIBERACAO-INSTITUCIONAL-CAMP07-GEAPA.md",
+        "Relatorio:PARECER-FINAL-PRONTIDAO-PROD-CAMP07-GEAPA.md"
       ],
-      "lastVerifiedAt": "2026-12-18",
+      "lastVerifiedAt": "2026-12-19",
       "verificationSource": "DIRECT_VERIFICATION"
     },
     {
@@ -5079,22 +5115,22 @@
     {
       "id": "BASE-01",
       "componente": "Repositório geapa-core (main)",
-      "mainRepo": "0587d8be8c8a9374029642017676212e38b678d8 (Core PR #122 sobre #121/#118; inclui CAMP-15 PR #120)",
-      "devLive": "0587d8be8c8a9374029642017676212e38b678d8 (implantado em DEV 00236-yuc / 00026-tuf)",
+      "mainRepo": "3a61a43df2f0695be97b749c6478e441046a8fbf (Core PR #124 sobre #122/#121/#118; inclui CAMP-15 PR #120)",
+      "devLive": "0587d8be8c8a9374029642017676212e38b678d8 (Cloud Run DEV 00236-yuc / 00026-tuf; scripts PR #124 validados fisicamente contra DEV)",
       "prodLive": "d589f3b674d02b270444687be9860617304808cc (runtime PROD 3A-3B 5cda4e348dbe61051da5c0e28e0913656cc89197 inalterado em geapacommand-00074-zos; prodWritesPerformed: 0)",
-      "divergencia": "DEV na baseline Etapa 3D.5-A/B; PROD preservado na baseline Etapa 3A-3B aguardando DEC-SIS-11 e autorizacao especifica",
+      "divergencia": "Main inclui Etapa 3D.5-R (PR #124); DEV Cloud Run na 3D.5-A/B; PROD preservado na baseline 3A-3B aguardando DEC-SIS-11 e autorizacao por portao",
       "verificationSource": "DIRECT_VERIFICATION",
-      "lastVerifiedAt": "2026-12-18"
+      "lastVerifiedAt": "2026-12-19"
     },
     {
       "id": "BASE-02",
       "componente": "Repositório geapa-portal (main)",
-      "mainRepo": "6ae128654cf8c4a2cd0aab1e1b7750d05968c68a (Portal PR #115 sobre #114/#113/#109)",
-      "devLive": "6ae128654cf8c4a2cd0aab1e1b7750d05968c68a (editorial 2026.12.18.1, releaseId e9368ad71207)",
+      "mainRepo": "2707afaf38c524db2383583c90b41b95cba32158 (Portal PR #116 sobre #115/#114/#113/#109)",
+      "devLive": "2707afaf38c524db2383583c90b41b95cba32158 (editorial 2026.12.18.1, releaseId b0596dc13cb3)",
       "prodLive": "e23cebc21b24880190f7c6dc1cd9263abf933c68 (changelog 2026.12.15.1, releaseId 254d54bab9a0, PROD Hosting 826639cd054c644f)",
-      "divergencia": "DEV na baseline Etapa 3D.5-UX; PROD preservado na baseline Etapa 3A-3B (prodDeploysPerformed: 0)",
+      "divergencia": "DEV na baseline Etapa 3D.5-R; PROD preservado na baseline Etapa 3A-3B (prodDeploysPerformed: 0)",
       "verificationSource": "DIRECT_VERIFICATION",
-      "lastVerifiedAt": "2026-12-18"
+      "lastVerifiedAt": "2026-12-19"
     },
     {
       "id": "BASE-03",
@@ -5120,11 +5156,11 @@
       "id": "BASE-05",
       "componente": "Firebase Hosting",
       "mainRepo": "dist/<ambiente>",
-      "devLive": "releaseId e9368ad71207 / editorial 2026.12.18.1 (6ae12865, 216 assets)",
+      "devLive": "releaseId b0596dc13cb3 / editorial 2026.12.18.1 (2707afaf, 216 assets)",
       "prodLive": "versionId 826639cd054c644f / release 1797376306717000 / releaseId 254d54bab9a0 / editorial 2026.12.15.1 (e23cebc2)",
-      "divergencia": "DEV na baseline Etapa 3D.5-UX; PROD preservado na baseline Etapa 3A-3B",
+      "divergencia": "DEV na baseline Etapa 3D.5-R; PROD preservado na baseline Etapa 3A-3B",
       "verificationSource": "DIRECT_VERIFICATION",
-      "lastVerifiedAt": "2026-12-18"
+      "lastVerifiedAt": "2026-12-19"
     },
     {
       "id": "BASE-06",
@@ -5191,9 +5227,9 @@
       "frente": "Governança / Privacidade",
       "prioridade": "P1_ALTA",
       "status": "OPEN",
-      "descricao": "Deliberar DEC-SIS-08 (consulta cadastral PROD), DEC-SIS-11 (minutas LGPD: Termos de Uso, Política de Privacidade e Política Interna de Gestão e Proteção de Dados para Frentes D/E e Etapa 3D.5), DEC-SIS-18 (nome social em documentos formais) e dependência futura de entrega binária pública de arquivos de apresentações.",
+      "descricao": "Deliberar DEC-SIS-08 (consulta cadastral PROD), DEC-SIS-11 (aprovacao formal pela Diretoria dos Termos de Uso, Politica de Privacidade e Politica Interna para ativacao dos Blocos 3C e 3D em PROD), DEC-SIS-18 (nome social em docs formais), smallAgentFormalized, RET-08/NC 01/2025 e dependencia futura de entrega binaria publica de apresentacoes.",
       "bloqueador": "Deliberação institucional",
-      "lastVerifiedAt": "2026-12-18"
+      "lastVerifiedAt": "2026-12-19"
     },
     {
       "id": "PEND-04",
@@ -5254,18 +5290,18 @@
       "frente": "Frentes Futuras (Privacidade + Domínio J)",
       "prioridade": "P3_CONTINUA",
       "status": "OPEN",
-      "descricao": "Frente B residual (preferredName legado FUNC-A09), ativação e execução controlada da retenção/expurgo LGPD na Etapa 3D.5 (FUNC-I04 após 3D.4 homologada em DEV), entrega binária pública de apresentações, relacionamento institucional com egressos do GEAPA (GitHub Issue #112) e expansões acadêmicas/estatísticas/certificação (Onda 5).",
+      "descricao": "Frente B residual (preferredName legado FUNC-A09), ativacao e execucao controlada da retencao/expurgo LGPD em PROD apos Etapa 3D.5-R (FUNC-I04), entrega binaria publica de apresentacoes, relacionamento institucional com egressos do GEAPA (GitHub Issue #112) e expansoes academicas/estatisticas/certificacao (Onda 5).",
       "bloqueador": "Ondas 1 e 2 + deliberação formal da Diretoria",
-      "lastVerifiedAt": "2026-12-18"
+      "lastVerifiedAt": "2026-12-19"
     },
     {
       "id": "PEND-11",
       "frente": "Gestão Documental Institucional, Rodapés e Bloco 3C/3D (FUNC-G05 / FUNC-B06 / FUNC-I03 / FUNC-I04)",
       "prioridade": "P2_MEDIA",
       "status": "OPEN",
-      "descricao": "Etapa 3A-3B (FUNC-G05 / FUNC-B06) publicada em PROD; Etapas 3C, 3C-R, 3D.3, 3D.3-R, 3D.4, 3D.5-A/B e 3D.5-UX homologadas em DEV e integradas em main (Core PR #121/#122, Portal PR #113/#114), mantendo CAMP-15 preservada. Pendente aprovacao formal pela Diretoria (DEC-SIS-11) e autorizacao PROD especifica.",
+      "descricao": "Etapa 3A-3B (FUNC-G05 / FUNC-B06) publicada em PROD; Etapas 3C, 3C-R, 3D.3, 3D.3-R, 3D.4, 3D.5-A/B, 3D.5-UX e 3D.5-R homologadas em DEV e integradas em main (Core PR #124, Portal PR #116), mantendo CAMP-15 preservada. Pendente deliberacao institucional (DEC-SIS-11) e autorizacao PROD por portao conforme MANIFESTO-CONSOLIDADO-PUBLICACAO-PROD-CAMP07-GEAPA.md.",
       "bloqueador": "Deliberação formal da Diretoria (DEC-SIS-11) + autorização PROD Bloco 3C",
-      "lastVerifiedAt": "2026-12-18"
+      "lastVerifiedAt": "2026-12-19"
     },
     {
       "id": "PEND-12",
