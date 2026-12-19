@@ -1,11 +1,60 @@
 // Administrative directory. This is not the public members directory or a grant
 // of MEMBERS_CASE_READ. All classification and field selection stay in Core.
-function f4PeopleDirectory_({config,identity,clock=Date.now}) {
+function f4PeopleDirectory_({config,identity,clock=Date.now,auditClock=clock}) {
  const C=f4Core_(),K=f4MemberAuthzContracts_(),N=K.need,A=f4MemberAuthz_(),F=f4Firestore_(),db=F.connect(config);
- const routes=['/admin/pessoas','/admin/pessoas/detalhe'],cap='PEOPLE_DIRECTORY_READ';
- const fields=['idPessoa','displayLabel','state','categories','functions','relations'];
+ const routes=['/admin/pessoas','/admin/pessoas/detalhe','/admin/pessoas/rga'],cap='PEOPLE_DIRECTORY_READ';
+ const fields=['idPessoa','displayLabel','state','categories','functions','relations','academicSummary','rga'];
+ const RGA_PURPOSES=['ACADEMIC_ACTIVITY_REGISTRATION','EXTENSION_OR_EVENT_CERTIFICATION','INSTITUTIONAL_ACADEMIC_VERIFICATION','ADMINISTRATIVE_OR_HR_DUTY'];
+ const WINDOW_MS=10*60*1000,MAX_READS=60;
  const generalPath=p=>/^member(Identities|Links|Events|Functions)\/[A-Za-z0-9_-]{1,48}$/.test(p);
  const norm=s=>String(s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim();
+ const semRe=/^(19\d{2}|20\d{2}|2100)\/([12])$/;
+ const todayCuiaba=now=>Utilities.formatDate(new Date(now),'America/Cuiaba','yyyy-MM-dd');
+ function isBoardActor(a){
+  if(a.actor?.source?.id&&a.actor?.source?.syntheticPersonIds)return true;
+  if(a.sources?.some(s=>s.syntheticPersonIds))return true;
+  return Boolean(a.actor?.derived?.currentDirectors?.some(d=>d&&d.group==='DIRETORIA'));
+ }
+ function computeCurrentAcademicPeriod(get,entrySemester,state,now){
+  if(!['MEMBRO_EFETIVO','MEMBRO_INGRESSANTE'].includes(state))return null;
+  if(typeof entrySemester!=='string')return null;
+  const em=semRe.exec(entrySemester.trim());
+  if(!em)return null;
+  const reg=get('memberOperationalConfig/registration');
+  const semIds=Array.isArray(reg?.semesterIds)?reg.semesterIds:[];
+  if(!semIds.length)return null;
+  const today=todayCuiaba(now);
+  const currentMatches=semIds.filter(C.id).map(id=>get('academicSemesters/'+id)).filter(s=>s&&typeof s.civilStart==='string'&&typeof s.civilEnd==='string'&&s.civilStart<=today&&today<=s.civilEnd);
+  if(currentMatches.length!==1)return null;
+  const cur=currentMatches[0];
+  if(typeof cur.label!=='string')return null;
+  const cm=semRe.exec(cur.label.trim());
+  if(!cm)return null;
+  const periodNumber=(Number(cm[1])-Number(em[1]))*2+(Number(cm[2])-Number(em[2]))+1;
+  if(!Number.isInteger(periodNumber)||periodNumber<1||periodNumber>20)return null;
+  return {periodNumber,label:periodNumber+'º período',referenceSemester:cur.label.trim()};
+ }
+ function buildAcademicSummary(get,id,state,now){
+  const priv=get('memberPrivateProfiles/'+id);
+  const courseId=priv&&typeof priv.courseId==='string'&&C.id(priv.courseId)?priv.courseId:null;
+  const rawCourse=courseId?get('memberCourseCatalog/'+courseId):null;
+  const course=courseId
+   ?(rawCourse&&rawCourse.id===courseId&&typeof rawCourse.name==='string'
+    ?{id:rawCourse.id,name:rawCourse.name,shortName:rawCourse.shortName||'',institution:rawCourse.institution||'',campus:rawCourse.campus||'',academicUnit:rawCourse.academicUnit||''}
+    :{id:courseId,name:null,shortName:null,institution:null,campus:null,academicUnit:null})
+   :null;
+  const institutionEntrySemester=(priv&&typeof priv.entrySemester==='string'&&semRe.test(priv.entrySemester.trim()))?priv.entrySemester.trim():null;
+  const currentAcademicPeriod=computeCurrentAcademicPeriod(get,institutionEntrySemester,state,now);
+  return {course,institutionEntrySemester,currentAcademicPeriod};
+ }
+ function extractGeapaEntryDate(target){
+  const eventRows=target.M.rows(target.d,'memberEvents'),linkRows=target.M.rows(target.d,'memberLinks');
+  const suppressed=new Set(eventRows.filter(e=>e.supersedes).map(e=>e.supersedes));
+  const activeEvents=eventRows.filter(e=>!suppressed.has(e.id)&&e.effect!==null);
+  const ingressDates=activeEvents.filter(e=>e.effect==='INGRESSO'||(e.type==='INGRESSO'&&!e.effect)).map(e=>e.effectiveDate).filter(Boolean).sort();
+  const linkStartDates=linkRows.map(l=>l.startDate).filter(Boolean).sort();
+  return ingressDates[0]||linkStartDates[0]||null;
+ }
  function access(get,now){
   C.exact(identity,['uid','expiresAt']);N(C.id(identity.uid)&&now<identity.expiresAt,'ACCESS_REVOKED');
   // A separately issued UID grant is synthetic-only; DEV_ADMIN is not a role.
@@ -88,18 +137,74 @@ function f4PeopleDirectory_({config,identity,clock=Date.now}) {
   if(mask.includes('categories'))dto.categories=categories;
   if(mask.includes('functions'))dto.functions=d.currentFunctions.map(f=>({roleKey:f.roleKey,group:f.group,startDate:f.startDate,endDate:f.endDateReal||f.endDatePlanned}));
   if(mask.includes('relations'))dto.relations=relations;
+  if(mask.includes('academicSummary')&&isBoardActor(a)){dto.academicSummary=buildAcademicSummary(get,id,d.state.state,now);dto.entryDate=extractGeapaEntryDate(target);}
   return {dto,target,derived:d,mask};
  }
- function prefetch(tx,ids,staticSet){
+ function prefetch(tx,ids,staticSet,includeAcademic=false){
   // Bounded server-side lookup of the approved cohort, never a private browser
   // dump or an unbounded collection scan. 250-person cap is explicit.
   const get=p=>tx.get(p).data(),batch=paths=>{for(let i=0;i<paths.length;i+=150)tx.getAll(paths.slice(i,i+150));};
   batch(ids.map(id=>'memberAggregateHeads/'+id));
   const paths=[...new Set(ids.flatMap(id=>{const h=get('memberAggregateHeads/'+id);if(!staticSet.has(id)&&!validHead(h,id))return [];N(h&&h.id===id&&h.kind==='PERSON'&&Array.isArray(h.paths),'RECONCILIATION_REQUIRED');return h.paths.filter(generalPath);} ))];
-  N(paths.length<=2500,'SCOPE_TOO_LARGE');batch(paths);batch(ids.flatMap(id=>['memberInstitutionalRelations/'+id,'memberPortalProfiles/'+id]));
+  N(paths.length<=2500,'SCOPE_TOO_LARGE');batch(paths);
+  const extras=ids.flatMap(id=>['memberInstitutionalRelations/'+id,'memberPortalProfiles/'+id,...(includeAcademic?['memberPrivateProfiles/'+id]:[])]);
+  if(includeAcademic)extras.push('memberOperationalConfig/registration');
+  batch(extras);
+  if(includeAcademic){
+   const coursePaths=[...new Set(ids.map(id=>get('memberPrivateProfiles/'+id)?.courseId).filter(C.id).map(cid=>'memberCourseCatalog/'+cid))];
+   const reg=get('memberOperationalConfig/registration');
+   const semPaths=[...new Set((Array.isArray(reg?.semesterIds)?reg.semesterIds:[]).filter(C.id).map(sid=>'academicSemesters/'+sid))];
+   const refs=[...coursePaths,...semPaths];
+   if(refs.length)batch(refs);
+  }
+ }
+ function readRga(input){
+  const p=input.params;
+  C.exact(p,['personId','purpose','justification']);
+  N(C.id(p.personId)&&RGA_PURPOSES.includes(p.purpose),'COMMAND_PAYLOAD_INVALID');
+  N(typeof p.justification==='string'&&!/[\x00-\x1f<>]/.test(p.justification),'COMMAND_PAYLOAD_INVALID');
+  const justification=p.justification.trim();
+  N(justification.length>=10&&justification.length<=240,'COMMAND_PAYLOAD_INVALID');
+  N(!/\b\d{3}\.\d{3}\.\d{3}-\d{2}\b/.test(justification),'PRIVACY_PII_PROHIBITED');
+  return db.transaction(tx=>{
+   const now=clock(),get=q=>tx.get(q).data(),a=access(get,now);
+   N(isBoardActor(a),'ACCESS_REVOKED');
+   const isStatic=a.ids.includes(p.personId);
+   N(isStatic||a.canReadDynamic,'ACCESS_REVOKED');
+   const x=general(get,p.personId,a,now,!isStatic);
+   N(x,isStatic?'RESOURCE_NOT_FOUND':'ACCESS_REVOKED');
+   N(x.mask.includes('rga'),'ACCESS_REVOKED');
+   const counterId='PCR_'+C.hash({uid:identity.uid,env:config.environment}).slice(0,32);
+   const counterPath='memberCadastralReadCounters/'+counterId;
+   const prevCounter=get(counterPath);
+   if(prevCounter)N(prevCounter.schemaVersion==='member-cadastral-read-counter-v1'&&prevCounter.uid===identity.uid,'RECONCILIATION_REQUIRED');
+   const nextCounterRevision=(prevCounter?.revision||0)+1;
+   const auditAt=auditClock();
+   const auditId=C.hash({kind:'PEOPLE_DIRECTORY_RGA_READ',uid:identity.uid,target:p.personId,purpose:p.purpose,counterRev:nextCounterRevision,at:auditAt}).slice(0,32);
+   const auditPath='memberAudit/'+auditId;
+   N(!get(auditPath),'REVISION_CONFLICT');
+   const inWindow=!!(prevCounter&&Number.isSafeInteger(prevCounter.windowStart)&&(now<prevCounter.windowStart||(now-prevCounter.windowStart)<WINDOW_MS));
+   const windowStart=inWindow?prevCounter.windowStart:now;
+   const nextReads=(inWindow?prevCounter.readCount:0)+1;
+   const prevReveals=inWindow?(prevCounter.cpfRevealCount||0):0;
+   N(nextReads<=MAX_READS,'RATE_LIMIT_EXCEEDED');
+   const idPaths=x.target.h.paths.filter(q=>q.startsWith('memberIdentifiers/'));
+   const activeRgas=[...new Set(idPaths.map(get).filter(v=>v&&v.idPessoa===p.personId&&v.active&&v.kind==='RGA').map(v=>v.value))];
+   N(activeRgas.length<=1,'RECONCILIATION_REQUIRED');
+   const rawRga=activeRgas[0]||null;
+   const rgaPurged=get('memberPrivacyPurgeTombstones/'+p.personId+'_RGA')?.suppressReimport===true;
+   const source=a.sources.find(s=>s.fieldMasks?.[cap]?.includes('rga')||s.syntheticPersonIds?.includes(p.personId))||a.sources[0];
+   const actorRoleKey=source.syntheticPersonIds?'DEV_SYNTHETIC_GRANT':(source.actorSelector?.roleKey||'DIRETORIA');
+   tx.set(counterPath,{schemaVersion:'member-cadastral-read-counter-v1',id:counterId,uid:identity.uid,revision:nextCounterRevision,windowStart,readCount:nextReads,cpfRevealCount:prevReveals,updatedAt:F.Timestamp.fromMillis(auditAt)});
+   tx.set(auditPath,{schemaVersion:'member-rga-read-v1',actorUid:identity.uid,actorPersonId:a.actor.binding.idPessoa,actorRoleKey,targetPersonId:p.personId,purpose:p.purpose,justification,authorizationSource:source.id,authorizationRevision:source.revision,result:'ALLOWED',createdAt:F.Timestamp.fromMillis(auditAt)});
+   const person=x.target.d['memberIdentities/'+p.personId];
+   return {ok:true,data:{schemaVersion:'people-rga-detail-v1',idPessoa:p.personId,...(person?.institutionalCode?{institutionalCode:person.institutionalCode}:{}),rga:rawRga,rgaPurged,purpose:p.purpose,allowedPurposes:RGA_PURPOSES,legalBasis:'POLITICA_INTERNA_V2_2_ART_10_PAR_3',notice:'Consulta pontual de RGA autorizada para finalidade institucional específica e registrada em auditoria.'},validUntil:a.expiresAt};
+  });
  }
  function read(input){
-  C.exact(input,['route','params']);N(routes.includes(input.route),'COMMAND_TYPE_INVALID');const p=input.params;
+  C.exact(input,['route','params']);N(routes.includes(input.route),'COMMAND_TYPE_INVALID');
+  if(input.route===routes[2])return readRga(input);
+  const p=input.params;
   if(input.route===routes[1])C.exact(p,['personId']);else C.exact(p,['query','category','state','role','order','page','pageSize',...(Object.hasOwn(p,'snapshot')?['snapshot']:[])]);
   if(input.route===routes[0]){
    N(typeof p.query==='string'&&p.query.length<=80&&['','MEMBER','EGRESS','ACADEMIC','EXTERNAL','UNCLASSIFIED'].includes(p.category)&&typeof p.state==='string'&&p.state.length<=40&&typeof p.role==='string'&&p.role.length<=48&&['name-asc','name-desc'].includes(p.order)&&Number.isInteger(p.page)&&p.page>=1&&p.page<=250&&[10,25,50].includes(p.pageSize),'COMMAND_PAYLOAD_INVALID');
@@ -146,13 +251,15 @@ function f4PeopleDirectory_({config,identity,clock=Date.now}) {
      // A history grant must not bypass the independent state/function masks.
      detail.presentation={...view,links:view.links.map(({state,...link})=>({...link,...(mask.includes('state')?{state}:{})})),tenures:mask.includes('functions')?view.tenures.map(t=>{const fnId=t.segments?.find(s=>responsibleByFnId[s.idVigencia])?.idVigencia;return fnId?{...t,responsibleDirectorName:responsibleByFnId[fnId]}:t;}):[]};
     }
+    detail.rgaConsultationAvailable=mask.includes('rga')&&isBoardActor(a);
     detail.privateFieldsAvailable=f4PeopleCadastralReader_({config,identity,clock}).probeAvailability(get,p.personId,now);
     return {ok:true,data:detail,validUntil:a.expiresAt};
    }
    const staticSet=new Set(a.ids);
    const allIds=a.canReadDynamic?[...new Set([...a.ids,...discoverCurrentMemberIds()])].sort():a.ids;
    N(allIds.length<=250,'SCOPE_TOO_LARGE');
-   if(allIds.length)prefetch(tx,allIds,staticSet);
+   const includeAcademic=isBoardActor(a)&&(a.dynamicMask.includes('academicSummary')||a.sources.some(s=>s.fieldMasks?.[cap]?.includes('academicSummary')||s.syntheticPersonIds));
+   if(allIds.length)prefetch(tx,allIds,staticSet,includeAcademic);
    const resolved=allIds.map(id=>general(get,id,a,now,!staticSet.has(id))).filter(Boolean),all=resolved.map(x=>x.dto);
    const maskEvery=field=>resolved.length?resolved.every(x=>x.mask.includes(field)):a.dynamicMask.includes(field);
    N((!p.category||maskEvery('categories'))&&(!p.state||maskEvery('state'))&&(!p.role||maskEvery('functions')),'ACCESS_REVOKED');
@@ -163,5 +270,5 @@ function f4PeopleDirectory_({config,identity,clock=Date.now}) {
    return {ok:true,data:{items:rows.slice((p.page-1)*p.pageSize,p.page*p.pageSize),page:p.page,pageSize:p.pageSize,total:rows.length,pages:Math.max(1,Math.ceil(rows.length/p.pageSize)),snapshot,scope:'POLICY_PERSONS',options:{states:[...new Set(all.map(v=>v.state).filter(Boolean))].sort(),roles:[...new Set(all.flatMap(v=>(v.functions||[]).map(f=>f.roleKey)))].sort()},privateFieldsIncluded:false},validUntil:a.expiresAt};
   });
  }
- return {routes,read,access,fields};
+ return {routes,read,access,fields,RGA_PURPOSES};
 }
