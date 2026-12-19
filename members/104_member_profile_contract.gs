@@ -13,14 +13,16 @@ function f4MemberProfileContract_() {
   const passiveReserved = [];
   const readFields = ['idPessoa', 'displayLabel', 'profileDetails'];
 
-  function computeCompleteness(ident, privFields, cpfValue, rgaValue, courseDoc) {
+  function computeCompleteness(ident, privFields, cpfValue, rgaValue, courseDoc, opts = {}) {
     const f = privFields || {};
     const declined = Array.isArray(f.declinedComplementary) ? f.declinedComplementary : [];
     const rgaApplicable = courseDoc ? courseDoc.rgaRequired !== false : true;
+    const cpfPurged = opts?.cpfPurged === true;
+    const rgaPurged = opts?.rgaPurged === true;
     const essentialMissing = [];
     if (!ident?.givenNames && !ident?.displayName) essentialMissing.push('givenNames');
-    if (!cpfValue) essentialMissing.push('cpf');
-    if (rgaApplicable && !rgaValue) essentialMissing.push('rga');
+    if (!cpfValue && !cpfPurged) essentialMissing.push('cpf');
+    if (rgaApplicable && !rgaValue && !rgaPurged) essentialMissing.push('rga');
     if (!f.courseId) essentialMissing.push('courseId');
     if (!f.entrySemester) essentialMissing.push('entrySemester');
     if (!f.phone) essentialMissing.push('phone');
@@ -117,8 +119,11 @@ function f4MemberProfileContract_() {
     }
     const rgaVal = one('RGA');
     const cpfVal = one('CPF');
+    const cpfPurged = get('memberPrivacyPurgeTombstones/' + id + '_CPF')?.suppressReimport === true;
+    const rgaPurged = get('memberPrivacyPurgeTombstones/' + id + '_RGA')?.suppressReimport === true;
+    const purgedIdentifiers = [cpfPurged ? 'CPF' : null, rgaPurged ? 'RGA' : null].filter(Boolean);
     const course = fields.courseId ? get('memberCourseCatalog/' + fields.courseId) : null;
-    const comp = computeCompleteness(identity, fields, cpfVal, rgaVal, course);
+    const comp = computeCompleteness(identity, fields, cpfVal, rgaVal, course, { cpfPurged, rgaPurged });
     const derivedEntrySemester = typeof f4MemberRga_ === 'function' && rgaVal ? f4MemberRga_().extractEntrySemester(rgaVal, null) : null;
     return {
       schemaVersion: 'member-own-profile-details-v1',
@@ -126,6 +131,7 @@ function f4MemberProfileContract_() {
       personRevision: null,
       cpf: cpfVal,
       rga: rgaVal,
+      purgedIdentifiers,
       fields,
       missing: comp.missing,
       completeness: comp,

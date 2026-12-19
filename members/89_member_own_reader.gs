@@ -41,7 +41,7 @@ function f4MemberOwnReader_(){
   const b=get('memberAuthBindings/'+identity.uid),control=get('memberAuthorityControl/MEMBERS');
   if(!b?.active||!C.id(b.idPessoa)||!control?.selfReadPolicy)return read(get,identity,input,now);
   N(C.id(control.selfReadPolicy.policyId),'AUTH_BINDING_INVALID');
-  batch(['memberAggregateHeads/'+b.idPessoa,'memberCurrentStates/'+b.idPessoa,'memberAuthzSubjects/'+b.idPessoa,'memberAuthzPolicies/'+control.selfReadPolicy.policyId,'memberCommunicationPreferences/'+b.idPessoa]);
+  batch(['memberAggregateHeads/'+b.idPessoa,'memberCurrentStates/'+b.idPessoa,'memberAuthzSubjects/'+b.idPessoa,'memberAuthzPolicies/'+control.selfReadPolicy.policyId,'memberCommunicationPreferences/'+b.idPessoa,'memberPrivacyPurgeTombstones/'+b.idPessoa+'_CPF','memberPrivacyPurgeTombstones/'+b.idPessoa+'_RGA']);
   const head=get('memberAggregateHeads/'+b.idPessoa);
   N(Array.isArray(head?.paths)&&head.paths.every(p=>/^member(Identities|Identifiers|PrivateProfiles|Links|Events|Functions)\/[A-Za-z0-9_-]{1,48}$/.test(p)),'AUTH_BINDING_INVALID');
   batch(head.paths);
