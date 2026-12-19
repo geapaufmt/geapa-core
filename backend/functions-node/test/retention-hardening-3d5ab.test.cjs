@@ -682,7 +682,7 @@ test('3D.5-C Fase B.4: purged CPF/RGA tombstones prevent false ESSENTIAL_PENDING
   a.deepEqual(detPurged.purgedIdentifiers.sort(), ['CPF', 'RGA']);
 });
 
-test('3D.5-C Fase D: bidirectional optionalCommunications transition and rollback compatibility preserving granular preferences', () => {
+test('3D.5-C Fase D: bidirectional optionalCommunications transition and rollback compatibility', () => {
   const { now } = makeBaseDocs();
   const pid = 'PES_3D5C_COMM';
   const domain = createDomain(() => 'null');
@@ -703,26 +703,28 @@ test('3D.5-C Fase D: bidirectional optionalCommunications transition and rollbac
     };
     const effGranular = P.resolveEffectiveCommunicationState(privConfirmed, commGranular);
 
-    // 3) Rollback to old Portal 3A-3B writes optionalCommunications=false -> mirror revokes immediately, granular prefs retained
+    // 3) Rollback read without toggling preserves granular prefs identically
+    const effRollbackRead = P.resolveEffectiveCommunicationState(privConfirmed, commGranular);
+
+    // 4) Rollback write optionalCommunications=false revokes all categories/channels fail-closed (single authority)
     const privRollbackOff = { ...privConfirmed, optionalCommunications: false };
     const effRollbackOff = P.resolveEffectiveCommunicationState(privRollbackOff, commGranular);
     const commAfterOff = P.syncCommunicationPreferences(commGranular, privRollbackOff, x.now + 1000, x.pid, { optionalChanged: true, phoneChanged: false });
 
-    // 4) Re-enable via old Portal 3A-3B restores granular selections without re-enabling phoneWhatsapp
-    const privReOn = { ...privConfirmed, optionalCommunications: true };
-    const commAfterReOn = P.syncCommunicationPreferences(commAfterOff, privReOn, x.now + 2000, x.pid, { optionalChanged: true, phoneChanged: false });
+    // 5) Re-reading after opt-out keeps everything disabled until explicit re-opt-in
+    const effAfterSyncOff = P.resolveEffectiveCommunicationState(privRollbackOff, commAfterOff);
 
-    return { effAfterOldOn, effGranular, effRollbackOff, commAfterOff, commAfterReOn };
+    return { effAfterOldOn, effGranular, effRollbackRead, effRollbackOff, commAfterOff, effAfterSyncOff };
   }`, { now, pid }));
 
   a.equal(res.effAfterOldOn.optionalEnabled, true);
   a.equal(res.effAfterOldOn.channels.phoneWhatsapp, false, 'HISTORICAL_UNCONFIRMED phone must stay blocked');
   a.equal(res.effGranular.categories.ALUMNI_AND_RECOGNITION, false);
   a.equal(res.effGranular.channels.phoneWhatsapp, false);
+  a.deepEqual(res.effRollbackRead, res.effGranular, 'Rollback read without toggling must preserve granular preferences');
   a.equal(res.effRollbackOff.optionalEnabled, false, 'Rollback false must immediately revoke effective opt-in');
   a.equal(res.commAfterOff.optionalEnabled, false);
-  a.equal(res.commAfterOff.categories.ALUMNI_AND_RECOGNITION, false, 'Granular prefs must be retained on rollback toggle');
-  a.equal(res.commAfterReOn.optionalEnabled, true);
-  a.equal(res.commAfterReOn.categories.ALUMNI_AND_RECOGNITION, false);
-  a.equal(res.commAfterReOn.channels.phoneWhatsapp, false);
+  a.equal(res.commAfterOff.categories.ALUMNI_AND_RECOGNITION, false);
+  a.equal(res.commAfterOff.channels.phoneWhatsapp, false);
+  a.equal(res.effAfterSyncOff.optionalEnabled, false);
 });
