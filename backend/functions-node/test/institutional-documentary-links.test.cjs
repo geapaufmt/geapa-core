@@ -6,3 +6,25 @@ test('existing evidence survives legacy clients and cannot be silently cleared',
 test('document upload metadata is scoped and rejects hash mismatch, SVG and duplicate content',()=>{const s=setup(),prepare=(input,old)=>JSON.parse(s.h.domain.run('(x)=>f4InstitutionalDocumentFiles_().prepare(x.input,x.old)',{input,old}));a.throws(()=>prepare({attachments:[{fileId:'other',caption:''}]},null),/DOCUMENT_FILE_SCOPE_INVALID/);const f={name:'synthetic.pdf',mime:'application/pdf',base64:Buffer.from('%PDF-1.4\nsynthetic\n%%EOF').toString('base64'),sha256:require('crypto').createHash('sha256').update('%PDF-1.4\nsynthetic\n%%EOF').digest('hex'),origin:'LOCAL_UPLOAD',caption:''};a.equal(prepare({attachments:[f]}).length,1);a.throws(()=>prepare({attachments:[f,f]}),/DOCUMENT_FILE_DUPLICATE/);a.throws(()=>prepare({attachments:[{...f,sha256:'0'.repeat(64)}]}),/DOCUMENT_FILE_INVALID/);a.throws(()=>prepare({attachments:[{...f,mime:'image/svg+xml'}]}),/DOCUMENT_FILE_INVALID/);});
 
 test('authorized search combines filters and paginates before returning contents',()=>{const s=setup(),records=Array.from({length:23},(_,i)=>({id:'GOV_'+String(i).padStart(4,'0'),title:'Ata sintética',body:'Assunto orçamento',meetingDate:'2026-11-04',minutes:{number:String(i),meetingType:'Ordinária',boardId:'B1',state:'ARCHIVED'}})),q={query:'orcamento',meetingType:'ordinaria',boardId:'B1',state:'ARCHIVED',from:'2026-11-01',to:'2026-11-30',normVersionId:'',page:2};const run=q=>JSON.parse(s.h.domain.run('(x)=>f4InstitutionalDocumentaryLinks_().page(x.records,x.q)',{records,q}));const p=run(q);a.equal(p.pagination.total,23);a.equal(p.records.length,10);a.equal(p.records[0].id,'GOV_0010');a.equal(run({...q,page:3}).records.length,3);a.equal(run({...q,state:'DRAFT'}).pagination.total,0);a.equal(run({...q,query:'missing'}).records.length,0);a.throws(()=>run({...q,page:0}));});
+
+test('governance references accept canonical Drive folder URLs without sha256/targetId and reject invalid variants',()=>{
+ const h=fixture('DIRETOR_ADMINISTRATIVO');
+ for(const f of ['206_institutional_governance','207_institutional_minutes','208_institutional_documentary_links','209_institutional_document_files'])vm.runInContext(fs.readFileSync(path.resolve(__dirname,'../../../institutional/'+f+'.gs'),'utf8'),h.domain.context);
+ const base={id:'',expectedRevision:0,expectedRecordRevision:0,title:'Ata sintética com pasta',meetingDate:'2026-11-04',body:'Registro documental sintético com pasta no Drive.',documentaryState:'DRAFT',sourceRecordId:null,reason:''};
+ const prep=references=>JSON.parse(h.domain.run('(x)=>f4InstitutionalGovernance_().prepare(()=>null,x.input,{schemaVersion:"institutional-governance-drafts-v1",revision:0,records:[]})',{input:{...base,references}}));
+ const folderRef={label:'Pasta de anexos',url:'https://drive.google.com/drive/folders/SYN_FOLDER_01',sha256:'',targetId:null,evidence:'Pasta sintética com documentos de apoio'};
+ const ok=prep([folderRef]);
+ a.equal(ok.references.length,1);
+ a.equal(ok.references[0].association,'DOCUMENT_REFERENCE');
+ a.equal(ok.references[0].targetHash,null);
+ a.throws(()=>prep([{...folderRef,sha256:'a'.repeat(64)}]),/COMMAND_PAYLOAD_INVALID/);
+ a.throws(()=>prep([{...folderRef,targetId:'NORM_SYN'}]),/COMMAND_PAYLOAD_INVALID/);
+ a.throws(()=>prep([{...folderRef,url:'https://drive.google.com/drive/folders/SYN_FOLDER_01?usp=drive_link'}]),/COMMAND_PAYLOAD_INVALID/);
+ a.throws(()=>prep([{...folderRef,url:'https://drive.google.com/drive/u/0/folders/SYN_FOLDER_01'}]),/COMMAND_PAYLOAD_INVALID/);
+ a.throws(()=>prep([{...folderRef,url:'https://example.com/drive/folders/SYN_FOLDER_01'}]),/COMMAND_PAYLOAD_INVALID/);
+ a.throws(()=>prep([folderRef,folderRef]),/COMMAND_PAYLOAD_INVALID/);
+ const fileRef={label:'PDF sintético',url:'https://drive.google.com/file/d/SYN_FILE_01/view',sha256:'',targetId:null,evidence:'Arquivo sintético sem hash'};
+ a.throws(()=>prep([fileRef]),/COMMAND_PAYLOAD_INVALID/);
+ const fileOk=prep([{...fileRef,sha256:'a'.repeat(64)}]);
+ a.equal(fileOk.references[0].association,'DOCUMENT_REFERENCE');
+});
