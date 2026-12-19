@@ -131,7 +131,7 @@ function f4MemberProfileContract_() {
       personRevision: null,
       cpf: cpfVal,
       rga: rgaVal,
-      purgedIdentifiers,
+      ...(purgedIdentifiers.length ? { purgedIdentifiers } : {}),
       fields,
       missing: comp.missing,
       completeness: comp,
