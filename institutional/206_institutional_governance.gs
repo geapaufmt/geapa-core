@@ -30,8 +30,12 @@ function f4InstitutionalGovernance_(){
   if(old)N(old.sourceRecordId===input.sourceRecordId,'COMMAND_PAYLOAD_INVALID');
   N(Array.isArray(input.references)&&input.references.length<=10,'COMMAND_PAYLOAD_INVALID');
   const references=input.references.map(r=>{
-   C.exact(r,['label','url','sha256','targetId','evidence']);N(text(r.label,160,3)&&hex(r.sha256)&&text(r.evidence,1500,10)&&/^https:\/\/drive\.google\.com\/file\/d\/[A-Za-z0-9_-]+\/(?:view)?$/.test(r.url),'COMMAND_PAYLOAD_INVALID');
-   N(r.targetId===null||C.id(r.targetId),'COMMAND_PAYLOAD_INVALID');
+   C.exact(r,['label','url','sha256','targetId','evidence']);
+   const isFileUrl=/^https:\/\/drive\.google\.com\/file\/d\/[A-Za-z0-9_-]+\/(?:view)?$/.test(r.url);
+   const isFolderUrl=/^https:\/\/drive\.google\.com\/drive\/folders\/[A-Za-z0-9_-]+$/.test(r.url);
+   N(text(r.label,160,3)&&text(r.evidence,1500,10)&&(isFileUrl||isFolderUrl),'COMMAND_PAYLOAD_INVALID');
+   if(isFolderUrl){N(r.sha256===''&&r.targetId===null,'COMMAND_PAYLOAD_INVALID');}
+   else{N(hex(r.sha256)&&(r.targetId===null||C.id(r.targetId)),'COMMAND_PAYLOAD_INVALID');}
    const target=r.targetId?get('institutionalDirectory/norms')?.records.find(t=>t.id===r.targetId&&t.visibility==='BOARD'):null;N(!r.targetId||target,'RESOURCE_NOT_FOUND');
    // Only an explicit original documentary relation establishes a proven link.
    const proven=!!target&&sourceRow?.fields.some(f=>['DOC_ID','DOC_ALVO','DOCUMENTO_RELACIONADO_ID'].includes(f.label)&&f.value.split(/[;,]/).map(x=>x.trim()).includes(r.targetId));
