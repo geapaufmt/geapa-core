@@ -11,10 +11,9 @@ const {
   runSyntheticPurge
 } = require('../src/retention-prep.cjs');
 const {
-  buildLedger,
-  mergeLedgerEntries,
-  readLedgerFile,
-  writeLedgerFile,
+  reconcileLedgerFromTombstones,
+  writePendingSyncReceipt,
+  readPendingSyncReceipt,
   readLedgerGcs,
   writeLedgerGcs
 } = require('../src/retention-ledger.cjs');
@@ -22,6 +21,7 @@ const {
 function parseArgs(argv) {
   const args = {
     dryRun: true,
+    reconcileLedger: false,
     project: process.env.GCLOUD_PROJECT || process.env.GOOGLE_CLOUD_PROJECT || 'geapa-convergencia-dev',
     environment: process.env.GEAPA_ENVIRONMENT || null,
     personId: null,
@@ -34,12 +34,14 @@ function parseArgs(argv) {
     activeHold: false,
     approvalIds: [],
     ledgerOut: null,
-    gcsUri: null
+    gcsUri: null,
+    pendingReceipt: null
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--apply') args.dryRun = false;
     else if (a === '--dry-run') args.dryRun = true;
+    else if (a === '--reconcile-ledger') args.reconcileLedger = true;
     else if (a === '--project' && argv[i + 1]) args.project = argv[++i];
     else if (a === '--environment' && argv[i + 1]) args.environment = argv[++i];
     else if (a === '--person-id' && argv[i + 1]) args.personId = argv[++i];
@@ -53,6 +55,7 @@ function parseArgs(argv) {
     else if (a === '--approval-ids' && argv[i + 1]) args.approvalIds = argv[++i].split(',').map((s) => s.trim()).filter(Boolean);
     else if (a === '--ledger-out' && argv[i + 1]) args.ledgerOut = argv[++i];
     else if (a === '--gcs-uri' && argv[i + 1]) args.gcsUri = argv[++i];
+    else if (a === '--pending-receipt' && argv[i + 1]) args.pendingReceipt = argv[++i];
   }
   return args;
 }
@@ -70,9 +73,117 @@ async function discoverPersonDocs(db, rootSlash, personId) {
   };
 }
 
+function assertPendingReceiptSatisfied(pending, { project, environment, rootPrefix, rec }) {
+  if (pending.projectId !== project || pending.environment !== environment || pending.rootPrefix !== rootPrefix) {
+    const err = new Error('LEDGER_PENDING_UNSATISFIED: Receipt scope (project/environment/rootPrefix) does not match reconciliation parameters.');
+    err.code = 'LEDGER_PENDING_UNSATISFIED';
+    throw err;
+  }
+  const destMap = {
+    LOCAL_FILE: Boolean(rec.destinations && rec.destinations.file),
+    GCS: Boolean(rec.destinations && rec.destinations.gcs)
+  };
+  const missingTargets = (pending.externalTargets || []).filter((t) => !destMap[t]);
+  if (missingTargets.length) {
+    const err = new Error(`LEDGER_PENDING_UNSATISFIED: Required external destinations not synchronized (${missingTargets.join(', ')}).`);
+    err.code = 'LEDGER_PENDING_UNSATISFIED';
+    throw err;
+  }
+  const confirmedIds = new Set(rec.entryIds || []);
+  const missingTombstones = (pending.tombstoneIds || []).filter((id) => !confirmedIds.has(id));
+  if (missingTombstones.length) {
+    const err = new Error(`LEDGER_PENDING_UNSATISFIED: Pending tombstones missing from confirmed ledger (${missingTombstones.join(', ')}).`);
+    err.code = 'LEDGER_PENDING_UNSATISFIED';
+    throw err;
+  }
+}
+
+async function reconcileExternalLedgerCli(opts = {}) {
+  const args = { ...parseArgs(process.argv.slice(2)), ...opts };
+  const resolvedEnv = args.environment || (args.project === 'portal-geapa' ? 'PROD' : 'DEV');
+  if (!args.ledgerOut && !args.gcsUri) {
+    throw new Error('COMMAND_PAYLOAD_INVALID: External zero-PII ledger destination (--ledger-out or --gcs-uri) is required for --reconcile-ledger');
+  }
+  const rootPrefix = (opts.rootPrefix ?? process.env.GEAPA_FIRESTORE_ROOT ?? '').replace(/\/+$/, '');
+  const pendingPath = args.pendingReceipt || (args.ledgerOut ? `${args.ledgerOut}.pending.json` : null);
+  let pendingReceipt = null;
+  if (pendingPath && fs.existsSync(pendingPath)) {
+    pendingReceipt = readPendingSyncReceipt(pendingPath);
+    if (pendingReceipt.projectId !== args.project || pendingReceipt.environment !== resolvedEnv || pendingReceipt.rootPrefix !== rootPrefix) {
+      const err = new Error('LEDGER_PENDING_UNSATISFIED: Receipt scope (project/environment/rootPrefix) does not match reconciliation parameters.');
+      err.code = 'LEDGER_PENDING_UNSATISFIED';
+      throw err;
+    }
+    if (args.personId && pendingReceipt.personId !== args.personId) {
+      const err = new Error(`LEDGER_PENDING_UNSATISFIED: Receipt personId (${pendingReceipt.personId}) does not match --person-id (${args.personId}).`);
+      err.code = 'LEDGER_PENDING_UNSATISFIED';
+      throw err;
+    }
+    const targetSatisfied = {
+      LOCAL_FILE: Boolean(args.ledgerOut),
+      GCS: Boolean(args.gcsUri)
+    };
+    const missingTargets = (pendingReceipt.externalTargets || []).filter((t) => !targetSatisfied[t]);
+    if (missingTargets.length) {
+      const err = new Error(`LEDGER_PENDING_UNSATISFIED: Required external destinations missing (${missingTargets.join(', ')}).`);
+      err.code = 'LEDGER_PENDING_UNSATISFIED';
+      throw err;
+    }
+  }
+
+  const { initializeApp, getApps } = require('firebase-admin/app');
+  const { getFirestore } = require('firebase-admin/firestore');
+  if (!getApps().length) initializeApp({ projectId: args.project });
+  const db = args.db || getFirestore();
+  const rootSlash = rootPrefix ? `${rootPrefix}/` : '';
+  const now = Number.isSafeInteger(args.now) ? args.now : Date.now();
+
+  let ref = db.collection(rootSlash + 'memberPrivacyPurgeTombstones');
+  if (args.personId) ref = ref.where('personId', '==', args.personId);
+  const snap = await ref.get();
+  const tombstones = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+
+  const rec = await reconcileLedgerFromTombstones({
+    environment: resolvedEnv,
+    projectId: args.project,
+    rootPrefix,
+    tombstones,
+    ledgerOut: args.ledgerOut,
+    gcsUri: args.gcsUri,
+    readGcsFn: args.readGcsFn || readLedgerGcs,
+    writeGcsFn: args.writeGcsFn || writeLedgerGcs,
+    now
+  });
+
+  let pendingCleared = false;
+  if (pendingReceipt) {
+    assertPendingReceiptSatisfied(pendingReceipt, {
+      project: args.project,
+      environment: resolvedEnv,
+      rootPrefix,
+      rec
+    });
+    fs.unlinkSync(pendingPath);
+    pendingCleared = true;
+  }
+
+  return {
+    schemaVersion: 'retention-external-ledger-reconcile-v1',
+    status: 'EXTERNAL_LEDGER_CONFIRMED',
+    environment: resolvedEnv,
+    project: args.project,
+    confirmed: rec.confirmed,
+    ledgerDigest: rec.ledgerDigest,
+    entryCount: rec.entryCount,
+    destinations: rec.destinations,
+    pendingCleared
+  };
+}
+
 async function runIdentifierPurgeCli(opts = {}) {
   const args = { ...parseArgs(process.argv.slice(2)), ...opts };
   const resolvedEnv = args.environment || (args.project === 'portal-geapa' ? 'PROD' : 'DEV');
+  if (args.reconcileLedger) return reconcileExternalLedgerCli(args);
   if ((args.project === 'portal-geapa' || resolvedEnv === 'PROD') && !args.dryRun) {
     throw new Error('RETENTION_BLOCKED: Destructive identifier purge in PROD is prohibited until formal Etapa 3D.5 authorization.');
   }
@@ -83,11 +194,18 @@ async function runIdentifierPurgeCli(opts = {}) {
   if (!args.dryRun && !args.approvalRef) {
     throw new Error('COMMAND_PAYLOAD_INVALID: --approval-ref is required for --apply');
   }
+  if (!args.dryRun && !args.ledgerOut && !args.gcsUri) {
+    throw new Error('COMMAND_PAYLOAD_INVALID: External zero-PII ledger destination (--ledger-out or --gcs-uri) is required for --apply');
+  }
+  const pendingPath = args.pendingReceipt || (args.ledgerOut ? `${args.ledgerOut}.pending.json` : null);
+  if (!args.dryRun && !pendingPath) {
+    throw new Error('COMMAND_PAYLOAD_INVALID: Durable pending-receipt destination (--pending-receipt or --ledger-out) is required for --apply');
+  }
 
   const { initializeApp, getApps } = require('firebase-admin/app');
   const { getFirestore } = require('firebase-admin/firestore');
   if (!getApps().length) initializeApp({ projectId: args.project });
-  const db = getFirestore();
+  const db = args.db || getFirestore();
   const rootPrefix = (opts.rootPrefix ?? process.env.GEAPA_FIRESTORE_ROOT ?? '').replace(/\/+$/, '');
   const rootSlash = rootPrefix ? `${rootPrefix}/` : '';
   const now = Number.isSafeInteger(args.now) ? args.now : Date.now();
@@ -128,33 +246,51 @@ async function runIdentifierPurgeCli(opts = {}) {
     administrativeHoldClear: args.administrativeHoldClear,
     approvalIds: args.approvalIds,
     knownEnrollments: discovered.knownEnrollments,
-    knownApprovals: discovered.knownApprovals
+    knownApprovals: discovered.knownApprovals,
+    knownCorrections: discovered.knownCorrections
   });
 
   let ledgerResult = null;
-  if (args.ledgerOut || args.gcsUri) {
-    const fileExisting = args.ledgerOut && fs.existsSync(args.ledgerOut) ? readLedgerFile(args.ledgerOut).entries : [];
-    let gcsExisting = [];
-    let gcsGen = 0;
-    if (args.gcsUri) {
-      const priorGcs = await readLedgerGcs(args.gcsUri, { allowMissing: true, withGeneration: true });
-      gcsExisting = priorGcs.ledger ? priorGcs.ledger.entries : [];
-      gcsGen = priorGcs.generation || 0;
-    }
-    const merged = mergeLedgerEntries(mergeLedgerEntries(fileExisting, gcsExisting), result.tombstones || []);
-    const ledger = buildLedger({
+  try {
+    ledgerResult = await reconcileLedgerFromTombstones({
       environment: resolvedEnv,
       projectId: args.project,
       rootPrefix,
-      entries: merged,
-      exportedAt: now
+      tombstones: result.tombstones || [],
+      ledgerOut: args.ledgerOut,
+      gcsUri: args.gcsUri,
+      readGcsFn: args.readGcsFn || readLedgerGcs,
+      writeGcsFn: args.writeGcsFn || writeLedgerGcs,
+      now
     });
-    if (args.ledgerOut) ledgerResult = writeLedgerFile(args.ledgerOut, ledger);
-    if (args.gcsUri) ledgerResult = { ...(ledgerResult || {}), gcs: await writeLedgerGcs(args.gcsUri, ledger, { ifGenerationMatch: gcsGen }) };
+  } catch (err) {
+    const pendingData = {
+      environment: resolvedEnv,
+      projectId: args.project,
+      rootPrefix,
+      personId: args.personId,
+      scopes: args.scopes,
+      operationId: args.operationId,
+      approvalRef: args.approvalRef,
+      tombstoneIds: (result.tombstones || []).map((t) => t.id || `${t.personId}_${t.scope}`),
+      failedAt: now,
+      reasonCode: String(err?.code || err?.message || 'EXTERNAL_LEDGER_WRITE_FAILED').slice(0, 120),
+      externalTargets: [args.ledgerOut ? 'LOCAL_FILE' : null, args.gcsUri ? 'GCS' : null].filter(Boolean)
+    };
+    writePendingSyncReceipt(pendingPath, pendingData);
+    const pendingErr = new Error(
+      `LEDGER_SYNC_PENDING: Purge applied in Firestore for ${args.personId} (${args.operationId}), but external zero-PII ledger confirmation failed (${pendingData.reasonCode}). Run --reconcile-ledger to confirm durability before declaring completion.`
+    );
+    pendingErr.code = 'LEDGER_SYNC_PENDING';
+    pendingErr.status = 'LEDGER_SYNC_PENDING';
+    pendingErr.pendingReceiptPath = pendingPath;
+    pendingErr.pending = pendingData;
+    throw pendingErr;
   }
 
   return {
     schemaVersion: 'retention-identifier-purge-report-v1',
+    status: 'PURGE_CONFIRMED_EXTERNAL_LEDGER',
     environment: resolvedEnv,
     project: args.project,
     dryRun: false,
@@ -173,4 +309,4 @@ if (require.main === module) {
     });
 }
 
-module.exports = { runIdentifierPurgeCli, discoverPersonDocs, parseArgs };
+module.exports = { runIdentifierPurgeCli, reconcileExternalLedgerCli, discoverPersonDocs, parseArgs };

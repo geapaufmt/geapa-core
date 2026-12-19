@@ -133,8 +133,135 @@ function mergeLedgerEntries(existingEntries, newTombstones) {
 function writeLedgerFile(filePath, ledger) {
   assertZeroPiiLedger(ledger);
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  fs.writeFileSync(filePath, JSON.stringify(ledger, null, 2) + '\n', 'utf8');
-  return { path: filePath, ledgerDigest: ledger.ledgerDigest, entryCount: ledger.entryCount };
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmpPath, JSON.stringify(ledger, null, 2) + '\n', 'utf8');
+  fs.renameSync(tmpPath, filePath);
+  const verified = readLedgerFile(filePath);
+  if (verified.ledgerDigest !== ledger.ledgerDigest) {
+    throw new Error('LEDGER_READBACK_DIGEST_MISMATCH');
+  }
+  return { path: filePath, ledgerDigest: verified.ledgerDigest, entryCount: verified.entryCount, confirmed: true };
+}
+
+const PENDING_RECEIPT_SCHEMA = 'member-privacy-purge-ledger-pending-v1';
+const ALLOWED_PENDING_KEYS = Object.freeze([
+  'schemaVersion',
+  'environment',
+  'projectId',
+  'rootPrefix',
+  'personId',
+  'scopes',
+  'operationId',
+  'approvalRef',
+  'tombstoneIds',
+  'failedAt',
+  'reasonCode',
+  'externalTargets'
+]);
+
+function assertZeroPiiPendingReceipt(receipt) {
+  if (!receipt || typeof receipt !== 'object' || Array.isArray(receipt)) {
+    throw new Error('LEDGER_PENDING_INVALID');
+  }
+  for (const k of Object.keys(receipt)) {
+    if (FORBIDDEN_KEY_PATTERN.test(k) || !ALLOWED_PENDING_KEYS.includes(k)) {
+      throw new Error(`LEDGER_PENDING_FORBIDDEN_FIELD:${k}`);
+    }
+  }
+  if (receipt.schemaVersion !== PENDING_RECEIPT_SCHEMA) throw new Error('LEDGER_PENDING_INVALID:schemaVersion');
+  if (!['DEV', 'PROD', 'SYNTHETIC_LOCAL'].includes(receipt.environment)) throw new Error('LEDGER_PENDING_INVALID:environment');
+  if (!/^[a-z0-9-]{4,64}$/.test(String(receipt.projectId || ''))) throw new Error('LEDGER_PENDING_INVALID:projectId');
+  if (typeof receipt.rootPrefix !== 'string') throw new Error('LEDGER_PENDING_INVALID:rootPrefix');
+  if (!/^[A-Za-z0-9_-]{1,48}$/.test(String(receipt.personId || ''))) throw new Error('LEDGER_PENDING_INVALID:personId');
+  if (!Array.isArray(receipt.scopes) || !receipt.scopes.length || !receipt.scopes.every((s) => ['CPF', 'RGA'].includes(s))) {
+    throw new Error('LEDGER_PENDING_INVALID:scopes');
+  }
+  if (!/^[a-f0-9]{32}$/.test(String(receipt.operationId || ''))) throw new Error('LEDGER_PENDING_INVALID:operationId');
+  if (!/^[A-Za-z0-9_-]{1,48}$/.test(String(receipt.approvalRef || ''))) throw new Error('LEDGER_PENDING_INVALID:approvalRef');
+  if (!Array.isArray(receipt.tombstoneIds) || !receipt.tombstoneIds.every((id) => /^[A-Za-z0-9_-]{1,64}$/.test(String(id || '')) && !/^[a-f0-9]{64}$/i.test(String(id || '')))) {
+    throw new Error('LEDGER_PENDING_INVALID:tombstoneIds');
+  }
+  if (!Number.isSafeInteger(receipt.failedAt) || receipt.failedAt <= 0) throw new Error('LEDGER_PENDING_INVALID:failedAt');
+  if (typeof receipt.reasonCode !== 'string' || !receipt.reasonCode.trim()) throw new Error('LEDGER_PENDING_INVALID:reasonCode');
+  if (!Array.isArray(receipt.externalTargets)) throw new Error('LEDGER_PENDING_INVALID:externalTargets');
+  for (const field of ['personId', 'approvalRef']) {
+    const val = String(receipt[field]);
+    if (val.includes('@') || /^[a-f0-9]{64}$/i.test(val)) throw new Error(`LEDGER_PENDING_FORBIDDEN_VALUE:${field}`);
+  }
+  return receipt;
+}
+
+function writePendingSyncReceipt(receiptPath, pending) {
+  const clean = assertZeroPiiPendingReceipt({ schemaVersion: PENDING_RECEIPT_SCHEMA, ...pending });
+  fs.mkdirSync(path.dirname(receiptPath), { recursive: true });
+  const tmpPath = `${receiptPath}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmpPath, JSON.stringify(clean, null, 2) + '\n', 'utf8');
+  fs.renameSync(tmpPath, receiptPath);
+  return { path: receiptPath, receipt: clean };
+}
+
+function readPendingSyncReceipt(receiptPath) {
+  return assertZeroPiiPendingReceipt(JSON.parse(fs.readFileSync(receiptPath, 'utf8')));
+}
+
+async function reconcileLedgerFromTombstones({
+  environment,
+  projectId,
+  rootPrefix = '',
+  tombstones = [],
+  ledgerOut = null,
+  gcsUri = null,
+  readGcsFn = readLedgerGcs,
+  writeGcsFn = writeLedgerGcs,
+  maxGcsRetries = 3,
+  now = Date.now()
+}) {
+  if (!ledgerOut && !gcsUri) {
+    throw new Error('COMMAND_PAYLOAD_INVALID: External zero-PII ledger destination (--ledger-out or --gcs-uri) is required');
+  }
+  const destinations = {};
+  let finalLedger = null;
+
+  if (ledgerOut) {
+    const localExisting = fs.existsSync(ledgerOut) ? readLedgerFile(ledgerOut).entries : [];
+    const mergedLocal = mergeLedgerEntries(localExisting, tombstones);
+    finalLedger = buildLedger({ environment, projectId, rootPrefix, entries: mergedLocal, exportedAt: now });
+    destinations.file = writeLedgerFile(ledgerOut, finalLedger);
+  }
+
+  if (gcsUri) {
+    let lastErr = null;
+    for (let attempt = 1; attempt <= Math.max(1, maxGcsRetries); attempt++) {
+      try {
+        const priorGcs = await readGcsFn(gcsUri, { allowMissing: true, withGeneration: true });
+        const gcsExisting = priorGcs?.ledger ? priorGcs.ledger.entries : [];
+        const localEntries = finalLedger ? finalLedger.entries : [];
+        const merged = mergeLedgerEntries(mergeLedgerEntries(localEntries, gcsExisting), tombstones);
+        finalLedger = buildLedger({ environment, projectId, rootPrefix, entries: merged, exportedAt: now });
+        destinations.gcs = await writeGcsFn(gcsUri, finalLedger, { ifGenerationMatch: priorGcs?.generation || 0 });
+        if (ledgerOut) {
+          destinations.file = writeLedgerFile(ledgerOut, finalLedger);
+        }
+        lastErr = null;
+        break;
+      } catch (err) {
+        lastErr = err;
+        const msg = String(err?.code || err?.message || '');
+        if (!/412|precondition|generation/i.test(msg) || attempt === Math.max(1, maxGcsRetries)) {
+          throw err;
+        }
+      }
+    }
+    if (lastErr) throw lastErr;
+  }
+
+  return {
+    confirmed: true,
+    ledgerDigest: finalLedger.ledgerDigest,
+    entryCount: finalLedger.entryCount,
+    entryIds: finalLedger.entries.map((e) => e.id),
+    destinations
+  };
 }
 
 function readLedgerFile(filePath) {
@@ -190,14 +317,19 @@ async function readLedgerGcs(gcsUri, options = {}) {
 
 module.exports = {
   LEDGER_SCHEMA,
+  PENDING_RECEIPT_SCHEMA,
   ALLOWED_ENTRY_KEYS,
   computeLedgerDigest,
   assertZeroPiiEntry,
   assertZeroPiiLedger,
+  assertZeroPiiPendingReceipt,
   buildLedger,
   mergeLedgerEntries,
   writeLedgerFile,
   readLedgerFile,
+  writePendingSyncReceipt,
+  readPendingSyncReceipt,
+  reconcileLedgerFromTombstones,
   writeLedgerGcs,
   readLedgerGcs
 };
