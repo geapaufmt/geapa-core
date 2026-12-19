@@ -199,6 +199,13 @@ function f4MemberRetentionPrep_(){
     blockers.push('ACTIVE_PROFILE_CORRECTION');
    }
   }
+  if(Array.isArray(options.knownCorrections)){
+   for(const c of options.knownCorrections){
+    if(c&&c.personId===personId&&!['APLICADA','INDEFERIDA','CANCELADA','EXPIRADA'].includes(c.status)){
+     blockers.push('OPEN_PROFILE_CORRECTION:'+(c.id||'UNKNOWN'));
+    }
+   }
+  }
 
   const volIx=get('memberVoluntaryIndexes/'+personId);
   if(volIx!==undefined&&volIx!==null){
@@ -406,6 +413,7 @@ function f4MemberRetentionPrep_(){
    ...(Object.hasOwn(input,'administrativeHoldClear')?['administrativeHoldClear']:[]),
    ...(Object.hasOwn(input,'knownEnrollments')?['knownEnrollments']:[]),
    ...(Object.hasOwn(input,'knownApprovals')?['knownApprovals']:[]),
+   ...(Object.hasOwn(input,'knownCorrections')?['knownCorrections']:[]),
    ...(Object.hasOwn(input,'attendanceCases')?['attendanceCases']:[]),
    ...(Object.hasOwn(input,'isPostRestoreSuppression')?['isPostRestoreSuppression']:[])
   ]);
@@ -426,6 +434,7 @@ function f4MemberRetentionPrep_(){
    approvalIds:input.approvalIds,
    knownEnrollments:input.knownEnrollments,
    knownApprovals:input.knownApprovals,
+   knownCorrections:input.knownCorrections,
    attendanceCases:input.attendanceCases
   };
 

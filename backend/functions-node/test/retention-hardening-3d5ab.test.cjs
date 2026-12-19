@@ -335,6 +335,141 @@ test('3D.5 A4: external zero-PII ledger rejects forbidden fields/digests and res
   }
 });
 
+test('3D.5-R Fase A: dry-run vs apply parity on orphan open knownCorrections, mandatory external ledger, LEDGER_SYNC_PENDING and --reconcile-ledger recovery', async () => {
+  const { runIdentifierPurgeCli, reconcileExternalLedgerCli } = require('../scripts/retention-identifier-purge.cjs');
+  const { readPendingSyncReceipt, assertZeroPiiLedger, readLedgerFile } = require('../src/retention-ledger.cjs');
+  const { docs, now } = makeBaseDocs();
+  // Orphan open correction NOT present in memberProfileCorrectionIndexes
+  docs['memberProfileCorrections/CORR_ORPHAN_3D5R'] = {
+    id: 'CORR_ORPHAN_3D5R',
+    personId: 'PES_3D5_OK',
+    status: 'PENDENTE_ANALISE'
+  };
+  const db = makeMemoryDb(docs);
+
+  // 1) Both dry-run AND apply MUST block on orphan open correction
+  const dryRes = await evaluateRetentionReadiness(db, 'PES_3D5_OK', {
+    now,
+    certificationClear: true,
+    administrativeHoldClear: true,
+    knownCorrections: [{ id: 'CORR_ORPHAN_3D5R', personId: 'PES_3D5_OK', status: 'PENDENTE_ANALISE' }]
+  });
+  a.equal(dryRes.cpf.status, 'BLOCKED');
+  a.equal(dryRes.cpf.blockers.some(b => b.includes('OPEN_PROFILE_CORRECTION:CORR_ORPHAN_3D5R')), true);
+
+  await a.rejects(
+    () => runSyntheticPurge(db, {
+      personId: 'PES_3D5_OK',
+      operationId: op('orphan-corr-apply'),
+      approvalRef: 'APR_3D5R_BLK',
+      scopes: ['CPF'],
+      now,
+      certificationPending: false,
+      certificationClear: true,
+      activeHold: false,
+      administrativeHoldClear: true,
+      approvalIds: [],
+      knownCorrections: [{ id: 'CORR_ORPHAN_3D5R', personId: 'PES_3D5_OK', status: 'PENDENTE_ANALISE' }]
+    }),
+    e => e.code === 'RETENTION_BLOCKED'
+  );
+
+  // 2) Resolve correction -> --apply without external ledger destination MUST fail
+  delete docs['memberProfileCorrections/CORR_ORPHAN_3D5R'];
+  await a.rejects(
+    () => runIdentifierPurgeCli({
+      dryRun: false,
+      project: PROJECT,
+      environment: 'DEV',
+      personId: 'PES_3D5_OK',
+      scopes: ['RGA'],
+      approvalRef: 'APR_3D5R_NOEXT',
+      certificationClear: true,
+      administrativeHoldClear: true,
+      now,
+      db
+    }),
+    /External zero-PII ledger destination/
+  );
+
+  // 3) Simulate GCS external write failure AFTER Firestore purge -> LEDGER_SYNC_PENDING + zero-PII pending receipt
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'geapa-3d5r-'));
+  const ledgerFile = path.join(tmpDir, 'ledger.json');
+  const pendingFile = `${ledgerFile}.pending.json`;
+  try {
+    let gcsAttempts = 0;
+    await a.rejects(
+      () => runIdentifierPurgeCli({
+        dryRun: false,
+        project: PROJECT,
+        environment: 'DEV',
+        personId: 'PES_3D5_OK',
+        scopes: ['CPF', 'RGA'],
+        approvalRef: 'APR_3D5R_FAIL',
+        operationId: op('3d5r-gcs-fail'),
+        certificationClear: true,
+        administrativeHoldClear: true,
+        ledgerOut: ledgerFile,
+        gcsUri: 'gs://synthetic-bucket/ret03/ledger.json',
+        readGcsFn: async () => ({ ledger: null, generation: 0 }),
+        writeGcsFn: async () => { gcsAttempts++; throw new Error('SIMULATED_GCS_OUTAGE'); },
+        now,
+        db
+      }),
+      e => e.code === 'LEDGER_SYNC_PENDING'
+    );
+    a.equal(gcsAttempts, 1);
+    a.equal(fs.existsSync(pendingFile), true);
+    const pending = readPendingSyncReceipt(pendingFile);
+    a.equal(pending.schemaVersion, 'member-privacy-purge-ledger-pending-v1');
+    a.equal(pending.personId, 'PES_3D5_OK');
+    a.deepEqual(pending.tombstoneIds.sort(), ['PES_3D5_OK_CPF', 'PES_3D5_OK_RGA']);
+
+    // 4) Reconcile from Firestore tombstones with simulated 412 precondition retry -> confirms & clears pending receipt
+    let recWrites = 0;
+    const recRes = await reconcileExternalLedgerCli({
+      project: PROJECT,
+      environment: 'DEV',
+      personId: 'PES_3D5_OK',
+      ledgerOut: ledgerFile,
+      gcsUri: 'gs://synthetic-bucket/ret03/ledger.json',
+      readGcsFn: async () => ({ ledger: null, generation: recWrites }),
+      writeGcsFn: async (_uri, ledger) => {
+        recWrites++;
+        if (recWrites === 1) throw new Error('412 precondition failed');
+        return { gcsUri: _uri, ledgerDigest: ledger.ledgerDigest, entryCount: ledger.entryCount };
+      },
+      now: now + 5000,
+      db
+    });
+    a.equal(recRes.status, 'EXTERNAL_LEDGER_CONFIRMED');
+    a.equal(recRes.confirmed, true);
+    a.equal(recRes.pendingCleared, true);
+    a.equal(recWrites, 2);
+    a.equal(fs.existsSync(pendingFile), false);
+    const verifiedLedger = assertZeroPiiLedger(readLedgerFile(ledgerFile));
+    a.equal(verifiedLedger.entryCount, 2);
+    a.equal(verifiedLedger.ledgerDigest, recRes.ledgerDigest);
+
+    // 5) PROD guard remains blocked
+    await a.rejects(
+      () => runIdentifierPurgeCli({
+        dryRun: false,
+        project: 'portal-geapa',
+        environment: 'PROD',
+        personId: 'PES_ANY',
+        scopes: ['RGA'],
+        approvalRef: 'APR_BLOCK',
+        ledgerOut: ledgerFile,
+        now
+      }),
+      /RETENTION_BLOCKED/
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 test('3D.5 A1: canonical DESLIGADO (state.blocked=true) remains eligible for RET-03 CPF/RGA purge when impediments are cleared', async () => {
   const { docs, now } = makeBaseDocs();
   const db = makeMemoryDb(docs);
