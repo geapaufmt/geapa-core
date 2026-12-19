@@ -13,6 +13,7 @@ const {
 const {
   reconcileLedgerFromTombstones,
   writePendingSyncReceipt,
+  readPendingSyncReceipt,
   readLedgerGcs,
   writeLedgerGcs
 } = require('../src/retention-ledger.cjs');
@@ -72,17 +73,68 @@ async function discoverPersonDocs(db, rootSlash, personId) {
   };
 }
 
+function assertPendingReceiptSatisfied(pending, { project, environment, rootPrefix, rec }) {
+  if (pending.projectId !== project || pending.environment !== environment || pending.rootPrefix !== rootPrefix) {
+    const err = new Error('LEDGER_PENDING_UNSATISFIED: Receipt scope (project/environment/rootPrefix) does not match reconciliation parameters.');
+    err.code = 'LEDGER_PENDING_UNSATISFIED';
+    throw err;
+  }
+  const destMap = {
+    LOCAL_FILE: Boolean(rec.destinations && rec.destinations.file),
+    GCS: Boolean(rec.destinations && rec.destinations.gcs)
+  };
+  const missingTargets = (pending.externalTargets || []).filter((t) => !destMap[t]);
+  if (missingTargets.length) {
+    const err = new Error(`LEDGER_PENDING_UNSATISFIED: Required external destinations not synchronized (${missingTargets.join(', ')}).`);
+    err.code = 'LEDGER_PENDING_UNSATISFIED';
+    throw err;
+  }
+  const confirmedIds = new Set(rec.entryIds || []);
+  const missingTombstones = (pending.tombstoneIds || []).filter((id) => !confirmedIds.has(id));
+  if (missingTombstones.length) {
+    const err = new Error(`LEDGER_PENDING_UNSATISFIED: Pending tombstones missing from confirmed ledger (${missingTombstones.join(', ')}).`);
+    err.code = 'LEDGER_PENDING_UNSATISFIED';
+    throw err;
+  }
+}
+
 async function reconcileExternalLedgerCli(opts = {}) {
   const args = { ...parseArgs(process.argv.slice(2)), ...opts };
   const resolvedEnv = args.environment || (args.project === 'portal-geapa' ? 'PROD' : 'DEV');
   if (!args.ledgerOut && !args.gcsUri) {
     throw new Error('COMMAND_PAYLOAD_INVALID: External zero-PII ledger destination (--ledger-out or --gcs-uri) is required for --reconcile-ledger');
   }
+  const rootPrefix = (opts.rootPrefix ?? process.env.GEAPA_FIRESTORE_ROOT ?? '').replace(/\/+$/, '');
+  const pendingPath = args.pendingReceipt || (args.ledgerOut ? `${args.ledgerOut}.pending.json` : null);
+  let pendingReceipt = null;
+  if (pendingPath && fs.existsSync(pendingPath)) {
+    pendingReceipt = readPendingSyncReceipt(pendingPath);
+    if (pendingReceipt.projectId !== args.project || pendingReceipt.environment !== resolvedEnv || pendingReceipt.rootPrefix !== rootPrefix) {
+      const err = new Error('LEDGER_PENDING_UNSATISFIED: Receipt scope (project/environment/rootPrefix) does not match reconciliation parameters.');
+      err.code = 'LEDGER_PENDING_UNSATISFIED';
+      throw err;
+    }
+    if (args.personId && pendingReceipt.personId !== args.personId) {
+      const err = new Error(`LEDGER_PENDING_UNSATISFIED: Receipt personId (${pendingReceipt.personId}) does not match --person-id (${args.personId}).`);
+      err.code = 'LEDGER_PENDING_UNSATISFIED';
+      throw err;
+    }
+    const targetSatisfied = {
+      LOCAL_FILE: Boolean(args.ledgerOut),
+      GCS: Boolean(args.gcsUri)
+    };
+    const missingTargets = (pendingReceipt.externalTargets || []).filter((t) => !targetSatisfied[t]);
+    if (missingTargets.length) {
+      const err = new Error(`LEDGER_PENDING_UNSATISFIED: Required external destinations missing (${missingTargets.join(', ')}).`);
+      err.code = 'LEDGER_PENDING_UNSATISFIED';
+      throw err;
+    }
+  }
+
   const { initializeApp, getApps } = require('firebase-admin/app');
   const { getFirestore } = require('firebase-admin/firestore');
   if (!getApps().length) initializeApp({ projectId: args.project });
   const db = args.db || getFirestore();
-  const rootPrefix = (opts.rootPrefix ?? process.env.GEAPA_FIRESTORE_ROOT ?? '').replace(/\/+$/, '');
   const rootSlash = rootPrefix ? `${rootPrefix}/` : '';
   const now = Number.isSafeInteger(args.now) ? args.now : Date.now();
 
@@ -103,9 +155,14 @@ async function reconcileExternalLedgerCli(opts = {}) {
     now
   });
 
-  const pendingPath = args.pendingReceipt || (args.ledgerOut ? `${args.ledgerOut}.pending.json` : null);
   let pendingCleared = false;
-  if (pendingPath && fs.existsSync(pendingPath)) {
+  if (pendingReceipt) {
+    assertPendingReceiptSatisfied(pendingReceipt, {
+      project: args.project,
+      environment: resolvedEnv,
+      rootPrefix,
+      rec
+    });
     fs.unlinkSync(pendingPath);
     pendingCleared = true;
   }
@@ -139,6 +196,10 @@ async function runIdentifierPurgeCli(opts = {}) {
   }
   if (!args.dryRun && !args.ledgerOut && !args.gcsUri) {
     throw new Error('COMMAND_PAYLOAD_INVALID: External zero-PII ledger destination (--ledger-out or --gcs-uri) is required for --apply');
+  }
+  const pendingPath = args.pendingReceipt || (args.ledgerOut ? `${args.ledgerOut}.pending.json` : null);
+  if (!args.dryRun && !pendingPath) {
+    throw new Error('COMMAND_PAYLOAD_INVALID: Durable pending-receipt destination (--pending-receipt or --ledger-out) is required for --apply');
   }
 
   const { initializeApp, getApps } = require('firebase-admin/app');
@@ -203,7 +264,6 @@ async function runIdentifierPurgeCli(opts = {}) {
       now
     });
   } catch (err) {
-    const pendingPath = args.pendingReceipt || (args.ledgerOut ? `${args.ledgerOut}.pending.json` : null);
     const pendingData = {
       environment: resolvedEnv,
       projectId: args.project,
@@ -217,9 +277,7 @@ async function runIdentifierPurgeCli(opts = {}) {
       reasonCode: String(err?.code || err?.message || 'EXTERNAL_LEDGER_WRITE_FAILED').slice(0, 120),
       externalTargets: [args.ledgerOut ? 'LOCAL_FILE' : null, args.gcsUri ? 'GCS' : null].filter(Boolean)
     };
-    if (pendingPath) {
-      writePendingSyncReceipt(pendingPath, pendingData);
-    }
+    writePendingSyncReceipt(pendingPath, pendingData);
     const pendingErr = new Error(
       `LEDGER_SYNC_PENDING: Purge applied in Firestore for ${args.personId} (${args.operationId}), but external zero-PII ledger confirmation failed (${pendingData.reasonCode}). Run --reconcile-ledger to confirm durability before declaring completion.`
     );

@@ -392,11 +392,33 @@ test('3D.5-R Fase A: dry-run vs apply parity on orphan open knownCorrections, ma
     /External zero-PII ledger destination/
   );
 
-  // 3) Simulate GCS external write failure AFTER Firestore purge -> LEDGER_SYNC_PENDING + zero-PII pending receipt
+  // 3) GCS-only guard, GCS external write failure AFTER Firestore purge -> LEDGER_SYNC_PENDING, and pending-receipt verification
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'geapa-3d5r-'));
   const ledgerFile = path.join(tmpDir, 'ledger.json');
+  const freshLedgerFile = path.join(tmpDir, 'fresh-ledger.json');
   const pendingFile = `${ledgerFile}.pending.json`;
   try {
+    // 3a) GCS-only --apply without --pending-receipt MUST fail before mutating Firestore
+    await a.rejects(
+      () => runIdentifierPurgeCli({
+        dryRun: false,
+        project: PROJECT,
+        environment: 'DEV',
+        personId: 'PES_3D5_OK',
+        scopes: ['CPF', 'RGA'],
+        approvalRef: 'APR_3D5R_GCSONLY',
+        operationId: op('3d5r-gcs-only-nopending'),
+        certificationClear: true,
+        administrativeHoldClear: true,
+        gcsUri: 'gs://synthetic-bucket/ret03/ledger.json',
+        now,
+        db
+      }),
+      /Durable pending-receipt destination/
+    );
+    a.ok(docs['memberIdentifiers/ID_CPF_3D5'], 'CPF must remain untouched when pending receipt path is missing');
+
+    // 3b) Simulate GCS external write failure AFTER Firestore purge -> LEDGER_SYNC_PENDING + zero-PII pending receipt
     let gcsAttempts = 0;
     await a.rejects(
       () => runIdentifierPurgeCli({
@@ -424,6 +446,61 @@ test('3D.5-R Fase A: dry-run vs apply parity on orphan open knownCorrections, ma
     a.equal(pending.schemaVersion, 'member-privacy-purge-ledger-pending-v1');
     a.equal(pending.personId, 'PES_3D5_OK');
     a.deepEqual(pending.tombstoneIds.sort(), ['PES_3D5_OK_CPF', 'PES_3D5_OK_RGA']);
+
+    // 3c) Reconciling only LOCAL_FILE (missing GCS target) MUST fail and keep pending receipt intact
+    await a.rejects(
+      () => reconcileExternalLedgerCli({
+        project: PROJECT,
+        environment: 'DEV',
+        personId: 'PES_3D5_OK',
+        ledgerOut: ledgerFile,
+        now: now + 2000,
+        db
+      }),
+      e => e.code === 'LEDGER_PENDING_UNSATISFIED'
+    );
+    a.equal(fs.existsSync(pendingFile), true);
+
+    // 3d) Reconciling an unrelated personId MUST fail and keep pending receipt intact
+    await a.rejects(
+      () => reconcileExternalLedgerCli({
+        project: PROJECT,
+        environment: 'DEV',
+        personId: 'PES_OTHER_UNRELATED',
+        ledgerOut: ledgerFile,
+        gcsUri: 'gs://synthetic-bucket/ret03/ledger.json',
+        readGcsFn: async () => ({ ledger: null, generation: 0 }),
+        writeGcsFn: async (_uri, ledger) => ({ gcsUri: _uri, ledgerDigest: ledger.ledgerDigest, entryCount: ledger.entryCount }),
+        now: now + 3000,
+        db
+      }),
+      e => e.code === 'LEDGER_PENDING_UNSATISFIED'
+    );
+    a.equal(fs.existsSync(pendingFile), true);
+
+    // 3e) Reconciling with a fresh ledger while a pending tombstone is missing from Firestore MUST fail and keep pending receipt intact
+    const savedRgaTomb = docs['memberPrivacyPurgeTombstones/PES_3D5_OK_RGA'];
+    delete docs['memberPrivacyPurgeTombstones/PES_3D5_OK_RGA'];
+    try {
+      await a.rejects(
+        () => reconcileExternalLedgerCli({
+          project: PROJECT,
+          environment: 'DEV',
+          personId: 'PES_3D5_OK',
+          ledgerOut: freshLedgerFile,
+          pendingReceipt: pendingFile,
+          gcsUri: 'gs://synthetic-bucket/ret03/ledger.json',
+          readGcsFn: async () => ({ ledger: null, generation: 0 }),
+          writeGcsFn: async (_uri, ledger) => ({ gcsUri: _uri, ledgerDigest: ledger.ledgerDigest, entryCount: ledger.entryCount }),
+          now: now + 4000,
+          db
+        }),
+        e => e.code === 'LEDGER_PENDING_UNSATISFIED'
+      );
+      a.equal(fs.existsSync(pendingFile), true);
+    } finally {
+      docs['memberPrivacyPurgeTombstones/PES_3D5_OK_RGA'] = savedRgaTomb;
+    }
 
     // 4) Reconcile from Firestore tombstones with simulated 412 precondition retry -> confirms & clears pending receipt
     let recWrites = 0;

@@ -259,6 +259,7 @@ async function reconcileLedgerFromTombstones({
     confirmed: true,
     ledgerDigest: finalLedger.ledgerDigest,
     entryCount: finalLedger.entryCount,
+    entryIds: finalLedger.entries.map((e) => e.id),
     destinations
   };
 }
