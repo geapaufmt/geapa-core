@@ -427,8 +427,8 @@ test('3D.4 Competences & Minimization: DA/PRES/substituting-VP/RH (routed-only) 
     e => e.code === 'AUTHORIZATION_DENIED'
   );
 
-  // PRESIDENTE route request to RH -> now RH CAN update & respond
-  await callGov('UID_PRES', 'privacyGovRequestUpdate', {
+  // DIRETOR_ADMINISTRATIVO (triage coordinator, Política Interna v2.2 Art. 14) routes request to RH -> now RH CAN update & respond
+  await callGov('UID_DA', 'privacyGovRequestUpdate', {
     operationId: op('pres-route-rh'),
     requestId: rDa.result.request.id,
     expectedRevision: 1,
