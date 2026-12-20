@@ -193,11 +193,17 @@ function f4PeopleDirectory_({config,identity,clock=Date.now,auditClock=clock}) {
    N(activeRgas.length<=1,'RECONCILIATION_REQUIRED');
    const rawRga=activeRgas[0]||null;
    const rgaPurged=get('memberPrivacyPurgeTombstones/'+p.personId+'_RGA')?.suppressReimport===true;
-   const source=a.sources.find(s=>s.fieldMasks?.[cap]?.includes('rga')||s.syntheticPersonIds?.includes(p.personId))||a.sources[0];
+   const person=x.target.d['memberIdentities/'+p.personId];
+   const activeMember=person?.active===true&&!x.derived.state.blocked&&['MEMBRO_EFETIVO','MEMBRO_INGRESSANTE'].includes(x.derived.state.state);
+   const source=a.sources.find(s=>{
+    if(s.syntheticPersonIds)return s.syntheticPersonIds.includes(p.personId);
+    if(s.targets?.ownPerson||!s.fieldMasks?.[cap]?.includes('rga'))return false;
+    return (s.targets?.allowedPersons?.includes(p.personId)&&s.targets?.allowedResources?.includes('memberIdentities/'+p.personId))||(activeMember&&s.targets?.commandScopes?.includes('PEOPLE_DIRECTORY_CURRENT_MEMBERS'));
+   });
+   N(source,'ACCESS_REVOKED');
    const actorRoleKey=source.syntheticPersonIds?'DEV_SYNTHETIC_GRANT':(source.actorSelector?.roleKey||'DIRETORIA');
    tx.set(counterPath,{schemaVersion:'member-cadastral-read-counter-v1',id:counterId,uid:identity.uid,revision:nextCounterRevision,windowStart,readCount:nextReads,cpfRevealCount:prevReveals,updatedAt:F.Timestamp.fromMillis(auditAt)});
    tx.set(auditPath,{schemaVersion:'member-rga-read-v1',actorUid:identity.uid,actorPersonId:a.actor.binding.idPessoa,actorRoleKey,targetPersonId:p.personId,purpose:p.purpose,justification,authorizationSource:source.id,authorizationRevision:source.revision,result:'ALLOWED',createdAt:F.Timestamp.fromMillis(auditAt)});
-   const person=x.target.d['memberIdentities/'+p.personId];
    return {ok:true,data:{schemaVersion:'people-rga-detail-v1',idPessoa:p.personId,...(person?.institutionalCode?{institutionalCode:person.institutionalCode}:{}),rga:rawRga,rgaPurged,purpose:p.purpose,allowedPurposes:RGA_PURPOSES,legalBasis:'POLITICA_INTERNA_V2_2_ART_10_PAR_3',notice:'Consulta pontual de RGA autorizada para finalidade institucional específica e registrada em auditoria.'},validUntil:a.expiresAt};
   });
  }

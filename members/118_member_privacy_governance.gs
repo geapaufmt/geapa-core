@@ -302,7 +302,7 @@ function f4PrivacyGovernance_(){
   const resolvedDeadline=resolveRequestDeadline(rawInput.requestType,Object.hasOwn(rawInput,'deadlineMode')?rawInput.deadlineMode:null,now,ctrl?.holidays);
 
   const recPath='privacyGovernanceReceipts/'+rawInput.operationId;
-  const reqDigest=C.hash({kind:'SELF_REQ_SUBMIT',uid:identity.uid,pid:s.personId,requestType:rawInput.requestType,subjectSummary,contactChannel,reused,linkedFlowRef});
+  const reqDigest=C.hash({kind:'SELF_REQ_SUBMIT',uid:identity.uid,pid:s.personId,requestType:rawInput.requestType,deadlineMode:resolvedDeadline.deadlineMode,subjectSummary,contactChannel,reused,linkedFlowRef});
   const oldReceipt=get(recPath);
   if(oldReceipt){
    N(oldReceipt.ownerUid===identity.uid&&oldReceipt.digest===reqDigest,'OPERATION_CONFLICT');
@@ -438,7 +438,9 @@ function f4PrivacyGovernance_(){
   const oldReceipt=get(recPath);
   if(oldReceipt){
    N(oldReceipt.ownerUid===identity.uid&&oldReceipt.digest===reqDigest,'OPERATION_CONFLICT');
-   return {replayed:true,request:sanitizeRequestDto(get('privacyTitularRequests/'+oldReceipt.resourceId))};
+   const replayedReq=get('privacyTitularRequests/'+oldReceipt.resourceId);
+   N(replayedReq&&visibleAuthoritiesFor(auth.role.roleKey).includes(replayedReq.routedAuthority),'AUTHORIZATION_DENIED');
+   return {replayed:true,request:sanitizeRequestDto(replayedReq)};
   }
 
   const reqId='PRVREQ_'+rawInput.operationId;
@@ -519,7 +521,9 @@ function f4PrivacyGovernance_(){
   const oldReceipt=get(recPath);
   if(oldReceipt){
    N(oldReceipt.ownerUid===identity.uid&&oldReceipt.digest===reqDigest,'OPERATION_CONFLICT');
-   return {replayed:true,request:sanitizeRequestDto(get('privacyTitularRequests/'+oldReceipt.resourceId))};
+   const replayedReq=get('privacyTitularRequests/'+oldReceipt.resourceId);
+   N(replayedReq&&visibleAuthoritiesFor(auth.role.roleKey).includes(replayedReq.routedAuthority),'AUTHORIZATION_DENIED');
+   return {replayed:true,request:sanitizeRequestDto(replayedReq)};
   }
 
   const reqPath='privacyTitularRequests/'+rawInput.requestId;

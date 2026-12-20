@@ -269,4 +269,36 @@ test('G6 Art. 19: selfRequestSubmit distinguishes SIMPLIFIED_IMMEDIATE vs COMPLE
     operationId: op('art19-invalid-mode'), requestType: 'ELIMINATION', subjectSummary: 'Invalido.',
     preferredChannel: 'tit@example.invalid', reusedExistingFlow: 'NONE', linkedFlowRef: '', deadlineMode: 'SIMPLIFIED_IMMEDIATE'
   }), e => e.code === 'COMMAND_PAYLOAD_INVALID');
+
+  // Reusing same operationId with different deadlineMode must throw OPERATION_CONFLICT (Codex P2)
+  await a.rejects(() => call('UID_TIT', 'privacyGovSelfRequestSubmit', {
+    operationId: op('art19-simple'), requestType: 'ACCESS', subjectSummary: 'Confirmacao simplificada Art. 19 I.',
+    preferredChannel: 'tit@example.invalid', reusedExistingFlow: 'NONE', linkedFlowRef: '', deadlineMode: 'COMPLETE_15_DAYS'
+  }), e => e.code === 'OPERATION_CONFLICT');
+});
+
+test('G6 Codex P1: replaying an update after forwarding outside actor visibility throws AUTHORIZATION_DENIED', async () => {
+  const { call } = setupGovFixture();
+  const rPres = (await call('UID_DA', 'privacyGovRequestCreate', {
+    operationId: op('replay-req-pres'), requesterType: 'EXTERNAL_NO_ACCOUNT', intakeChannel: 'EMAIL_SECRETARIA',
+    requesterName: 'Solicitante Replay', contactChannel: 'rep@example.invalid', personId: null, institutionalCode: null,
+    verificationMethod: 'Conferencia e-mail', requestType: 'TREATMENT_INFO', reusedExistingFlow: 'NONE', linkedFlowRef: '',
+    subjectSummary: 'Pedido encaminhado a Presidencia.', routedAuthority: 'PRESIDENCIA', deadlineMode: 'SIMPLIFIED_IMMEDIATE'
+  })).result.request;
+  const forwardPayload = {
+    operationId: op('replay-fwd-da'), requestId: rPres.id, expectedRevision: 1, status: 'EM_ANALISE',
+    routedAuthority: 'DIRETOR_ADMINISTRATIVO', reusedExistingFlow: 'NONE', linkedFlowRef: '',
+    decisionOutcome: 'PENDENTE', legalBasisSummary: '', responseSummary: '', actionTakenSummary: '',
+    note: 'Devolvido ao DA.'
+  };
+  await call('UID_PRES', 'privacyGovRequestUpdate', forwardPayload);
+  // DA adds private response after forwarding
+  await call('UID_DA', 'privacyGovRequestUpdate', {
+    operationId: op('replay-da-resp'), requestId: rPres.id, expectedRevision: 2, status: 'RESPONDIDA',
+    routedAuthority: 'DIRETOR_ADMINISTRATIVO', reusedExistingFlow: 'NONE', linkedFlowRef: '',
+    decisionOutcome: 'DEFERIDA', legalBasisSummary: 'Art. 18 LGPD', responseSummary: 'Resposta restrita DA.',
+    actionTakenSummary: 'Respondido pelo DA.', note: 'Conclusao DA.'
+  });
+  // Replaying Presidencia's original forward MUST be denied now that request is in DA scope
+  await a.rejects(() => call('UID_PRES', 'privacyGovRequestUpdate', forwardPayload), e => e.code === 'AUTHORIZATION_DENIED');
 });

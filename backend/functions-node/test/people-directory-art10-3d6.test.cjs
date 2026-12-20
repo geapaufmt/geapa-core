@@ -441,3 +441,28 @@ test('Art. 10 § 3º: Mandate end immediately revokes directory & RGA access; po
   };
   assert.throws(() => domain.run('(p)=>f4MemberAuthzContracts_().policy(p)', badPolicy));
 });
+
+test('Art. 10 Codex P2: RGA audit records the policy that actually authorizes the target person', async () => {
+  const ctx = setupArt10();
+  const otherId = 'PES_OTHER_STATIC';
+  const staticPol = {
+    ...ctx.docs['memberAuthzPolicies/POL_ART10_DIR'],
+    id: 'POL_A_STATIC_FIRST',
+    revision: 7,
+    targets: {
+      ownPerson: false, allowedTargetScopes: [], allowedBoards: [], allowedRoles: [],
+      allowedPersons: [otherId], allowedResources: ['memberIdentities/' + otherId]
+    }
+  };
+  ctx.docs['memberAuthzPolicies/POL_A_STATIC_FIRST'] = staticPol;
+  ctx.docs['memberOperationalConfig/portal'].policyIds = ['POL_A_STATIC_FIRST', 'POL_ART10_DIR'];
+  const ok = await readAct({
+    db: ctx.db, auth: ctx.auth, appCheck: ctx.appCheck, token: 't', appCheckToken: 'ac', origin: '',
+    body: { action: 'actRead', request: { route: '/admin/pessoas/rga', params: { personId: ctx.targetId, purpose: 'INSTITUTIONAL_ACADEMIC_VERIFICATION', justification: 'Conferencia de auditoria com multiplas politicas.' } } }
+  });
+  assert.equal(ok.result.ok, true);
+  const audits = Object.entries(ctx.docs).filter(([k, v]) => k.startsWith('memberAudit/') && v.schemaVersion === 'member-rga-read-v1');
+  assert.equal(audits.length, 1);
+  assert.equal(audits[0][1].authorizationSource, 'POL_ART10_DIR');
+  assert.equal(audits[0][1].authorizationRevision, 1);
+});
