@@ -54,7 +54,7 @@ const DOWNLOAD_READER_ROUTES = Object.freeze([
   '/v2/justificativas/documento/arquivo'
 ]);
 
-// Canonical 59 specialized reader + workspace download routes.
+// Canonical 61 specialized reader + workspace download routes.
 const READER_ROUTES = new Set([
   ...ACT_READER_ROUTES,
   ...MEMBER_READER_ROUTES,

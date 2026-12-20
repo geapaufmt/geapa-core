@@ -795,14 +795,14 @@ test('R0-03 (canonical reader allowlist): validates 58 Core reader+download rout
     ])].sort();
     a.deepEqual([...COMMAND_TYPES].sort(), expectedCmds);
     a.equal(ACT_READER_ROUTES.length, 37);
-    a.equal(MEMBER_READER_ROUTES.length, 20);
+    a.equal(MEMBER_READER_ROUTES.length, 21);
     a.equal(DOWNLOAD_READER_ROUTES.length, 3);
-    a.equal(READER_ROUTES.size, 60);
+    a.equal(READER_ROUTES.size, 61);
 
     const nonBlocked58 = [...READER_ROUTES].filter(r => !BLOCKED_OPERATIONAL_READER_ROUTES.has(r));
     const prodSubset56 = nonBlocked58.filter(r => r !== '/admin/frequencia-rh' && r !== '/admin/frequencia-rh/providencias');
-    a.equal(nonBlocked58.length, 58);
-    a.equal(prodSubset56.length, 56);
+    a.equal(nonBlocked58.length, 59);
+    a.equal(prodSubset56.length, 57);
 
     const baseControl = routes => ({
       schemaVersion: 'activity-projection-recovery-v1',
@@ -1219,11 +1219,11 @@ test('R0-01/R0-02/R0-08 remediation: server-provenance telemetry, async rejectin
       }
     }
 
-    // 8) Exact catalog sizes (89 ACT + 10 Member = 99 commands; 131 total portal routes) & reconciler.validatePlannedWrites 32/33/64/65
+    // 8) Exact catalog sizes (89 ACT + 10 Member = 99 commands; 132 total portal routes) & reconciler.validatePlannedWrites 32/33/64/65
     a.equal(ACT_COMMAND_TYPES.size, 89);
     a.equal(MEMBER_COMMAND_TYPES.size, 10);
     a.equal(COMMAND_TYPES.size, 99);
-    a.equal(ALL_PORTAL_ROUTES.size, 131);
+    a.equal(ALL_PORTAL_ROUTES.size, 132);
 
     const now = Date.now();
     const mkRecoveryWrite = n => ({

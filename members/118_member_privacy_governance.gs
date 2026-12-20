@@ -26,7 +26,8 @@ function f4PrivacyGovernance_(){
  const REUSED_FLOWS=['NONE','PRIVACY_SELF_HUB','PROFILE_CORRECTION','DOCUMENT_MANIFESTATION'];
  const REQUESTER_TYPES=['PORTAL_USER','EGRESSO','DESLIGADO','EXTERNAL_NO_ACCOUNT'];
  const INTAKE_CHANNELS=['PORTAL_SELF','EMAIL_SECRETARIA','INSTITUTIONAL_CHANNEL'];
- const DEADLINE_MODES=['SIMPLIFIED_IMMEDIATE','COMPLETE_15_DAYS'];
+ const DEADLINE_MODES=['SIMPLIFIED_IMMEDIATE','COMPLETE_15_DAYS','OTHER_RIGHT_15_DAYS'];
+ const INCIDENT_RESPONSIBLE_ROLES=['DIRETOR_ADMINISTRATIVO','PRESIDENCIA','DIRETORIA_COLEGIADA'];
 
  const INCIDENT_SEVERITIES=['BAIXO','MEDIO','ALTO','CRITICO'];
  const INCIDENT_STATUSES=['DETECTADO','EM_CONTENCAO','EM_AVALIACAO','COMUNICACAO_DECIDIDA','ACOMPANHAMENTO','ENCERRADO'];
@@ -135,6 +136,31 @@ function f4PrivacyGovernance_(){
   N(person&&person.active===true&&!person.technicalAccount&&!state.blocked,'ACCESS_REVOKED');
   N(['MEMBRO_EFETIVO','MEMBRO_INGRESSANTE','EGRESSO'].includes(state.state),'AUTHORIZATION_DENIED');
   return {personId:pid,person,state:state.state,displayName:person.displayName||'',identified};
+ }
+
+ function canManageIncidents(roleKey){
+  return ['DIRETOR_ADMINISTRATIVO','PRESIDENTE','VICE_PRESIDENTE'].includes(roleKey);
+ }
+
+ function canCreateRequests(roleKey){
+  return ['DIRETOR_ADMINISTRATIVO','PRESIDENTE','VICE_PRESIDENTE'].includes(roleKey);
+ }
+
+ function visibleAuthoritiesFor(roleKey){
+  if(roleKey==='DIRETOR_ADMINISTRATIVO')return ['DIRETOR_ADMINISTRATIVO','DIRETOR_RECURSOS_HUMANOS','PRESIDENCIA','DIRETORIA_COLEGIADA'];
+  if(['PRESIDENTE','VICE_PRESIDENTE'].includes(roleKey))return ['PRESIDENCIA','DIRETORIA_COLEGIADA'];
+  if(roleKey==='DIRETOR_RECURSOS_HUMANOS')return ['DIRETOR_RECURSOS_HUMANOS'];
+  return [];
+ }
+
+ function resolveRequestDeadline(requestType,requestedMode,now,holidays){
+  const mode=requestedMode||(requestType==='ACCESS'?'COMPLETE_15_DAYS':'OTHER_RIGHT_15_DAYS');
+  N(DEADLINE_MODES.includes(mode),'COMMAND_PAYLOAD_INVALID');
+  if(mode==='SIMPLIFIED_IMMEDIATE'){
+   N(['ACCESS','TREATMENT_INFO'].includes(requestType),'COMMAND_PAYLOAD_INVALID');
+   return {deadlineMode:mode,deadlineAt:addBusinessDaysCuiaba(now,1,holidays)};
+  }
+  return {deadlineMode:mode,deadlineAt:now+15*86400000};
  }
 
  function requireAdmin(get,identity,now,config){
@@ -264,7 +290,7 @@ function f4PrivacyGovernance_(){
   const get=p=>tx.get(p).data();
   const s=identifySelf(get,identity,now,config);
   assertNoIdentityDocPayload(rawInput);
-  C.exact(rawInput,['operationId','requestType','subjectSummary','preferredChannel','reusedExistingFlow','linkedFlowRef']);
+  C.exact(rawInput,['operationId','requestType','subjectSummary','preferredChannel','reusedExistingFlow','linkedFlowRef',...(Object.hasOwn(rawInput,'deadlineMode')?['deadlineMode']:[])]);
   N(C.op(rawInput.operationId),'COMMAND_PAYLOAD_INVALID');
   N(REQUEST_TYPES.includes(rawInput.requestType),'COMMAND_PAYLOAD_INVALID');
   const reused=rawInput.reusedExistingFlow||'NONE';
@@ -272,9 +298,11 @@ function f4PrivacyGovernance_(){
   const subjectSummary=safeText(rawInput.subjectSummary,1000,true,'description');
   const contactChannel=safeText(rawInput.preferredChannel||s.person.contactEmail||'Portal GEAPA (conta autenticada)',160,true);
   const linkedFlowRef=safeText(rawInput.linkedFlowRef||'',120,false);
+  const ctrl=get(CONTROL);
+  const resolvedDeadline=resolveRequestDeadline(rawInput.requestType,Object.hasOwn(rawInput,'deadlineMode')?rawInput.deadlineMode:null,now,ctrl?.holidays);
 
   const recPath='privacyGovernanceReceipts/'+rawInput.operationId;
-  const reqDigest=C.hash({kind:'SELF_REQ_SUBMIT',uid:identity.uid,pid:s.personId,requestType:rawInput.requestType,subjectSummary,contactChannel,reused,linkedFlowRef});
+  const reqDigest=C.hash({kind:'SELF_REQ_SUBMIT',uid:identity.uid,pid:s.personId,requestType:rawInput.requestType,deadlineMode:resolvedDeadline.deadlineMode,subjectSummary,contactChannel,reused,linkedFlowRef});
   const oldReceipt=get(recPath);
   if(oldReceipt){
    N(oldReceipt.ownerUid===identity.uid&&oldReceipt.digest===reqDigest,'OPERATION_CONFLICT');
@@ -286,8 +314,7 @@ function f4PrivacyGovernance_(){
   const protocolCode='LGPD-'+cuiabaDateCompact(now)+'-'+rawInput.operationId.slice(0,6).toUpperCase();
   const idx=get(REQ_INDEX)||{schemaVersion:'privacy-titular-request-index-v1',revision:0,ids:[]};
   const pIx=get('privacyTitularPersonIndex/'+s.personId)||{schemaVersion:'privacy-titular-person-index-v1',personId:s.personId,revision:0,requestIds:[]};
-  const deadlineMode=rawInput.requestType==='ACCESS'?'COMPLETE_15_DAYS':'COMPLETE_15_DAYS';
-  const deadlineAt=now+15*86400000;
+  const {deadlineMode,deadlineAt}=resolvedDeadline;
   const doc={
    schemaVersion:'privacy-titular-request-v1',
    id:reqId,
@@ -339,16 +366,26 @@ function f4PrivacyGovernance_(){
 
  function adminSummary(get,identity,now,config){
   const auth=requireAdmin(get,identity,now,config);
+  const allowedAuthorities=visibleAuthoritiesFor(auth.role.roleKey);
+  const includeIncidents=canManageIncidents(auth.role.roleKey);
   const reqIx=get(REQ_INDEX);
-  const incIx=get(INC_INDEX);
   const reqIds=Array.isArray(reqIx?.ids)?reqIx.ids.slice(-150).reverse():[];
-  const incIds=Array.isArray(incIx?.ids)?incIx.ids.slice(-100).reverse():[];
-  const requests=reqIds.map(id=>get('privacyTitularRequests/'+id)).filter(Boolean).map(sanitizeRequestDto);
-  const incidents=incIds.map(id=>get('privacySecurityIncidents/'+id)).filter(Boolean).map(sanitizeIncidentDto);
+  const requests=reqIds.map(id=>get('privacyTitularRequests/'+id)).filter(r=>r&&allowedAuthorities.includes(r.routedAuthority)).map(sanitizeRequestDto);
+  const incidents=includeIncidents?(()=>{
+   const incIx=get(INC_INDEX);
+   const incIds=Array.isArray(incIx?.ids)?incIx.ids.slice(-100).reverse():[];
+   return incIds.map(id=>get('privacySecurityIncidents/'+id)).filter(Boolean).map(sanitizeIncidentDto);
+  })():[];
   return {
    schemaVersion:'privacy-governance-admin-summary-v1',
    actorRole:auth.role.roleKey,
    actorScope:auth.role.scopeKey,
+   permissions:{
+    canCreateRequests:canCreateRequests(auth.role.roleKey),
+    canManageIncidents:includeIncidents,
+    canTriageAll:auth.role.roleKey==='DIRETOR_ADMINISTRATIVO',
+    visibleAuthorities:allowedAuthorities
+   },
    control:{
     revision:auth.control.revision,
     smallAgentFormalized:auth.control.smallAgentFormalized===true,
@@ -371,6 +408,7 @@ function f4PrivacyGovernance_(){
  function adminRequestCreate(tx,identity,rawInput,now,config){
   const get=p=>tx.get(p).data();
   const auth=requireAdmin(get,identity,now,config);
+  N(canCreateRequests(auth.role.roleKey),'AUTHORIZATION_DENIED');
   assertNoIdentityDocPayload(rawInput);
   C.exact(rawInput,['operationId','requesterType','intakeChannel','requesterName','contactChannel','personId','institutionalCode','verificationMethod','requestType','reusedExistingFlow','linkedFlowRef','subjectSummary','routedAuthority','deadlineMode']);
   N(C.op(rawInput.operationId),'COMMAND_PAYLOAD_INVALID');
@@ -379,7 +417,8 @@ function f4PrivacyGovernance_(){
   N(REQUEST_TYPES.includes(rawInput.requestType),'COMMAND_PAYLOAD_INVALID');
   N(REUSED_FLOWS.includes(rawInput.reusedExistingFlow||'NONE'),'COMMAND_PAYLOAD_INVALID');
   N(ROUTED_AUTHORITIES.includes(rawInput.routedAuthority),'COMMAND_PAYLOAD_INVALID');
-  N(DEADLINE_MODES.includes(rawInput.deadlineMode),'COMMAND_PAYLOAD_INVALID');
+  N(visibleAuthoritiesFor(auth.role.roleKey).includes(rawInput.routedAuthority),'AUTHORIZATION_DENIED');
+  const resolvedDeadline=resolveRequestDeadline(rawInput.requestType,rawInput.deadlineMode,now,auth.control?.holidays);
 
   const requesterName=safeText(rawInput.requesterName,140,true);
   const contactChannel=safeText(rawInput.contactChannel,160,true);
@@ -399,7 +438,9 @@ function f4PrivacyGovernance_(){
   const oldReceipt=get(recPath);
   if(oldReceipt){
    N(oldReceipt.ownerUid===identity.uid&&oldReceipt.digest===reqDigest,'OPERATION_CONFLICT');
-   return {replayed:true,request:sanitizeRequestDto(get('privacyTitularRequests/'+oldReceipt.resourceId))};
+   const replayedReq=get('privacyTitularRequests/'+oldReceipt.resourceId);
+   N(replayedReq&&visibleAuthoritiesFor(auth.role.roleKey).includes(replayedReq.routedAuthority),'AUTHORIZATION_DENIED');
+   return {replayed:true,request:sanitizeRequestDto(replayedReq)};
   }
 
   const reqId='PRVREQ_'+rawInput.operationId;
@@ -407,7 +448,7 @@ function f4PrivacyGovernance_(){
   const protocolCode='LGPD-'+cuiabaDateCompact(now)+'-'+rawInput.operationId.slice(0,6).toUpperCase();
   const idx=get(REQ_INDEX)||{schemaVersion:'privacy-titular-request-index-v1',revision:0,ids:[]};
   const pIx=personId?(get('privacyTitularPersonIndex/'+personId)||{schemaVersion:'privacy-titular-person-index-v1',personId,revision:0,requestIds:[]}):null;
-  const deadlineAt=rawInput.deadlineMode==='SIMPLIFIED_IMMEDIATE'?now+86400000:now+15*86400000;
+  const deadlineAt=resolvedDeadline.deadlineAt;
   const doc={
    schemaVersion:'privacy-titular-request-v1',
    id:reqId,
@@ -480,14 +521,20 @@ function f4PrivacyGovernance_(){
   const oldReceipt=get(recPath);
   if(oldReceipt){
    N(oldReceipt.ownerUid===identity.uid&&oldReceipt.digest===reqDigest,'OPERATION_CONFLICT');
-   return {replayed:true,request:sanitizeRequestDto(get('privacyTitularRequests/'+oldReceipt.resourceId))};
+   const replayedReq=get('privacyTitularRequests/'+oldReceipt.resourceId);
+   N(replayedReq&&visibleAuthoritiesFor(auth.role.roleKey).includes(replayedReq.routedAuthority),'AUTHORIZATION_DENIED');
+   return {replayed:true,request:sanitizeRequestDto(replayedReq)};
   }
 
   const reqPath='privacyTitularRequests/'+rawInput.requestId;
   const cur=get(reqPath);
   N(cur&&cur.schemaVersion==='privacy-titular-request-v1','RESOURCE_NOT_FOUND');
+  const allowedAuthorities=visibleAuthoritiesFor(auth.role.roleKey);
+  N(allowedAuthorities.includes(cur.routedAuthority),'AUTHORIZATION_DENIED');
   if(auth.role.roleKey==='DIRETOR_RECURSOS_HUMANOS'){
-   N(cur.routedAuthority==='DIRETOR_RECURSOS_HUMANOS','AUTHORIZATION_DENIED');
+   N(['DIRETOR_RECURSOS_HUMANOS','DIRETOR_ADMINISTRATIVO'].includes(rawInput.routedAuthority),'AUTHORIZATION_DENIED');
+  }else if(['PRESIDENTE','VICE_PRESIDENTE'].includes(auth.role.roleKey)){
+   N(['PRESIDENCIA','DIRETORIA_COLEGIADA','DIRETOR_ADMINISTRATIVO'].includes(rawInput.routedAuthority),'AUTHORIZATION_DENIED');
   }
   N(cur.status!=='ENCERRADA','INVALID_STATE_TRANSITION');
   C.expectedRevision(rawInput.expectedRevision,cur.revision);
@@ -542,9 +589,10 @@ function f4PrivacyGovernance_(){
  function adminIncidentCreate(tx,identity,rawInput,now,config){
   const get=p=>tx.get(p).data();
   const auth=requireAdmin(get,identity,now,config);
+  N(canManageIncidents(auth.role.roleKey),'AUTHORIZATION_DENIED');
   assertNoIdentityDocPayload(rawInput);
   C.exact(rawInput,['operationId','title','summary','detectedAt','awarenessAt','severity','affectedSystems','affectedCategories','estimatedAffectedCount','involvesSensitiveData','involvesMinorsOrElderlyUnknown','containmentMeasures','responsibleRole']);
-  N(C.op(rawInput.operationId)&&INCIDENT_SEVERITIES.includes(rawInput.severity)&&ROUTED_AUTHORITIES.includes(rawInput.responsibleRole),'COMMAND_PAYLOAD_INVALID');
+  N(C.op(rawInput.operationId)&&INCIDENT_SEVERITIES.includes(rawInput.severity)&&INCIDENT_RESPONSIBLE_ROLES.includes(rawInput.responsibleRole),'COMMAND_PAYLOAD_INVALID');
   N(Number.isSafeInteger(rawInput.detectedAt)&&Number.isSafeInteger(rawInput.awarenessAt)&&rawInput.detectedAt<=rawInput.awarenessAt&&rawInput.awarenessAt<=now+300000,'COMMAND_PAYLOAD_INVALID');
   N(Number.isSafeInteger(rawInput.estimatedAffectedCount)&&rawInput.estimatedAffectedCount>=0&&rawInput.estimatedAffectedCount<=100000,'COMMAND_PAYLOAD_INVALID');
   N(typeof rawInput.involvesSensitiveData==='boolean'&&typeof rawInput.involvesMinorsOrElderlyUnknown==='boolean','COMMAND_PAYLOAD_INVALID');
@@ -633,6 +681,7 @@ function f4PrivacyGovernance_(){
  function adminIncidentUpdate(tx,identity,rawInput,now,config){
   const get=p=>tx.get(p).data();
   const auth=requireAdmin(get,identity,now,config);
+  N(canManageIncidents(auth.role.roleKey),'AUTHORIZATION_DENIED');
   assertNoIdentityDocPayload(rawInput);
   C.exact(rawInput,['operationId','incidentId','expectedRevision','status','severity','relevantRiskOrDamage','containmentMeasures','actionTaken','communicationDecision','decisionRationale','communicationEntry','preventiveMeasures','note']);
   N(C.op(rawInput.operationId)&&C.id(rawInput.incidentId)&&C.rev(rawInput.expectedRevision),'COMMAND_PAYLOAD_INVALID');
