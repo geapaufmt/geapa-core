@@ -5,8 +5,8 @@
 
 - **Campanha / Missão:** `GEAPA-SYSTEM-CONVERGENCE-2026` · `MISSAO-02`
 - **Última verificação registrada:** `2026-12-19` (`schemaVersion: 2.0.0`)
-- **HEAD Core `main`:** `30a5307e34588707ee7cdb4fb65e0fad3d5b9231`
-- **HEAD Portal `main`:** `d35be3688b0348a799ac3ec84733b19be1cd6caf`
+- **HEAD Core `main`:** `1e272b9877049a52bcf3fb0fff683539656dc83d`
+- **HEAD Portal `main`:** `dc3dcacfb7fa6aa810a85c4e8cac7c6719c7716c`
 
 ## 1. Totais Canônicos
 
@@ -66,7 +66,8 @@
 |---|---:|
 | `APPROVED` | 14 |
 | `PENDING` | 5 |
-| `UNAPPROVED_PROPOSAL` | 3 |
+| `REQUIRES_CONFIRMATION` | 1 |
+| `UNAPPROVED_PROPOSAL` | 2 |
 | `SUPERSEDED` | 1 |
 
 ## 4. Visão Tabular de Campanhas
