@@ -101,9 +101,9 @@ function f4MinuteAutomation_(){
   const operationId=archiveKey(r),rp='minuteAutomaticReceipts/'+operationId,prior=get(rp);
   if(prior){N(prior.recordId===id&&prior.state==='COMPLETED','OPERATION_CONFLICT');return {...prior.result,replay:true};}
 
-  // Revalidate live composition and integrity inside the committing transaction.
+  // Revalidate live material composition and integrity inside the committing transaction.
   const currentComp=M.composition(get,o.config,m.boardId,r.meetingDate);
-  N(M.hash(currentComp)===M.hash(m.composition),'COMPOSITION_CHANGED');
+  N(M.compositionMatches(m.composition,currentComp),'COMPOSITION_CHANGED');
   N(m.submitted?.contentHash&&m.submitted.contentHash===m.ackDeadline.contentHash&&m.contentRevision===m.ackDeadline.contentRevision,'CONTENT_VERSION_CONFLICT');
 
   const next=clone(r);

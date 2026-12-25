@@ -510,3 +510,109 @@ test('evaluate preserves COMPLETED_EARLY even after dueAt when all absents ackno
  const autoRes=h.autoArchive(r.id,dueAt+60000);
  a.equal(autoRes.state,'COMPLETED_BY_MANIFESTATIONS');
 });
+
+test('non-material post-meeting updates allow SUBMIT, manual ARCHIVE, and automatic ARCHIVE while preserving signed snapshot',()=>{
+ const h=setupMinutes();
+ const mk=(num,extra={})=>{const inp=h.baseInput([{personId:'PES-000001',presence:'PRESENT'},{personId:'PES-000002',presence:'ABSENT'}],extra);return {...inp,minutes:{...inp.minutes,number:num}};};
+ // Seed two historical minutes (A manual, B auto-archive) on 2026-11-04
+ h.runMinute('CF_ADMIN',h.now,mk('HIST-A'));
+ h.runMinute('CF_ADMIN',h.now+100,mk('HIST-B',{expectedRevision:h.docs['institutionalGovernanceDrafts/current'].revision}));
+
+ // Simulate non-material post-meeting updates: displayName, personRevision, function.revision, boardName, boardRevision
+ h.docs['memberGovernanceBoards/DIR-001']={...h.docs['memberGovernanceBoards/DIR-001'],name:'Diretoria Atualizada',revision:9};
+ h.docs['memberIdentities/PES-000001']={...h.docs['memberIdentities/PES-000001'],displayName:'Nome Completo Consolidado Admin'};
+ h.docs['memberIdentities/PES-000002']={...h.docs['memberIdentities/PES-000002'],displayName:'Nome Completo Consolidado Pres'};
+ h.docs['memberRegistry/PES-000001']={...h.docs['memberRegistry/PES-000001'],revision:9};
+ h.docs['memberRegistry/PES-000002']={...h.docs['memberRegistry/PES-000002'],revision:7};
+ h.docs['memberFunctions/VIG-001']={...h.docs['memberFunctions/VIG-001'],revision:3};
+
+ // SUBMIT both DRAFTs must succeed despite non-material diffs
+ let v=h.docs['institutionalGovernanceDrafts/current'];
+ const idA=v.records.find(r=>r.minutes.number==='HIST-A').id;
+ const idB=v.records.find(r=>r.minutes.number==='HIST-B').id;
+ const savedCompA=JSON.parse(JSON.stringify(v.records.find(r=>r.id===idA).minutes.composition));
+ h.runMinute('CF_ADMIN',h.now+200,{action:'SUBMIT',id:idA,expectedRevision:v.revision,expectedRecordRevision:v.records.find(r=>r.id===idA).revision,reason:'',excerpt:''});
+ v=h.docs['institutionalGovernanceDrafts/current'];
+ h.runMinute('CF_ADMIN',h.now+300,{action:'SUBMIT',id:idB,expectedRevision:v.revision,expectedRecordRevision:v.records.find(r=>r.id===idB).revision,reason:'',excerpt:''});
+
+ // Sign A & B (starts deadline on B); ack A so A is ready for manual ARCHIVE
+ v=h.docs['institutionalGovernanceDrafts/current'];
+ h.runMinute('CF_ADMIN',h.now+400,{action:'APPROVE_SIGN',id:idA,expectedRevision:v.revision,expectedRecordRevision:v.records.find(r=>r.id===idA).revision,reason:'',excerpt:''});
+ v=h.docs['institutionalGovernanceDrafts/current'];
+ h.runMinute('CF_PRES',h.now+500,{action:'ACKNOWLEDGE',id:idA,expectedRevision:v.revision,expectedRecordRevision:v.records.find(r=>r.id===idA).revision,reason:'',excerpt:''});
+ v=h.docs['institutionalGovernanceDrafts/current'];
+ h.runMinute('CF_ADMIN',h.now+600,{action:'APPROVE_SIGN',id:idB,expectedRevision:v.revision,expectedRecordRevision:v.records.find(r=>r.id===idB).revision,reason:'',excerpt:''});
+
+ const preArchiveA=JSON.parse(JSON.stringify(h.docs['institutionalGovernanceDrafts/current'].records.find(r=>r.id===idA)));
+ // Further non-material bump AFTER signatures before ARCHIVE
+ h.docs['memberRegistry/PES-000001']={...h.docs['memberRegistry/PES-000001'],revision:12};
+ h.docs['memberFunctions/VIG-001']={...h.docs['memberFunctions/VIG-001'],revision:4};
+
+ // Manual ARCHIVE of A must succeed and preserve original signed snapshot byte-for-byte
+ v=h.docs['institutionalGovernanceDrafts/current'];
+ h.runMinute('CF_ADMIN',h.now+700,{action:'ARCHIVE',id:idA,expectedRevision:v.revision,expectedRecordRevision:v.records.find(r=>r.id===idA).revision,reason:'',excerpt:''});
+ const postA=h.docs['institutionalGovernanceDrafts/current'].records.find(r=>r.id===idA);
+ a.equal(postA.minutes.state,'ARCHIVED');
+ a.equal(postA.minutes.archive.origin,'MANUAL');
+ a.equal(postA.minutes.contentRevision,preArchiveA.minutes.contentRevision);
+ a.equal(postA.minutes.submitted.contentHash,preArchiveA.minutes.submitted.contentHash);
+ a.equal(postA.minutes.archive.contentHash,preArchiveA.minutes.submitted.contentHash);
+ a.deepEqual(postA.minutes.composition,savedCompA);
+ a.deepEqual(postA.minutes.manifestations,preArchiveA.minutes.manifestations);
+ a.deepEqual(postA.minutes.attendance,preArchiveA.minutes.attendance);
+ a.equal(postA.minutes.fullText,preArchiveA.minutes.fullText);
+
+ // Automatic ARCHIVE of B sequentially must also succeed despite non-material diffs
+ const dueB=h.docs['institutionalGovernanceDrafts/current'].records.find(r=>r.id===idB).minutes.ackDeadline.dueAt;
+ const autoRes=h.autoArchive(idB,dueB+1000);
+ a.equal(autoRes.state,'COMPLETED');
+ const postB=h.docs['institutionalGovernanceDrafts/current'].records.find(r=>r.id===idB);
+ a.equal(postB.minutes.state,'ARCHIVED');
+ a.equal(postB.minutes.archive.origin,'AUTOMATIC_DEADLINE_EXPIRED');
+ a.equal(postB.minutes.manifestations.length,1);
+});
+
+test('material historical composition changes STILL reject with COMPOSITION_CHANGED in SUBMIT, manual ARCHIVE, and auto-ARCHIVE',()=>{
+ // Case 1: roleKey changed on existing tenure
+ {
+  const h=setupMinutes();
+  h.runMinute('CF_ADMIN',h.now,h.baseInput([{personId:'PES-000001',presence:'PRESENT'},{personId:'PES-000002',presence:'ABSENT'}],{submitAfterSave:true}));
+  let v=h.docs['institutionalGovernanceDrafts/current'],r=v.records[0];
+  h.runMinute('CF_ADMIN',h.now+100,{action:'APPROVE_SIGN',id:r.id,expectedRevision:v.revision,expectedRecordRevision:r.revision,reason:'',excerpt:''});
+  v=h.docs['institutionalGovernanceDrafts/current'];r=v.records[0];
+  h.runMinute('CF_PRES',h.now+200,{action:'ACKNOWLEDGE',id:r.id,expectedRevision:v.revision,expectedRecordRevision:r.revision,reason:'',excerpt:''});
+  h.docs['memberRoleCatalog/CARGO-003']={...h.docs['memberRoleCatalog/CARGO-001'],id:'CARGO-003',roleKey:'SECRETARIO_GERAL'};
+  h.docs['memberFunctions/VIG-002']={...h.docs['memberFunctions/VIG-002'],idCargo:'CARGO-003',scopeKey:'ADMINISTRACAO'};
+  v=h.docs['institutionalGovernanceDrafts/current'];r=v.records[0];
+  a.throws(()=>h.runMinute('CF_ADMIN',h.now+300,{action:'ARCHIVE',id:r.id,expectedRevision:v.revision,expectedRecordRevision:r.revision,reason:'',excerpt:''}),/COMPOSITION_CHANGED/);
+ }
+ // Case 2: director tenure ended before meetingDate (removed director)
+ {
+  const h=setupMinutes();
+  h.runMinute('CF_ADMIN',h.now,h.baseInput([{personId:'PES-000001',presence:'PRESENT'},{personId:'PES-000002',presence:'ABSENT'}],{submitAfterSave:true}));
+  let v=h.docs['institutionalGovernanceDrafts/current'],r=v.records[0];
+  h.runMinute('CF_ADMIN',h.now+100,{action:'APPROVE_SIGN',id:r.id,expectedRevision:v.revision,expectedRecordRevision:r.revision,reason:'',excerpt:''});
+  const dueAt=h.docs['institutionalGovernanceDrafts/current'].records[0].minutes.ackDeadline.dueAt;
+  h.docs['memberFunctions/VIG-002']={...h.docs['memberFunctions/VIG-002'],endDateReal:'2026-10-15'};
+  a.throws(()=>h.autoArchive(r.id,dueAt+1000),/COMPOSITION_CHANGED/);
+ }
+ // Case 3: scopeKey changed on DRAFT before SUBMIT
+ {
+  const h=setupMinutes();
+  h.runMinute('CF_ADMIN',h.now,h.baseInput([{personId:'PES-000001',presence:'PRESENT'},{personId:'PES-000002',presence:'ABSENT'}]));
+  h.docs['memberFunctions/VIG-002']={...h.docs['memberFunctions/VIG-002'],scopeKey:'EXTENSAO'};
+  const v=h.docs['institutionalGovernanceDrafts/current'],r=v.records[0];
+  a.throws(()=>h.runMinute('CF_ADMIN',h.now+100,{action:'SUBMIT',id:r.id,expectedRevision:v.revision,expectedRecordRevision:r.revision,reason:'',excerpt:''}),/COMPOSITION_CHANGED/);
+ }
+ // Case 4: compositionMaterial ignores non-material fields and detects personId/tenureId diffs
+ {
+  const h=setupMinutes();
+  const c1={boardId:'B1',boardName:'Old',boardRevision:1,date:'2026-11-12',people:[{personId:'PES-2',name:'B',personRevision:1,functions:[{id:'F2',roleKey:'R2',scopeKey:'S2',revision:1}]},{personId:'PES-1',name:'A',personRevision:1,functions:[{id:'F1',roleKey:'R1',scopeKey:'S1',revision:1}]}]};
+  const c2={boardId:'B1',boardName:'New',boardRevision:4,date:'2026-11-12',people:[{personId:'PES-1',name:'A Full',personRevision:9,functions:[{id:'F1',roleKey:'R1',scopeKey:'S1',revision:5}]},{personId:'PES-2',name:'B Full',personRevision:8,functions:[{id:'F2',roleKey:'R2',scopeKey:'S2',revision:3}]}]};
+  const cDiffId={...c2,people:[c2.people[0],{...c2.people[1],functions:[{id:'F2_NEW',roleKey:'R2',scopeKey:'S2',revision:3}]}]};
+  const cExtra={...c2,people:[...c2.people,{personId:'PES-3',name:'C',personRevision:1,functions:[{id:'F3',roleKey:'R3',scopeKey:'S3',revision:1}]}]};
+  a.equal(JSON.parse(h.domain.run('(x)=>f4InstitutionalMinutes_().compositionMatches(x.a,x.b)',{a:c1,b:c2})),true);
+  a.equal(JSON.parse(h.domain.run('(x)=>f4InstitutionalMinutes_().compositionMatches(x.a,x.b)',{a:c1,b:cDiffId})),false);
+  a.equal(JSON.parse(h.domain.run('(x)=>f4InstitutionalMinutes_().compositionMatches(x.a,x.b)',{a:c1,b:cExtra})),false);
+ }
+});

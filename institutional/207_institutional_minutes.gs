@@ -15,6 +15,17 @@ function f4InstitutionalMinutes_(){
   for(const id of [...new Set(rows.map(f=>f.idPessoa))].sort()){const loaded=repo.load(get,id),d=f4MemberModel_(true,authority).derive(loaded.docs,id,loaded.reg.revision,at),person=loaded.docs['memberIdentities/'+id];if(person.technicalAccount)continue;const functions=d.currentDirectors.filter(f=>f.idDiretoria===boardId);if(functions.length)people.push({personId:id,name:person.displayName,personRevision:loaded.reg.revision,functions:functions.map(f=>({id:f.idVigencia,roleKey:f.roleKey,scopeKey:f.scopeKey,revision:f.revision}))});}
   N(people.length>0&&people.length<=20,'BOARD_COMPOSITION_UNAVAILABLE');return {boardId,boardName:board.name,boardRevision:board.revision,date,people};
  }
+ function compositionMaterial(comp){
+  if(!comp||typeof comp!=='object')return null;
+  const people=[...(comp.people||[])].map(p=>({
+   personId:p.personId,
+   functions:[...(p.functions||[])].map(f=>({id:f.id,roleKey:f.roleKey,scopeKey:f.scopeKey})).sort((a,b)=>String(a.id||'').localeCompare(String(b.id||''))||String(a.roleKey||'').localeCompare(String(b.roleKey||''))||String(a.scopeKey||'').localeCompare(String(b.scopeKey||'')))
+  })).sort((a,b)=>String(a.personId||'').localeCompare(String(b.personId||'')));
+  return {boardId:comp.boardId,date:comp.date,people};
+ }
+ function compositionMatches(saved,current){
+  return !!(saved&&current&&hash(compositionMaterial(saved))===hash(compositionMaterial(current)));
+ }
  function scope(auth,boardId){N(auth.actor.derived.currentDirectors.some(f=>f.idDiretoria===boardId),'AUTHORIZATION_DENIED');}
  function accessible(auth,r){return !!r.minutes&&auth.actor.derived.currentDirectors.some(f=>f.idDiretoria===r.minutes.boardId)&&(r.minutes.access==='BOARD'||r.minutes.composition.people.some(p=>p.personId===auth.actor.actor.h.id));}
  function validate(get,o,input,old,auth,c){
@@ -134,11 +145,11 @@ function f4InstitutionalMinutes_(){
   const next=copy(old),m=next.minutes,action=input.action,id=auth.actor.actor.h.id,now=o.clock();
   if(action==='SUBMIT'){
    N(m.state==='DRAFT','MINUTE_STATE_INVALID');
-   const current=composition(get,o.config,m.boardId,old.meetingDate);N(hash(current)===hash(m.composition),'COMPOSITION_CHANGED');
+   const current=composition(get,o.config,m.boardId,old.meetingDate);N(compositionMatches(m.composition,current),'COMPOSITION_CHANGED');
    m.state='IN_REVIEW';m.submitted={at:now,personId:id,contentRevision:m.contentRevision,contentHash:hash(payload(old))};m.ackDeadline=null;
   }else if(action==='ARCHIVE'){
    const ev=evaluate(old,now);N(m.state==='IN_REVIEW'&&ev.archiveEligible,'MANIFESTATIONS_PENDING');
-   N(hash(composition(get,o.config,m.boardId,old.meetingDate))===hash(m.composition),'COMPOSITION_CHANGED');
+   N(compositionMatches(m.composition,composition(get,o.config,m.boardId,old.meetingDate)),'COMPOSITION_CHANGED');
    m.state='ARCHIVED';
    m.archive={at:now,personId:id,origin:'MANUAL',contentRevision:m.contentRevision,contentHash:m.submitted.contentHash,confirmationKind:'INTERNAL_ELECTRONIC_NOT_ICP_BRASIL',approvalMeaning:'MINUTE_TEXT_ONLY_NOT_DECISION_VOTE',...(ev.unackedAbsent.length?{deadlineApplied:copy(m.ackDeadline),unacknowledgedAbsent:ev.unackedAbsent}:m.ackDeadline?{deadlineApplied:copy(m.ackDeadline)}:{})};
   }else{
@@ -163,5 +174,5 @@ function f4InstitutionalMinutes_(){
   }
   return {old,next};
  }
- return {actions,optionalReasonActions,caps,enabled,composition,scope,accessible,validate,payload,contentSignature,evaluate,complete,maybeStartDeadline,transition,hash};
+ return {actions,optionalReasonActions,caps,enabled,composition,compositionMaterial,compositionMatches,scope,accessible,validate,payload,contentSignature,evaluate,complete,maybeStartDeadline,transition,hash};
 }
