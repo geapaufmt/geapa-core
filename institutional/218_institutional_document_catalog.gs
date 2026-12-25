@@ -319,11 +319,9 @@ function f4InstitutionalDocumentCatalog_(){
    const requestedOfficialVersion=Object.hasOwn(input,'officialVersionNumber')?validateOfficialVersionNumber(input.officialVersionNumber):validateOfficialVersionNumber(draft.officialVersionNumber||null);
    const internalSequenceNumber=nextVersionNumber(prevVer?.internalSequenceNumber||prevVer?.versionNumber||null,changeNature);
    const targetSemver=requestedOfficialVersion||nextVersionNumber(prevVer?.versionNumber||null,changeNature);
-   if(requestedOfficialVersion){
-    for(const existingId of instrument.versionIds||[]){
-     const ev=get('institutionalNormVersions/'+existingId);
-     if(ev&&ev.versionNumber===requestedOfficialVersion)N(false,'OPERATION_CONFLICT');
-    }
+   for(const existingId of instrument.versionIds||[]){
+    const ev=get('institutionalNormVersions/'+existingId);
+    if(ev&&ev.versionNumber===targetSemver)N(false,'OPERATION_CONFLICT');
    }
    N(text(draft.summary,10,2000),'COMMAND_PAYLOAD_INVALID');
    N(Cal.validDate(draft.effectiveFrom),'DOCUMENTARY_DATE_INVALID');

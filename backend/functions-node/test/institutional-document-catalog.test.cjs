@@ -769,6 +769,20 @@ test('officialVersionNumber preserves 1.1 / 2.2 with internalSequenceNumber 1.0 
   a.equal(pubT2.execute.versionNumber, '1.2');
   a.equal(pubT2.execute.internalSequenceNumber, '1.1');
 
+  // Auto-generated version collision after explicit lower override MUST be rejected
+  await execDoc(db, 'UID_ADMIN', {
+    action: 'DOC_DRAFT_SAVE', boardId: f.boardId, instrumentId: 'DOC_TERMOS_11', expectedInstrumentRevision: 5,
+    changeNature: 'EDITORIAL', officialVersionNumber: '1.1'.replace('1.1', '1.0'), summary: 'Override menor para testar colisão.',
+    structuredContent: { schemaVersion: 'institutional-doc-content-v1', format: 'SECTIONS_V1', sections: [{ id: 't1', heading: 'Uso', body: 'Override menor.' }] }
+  }, f.now + 720, f.provider);
+  await execDoc(db, 'UID_ADMIN', { action: 'DOC_PUBLISH', boardId: f.boardId, instrumentId: 'DOC_TERMOS_11', expectedInstrumentRevision: 6 }, f.now + 740, f.provider);
+  await execDoc(db, 'UID_ADMIN', {
+    action: 'DOC_DRAFT_SAVE', boardId: f.boardId, instrumentId: 'DOC_TERMOS_11', expectedInstrumentRevision: 7,
+    changeNature: 'EDITORIAL', officialVersionNumber: null, summary: 'Auto-incremento que colidiria com 1.1.',
+    structuredContent: { schemaVersion: 'institutional-doc-content-v1', format: 'SECTIONS_V1', sections: [{ id: 't1', heading: 'Uso', body: 'Colisão automática.' }] }
+  }, f.now + 760, f.provider);
+  await a.rejects(execDoc(db, 'UID_ADMIN', { action: 'DOC_PUBLISH', boardId: f.boardId, instrumentId: 'DOC_TERMOS_11', expectedInstrumentRevision: 8 }, f.now + 780, f.provider), /OPERATION_CONFLICT/);
+
   // Política Interna 2.2 (BOARD_ONLY) with officialVersionNumber: '2.2' + PDF
   await execDoc(db, 'UID_ADMIN', {
     action: 'DOC_REGISTER', boardId: f.boardId, instrumentId: 'DOC_POL_INT_22',
@@ -823,6 +837,30 @@ test('officialVersionNumber preserves 1.1 / 2.2 with internalSequenceNumber 1.0 
   a.ok(polView, 'BOARD_ONLY must be visible to active director in readView');
   a.equal(polView.versions[0].versionNumber, '2.2');
   a.equal(polView.versions[0].internalSequenceNumber, '1.0');
+
+  // Non-director still receives pendingAlreadyEffective / supersededPendingPublication without update details
+  const regInst = f.docs['institutionalNormInstruments/REGIMENTO_GEAPA'];
+  const idxDoc = f.docs['institutionalNormInstruments/index'];
+  encodedDocs['institutionalNormUpdates/UPD_EFF_TEST'] = encode({
+    id: 'UPD_EFF_TEST', instrumentId: 'REGIMENTO_GEAPA', state: 'IN_CONFERENCE', nature: 'NORMATIVE',
+    effectiveFrom: '2026-12-01', submittedAt: f.now - 1000, authorPersonId: 'PES_ADMIN', boardId: f.boardId,
+    conference: { endsAt: f.now + 86400000 }
+  });
+  encodedDocs['institutionalNormInstruments/REGIMENTO_GEAPA'] = encode({ ...regInst, activeUpdateId: 'UPD_EFF_TEST' });
+  encodedDocs['institutionalNormInstruments/index'] = encode({ ...idxDoc, updateIds: [...(idxDoc.updateIds || []), 'UPD_EFF_TEST'] });
+  f.docs['institutionalNormUpdates/UPD_EFF_TEST'] = {
+    id: 'UPD_EFF_TEST', instrumentId: 'REGIMENTO_GEAPA', state: 'IN_CONFERENCE', nature: 'NORMATIVE',
+    effectiveFrom: '2026-12-01', submittedAt: f.now - 1000, authorPersonId: 'PES_ADMIN', boardId: f.boardId,
+    conference: { endsAt: f.now + 86400000 }
+  };
+  const memberPendingView = callReadView('UID_MEM').instruments.find(i => i.id === 'REGIMENTO_GEAPA');
+  a.equal(memberPendingView.pendingAlreadyEffective, true, 'non-director must still see pendingAlreadyEffective warning');
+  a.equal(memberPendingView.versions.some(v => v.supersededPendingPublication === true), true, 'non-director must still see supersededPendingPublication');
+  a.equal(memberPendingView.updates.length, 0, 'non-director must not receive private update details');
+  delete encodedDocs['institutionalNormUpdates/UPD_EFF_TEST'];
+  delete f.docs['institutionalNormUpdates/UPD_EFF_TEST'];
+  encodedDocs['institutionalNormInstruments/REGIMENTO_GEAPA'] = encode(regInst);
+  encodedDocs['institutionalNormInstruments/index'] = encode(idxDoc);
 
   // Ex-director (mandate ended) denied attachment access
   const exFn = { ...f.docs['memberFunctions/FN_PES_COM'], endDateReal: '2026-12-01' };

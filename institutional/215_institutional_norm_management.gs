@@ -1114,11 +1114,12 @@ function f4InstitutionalNormManagement_(){
    const versions=instrumentVersions(get,inst);
    const visibleVersions=isDirector?versions:versions.filter(v=>versionAccessLevel(v,inst)!=='BOARD_ONLY');
    if(!isDirector&&inst.publicAccess==='BOARD_ONLY'&&visibleVersions.length===0)return null;
-   const updates=isDirector?allUpdates.filter(u=>u.instrumentId===inst.id).sort((a,b)=>b.submittedAt-a.submittedAt):[];
-   const activeUpdate=inst.activeUpdateId?updates.find(u=>u.id===inst.activeUpdateId)||null:null;
+   const instUpdates=allUpdates.filter(u=>u.instrumentId===inst.id).sort((a,b)=>b.submittedAt-a.submittedAt);
+   const activeUpdate=inst.activeUpdateId?instUpdates.find(u=>u.id===inst.activeUpdateId)||null:null;
    const activePendingEffective=!!(activeUpdate&&['IN_CONFERENCE','CONTESTED'].includes(activeUpdate.state)&&activeUpdate.nature==='NORMATIVE'&&activeUpdate.effectiveFrom<=todayDate);
    const docPending=inst.pendingDocumentUpdate?.effectiveFrom&&inst.pendingDocumentUpdate.effectiveFrom<=todayDate?inst.pendingDocumentUpdate:null;
    const pendingAlreadyEffective=activePendingEffective||!!docPending;
+   const updates=isDirector?instUpdates:[];
    const versionViews=visibleVersions.map(v=>{
     const validityState=versionValidityState(v,versions,inst,todayDate);
     const versionPending=validityState==='VIGENTE'&&(activePendingEffective||(!!docPending&&(!docPending.appliesToVersionId||docPending.appliesToVersionId===v.id)));
