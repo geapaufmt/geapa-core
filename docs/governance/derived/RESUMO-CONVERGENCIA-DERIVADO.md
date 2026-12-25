@@ -19,7 +19,7 @@
 | Conflitos mapeados | 7 |
 | Decisões catalogadas | 23 |
 | Baselines monitoradas | 9 |
-| Pendências registradas | 12 |
+| Pendências registradas | 13 |
 | Ondas do Roadmap | 6 |
 
 ## 2. Distribuição das Funcionalidades por Maturidade e Domínio
