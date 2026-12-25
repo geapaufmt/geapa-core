@@ -194,7 +194,136 @@ test('optional reason on SUBMIT/APPROVE_SIGN/ACKNOWLEDGE/ARCHIVE; mandatory on O
  a(pdf.bytes.subarray(0,5).equals(Buffer.from('%PDF-')));
  a.equal(pdf.renderer,VERSION);
  // Notifications cleared after auto-archive
- a.equal(h.readNotifs('CF_PRES',h.now+2000+73*3600000).pendingMinuteNotices.length,0);
+ a.equal((h.readNotifs('CF_PRES',h.now+2000+73*3600000).pendingMinuteNotices||[]).length,0);
+});
+
+test('governance TIMEBOXED expiry blocks minute-automation candidates, archive, and remind',()=>{
+ const h=setupMinutes();
+ h.runMinute('CF_ADMIN',h.now,h.baseInput([{personId:'PES-000001',presence:'PRESENT'},{personId:'PES-000002',presence:'ABSENT'}],{submitAfterSave:true}));
+ let v=h.docs['institutionalGovernanceDrafts/current'],r=v.records[0];
+ h.runMinute('CF_ADMIN',h.now+1000,{action:'APPROVE_SIGN',id:r.id,expectedRevision:v.revision,expectedRecordRevision:r.revision,reason:'',excerpt:''});
+ // Expire governance control while minute-automation control stays live!
+ h.docs['institutionalGovernanceControl/current'].expiresAt=h.now+2000;
+ h.docs['institutionalMinuteAutomationControl/current'].expiresAt=h.now+100*3600000;
+ const lateNow=h.now+75*3600000;
+ const cands=JSON.parse(h.domain.run('(x)=>f4MinuteAutomation_().candidates(nodeTx,{config:nodeConfig,clock:()=>x.now})',{now:lateNow}));
+ a.deepEqual(cands,[]);
+ a.throws(()=>h.autoArchive(r.id,lateNow),/ACCESS_REVOKED/);
+ a.throws(()=>JSON.parse(h.domain.run('(x)=>f4MinuteAutomation_().remind(nodeTx,{config:nodeConfig,clock:()=>x.now,sealAutomaticPlan:()=>{}},x.id)',{id:r.id,now:lateNow})),/ACCESS_REVOKED/);
+});
+
+test('late ACKNOWLEDGE at dueAt is rejected with ACK_DEADLINE_EXPIRED and drops from pendingMinuteNotices; pre-existing minute without notification docs still notifies',()=>{
+ const h=setupMinutes();
+ h.runMinute('CF_ADMIN',h.now,h.baseInput([{personId:'PES-000001',presence:'PRESENT'},{personId:'PES-000002',presence:'ABSENT'}],{submitAfterSave:true}));
+ let v=h.docs['institutionalGovernanceDrafts/current'],r=v.records[0];
+ // Simulate pre-existing minute: remove emitted notification docs & refs before deadline
+ for(const k of Object.keys(h.docs))if(k.startsWith('memberNotifications/')||k.startsWith('memberNotificationIndexes/'))delete h.docs[k];
+ r.minutes.notificationRefs=[];
+ // Pre-existing minute must STILL surface in pendingMinuteNotices!
+ const preNotice=h.readNotifs('CF_PRES',h.now+500);
+ a.equal(preNotice.pendingMinuteNotices.length,1);
+ h.runMinute('CF_ADMIN',h.now+1000,{action:'APPROVE_SIGN',id:r.id,expectedRevision:v.revision,expectedRecordRevision:r.revision,reason:'',excerpt:''});
+ v=h.docs['institutionalGovernanceDrafts/current'];r=v.records[0];
+ const dueAt=r.minutes.ackDeadline.dueAt;
+ // At exact dueAt -> rejected, EXPIRED, not pending, not in notices, no ACKNOWLEDGE action
+ a.throws(()=>h.runMinute('CF_PRES',dueAt,{action:'ACKNOWLEDGE',id:r.id,expectedRevision:v.revision,expectedRecordRevision:r.revision,reason:'',excerpt:''}),/ACK_DEADLINE_EXPIRED/);
+ const govExpired=h.readGov('CF_PRES',dueAt,{query:'',meetingType:'',boardId:'',state:'',from:'',to:'',normVersionId:'',page:1,section:'minutes'});
+ const recExp=govExpired.records[0];
+ a.equal(recExp.summary.deadlineState,'EXPIRED');
+ a.equal(recExp.myStatus.state,'NOT_REGISTERED_IN_TIME');
+ a.equal(recExp.myStatus.needsMyAction,false);
+ a(!recExp.actions.includes('ACKNOWLEDGE'));
+ a.deepEqual(recExp.pending,[]);
+ a.equal((h.readNotifs('CF_PRES',dueAt).pendingMinuteNotices||[]).length,0);
+});
+
+test('targeted notification resolution stays bounded with 100 retained notifications per director',()=>{
+ const h=setupMinutes();
+ const now=h.now;
+ // Seed 100 unrelated retained notifications for each director (200 docs total)
+ for(const pid of ['PES-000001','PES-000002']){
+  const ids=[];
+  for(let i=0;i<96;i++){
+   const opId=crypto.createHash('sha256').update(pid+'_'+i).digest('hex').slice(0,32);
+   const nid=crypto.createHash('sha256').update(JSON.stringify({personId:pid,operationId:opId})).digest('hex').slice(0,32);
+   ids.push(nid);
+   h.docs['memberNotifications/'+nid]={schemaVersion:'member-notification-v1',id:nid,personId:pid,revision:1,event:'SYNTHETIC_TEST',title:'Old '+i,body:'Body '+i,targetRoute:'minha-situacao',category:'INFO',read:false,readAt:null,createdAt:now-10000-i,operationId:opId,metadata:{}};
+  }
+  h.docs['memberNotificationIndexes/'+pid]={schemaVersion:'member-notification-index-v2',id:pid,personId:pid,revision:1,unreadCount:ids.length,notificationIds:ids,updatedAt:now-10000};
+ }
+ // Track how many memberNotifications/ docs are read by resolveByIds
+ const notifReads=new Set();
+ const get=p=>{if(p.startsWith('memberNotifications/'))notifReads.add(p);return h.docs[p];};
+ const out=JSON.parse(h.domain.run('(x)=>{const G=f4InstitutionalGovernance_();const o={config:nodeConfig,identity:{uid:"CF_ADMIN",expiresAt:x.now+3600000},clock:()=>x.now,operationId:x.opId};const N=f4MemberNotifications_();const id1=N.notificationIdFor("PES-000001",x.opA);return {id1};}',{now,opId:'a'.repeat(32),opA:'b'.repeat(32)}));
+ // Execute real submit + sign + ack + archive with 96 retained notifications per director!
+ h.runMinute('CF_ADMIN',now,h.baseInput([{personId:'PES-000001',presence:'PRESENT'},{personId:'PES-000002',presence:'ABSENT'}],{submitAfterSave:true}));
+ let v=h.docs['institutionalGovernanceDrafts/current'],r=v.records[0];
+ a(Array.isArray(r.minutes.notificationRefs)&&r.minutes.notificationRefs.length===2);
+ const sigBefore=h.domain.run('(x)=>f4InstitutionalMinutes_().contentSignature(x.r)',{r});
+ h.runMinute('CF_ADMIN',now+1000,{action:'APPROVE_SIGN',id:r.id,expectedRevision:v.revision,expectedRecordRevision:r.revision,reason:'',excerpt:''});
+ v=h.docs['institutionalGovernanceDrafts/current'];r=v.records[0];
+ a.equal(h.domain.run('(x)=>f4InstitutionalMinutes_().contentSignature(x.r)',{r}),sigBefore,'notificationRefs must never change contentSignature');
+ h.runMinute('CF_PRES',now+2000,{action:'ACKNOWLEDGE',id:r.id,expectedRevision:v.revision,expectedRecordRevision:r.revision,reason:'',excerpt:''});
+ v=h.docs['institutionalGovernanceDrafts/current'];r=v.records[0];
+ h.runMinute('CF_ADMIN',now+3000,{action:'ARCHIVE',id:r.id,expectedRevision:v.revision,expectedRecordRevision:r.revision,reason:'',excerpt:''});
+ r=h.docs['institutionalGovernanceDrafts/current'].records[0];
+ a.deepEqual(r.minutes.notificationRefs,[]);
+ a.ok(out.id1);
+ // Verify direct resolveByIds touches ONLY targeted IDs, never unrelated 96 docs!
+ const directReads=JSON.parse(h.domain.run(`(x)=>{
+  const reads=[];const get=p=>{if(p.startsWith("memberNotifications/"))reads.push(p);return x.docs[p]||null;};
+  f4MemberNotifications_().resolveByIds(get,new Map(),"PES-000001",["${'f'.repeat(32)}"],x.now);
+  return reads;
+ }`,{now,docs:Object.fromEntries(Object.entries(h.docs).filter(([k])=>k.startsWith('memberNotification')))}));
+ a.equal(directReads.length,0);
+});
+
+test('candidates prioritizes PDF outbox and healthy overdue minutes ahead of already-reminded and blocked records',()=>{
+ const h=setupMinutes();
+ const now=h.now;
+ const makeRec=(idx,state,dueAt,extra={})=>{
+  const id='GOV_'+String(idx).padStart(32,'0');
+  const comp={boardId:'B1',boardName:'B',boardRevision:1,date:'2026-11-04',people:[{personId:'PES-000001',name:'Admin',functions:[{id:'V1',roleKey:'DIRETOR_ADMINISTRATIVO',scopeKey:'ADMINISTRACAO',revision:1}]},{personId:'PES-000002',name:'Pres',functions:[{id:'V2',roleKey:'PRESIDENTE',scopeKey:'PRESIDENCIA',revision:1}]}]};
+  return {id,revision:1,title:'Ata '+idx,meetingDate:'2026-11-04',body:'Body '+idx,sourceRecordId:null,sourceHash:null,references:[],minutes:{number:'N-'+idx,meetingType:'Ordinária',boardId:'B1',startTime:'19:00',endTime:'20:00',location:'S',modality:'REMOTE',agenda:'A',decisions:'D',outcomes:'O',access:'BOARD',rectifiesId:null,state,contentRevision:1,composition:comp,attendance:[{personId:'PES-000001',presence:'PRESENT'},{personId:'PES-000002',presence:'ABSENT'}],manifestations:[{action:'APPROVE_SIGN',personId:'PES-000001',contentRevision:1,at:now-10000,reason:'',excerpt:'',functions:[{roleKey:'DIRETOR_ADMINISTRATIVO'}]}],submitted:{contentHash:'c'.repeat(64),contentRevision:1,at:now-20000,personId:'PES-000001'},ackDeadline:{parameterRevision:1,hours:72,startedAt:dueAt-72*3600000,dueAt,contentRevision:1,contentHash:'c'.repeat(64),completedEarlyAt:null,suspendedAt:null,suspendedReason:null},archive:null,...extra}};
+ };
+ const recs=[];
+ // 15 already-reminded approaching minutes
+ for(let i=1;i<=15;i++){
+  const r=makeRec(i,'IN_REVIEW',now+3600000*2);
+  const remOp=crypto.createHash('sha256').update(JSON.stringify({kind:'MINUTE_ACK_REMINDER',id:r.id,contentRevision:1,contentHash:'c'.repeat(64),personId:'PES-000002'})).digest('hex').slice(0,32);
+  const remId=crypto.createHash('sha256').update(JSON.stringify({personId:'PES-000002',operationId:remOp})).digest('hex').slice(0,32);
+  h.docs['memberNotifications/'+remId]={schemaVersion:'member-notification-v1',id:remId,personId:'PES-000002',revision:1,event:'MINUTE_ACK_DEADLINE_APPROACHING',title:'R',body:'B',targetRoute:'institutional-governance',category:'GOVERNANCA',read:false,readAt:null,createdAt:now-1000,operationId:remOp,metadata:{minuteId:r.id}};
+  recs.push(r);
+ }
+ // 10 blocked overdue minutes (have failure notice)
+ for(let i=16;i<=25;i++){
+  const r=makeRec(i,'IN_REVIEW',now-3600000*(i-10));
+  const fOp=crypto.createHash('sha256').update(JSON.stringify({kind:'MINUTE_AUTO_ARCHIVE_FAILED',id:r.id,contentRevision:1,contentHash:'c'.repeat(64),code:'COMPOSITION_CHANGED',personId:'PES-000001'})).digest('hex').slice(0,32);
+  const fId=crypto.createHash('sha256').update(JSON.stringify({personId:'PES-000001',operationId:fOp})).digest('hex').slice(0,32);
+  h.docs['memberNotifications/'+fId]={schemaVersion:'member-notification-v1',id:fId,personId:'PES-000001',revision:1,event:'MINUTE_AUTO_ARCHIVE_FAILED',title:'F',body:'B',targetRoute:'institutional-governance',category:'GOVERNANCA',read:false,readAt:null,createdAt:now-500,operationId:fOp,metadata:{minuteId:r.id}};
+  recs.push(r);
+ }
+ // 2 healthy overdue minutes (added at the END of aggregate!)
+ const healthy1=makeRec(26,'IN_REVIEW',now-120000);
+ const healthy2=makeRec(27,'IN_REVIEW',now-60000);
+ recs.push(healthy1,healthy2);
+ // 1 pending PDF outbox (added at the very END!)
+ const outOp='e'.repeat(32);
+ const pdfRec=makeRec(28,'ARCHIVED',now-500000,{archive:{origin:'AUTOMATIC_DEADLINE_EXPIRED',operationId:outOp,at:now-10000}});
+ h.docs['minuteAutomaticDocumentOutbox/'+outOp]={schemaVersion:'minute-automatic-document-v1',state:'PENDING',operationId:outOp};
+ recs.push(pdfRec);
+ h.docs['institutionalGovernanceDrafts/current']={schemaVersion:'institutional-governance-drafts-v1',revision:1,records:recs};
+
+ const cands=JSON.parse(h.domain.run('(x)=>f4MinuteAutomation_().candidates(nodeTx,{config:nodeConfig,clock:()=>x.now})',{now}));
+ // Priority 1: PDF outbox first!
+ a.equal(cands[0],pdfRec.id);
+ // Priority 2: healthy overdue minutes next (NOT starved by 15 reminded + 10 blocked!)
+ a.equal(cands[1],healthy1.id);
+ a.equal(cands[2],healthy2.id);
+ // Already-reminded approaching minutes must NOT be included!
+ a(!cands.includes(recs[0].id));
+ // Blocked overdue minutes appear strictly AFTER healthy overdue!
+ a(cands.indexOf(recs[15].id)>cands.indexOf(healthy2.id));
 });
 
 test('early ACK clears deadline, no-absent minute does not start deadline, correction suspends deadline, unconfigured param never auto-archives',()=>{

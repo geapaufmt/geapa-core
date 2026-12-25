@@ -32,7 +32,7 @@ function f4InstitutionalMinutes_(){
   N(m.rectifiesId===null||/^GOV_[a-f0-9]{32}$/.test(m.rectifiesId),'COMMAND_PAYLOAD_INVALID');if(m.rectifiesId){const origin=f4InstitutionalGovernance_().state(get).records.find(r=>r.id===m.rectifiesId);N(origin?.minutes?.state==='ARCHIVED'&&accessible(auth,origin),'RECTIFICATION_SOURCE_INVALID');}
   return {...copy(m),state:'DRAFT',contentRevision:(old?.minutes?.contentRevision||0)+1,composition:comp,writerPersonId:old?.minutes?.writerPersonId||auth.actor.actor.h.id,manifestations:[],submitted:null,ackDeadline:null,archive:null};
  }
- function payload(r){return {title:r.title,meetingDate:r.meetingDate,body:r.body,sourceRecordId:r.sourceRecordId,sourceHash:r.sourceHash,references:r.references,...(r.attachments?{attachments:r.attachments}:{}),...(r.documentaryEvidence?{documentaryEvidence:r.documentaryEvidence}:{}),minutes:Object.fromEntries(Object.entries(r.minutes).filter(([k])=>!['state','manifestations','submitted','ackDeadline','archive'].includes(k)))};}
+ function payload(r){return {title:r.title,meetingDate:r.meetingDate,body:r.body,sourceRecordId:r.sourceRecordId,sourceHash:r.sourceHash,references:r.references,...(r.attachments?{attachments:r.attachments}:{}),...(r.documentaryEvidence?{documentaryEvidence:r.documentaryEvidence}:{}),minutes:Object.fromEntries(Object.entries(r.minutes).filter(([k])=>!['state','manifestations','submitted','ackDeadline','archive','notificationRefs'].includes(k)))};}
  function contentSignature(r){
   const p=payload(r);
   const refs=(p.references||[]).map(x=>({label:x.label,url:x.url,sha256:x.sha256||'',targetId:x.targetId??null,evidence:x.evidence}));
@@ -47,13 +47,15 @@ function f4InstitutionalMinutes_(){
  function evaluate(r,now,personId=null,canManifest=true){
   const m=r.minutes,people=m.composition?.people||[],attendance=m.attendance||[],manifs=m.manifestations||[];
   const expectedHash=m.submitted?.contentHash||null;
+  const dl=m.ackDeadline||null;
+  const deadlineElapsed=!!(dl&&!dl.suspendedAt&&now>=dl.dueAt);
   const validManif=(pid,action)=>manifs.find(x=>x.personId===pid&&x.contentRevision===m.contentRevision&&x.action===action&&(!expectedHash||!x.contentHash||x.contentHash===expectedHash))||null;
   const hasOpenCorrection=manifs.some(x=>x.action==='REQUEST_CORRECTION'&&x.contentRevision===m.contentRevision);
   const board=people.map(p=>{
    const presence=attendance.find(x=>x.personId===p.personId)?.presence||null;
    const requiredAction=presence==='PRESENT'?'APPROVE_SIGN':presence==='ABSENT'?'ACKNOWLEDGE':null;
    const hit=requiredAction?validManif(p.personId,requiredAction):null;
-   const expiredMiss=!hit&&presence==='ABSENT'&&m.state==='ARCHIVED'&&m.archive?.unacknowledgedAbsent?.some(u=>u.personId===p.personId);
+   const expiredMiss=!hit&&presence==='ABSENT'&&((m.state==='ARCHIVED'&&m.archive?.unacknowledgedAbsent?.some(u=>u.personId===p.personId))||(m.state==='IN_REVIEW'&&deadlineElapsed&&!hasOpenCorrection));
    const status=hit?'COMPLETED':expiredMiss?'NOT_REGISTERED_IN_TIME':m.state==='IN_REVIEW'?'PENDING':m.state==='CORRECTIONS_REQUESTED'?'WAITING_REVISION':'WAITING_SUBMISSION';
    return {personId:p.personId,name:p.name,functions:p.functions,presence,requiredAction,status,at:hit?hit.at:null,contentRevision:hit?hit.contentRevision:m.contentRevision};
   });
@@ -62,7 +64,6 @@ function f4InstitutionalMinutes_(){
   const absentAcked=absentRows.filter(b=>b.status==='COMPLETED').length;
   const allPresentSigned=presentRows.length>0&&presentSigned===presentRows.length;
   const allAbsentAcked=absentRows.every(b=>b.status==='COMPLETED');
-  const dl=m.ackDeadline||null;
   let deadlineState='NOT_APPLICABLE';
   if(m.state==='ARCHIVED'){
    deadlineState=m.archive?.origin==='AUTOMATIC_DEADLINE_EXPIRED'?'EXPIRED':dl?.completedEarlyAt?'COMPLETED_EARLY':dl&&now>=dl.dueAt?'EXPIRED':'NOT_APPLICABLE';
@@ -70,13 +71,12 @@ function f4InstitutionalMinutes_(){
    deadlineState=dl?'SUSPENDED':'NOT_STARTED';
   }else if(m.state==='IN_REVIEW'){
    if(absentRows.length===0)deadlineState='NOT_APPLICABLE';
+   else if(dl?.suspendedAt||hasOpenCorrection)deadlineState='SUSPENDED';
+   else if(dl&&now>=dl.dueAt)deadlineState='EXPIRED';
    else if(allAbsentAcked)deadlineState=dl?'COMPLETED_EARLY':'NOT_APPLICABLE';
    else if(!dl)deadlineState='NOT_STARTED';
-   else if(dl.suspendedAt||hasOpenCorrection)deadlineState='SUSPENDED';
-   else if(now>=dl.dueAt)deadlineState='EXPIRED';
    else deadlineState='RUNNING';
   }
-  const deadlineElapsed=!!(dl&&!dl.suspendedAt&&now>=dl.dueAt);
   const archiveEligible=m.state==='IN_REVIEW'&&!hasOpenCorrection&&allPresentSigned&&(allAbsentAcked||deadlineElapsed);
   const pendingNames=m.state==='IN_REVIEW'?board.filter(b=>b.status==='PENDING').map(b=>b.name):[];
   const mandatoryTotal=board.length,mandatoryDone=presentSigned+absentAcked;
@@ -93,6 +93,7 @@ function f4InstitutionalMinutes_(){
    else if(m.state==='CORRECTIONS_REQUESTED')state='CORRECTIONS_REQUESTED';
    else if(me){
     if(me.status==='COMPLETED')state=me.requiredAction==='APPROVE_SIGN'?'SIGNED':'ACKNOWLEDGED';
+    else if(me.status==='NOT_REGISTERED_IN_TIME'){state='NOT_REGISTERED_IN_TIME';needsMyAction=false;}
     else{
      needsMyAction=true;
      authUnavailable=!canManifest;
@@ -145,6 +146,7 @@ function f4InstitutionalMinutes_(){
    const person=m.composition.people.find(p=>p.personId===id),presence=m.attendance.find(p=>p.personId===id)?.presence;
    N(person,'NOT_MEETING_DIRECTOR');N(action!=='APPROVE_SIGN'||presence==='PRESENT','ABSENT_SIGNATURE_DENIED');
    N(action!=='ACKNOWLEDGE'||presence==='ABSENT','PRESENT_REQUIRES_SIGNATURE');
+   N(action!=='ACKNOWLEDGE'||!(m.ackDeadline&&!m.ackDeadline.suspendedAt&&now>=m.ackDeadline.dueAt),'ACK_DEADLINE_EXPIRED');
    N(!m.manifestations.some(x=>x.personId===id&&x.action===action&&x.contentRevision===m.contentRevision),'DUPLICATE_MANIFESTATION');
    N(action!=='REQUEST_CORRECTION'||input.excerpt.length>=3,'CORRECTION_EXCERPT_REQUIRED');
    N(m.manifestations.length<80,'SCOPE_TOO_LARGE');
@@ -156,7 +158,7 @@ function f4InstitutionalMinutes_(){
     maybeStartDeadline(get,o,next,c,id);
    }else if(action==='ACKNOWLEDGE'){
     const evAfter=evaluate(next,now);
-    if(m.ackDeadline&&!m.ackDeadline.completedEarlyAt&&evAfter.allAbsentAcked){m.ackDeadline={...m.ackDeadline,completedEarlyAt:now};}
+    if(m.ackDeadline&&!m.ackDeadline.completedEarlyAt&&now<m.ackDeadline.dueAt&&evAfter.allAbsentAcked){m.ackDeadline={...m.ackDeadline,completedEarlyAt:now};}
    }
   }
   return {old,next};

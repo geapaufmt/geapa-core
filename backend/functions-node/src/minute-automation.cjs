@@ -9,11 +9,15 @@ const CONTROL='institutionalMinuteAutomationControl/current',ACTOR='SYSTEM_MINUT
 
 class MinuteAutomationStore extends Store{
  guard(){
-  fence();const c=this.hostRead(CONTROL);
+  fence();const c=this.hostRead(CONTROL),g=this.hostRead('institutionalGovernanceControl/current');
   const now=this.clock?this.clock():Date.now();
-  if(c?.schemaVersion!=='minute-automation-control-v1'||c.projectId!==PROJECT||c.executor!==EXECUTOR||c.enabled!==true||c.autoArchiveEnabled!==true||!Number.isSafeInteger(c.startsAt)||!Number.isSafeInteger(c.expiresAt)||now<c.startsAt||now>=c.expiresAt)fail('ACCESS_REVOKED');
-  if(this.pinned&&this.pinned!==JSON.stringify(c))fail('ACCESS_REVOKED');
-  this.pinned=JSON.stringify(c);this.control=c;return c;
+  const toMs=v=>typeof v==='number'?v:(v&&typeof v==='object'&&Number.isSafeInteger(v._seconds)?v._seconds*1000+Math.floor((v._nanoseconds||0)/1e6):NaN);
+  const gStart=toMs(g?.startsAt),gEnd=toMs(g?.expiresAt);
+  const gLive=g?.enabled===true&&g.minutesV1Enabled===true&&g.minutesAbsentAckAutoArchiveEnabled===true&&g.projectId===PROJECT&&g.executor===EXECUTOR&&g.publicationEnabled===false&&g.formalApprovalEnabled===false&&g.appCheck?.mode==='REQUIRED'&&Number.isSafeInteger(gStart)&&gStart<=now&&(g.availabilityMode==='PERMANENT'?g.expiresAt===null:(Number.isSafeInteger(gEnd)&&now<gEnd));
+  if(c?.schemaVersion!=='minute-automation-control-v1'||c.projectId!==PROJECT||c.executor!==EXECUTOR||c.enabled!==true||c.autoArchiveEnabled!==true||!Number.isSafeInteger(c.startsAt)||!Number.isSafeInteger(c.expiresAt)||now<c.startsAt||now>=c.expiresAt||!gLive)fail('ACCESS_REVOKED');
+  const snap=JSON.stringify({c,g});
+  if(this.pinned&&this.pinned!==snap)fail('ACCESS_REVOKED');
+  this.pinned=snap;this.control=c;this.govControl=g;this.govExpiresAt=g.availabilityMode==='PERMANENT'?Infinity:gEnd;return c;
  }
  io(raw){
   const x=JSON.parse(raw);
@@ -106,7 +110,7 @@ async function runRecord({db,id,hooks={}}){
  try{
   const store=new MinuteAutomationStore(db,{uid:ACTOR}),domain=createDomain(raw=>store.io(raw));
   store.phase='ARCHIVE';store.clock=clock;store.specializedReaders=true;
-  store.beforeCommit=async()=>{await hooks.beforeCommit?.();if(clock()>=store.control.expiresAt)fail('ACCESS_REVOKED');};
+  store.beforeCommit=async()=>{await hooks.beforeCommit?.();const t=clock();if(t>=store.control.expiresAt||t>=store.govExpiresAt)fail('ACCESS_REVOKED');};
   let archResult;
   try{
    archResult=await store.transaction(()=>{
@@ -146,10 +150,13 @@ async function runDue({db,hooks={}}){
  store.clock=clock;
  const ids=await store.read(()=>JSON.parse(domain.run('()=>f4MinuteAutomation_().candidates(nodeTx,{config:nodeConfig,clock:'+clockExpr+'})',{})));
  const results=[];
+ let processed=0;
  for(const id of ids){
+  if(processed>=20)break;
   try{
    const r=await runRecord({db,id,hooks});
    results.push({recordId:id,state:r.state});
+   if(r.state!=='LEASE_BUSY')processed++;
   }catch(e){
    results.push({recordId:id,state:'BLOCKED',code:/^[A-Z0-9_]{3,80}$/.test(e.code||'')?e.code:'INTERNAL_ERROR'});
   }

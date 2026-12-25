@@ -23,29 +23,63 @@ function f4MinuteAutomation_(){
   const m=r.minutes;
   return C.hash({kind:'MINUTE_AUTO_ARCHIVE_FAILED',id:r.id,contentRevision:m.contentRevision,contentHash:m.submitted?.contentHash||'',code,personId}).slice(0,32);
  }
- function candidates(get,o){
-  control(get,o);
-  const g=get(G.CONTROL);
-  if(!g||g.enabled!==true||g.minutesV1Enabled!==true||g.minutesAbsentAckAutoArchiveEnabled!==true)return [];
-  const v=G.state(get),now=o.clock();
-  return v.records.filter(r=>{
-   if(!r?.minutes)return false;
-   const m=r.minutes;
-   if(m.state==='IN_REVIEW'&&m.ackDeadline&&!m.ackDeadline.suspendedAt&&!m.ackDeadline.completedEarlyAt){
-    const ev=M.evaluate(r,now);
-    return ev.allPresentSigned&&!ev.hasOpenCorrection&&!ev.allAbsentAcked&&m.ackDeadline.dueAt<=now+control(get,o).reminderHoursBefore*3600000;
+ function governanceLive(g,c,o,now){
+  return !!(g?.enabled===true&&f4ServiceAvailability_().live(g,now)&&g.minutesV1Enabled===true&&g.minutesAbsentAckAutoArchiveEnabled===true&&g.projectId===o.config.projectId&&g.executor===c.executor&&g.publicationEnabled===false&&g.formalApprovalEnabled===false&&g.appCheck?.mode==='REQUIRED');
+ }
+ function adminTargets(r){
+  return [...new Set((r?.minutes?.composition?.people||[]).filter(p=>p.functions.some(f=>['PRESIDENTE','DIRETOR_ADMINISTRATIVO'].includes(f.roleKey))).map(p=>p.personId))];
+ }
+ function hasFailureNotice(get,r){
+  if(typeof f4MemberNotifications_!=='function')return false;
+  const NMod=f4MemberNotifications_(),targets=adminTargets(r);
+  for(const pid of targets){
+   for(const code of ['COMPOSITION_CHANGED','CONTENT_VERSION_CONFLICT','SCOPE_TOO_LARGE']){
+    if(get('memberNotifications/'+NMod.notificationIdFor(pid,failNoticeKey(r,code,pid))))return true;
    }
+  }
+  return false;
+ }
+ function hasPendingReminder(get,r,ev){
+  if(typeof f4MemberNotifications_!=='function')return false;
+  const NMod=f4MemberNotifications_();
+  for(const abs of ev.absentRows.filter(b=>b.status!=='COMPLETED')){
+   if(!get('memberNotifications/'+NMod.notificationIdFor(abs.personId,reminderKey(r,abs.personId))))return true;
+  }
+  return false;
+ }
+ function candidates(get,o){
+  const c=control(get,o),g=get(G.CONTROL),now=o.clock();
+  if(!governanceLive(g,c,o,now))return [];
+  const v=G.state(get);
+  const pdfOutbox=[],overdue=[],reminders=[],blocked=[];
+  for(const r of v.records){
+   if(!r?.minutes)continue;
+   const m=r.minutes;
    if(m.state==='ARCHIVED'&&m.archive?.origin==='AUTOMATIC_DEADLINE_EXPIRED'&&m.archive?.operationId){
     const ob=get('minuteAutomaticDocumentOutbox/'+m.archive.operationId);
-    return ob?.state==='PENDING';
+    if(ob?.state==='PENDING')pdfOutbox.push({id:r.id,dueAt:m.archive.at||0});
+    continue;
    }
-   return false;
-  }).map(r=>r.id).slice(0,20);
+   if(m.state==='IN_REVIEW'&&m.ackDeadline&&!m.ackDeadline.suspendedAt&&!m.ackDeadline.completedEarlyAt){
+    const ev=M.evaluate(r,now);
+    if(!ev.allPresentSigned||ev.hasOpenCorrection||ev.allAbsentAcked)continue;
+    if(now>=m.ackDeadline.dueAt){
+     if(hasFailureNotice(get,r))blocked.push({id:r.id,dueAt:m.ackDeadline.dueAt});
+     else overdue.push({id:r.id,dueAt:m.ackDeadline.dueAt});
+    }else if(m.ackDeadline.dueAt<=now+c.reminderHoursBefore*3600000&&hasPendingReminder(get,r,ev)){
+     reminders.push({id:r.id,dueAt:m.ackDeadline.dueAt});
+    }
+   }
+  }
+  const byDue=(a,b)=>a.dueAt-b.dueAt||a.id.localeCompare(b.id);
+  pdfOutbox.sort(byDue);overdue.sort(byDue);reminders.sort(byDue);blocked.sort(byDue);
+  return [...pdfOutbox,...overdue,...reminders,...blocked].map(x=>x.id).slice(0,40);
  }
  function archive(tx,o,id){
   N(C.id(id),'COMMAND_PAYLOAD_INVALID');
   const get=p=>tx.get(p).data(),c=control(get,o),g=get(G.CONTROL),now=o.clock();
-  N(g?.enabled===true&&g.minutesV1Enabled===true&&g.minutesAbsentAckAutoArchiveEnabled===true&&g.projectId===o.config.projectId&&g.executor===c.executor&&g.publicationEnabled===false&&g.formalApprovalEnabled===false,'ACCESS_REVOKED');
+  N(governanceLive(g,c,o,now),'ACCESS_REVOKED');
+  const validUntil=Math.min(c.expiresAt,f4ServiceAvailability_().bound(g,now+60000));
   const v=G.state(get),r=v.records.find(x=>x.id===id);
   N(r?.minutes,'RESOURCE_NOT_FOUND');
   const m=r.minutes;
@@ -110,11 +144,15 @@ function f4MinuteAutomation_(){
    const NMod=f4MemberNotifications_(),overlay=new Map(),touched=new Map();
    const track=arr=>{for(const w of arr)touched.set(w.path,w);};
    const missedNames=ev.unackedAbsent.map(u=>u.name).join(', ');
+   const priorRefs=Array.isArray(r.minutes.notificationRefs)?r.minutes.notificationRefs:[];
    for(const p of m.composition.people){
-    track(NMod.resolveMatching(get,overlay,p.personId,item=>item.metadata?.minuteId===id,now));
+    const targetIds=priorRefs.filter(x=>x.personId===p.personId).map(x=>x.id);
+    targetIds.push(NMod.notificationIdFor(p.personId,reminderKey(r,p.personId)));
+    track(NMod.resolveByIds(get,overlay,p.personId,targetIds,now));
     const notifOp=C.hash({kind:'MINUTE_AUTO_ARCHIVED_NOTIF',operationId,personId:p.personId}).slice(0,32);
     track(NMod.emitWithOverlay(get,overlay,{personId:p.personId,operationId:notifOp,event:'MINUTE_AUTO_ARCHIVED',body:`A ata ${m.number} (versão ${m.contentRevision}) foi arquivada automaticamente após o vencimento do prazo de ${m.ackDeadline.hours}h.${missedNames?' Ciências não registradas no prazo: '+missedNames+'.':''}`,targetRoute:'/admin/gestao-institucional/governance',category:'GOVERNANCA',metadata:{minuteId:id,minuteNumber:m.number,contentRevision:m.contentRevision}},now));
    }
+   next.minutes.notificationRefs=[];
    notifWrites.push(...touched.values());
   }
 
@@ -130,14 +168,16 @@ function f4MinuteAutomation_(){
    technicalWrites.push({path:op,kind:'set',data:{schemaVersion:'minute-automatic-document-v1',revision:1,state:'PENDING',operationId,recordId:id,recordRevision:next.revision,descriptor:next.minutes.archive.document,createdAt:now}});
   }
   const plan={kind:'INSTITUTIONAL_GOVERNANCE',aggregateId:'current',sourceWrites:[{path:G.PATH,kind:'set',data:{...v,revision:v.revision+1,records:v.records.map(x=>x.id===id?next:x)}},{path:hp,kind:'set',data:{...history,events:[...history.events,event]}}],headWrites:[],claimWrites:[],projectionWrites:[],technicalWrites,deletes:[]};
-  const P=f4TransactionPlans_(),finished=P.finalize(tx,plan,result,now,Math.min(c.expiresAt,now+60000));
+  const P=f4TransactionPlans_(),finished=P.finalize(tx,plan,result,now,validUntil);
   N(typeof o.sealAutomaticPlan==='function','RECONCILIATION_REQUIRED');
   o.sealAutomaticPlan(finished);
   return P.applyMutationPlan(tx,finished,now);
  }
  function remind(tx,o,id){
   N(C.id(id),'COMMAND_PAYLOAD_INVALID');
-  const get=p=>tx.get(p).data(),c=control(get,o),now=o.clock();
+  const get=p=>tx.get(p).data(),c=control(get,o),g=get(G.CONTROL),now=o.clock();
+  N(governanceLive(g,c,o,now),'ACCESS_REVOKED');
+  const validUntil=Math.min(c.expiresAt,f4ServiceAvailability_().bound(g,now+60000));
   const v=G.state(get),r=v.records.find(x=>x.id===id);
   if(!r?.minutes||r.minutes.state!=='IN_REVIEW'||!r.minutes.ackDeadline||r.minutes.ackDeadline.suspendedAt||r.minutes.ackDeadline.completedEarlyAt)return {state:'NONE',recordId:id};
   const m=r.minutes,dl=m.ackDeadline;
@@ -154,17 +194,19 @@ function f4MinuteAutomation_(){
   if(!notifWrites.length)return {state:'ALREADY_SENT',recordId:id};
   const result={state:'REMINDED',recordId:id,writes:notifWrites.length};
   const plan={kind:'INSTITUTIONAL_GOVERNANCE',aggregateId:'current',sourceWrites:[],headWrites:[],claimWrites:[],projectionWrites:[],technicalWrites:notifWrites,deletes:[]};
-  const P=f4TransactionPlans_(),finished=P.finalize(tx,plan,result,now,Math.min(c.expiresAt,now+60000));
+  const P=f4TransactionPlans_(),finished=P.finalize(tx,plan,result,now,validUntil);
   o.sealAutomaticPlan(finished);
   return P.applyMutationPlan(tx,finished,now);
  }
  function notifyFailure(tx,o,id,code){
   N(C.id(id),'COMMAND_PAYLOAD_INVALID');
-  const get=p=>tx.get(p).data(),c=control(get,o),now=o.clock(),safeCode=/^[A-Z0-9_]{3,80}$/.test(String(code||''))?String(code):'INTERNAL_ERROR';
+  const get=p=>tx.get(p).data(),c=control(get,o),g=get(G.CONTROL),now=o.clock(),safeCode=/^[A-Z0-9_]{3,80}$/.test(String(code||''))?String(code):'INTERNAL_ERROR';
+  N(governanceLive(g,c,o,now),'ACCESS_REVOKED');
+  const validUntil=Math.min(c.expiresAt,f4ServiceAvailability_().bound(g,now+60000));
   const v=G.state(get),r=v.records.find(x=>x.id===id);
   if(!r?.minutes||typeof f4MemberNotifications_!=='function')return {state:'NONE'};
   const m=r.minutes,NMod=f4MemberNotifications_(),overlay=new Map(),notifWrites=[];
-  const targets=[...new Set((m.composition?.people||[]).filter(p=>p.functions.some(f=>['PRESIDENTE','DIRETOR_ADMINISTRATIVO'].includes(f.roleKey))).map(p=>p.personId))];
+  const targets=adminTargets(r);
   for(const pid of targets){
    const opId=failNoticeKey(r,safeCode,pid);
    notifWrites.push(...NMod.emitWithOverlay(get,overlay,{personId:pid,operationId:opId,event:'MINUTE_AUTO_ARCHIVE_FAILED',body:`O arquivamento automático da ata ${m.number} (versão ${m.contentRevision}) foi bloqueado (${safeCode}). Verifique a composição e as pendências.`,targetRoute:'/admin/gestao-institucional/governance',category:'GOVERNANCA',metadata:{minuteId:id,minuteNumber:m.number,contentRevision:m.contentRevision}},now));
@@ -172,20 +214,21 @@ function f4MinuteAutomation_(){
   if(!notifWrites.length)return {state:'ALREADY_SENT'};
   const result={state:'NOTIFIED',recordId:id,code:safeCode};
   const plan={kind:'INSTITUTIONAL_GOVERNANCE',aggregateId:'current',sourceWrites:[],headWrites:[],claimWrites:[],projectionWrites:[],technicalWrites:notifWrites,deletes:[]};
-  const P=f4TransactionPlans_(),finished=P.finalize(tx,plan,result,now,Math.min(c.expiresAt,now+60000));
+  const P=f4TransactionPlans_(),finished=P.finalize(tx,plan,result,now,validUntil);
   o.sealAutomaticPlan(finished);
   return P.applyMutationPlan(tx,finished,now);
  }
  function document(tx,o,operationId,proof){
   N(C.op(operationId),'COMMAND_PAYLOAD_INVALID');
-  const get=p=>tx.get(p).data(),c=control(get,o),path='minuteAutomaticDocumentOutbox/'+operationId,j=get(path);
+  const get=p=>tx.get(p).data(),c=control(get,o),g=get(G.CONTROL),now=o.clock(),path='minuteAutomaticDocumentOutbox/'+operationId,j=get(path);
+  N(governanceLive(g,c,o,now),'ACCESS_REVOKED');
   if(!j)return {state:'NONE'};
   const a=get('minuteAutomaticAudit/'+operationId),r=get('minuteAutomaticReceipts/'+operationId);
   N(j.schemaVersion==='minute-automatic-document-v1'&&j.operationId===operationId&&['PENDING','COMPLETED'].includes(j.state)&&r?.state==='COMPLETED'&&r.executor===c.executor&&r.projectId===c.projectId&&a?.after?.id===j.recordId&&a.after.revision===j.recordRevision&&hash(a.after.minutes.archive.document)===hash(j.descriptor)&&a.operationId===operationId,'RECONCILIATION_REQUIRED');
   if(!proof)return {state:j.state,record:a.after,descriptor:j.descriptor};
   C.exact(proof,['sha256','versionId']);N(proof.sha256===j.descriptor.sha256&&typeof proof.versionId==='string'&&/^[0-9]+$/.test(proof.versionId),'RECONCILIATION_REQUIRED');
   if(j.state==='COMPLETED'){N(j.versionId===proof.versionId,'RECONCILIATION_REQUIRED');return {state:'COMPLETED'};}
-  const now=o.clock(),result={state:'COMPLETED'},plan={kind:'INSTITUTIONAL_GOVERNANCE',aggregateId:'current',sourceWrites:[],headWrites:[],claimWrites:[],projectionWrites:[],technicalWrites:[{path,kind:'set',data:{...j,revision:j.revision+1,state:'COMPLETED',versionId:proof.versionId,deliveredAt:now}}],deletes:[]},P=f4TransactionPlans_(),finished=P.finalize(tx,plan,result,now,c.expiresAt);
+  const result={state:'COMPLETED'},plan={kind:'INSTITUTIONAL_GOVERNANCE',aggregateId:'current',sourceWrites:[],headWrites:[],claimWrites:[],projectionWrites:[],technicalWrites:[{path,kind:'set',data:{...j,revision:j.revision+1,state:'COMPLETED',versionId:proof.versionId,deliveredAt:now}}],deletes:[]},P=f4TransactionPlans_(),finished=P.finalize(tx,plan,result,now,Math.min(c.expiresAt,f4ServiceAvailability_().bound(g,now+60000)));
   o.sealAutomaticPlan(finished);return P.applyMutationPlan(tx,finished,now);
  }
  return {CONTROL,ACTOR,control,archiveKey,candidates,archive,remind,notifyFailure,document};

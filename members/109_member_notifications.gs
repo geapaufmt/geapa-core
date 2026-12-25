@@ -267,6 +267,29 @@ function f4MemberNotifications_(){
   }
   return Object.keys(out).length?out:null;
  }
+ function notificationIdFor(personId,operationId){return C.hash({personId,operationId}).slice(0,32);}
+ function resolveByIds(get,overlay,personId,ids,now){
+  const unique=[...new Set((ids||[]).filter(C.op))];
+  if(!unique.length)return [];
+  const read=p=>overlay.has(p)?overlay.get(p):get(p);
+  const ix=index(read('memberNotificationIndexes/'+personId),personId);
+  if(!ix.notificationIds.length)return [];
+  const present=new Set(ix.notificationIds);
+  const writes=[];let count=0;
+  for(const nid of unique){
+   if(!present.has(nid))continue;
+   const path='memberNotifications/'+nid,item=read(path);
+   if(!item||item.personId!==personId||item.read===true)continue;
+   const next={...record(item),read:true,readAt:now,revision:item.revision+1};
+   overlay.set(path,next);writes.push({kind:'set',path,data:next});count++;
+  }
+  if(count>0){
+   const nextIx={...ix,revision:ix.revision+1,updatedAt:now,unreadCount:Math.max(0,ix.unreadCount-count)};
+   const ixPath='memberNotificationIndexes/'+personId;
+   overlay.set(ixPath,nextIx);writes.push({kind:'set',path:ixPath,data:nextIx});
+  }
+  return writes;
+ }
  function resolveMatching(get,overlay,personId,matchFn,now){
   const read=p=>overlay.has(p)?overlay.get(p):get(p);
   const ix=index(read('memberNotificationIndexes/'+personId),personId);
@@ -399,5 +422,5 @@ function f4MemberNotifications_(){
   if(changed)tx.set('memberNotificationIndexes/'+person,{...ix,revision:ix.revision+1,updatedAt:now,unreadCount:unreadCount-count});
   return view(updated,person,now,ix.revision+(changed?1:0),notices);
  }
- return {plan,source,render,consumer,delivery,emit,emitWithOverlay,resolveMatching,readAuthorized,mark,normAckId,brand,message,welcomeContext,pendingMinuteNotices};
+ return {plan,source,render,consumer,delivery,emit,emitWithOverlay,notificationIdFor,resolveByIds,resolveMatching,readAuthorized,mark,normAckId,brand,message,welcomeContext,pendingMinuteNotices};
 }
