@@ -3105,13 +3105,15 @@
         "institutional/217_minute_automation.gs",
         "institutional/204_institutional_parameters.gs",
         "members/109_member_notifications.gs",
-        "PR geapa-core#132 / geapa-portal#123 (simplificação de atas, prazo ATAS_PRAZO_CIENCIA_AUSENTES_HORAS, arquivamento automático e notificações; ativação PROD pendente de autorização separada)",
-        "PROD geapacommandboardconsequences-00014-vuj",
+        "PR geapa-core#132 (merge d7e10f31f7e5) / geapa-portal#123 (merge 17830a0daee6)",
+        "PROD geapacommand-00076-jop / geapacommandboardconsequences-00017-xoc / Hosting 102eb0b5dbb3 (2026.12.25.1)",
+        "PROD ATAS_PRAZO_CIENCIA_AUSENTES_HORAS=72 (DIRECT, rev. 1) e MINUTE_AUTOMATIC_ARCHIVE_CYCLE verificado em 2026-12-25T18:45:03Z (checked=0, blocked=[])",
+        "PROD_MINUTES_V1_DIRETOR_EXTENSAO e PROD_BOARD_DIRETOR_EXTENSAO rev. 2 (expiresAt 2027-05-19T04:00:00Z)",
         "PROD Scheduler ENABLED"
       ],
       "lastVerifiedAt": "2026-12-25",
       "verificationSource": "DIRECT_VERIFICATION",
-      "observacoes": "Base produtiva operacional preservada. Pendência DIV-19 (auto-voto do alvo em BP_VOTE) mapeada na Onda 2. Campanha PR geapa-core#132 / geapa-portal#123 adiciona simplificação de atas, parâmetro ATAS_PRAZO_CIENCIA_AUSENTES_HORAS (effect GEAPA, inativo quando não configurado), executor automático institutional/217_minute_automation.gs (15 min, respeitando disponibilidade temporal de institutionalGovernanceControl/current) e notificações direcionadas de atas (resolveByIds). Ativação em PROD requer autorização separada, renovação de políticas expiradas (ex.: DIRETOR_EXTENSAO) e decisão de transição explícita para atas preexistentes (ATA_DIR-2026-005 e ATA_DIR-2026-006 permanecem sob fluxo manual)."
+      "observacoes": "Campanha PR geapa-core#132 (d7e10f31f7e5) / geapa-portal#123 (17830a0daee6) publicada e verificada em PROD (geapacommand-00076-jop, geapacommandboardconsequences-00017-xoc, Hosting 102eb0b5dbb3 / editorial 2026.12.25.1). Parâmetro ATAS_PRAZO_CIENCIA_AUSENTES_HORAS=72 (DIRECT, prospectivo, editável por PRESIDENTE e DIRETOR_ADMINISTRATIVO), institutionalGovernanceControl/current rev. 7 / epoch 6 (minutesAbsentAckAutoArchiveEnabled=true, PERMANENT) e institutionalMinuteAutomationControl/current rev. 1 (CF_GEN2_PROD_V1, expiresAt 2027-05-19T04:00:00Z) ativos; primeiro disparo espontâneo MINUTE_AUTOMATIC_ARCHIVE_CYCLE verificado em 2026-12-25T18:45:03Z (checked=0, blocked=[]). PROD_MINUTES_V1_DIRETOR_EXTENSAO e PROD_BOARD_DIRETOR_EXTENSAO (rev. 2) renovadas via CAS até 2027-05-19T04:00:00Z preservando competências originais; DIRETOR_ADMINISTRATIVO mantida em 2027-03-02T04:00:00Z (monitoramento preventivo registrado em PEND-13). ATA_DIR-2026-005 e ATA_DIR-2026-006 preservadas integralmente sob fluxo histórico manual (IN_REVIEW, rev. 2, ackDeadline=null, 6 manifestações). Pendência DIV-19 (auto-voto do alvo em BP_VOTE) mapeada na Onda 2."
     },
     {
       "id": "FUNC-G02",
@@ -5342,6 +5344,15 @@
       "descricao": "Área global de Configurações (#/configuracoes) e modos Claro, Escuro e Sistema integrados em geapa-portal main (PR #109, 007f892c) e homologados em DEV, mas mantidos pendentes de publicação em PROD Hosting até o alinhamento operacional entre Portal main (Etapas 3C-R/3D.3/3D.4) e Core PROD (atualmente em 3A-3B, d589f3b).",
       "bloqueador": "Convergência operacional Core PROD + Portal main (PEND-11) e autorização explícita de publicação PROD Hosting",
       "lastVerifiedAt": "2026-12-18"
+    },
+    {
+      "id": "PEND-13",
+      "frente": "Monitoramento preventivo de vencimento de políticas institucionais",
+      "prioridade": "P2_MEDIA",
+      "status": "OPEN",
+      "descricao": "Melhoria futura independente para monitorar e alertar preventivamente sobre vencimento próximo de políticas institucionais em memberAuthzPolicies (reaproveitando os mecanismos administrativos e de notificações existentes). Referência operacional imediata: PROD_MINUTES_V1_DIRETOR_ADMINISTRATIVO e PROD_BOARD_DIRETOR_ADMINISTRATIVO têm expiração alinhada à função vigente em 2027-03-02T04:00:00Z.",
+      "bloqueador": "Priorização e especificação em campanha própria de governança de acesso",
+      "lastVerifiedAt": "2026-12-25"
     }
   ],
   "priorizacao": [
