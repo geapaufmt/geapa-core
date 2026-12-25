@@ -148,7 +148,7 @@ async function runDue({db,hooks={}}){
  const clock=hooks.clock||Date.now,fixedNow=Number(clock()),clockExpr='()=>'+fixedNow;
  const store=new MinuteAutomationStore(db,{uid:ACTOR}),domain=createDomain(raw=>store.io(raw));
  store.clock=clock;
- const ids=await store.read(()=>JSON.parse(domain.run('()=>f4MinuteAutomation_().candidates(nodeTx,{config:nodeConfig,clock:'+clockExpr+'})',{})));
+ const ids=await store.read(()=>JSON.parse(domain.run('()=>f4MinuteAutomation_().candidates(p=>nodeTx.get(p).data(),{config:nodeConfig,clock:'+clockExpr+'})',{})));
  const results=[];
  let processed=0;
  for(const id of ids){

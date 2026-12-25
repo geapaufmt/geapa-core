@@ -206,10 +206,10 @@ test('governance TIMEBOXED expiry blocks minute-automation candidates, archive, 
  h.docs['institutionalGovernanceControl/current'].expiresAt=h.now+2000;
  h.docs['institutionalMinuteAutomationControl/current'].expiresAt=h.now+100*3600000;
  const lateNow=h.now+75*3600000;
- const cands=JSON.parse(h.domain.run('(x)=>f4MinuteAutomation_().candidates(nodeTx,{config:nodeConfig,clock:()=>x.now})',{now:lateNow}));
+ const cands=JSON.parse(h.domain.run('(x)=>f4MinuteAutomation_().candidates(p=>nodeTx.get(p).data(),{config:nodeConfig,clock:()=>x.now})',{now:lateNow}));
  a.deepEqual(cands,[]);
  a.throws(()=>h.autoArchive(r.id,lateNow),/ACCESS_REVOKED/);
- a.throws(()=>JSON.parse(h.domain.run('(x)=>f4MinuteAutomation_().remind(nodeTx,{config:nodeConfig,clock:()=>x.now,sealAutomaticPlan:()=>{}},x.id)',{id:r.id,now:lateNow})),/ACCESS_REVOKED/);
+ a.throws(()=>JSON.parse(h.domain.run('(x)=>f4Firestore_().connect(nodeConfig).transaction(tx=>f4MinuteAutomation_().remind(tx,{config:nodeConfig,clock:()=>x.now,sealAutomaticPlan:()=>{}},x.id))',{id:r.id,now:lateNow})),/ACCESS_REVOKED/);
 });
 
 test('late ACKNOWLEDGE at dueAt is rejected with ACK_DEADLINE_EXPIRED and drops from pendingMinuteNotices; pre-existing minute without notification docs still notifies',()=>{
@@ -314,7 +314,7 @@ test('candidates prioritizes PDF outbox and healthy overdue minutes ahead of alr
  recs.push(pdfRec);
  h.docs['institutionalGovernanceDrafts/current']={schemaVersion:'institutional-governance-drafts-v1',revision:1,records:recs};
 
- const cands=JSON.parse(h.domain.run('(x)=>f4MinuteAutomation_().candidates(nodeTx,{config:nodeConfig,clock:()=>x.now})',{now}));
+ const cands=JSON.parse(h.domain.run('(x)=>f4MinuteAutomation_().candidates(p=>nodeTx.get(p).data(),{config:nodeConfig,clock:()=>x.now})',{now}));
  // Priority 1: PDF outbox first!
  a.equal(cands[0],pdfRec.id);
  // Priority 2: healthy overdue minutes next (NOT starved by 15 reminded + 10 blocked!)
