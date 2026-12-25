@@ -287,19 +287,20 @@ test('candidates prioritizes PDF outbox and healthy overdue minutes ahead of alr
   return {id,revision:1,title:'Ata '+idx,meetingDate:'2026-11-04',body:'Body '+idx,sourceRecordId:null,sourceHash:null,references:[],minutes:{number:'N-'+idx,meetingType:'Ordinária',boardId:'B1',startTime:'19:00',endTime:'20:00',location:'S',modality:'REMOTE',agenda:'A',decisions:'D',outcomes:'O',access:'BOARD',rectifiesId:null,state,contentRevision:1,composition:comp,attendance:[{personId:'PES-000001',presence:'PRESENT'},{personId:'PES-000002',presence:'ABSENT'}],manifestations:[{action:'APPROVE_SIGN',personId:'PES-000001',contentRevision:1,at:now-10000,reason:'',excerpt:'',functions:[{roleKey:'DIRETOR_ADMINISTRATIVO'}]}],submitted:{contentHash:'c'.repeat(64),contentRevision:1,at:now-20000,personId:'PES-000001'},ackDeadline:{parameterRevision:1,hours:72,startedAt:dueAt-72*3600000,dueAt,contentRevision:1,contentHash:'c'.repeat(64),completedEarlyAt:null,suspendedAt:null,suspendedReason:null},archive:null,...extra}};
  };
  const recs=[];
- // 15 already-reminded approaching minutes
+ // 15 already-reminded approaching minutes (use canonical f4Core_().hash sorted-key JSON)
+ const cHash=obj=>JSON.parse(h.domain.run('(x)=>f4Core_().hash(x)',obj));
  for(let i=1;i<=15;i++){
   const r=makeRec(i,'IN_REVIEW',now+3600000*2);
-  const remOp=crypto.createHash('sha256').update(JSON.stringify({kind:'MINUTE_ACK_REMINDER',id:r.id,contentRevision:1,contentHash:'c'.repeat(64),personId:'PES-000002'})).digest('hex').slice(0,32);
-  const remId=crypto.createHash('sha256').update(JSON.stringify({personId:'PES-000002',operationId:remOp})).digest('hex').slice(0,32);
+  const remOp=cHash({kind:'MINUTE_ACK_REMINDER',id:r.id,contentRevision:1,contentHash:'c'.repeat(64),personId:'PES-000002'}).slice(0,32);
+  const remId=cHash({personId:'PES-000002',operationId:remOp}).slice(0,32);
   h.docs['memberNotifications/'+remId]={schemaVersion:'member-notification-v1',id:remId,personId:'PES-000002',revision:1,event:'MINUTE_ACK_DEADLINE_APPROACHING',title:'R',body:'B',targetRoute:'institutional-governance',category:'GOVERNANCA',read:false,readAt:null,createdAt:now-1000,operationId:remOp,metadata:{minuteId:r.id}};
   recs.push(r);
  }
- // 10 blocked overdue minutes (have failure notice)
+ // 10 blocked overdue minutes (have canonical failure notice)
  for(let i=16;i<=25;i++){
   const r=makeRec(i,'IN_REVIEW',now-3600000*(i-10));
-  const fOp=crypto.createHash('sha256').update(JSON.stringify({kind:'MINUTE_AUTO_ARCHIVE_FAILED',id:r.id,contentRevision:1,contentHash:'c'.repeat(64),code:'COMPOSITION_CHANGED',personId:'PES-000001'})).digest('hex').slice(0,32);
-  const fId=crypto.createHash('sha256').update(JSON.stringify({personId:'PES-000001',operationId:fOp})).digest('hex').slice(0,32);
+  const fOp=cHash({kind:'MINUTE_AUTO_ARCHIVE_FAILED',id:r.id,contentRevision:1,contentHash:'c'.repeat(64),code:'COMPOSITION_CHANGED',personId:'PES-000001'}).slice(0,32);
+  const fId=cHash({personId:'PES-000001',operationId:fOp}).slice(0,32);
   h.docs['memberNotifications/'+fId]={schemaVersion:'member-notification-v1',id:fId,personId:'PES-000001',revision:1,event:'MINUTE_AUTO_ARCHIVE_FAILED',title:'F',body:'B',targetRoute:'institutional-governance',category:'GOVERNANCA',read:false,readAt:null,createdAt:now-500,operationId:fOp,metadata:{minuteId:r.id}};
   recs.push(r);
  }
