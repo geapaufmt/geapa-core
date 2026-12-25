@@ -27,6 +27,7 @@ exports[require('./runtime-profile.cjs').profile.functionName]=onRequest({region
 // scheduled trigger while preserving strict domain, store, control, and lease isolation.
 const boardAutomationEnabled=process.env.GEAPA_BOARD_AUTOMATION_ENABLED==='true';
 const normAutomationEnabled=process.env.GEAPA_NORM_AUTOMATION_ENABLED==='true';
+const minuteAutomationEnabled=process.env.GEAPA_MINUTE_AUTOMATION_ENABLED==='true';
 if(boardAutomationEnabled){
  const {onSchedule}=require('firebase-functions/v2/scheduler');
  exports[require('./runtime-profile.cjs').profile.functionName+'BoardConsequences']=onSchedule({schedule:'every 1 minutes',region:'southamerica-east1',memory:'512MiB',cpu:1,maxInstances:1,concurrency:1,timeoutSeconds:120,serviceAccount:SERVICE_ACCOUNT,retryCount:0},async()=>{
@@ -45,12 +46,39 @@ if(boardAutomationEnabled){
     console.error(JSON.stringify({event:'NORM_AUTOMATIC_PUBLICATION_ERROR',code:/^[A-Z0-9_]{3,80}$/.test(e.code||'')?e.code:'INTERNAL_ERROR'}));
    }
   }
+  if(minuteAutomationEnabled&&Math.floor(Date.now()/60000)%15===0){
+   try{
+    const minResults=await require('./minute-automation.cjs').runDue(deps);
+    console.info(JSON.stringify({event:'MINUTE_AUTOMATIC_ARCHIVE_CYCLE',checked:minResults.length,blocked:minResults.filter(r=>r.state==='BLOCKED').map(r=>r.code)}));
+   }catch(e){
+    console.error(JSON.stringify({event:'MINUTE_AUTOMATIC_ARCHIVE_ERROR',code:/^[A-Z0-9_]{3,80}$/.test(e.code||'')?e.code:'INTERNAL_ERROR'}));
+   }
+  }
  });
 }else if(normAutomationEnabled){
  const {onSchedule}=require('firebase-functions/v2/scheduler');
  exports[require('./runtime-profile.cjs').profile.functionName+'NormPublication']=onSchedule({schedule:'every 5 minutes',region:'southamerica-east1',memory:'512MiB',cpu:1,maxInstances:1,concurrency:1,timeoutSeconds:120,serviceAccount:SERVICE_ACCOUNT,retryCount:0},async()=>{
-  const results=await require('./norm-automation.cjs').runDue(await runtime());
-  console.info(JSON.stringify({event:'NORM_AUTOMATIC_PUBLICATION_CYCLE',checked:results.length,blocked:results.filter(r=>r.state==='BLOCKED').map(r=>r.code)}));
+  const deps=await runtime();
+  try{
+   const results=await require('./norm-automation.cjs').runDue(deps);
+   console.info(JSON.stringify({event:'NORM_AUTOMATIC_PUBLICATION_CYCLE',checked:results.length,blocked:results.filter(r=>r.state==='BLOCKED').map(r=>r.code)}));
+  }catch(e){
+   console.error(JSON.stringify({event:'NORM_AUTOMATIC_PUBLICATION_ERROR',code:/^[A-Z0-9_]{3,80}$/.test(e.code||'')?e.code:'INTERNAL_ERROR'}));
+  }
+  if(minuteAutomationEnabled&&Math.floor(Date.now()/60000)%15===0){
+   try{
+    const minResults=await require('./minute-automation.cjs').runDue(deps);
+    console.info(JSON.stringify({event:'MINUTE_AUTOMATIC_ARCHIVE_CYCLE',checked:minResults.length,blocked:minResults.filter(r=>r.state==='BLOCKED').map(r=>r.code)}));
+   }catch(e){
+    console.error(JSON.stringify({event:'MINUTE_AUTOMATIC_ARCHIVE_ERROR',code:/^[A-Z0-9_]{3,80}$/.test(e.code||'')?e.code:'INTERNAL_ERROR'}));
+   }
+  }
+ });
+}else if(minuteAutomationEnabled){
+ const {onSchedule}=require('firebase-functions/v2/scheduler');
+ exports[require('./runtime-profile.cjs').profile.functionName+'MinuteAutoArchive']=onSchedule({schedule:'every 15 minutes',region:'southamerica-east1',memory:'512MiB',cpu:1,maxInstances:1,concurrency:1,timeoutSeconds:120,serviceAccount:SERVICE_ACCOUNT,retryCount:0},async()=>{
+  const results=await require('./minute-automation.cjs').runDue(await runtime());
+  console.info(JSON.stringify({event:'MINUTE_AUTOMATIC_ARCHIVE_CYCLE',checked:results.length,blocked:results.filter(r=>r.state==='BLOCKED').map(r=>r.code)}));
  });
 }
 

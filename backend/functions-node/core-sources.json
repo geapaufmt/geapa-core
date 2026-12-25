@@ -266,6 +266,7 @@
     "members/113_member_binding_admin.gs",
     "institutional/213_board_extraordinary.gs",
     "institutional/214_board_automation.gs",
+    "institutional/217_minute_automation.gs",
     "institutional/215_institutional_norm_management.gs",
     "institutional/216_institutional_registry.gs",
     "institutional/218_institutional_document_catalog.gs",

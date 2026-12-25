@@ -51,9 +51,19 @@ function renderMinutePdf(record,{draft=false}={}){
   const rows=m.manifestations.filter(x=>x.action===action&&x.contentRevision===m.contentRevision);if(!rows.length)continue;heading(title);
   for(const r of rows){const p=people.find(p=>p.personId===r.personId);space(23);paragraph(p.name+' - '+r.functions.map(f=>roles[f.roleKey]||f.roleKey.replaceAll('_',' ')).join(', '),9);paragraph(stamp(r.at)+' (Cuiabá) - texto versão '+r.contentRevision+'.',8);}
  }
+ const unacked=Array.isArray(m.archive?.unacknowledgedAbsent)?m.archive.unacknowledgedAbsent:[];
+ if(unacked.length){
+  heading('Ciências não registradas no prazo');
+  for(const u of unacked){space(14);paragraph(u.name+' - '+(u.functions||[]).map(f=>roles[f.roleKey]||f.roleKey.replaceAll('_',' ')).join(', ')+' (ciência não registrada até o encerramento do prazo).',9);}
+ }
  const observations=m.manifestations.filter(x=>['OBSERVE','REQUEST_CORRECTION'].includes(x.action)&&x.contentRevision===m.contentRevision);
  if(observations.length){heading('Observações documentais');for(const x of observations)paragraph(people.find(p=>p.personId===x.personId).name+': '+(x.excerpt?x.excerpt+' - ':'')+x.reason,9);}
  space(22);paragraph('Ata '+m.number+' | Texto v. '+m.contentRevision+(m.archive?' | Arquivada em '+stamp(m.archive.at)+' (Cuiabá)':''),8);
+ if(m.archive?.origin==='AUTOMATIC_DEADLINE_EXPIRED'){
+  const dl=m.archive.deadlineApplied||m.ackDeadline;
+  const dlDesc=dl?` Prazo operacional aplicado: ${dl.hours} horas corridas (parâmetro revisão ${dl.parameterRevision}, iniciado em ${stamp(dl.startedAt)} e vencido em ${stamp(dl.dueAt)} - Cuiabá).`:'';
+  paragraph('Arquivamento automático pelo sistema após o vencimento do prazo operacional para ciência dos diretores ausentes, sem criação de ciência fictícia.'+dlDesc,8);
+ }
  paragraph('Manifestações eletrônicas internas, sem certificação qualificada ICP-Brasil. A aprovação do texto não equivale a voto favorável a todas as deliberações.',8);
  if(record.references?.length){heading('Documentos relacionados');record.references.forEach((r,i)=>paragraph((i+1)+'. '+r.label+'. '+r.evidence,9));}
  for(const [index,img]of (m.images||[]).entries()){

@@ -24,7 +24,16 @@ function f4MemberNotifications_(){
   ACTIVITY_RECTIFICATION_PROPOSED:['Proposta de retificação de atividade','Uma proposta de retificação Nível 3 aguarda decisão da Presidência.','/admin/atividades'],
   ACTIVITY_RECTIFICATION_APPROVED:['Retificação de atividade aprovada','Sua proposta de retificação Nível 3 foi aprovada e aplicada pela Presidência.','/admin/atividades'],
   ACTIVITY_RECTIFICATION_REJECTED:['Retificação de atividade indeferida','Sua proposta de retificação Nível 3 foi indeferida pela Presidência.','/admin/atividades'],
-  ACTIVITY_RECTIFICATION_REVOKED:['Proposta de retificação revogada','Uma proposta de retificação Nível 3 foi revogada antes da decisão.','/admin/atividades']
+  ACTIVITY_RECTIFICATION_REVOKED:['Proposta de retificação revogada','Uma proposta de retificação Nível 3 foi revogada antes da decisão.','/admin/atividades'],
+  MINUTE_SIGNATURE_PENDING:['Assinatura de ata pendente','Uma ata encaminhada para conferência aguarda sua assinatura eletrônica interna.','/admin/gestao-institucional/governance'],
+  MINUTE_ACK_PENDING:['Ciência de ata pendente','Uma ata encaminhada para conferência aguarda o registro da sua ciência como ausente.','/admin/gestao-institucional/governance'],
+  MINUTE_ACK_DEADLINE_STARTED:['Prazo para ciência iniciado','Todos os presentes assinaram a ata. O prazo operacional para ciência dos ausentes foi iniciado.','/admin/gestao-institucional/governance'],
+  MINUTE_ACK_DEADLINE_APPROACHING:['Prazo de ciência próximo do vencimento','O prazo para registrar ciência nesta ata vence em breve. Após o vencimento, o arquivamento automático poderá ocorrer sem ciência fictícia.','/admin/gestao-institucional/governance'],
+  MINUTE_NEW_VERSION_PENDING:['Nova versão de ata aguardando conferência','Uma nova versão da ata foi registrada e exige nova manifestação dos integrantes.','/admin/gestao-institucional/governance'],
+  MINUTE_CORRECTION_REQUESTED:['Correção solicitada em ata','Uma solicitação de correção suspendeu a conferência da ata até revisão do texto.','/admin/gestao-institucional/governance'],
+  MINUTE_MANIFESTATIONS_COMPLETE:['Manifestações da ata concluídas','Todas as assinaturas e ciências exigidas para esta versão foram registradas. A ata está pronta para arquivamento.','/admin/gestao-institucional/governance'],
+  MINUTE_AUTO_ARCHIVED:['Ata arquivada automaticamente','O prazo operacional de ciência foi encerrado e a ata foi arquivada automaticamente pelo sistema.','/admin/gestao-institucional/governance'],
+  MINUTE_AUTO_ARCHIVE_FAILED:['Falha no arquivamento automático de ata','O sistema encontrou um impedimento operacional ao arquivar automaticamente uma ata vencida. Verifique a composição e as pendências.','/admin/gestao-institucional/governance']
  };
  function policy(get){const p=get('memberOperationalConfig/notifications');N(p?.schemaVersion==='member-notification-policy-v1'&&p.enabled===true&&p.mode==='DRY_RUN'&&p.projectId===f4ExecutionEnvironment_().project&&p.environment===f4ExecutionEnvironment_().environment&&C.rev(p.revision)&&p.revision>0&&C.id(p.approvalRef),'ACCESS_REVOKED');return p;}
  function event(r,changes){
@@ -175,7 +184,7 @@ function f4MemberNotifications_(){
   return v;
  }
  const capacity=100;
- const routes={'/app/minha-situacao':'minha-situacao','/app/meu-vinculo':'minha-situacao','/ingresso':'ingresso','/admin/membros':'admin-membros','/admin/atividades':'admin-atividades','/admin/gestao-institucional/norms':'institutional-norms','/documentos':'normas','/normas':'normas'};
+ const routes={'/app/minha-situacao':'minha-situacao','/app/meu-vinculo':'minha-situacao','/ingresso':'ingresso','/admin/membros':'admin-membros','/admin/atividades':'admin-atividades','/admin/gestao-institucional/norms':'institutional-norms','/admin/gestao-institucional/governance':'institutional-governance','/documentos':'normas','/normas':'normas'};
  function destination(value){const target=Object.hasOwn(routes,value)?routes[value]:value;return Object.values(routes).includes(target)?target:null;}
  function inbox(get,personId){
   const ix=index(get('memberNotificationIndexes/'+personId),personId);
@@ -248,16 +257,108 @@ function f4MemberNotifications_(){
   }
   return out;
  }
- function view(items,personId,now,revision,notices=[]){
+ function safeMetadata(meta){
+  if(!meta||typeof meta!=='object'||Array.isArray(meta))return null;
+  const out={};
+  for(const k of ['activityId','minuteId','minuteNumber','contentRevision','pendingKind','pendingKey','dueAt']){
+   const v=meta[k];
+   if(typeof v==='string'&&v.length>0&&v.length<=120)out[k]=v;
+   else if(typeof v==='number'&&Number.isSafeInteger(v)&&v>0)out[k]=v;
+  }
+  return Object.keys(out).length?out:null;
+ }
+ function resolveMatching(get,overlay,personId,matchFn,now){
+  const read=p=>overlay.has(p)?overlay.get(p):get(p);
+  const ix=index(read('memberNotificationIndexes/'+personId),personId);
+  if(!ix.notificationIds.length)return [];
+  const writes=[];let count=0;
+  for(const nid of ix.notificationIds){
+   const path='memberNotifications/'+nid,item=read(path);
+   if(!item||item.personId!==personId||item.read===true)continue;
+   if(!matchFn(item))continue;
+   const next={...record(item),read:true,readAt:now,revision:item.revision+1};
+   overlay.set(path,next);writes.push({kind:'set',path,data:next});count++;
+  }
+  if(count>0){
+   const nextIx={...ix,revision:ix.revision+1,updatedAt:now,unreadCount:Math.max(0,ix.unreadCount-count)};
+   const ixPath='memberNotificationIndexes/'+personId;
+   overlay.set(ixPath,nextIx);writes.push({kind:'set',path:ixPath,data:nextIx});
+  }
+  return writes;
+ }
+ function emitWithOverlay(get,overlay,payload,now){
+  const read=p=>overlay.has(p)?overlay.get(p):get(p);
+  const res=delivery(read,payload,now);
+  for(const w of res.writes)overlay.set(w.path,w.data);
+  return res.writes;
+ }
+ function pendingMinuteNotices(get,identity,now){
+  if(typeof f4InstitutionalGovernance_!=='function'||typeof f4InstitutionalMinutes_!=='function')return [];
+  const dirCtrl=get('institutionalDirectoryControl/current');
+  if(!dirCtrl||dirCtrl.enabled!==true)return [];
+  let dirAuth;
+  try{
+   dirAuth=f4InstitutionalPolicies_(get,identity,now,dirCtrl.policyIds,'INSTITUTIONAL_DIRECTORY_READ','institutionalDirectory/governance');
+   if(!dirAuth.mask.includes('summary')||!dirAuth.mask.includes('fields'))return [];
+  }catch(e){
+   if(['AUTHORIZATION_DENIED','M13_AUTHZ_DENIED','ACCESS_REVOKED','PILOT_DISABLED'].includes(e?.code))return [];
+   throw e;
+  }
+  const personId=dirAuth.actor.actor.h.id;
+  const gCtrl=get('institutionalGovernanceControl/current');
+  let canManifest=false;
+  try{
+   if(gCtrl?.enabled===true&&gCtrl.minutesV1Enabled===true){
+    f4InstitutionalGovernance_().control(get,{projectId:gCtrl.projectId},identity,now,true,true,'INSTITUTIONAL_MINUTES_MANIFEST');
+    canManifest=true;
+   }
+  }catch(e){
+   if(!['AUTHORIZATION_DENIED','M13_AUTHZ_DENIED','ACCESS_REVOKED','PILOT_DISABLED','DESTINATION_INVALID'].includes(e?.code))throw e;
+  }
+  const drafts=get('institutionalGovernanceDrafts/current');
+  if(!drafts||!Array.isArray(drafts.records)||!drafts.records.length)return [];
+  const M=f4InstitutionalMinutes_(),out=[];
+  for(const r of drafts.records){
+   if(!r?.minutes||r.minutes.state!=='IN_REVIEW')continue;
+   if(dirAuth.technical&&r.devTechnicalOwnerUid!==identity.uid)continue;
+   if(!M.accessible(dirAuth,r))continue;
+   const ev=M.evaluate(r,now,personId,canManifest);
+   if(!ev.myStatus.needsMyAction)continue;
+   out.push({
+    minuteId:r.id,
+    number:r.minutes.number,
+    title:r.title,
+    meetingDate:r.meetingDate||null,
+    contentRevision:r.minutes.contentRevision,
+    presence:ev.myStatus.presence,
+    requiredAction:ev.myStatus.requiredAction,
+    priorVersionManifested:ev.myStatus.priorVersionManifested===true,
+    deadlineState:ev.deadlineState,
+    dueAt:ev.myStatus.dueAt||null,
+    authUnavailable:ev.myStatus.authUnavailable===true
+   });
+  }
+  out.sort((a,b)=>{
+   if(a.dueAt&&b.dueAt&&a.dueAt!==b.dueAt)return a.dueAt-b.dueAt;
+   if(a.dueAt&&!b.dueAt)return -1;
+   if(!a.dueAt&&b.dueAt)return 1;
+   return String(a.meetingDate||'').localeCompare(String(b.meetingDate||''))||a.minuteId.localeCompare(b.minuteId);
+  });
+  return out;
+ }
+ function view(items,personId,now,revision,notices=[],minuteNotices=[]){
   return {schemaVersion:'member-notification-view-v1',personId,asOf:now,revision,totalCount:items.length,
-   unreadCount:items.filter(item=>!item.read).length,items:items.map(({id,title,body,event,read,readAt,createdAt,targetRoute})=>
-    ({id,title,body,event,read,readAt,createdAt,targetRoute:destination(targetRoute)})),
-   ...(notices.length?{pendingNormNotices:notices}:{})};
+   unreadCount:items.filter(item=>!item.read).length,items:items.map(({id,title,body,event,read,readAt,createdAt,targetRoute,metadata})=>{
+    const meta=safeMetadata(metadata);
+    return {id,title,body,event,read,readAt,createdAt,targetRoute:destination(targetRoute),...(meta?{metadata:meta}:{})};
+   }),
+   ...(notices.length?{pendingNormNotices:notices}:{}),
+   ...(minuteNotices.length?{pendingMinuteNotices:minuteNotices}:{})};
  }
  function readAuthorized(get,identity,now){
   const person=ownPerson(get,identity,now);
   const {items,ix}=inbox(get,person);
-  return view(items,person,now,ix.revision,pendingNormNotices(get,person));
+  return view(items,person,now,ix.revision,pendingNormNotices(get,person),pendingMinuteNotices(get,identity,now));
  }
  function mark(tx,identity,params,now){
   const get=p=>tx.get(p).data(),person=ownPerson(get,identity,now);
@@ -295,5 +396,5 @@ function f4MemberNotifications_(){
   if(changed)tx.set('memberNotificationIndexes/'+person,{...ix,revision:ix.revision+1,updatedAt:now,unreadCount:unreadCount-count});
   return view(updated,person,now,ix.revision+(changed?1:0),notices);
  }
- return {plan,source,render,consumer,delivery,emit,readAuthorized,mark,normAckId,brand,message,welcomeContext};
+ return {plan,source,render,consumer,delivery,emit,emitWithOverlay,resolveMatching,readAuthorized,mark,normAckId,brand,message,welcomeContext,pendingMinuteNotices};
 }
