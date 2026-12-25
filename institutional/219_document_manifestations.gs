@@ -874,7 +874,7 @@ function f4DocumentManifestationGate_(){
   'privacyGovSelfRequestList','privacyGovSelfRequestSubmit','privacyGovAdminSummary','privacyGovRequestCreate','privacyGovRequestUpdate','privacyGovIncidentCreate','privacyGovIncidentUpdate',
   'status','recover','memberStatus','memberRecover','storageStatus','storageNotice',
   'institutionalNormStatus','institutionalNormAttachment',
-  'institutionalRegistryStatus','institutionalGovernanceStatus','institutionalParameterStatus','institutionalVisibilityStatus','institutionalStatus',
+  'institutionalRegistryStatus','institutionalGovernanceStatus','institutionalGovernanceAttachment','institutionalGovernanceDocument','institutionalParameterStatus','institutionalVisibilityStatus','institutionalStatus',
   'editorialStatus','memberCourseCatalogStatus','memberBindingStatus','projectionStatus',
   'memberEnrollmentOpen','memberEnrollmentRead','memberEnrollmentPrepare'
  ];
@@ -1013,6 +1013,7 @@ function f4DocumentManifestationGate_(){
    return false;
   }
   if((action==='institutionalNormPreview'||action==='institutionalNormExecute')&&request?.input?.action==='NORM_UPDATE_CONTEST')return true;
+  if((action==='institutionalGovernancePreview'||action==='institutionalGovernanceExecute')&&['APPROVE_SIGN','ACKNOWLEDGE','REQUEST_CORRECTION','OBSERVE','ARCHIVE'].includes(request?.input?.action))return true;
   if(action==='memberPrepare'){
    const r=request?.route;
    if(MEMBER_SELF_ROUTE_SET.has(r)){

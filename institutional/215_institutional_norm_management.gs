@@ -1090,32 +1090,42 @@ function f4InstitutionalNormManagement_(){
   if(!idx&&!c)return null;
   const todayDate=Cal.civilDate(now);
   const stateIdx=idx||{schemaVersion:'institutional-norm-instrument-index-v1',revision:0,instrumentIds:[],updateIds:[]};
-  let canInitiateUpdate=false,canContestUpdate=false,actingAsPresident=false,competentRoleKey=null,boardId=null,personId=null;
+  let canInitiateUpdate=false,canContestUpdate=false,actingAsPresident=false,competentRoleKey=null,boardId=null,personId=null,isDirector=false;
+  try{
+   const dirControl=get('institutionalDirectoryControl/current');
+   if(dirControl?.enabled===true){
+    const dirAuth=f4InstitutionalPolicies_(get,o.identity,now,dirControl.policyIds,'INSTITUTIONAL_DIRECTORY_READ','institutionalDirectory/norms');
+    isDirector=(dirAuth.actor?.derived?.currentDirectors||[]).length>0;
+   }
+  }catch(e){if(!['AUTHORIZATION_DENIED','M13_AUTHZ_DENIED','ACCESS_REVOKED','PILOT_DISABLED'].includes(e.code))throw e;}
   if(c&&c.enabled===true){
    try{
     const a=authorize(get,{...o,clock:()=>now},'NORM_UPDATE_SUBMIT',null,true,true);
-    canInitiateUpdate=true;actingAsPresident=a.competence.actingAsPresident;competentRoleKey=a.competence.roleKey;boardId=a.competence.boardId;personId=a.competence.personId;
+    canInitiateUpdate=true;actingAsPresident=a.competence.actingAsPresident;competentRoleKey=a.competence.roleKey;boardId=a.competence.boardId;personId=a.competence.personId;isDirector=true;
    }catch(e){if(!['AUTHORIZATION_DENIED','M13_AUTHZ_DENIED','ACCESS_REVOKED','PILOT_DISABLED','PRESIDENTIAL_SUBSTITUTION_REQUIRED','BOARD_COMPOSITION_UNAVAILABLE'].includes(e.code))throw e;}
    try{
     const a=authorize(get,{...o,clock:()=>now},'NORM_UPDATE_CONTEST',null,true,true);
-    canContestUpdate=true;boardId=boardId||a.competence.boardId;personId=personId||a.competence.personId;
+    canContestUpdate=true;boardId=boardId||a.competence.boardId;personId=personId||a.competence.personId;isDirector=true;
    }catch(e){if(!['AUTHORIZATION_DENIED','M13_AUTHZ_DENIED','ACCESS_REVOKED','PILOT_DISABLED','BOARD_COMPOSITION_UNAVAILABLE'].includes(e.code))throw e;}
   }
 
   const allUpdates=(stateIdx.updateIds||[]).map(id=>get('institutionalNormUpdates/'+id)).filter(Boolean);
   const instruments=(stateIdx.instrumentIds||[]).map(id=>get('institutionalNormInstruments/'+id)).filter(Boolean).map(inst=>{
    const versions=instrumentVersions(get,inst);
-   const updates=allUpdates.filter(u=>u.instrumentId===inst.id).sort((a,b)=>b.submittedAt-a.submittedAt);
+   const visibleVersions=isDirector?versions:versions.filter(v=>versionAccessLevel(v,inst)!=='BOARD_ONLY');
+   if(!isDirector&&inst.publicAccess==='BOARD_ONLY'&&visibleVersions.length===0)return null;
+   const updates=isDirector?allUpdates.filter(u=>u.instrumentId===inst.id).sort((a,b)=>b.submittedAt-a.submittedAt):[];
    const activeUpdate=inst.activeUpdateId?updates.find(u=>u.id===inst.activeUpdateId)||null:null;
    const activePendingEffective=!!(activeUpdate&&['IN_CONFERENCE','CONTESTED'].includes(activeUpdate.state)&&activeUpdate.nature==='NORMATIVE'&&activeUpdate.effectiveFrom<=todayDate);
    const docPending=inst.pendingDocumentUpdate?.effectiveFrom&&inst.pendingDocumentUpdate.effectiveFrom<=todayDate?inst.pendingDocumentUpdate:null;
    const pendingAlreadyEffective=activePendingEffective||!!docPending;
-   const versionViews=versions.map(v=>{
+   const versionViews=visibleVersions.map(v=>{
     const validityState=versionValidityState(v,versions,inst,todayDate);
     const versionPending=validityState==='VIGENTE'&&(activePendingEffective||(!!docPending&&(!docPending.appliesToVersionId||docPending.appliesToVersionId===v.id)));
     return {
      id:v.id,instrumentId:inst.id,version:v.version,
      versionNumber:v.versionNumber||null,
+     internalSequenceNumber:isDirector?(v.internalSequenceNumber||null):null,
      changeNature:v.changeNature||null,
      canonicalFormat:v.canonicalFormat||'OFFICIAL_PDF',
      structuredContent:v.structuredContent||null,
@@ -1159,7 +1169,7 @@ function f4InstitutionalNormManagement_(){
     versionNumber:inst.versionNumber||currentVerView?.versionNumber||null,
     externalAuthorityRef:inst.externalAuthorityRef||null,
     manifestationConfig:inst.manifestationConfig||{mode:'NONE',targetAudiences:[],blockingEnforced:false,note:''},
-    activeDraft:inst.activeDraft||null,
+    activeDraft:isDirector?(inst.activeDraft||null):null,
     structuredContent:currentVerView?.structuredContent||null,
     lifecycleState:inst.lifecycleState,
     currentVersionId:inst.currentVersionId,latestPublishedVersionId:inst.latestPublishedVersionId,
@@ -1177,19 +1187,21 @@ function f4InstitutionalNormManagement_(){
      canCancel:canInitiateUpdate&&['IN_CONFERENCE','CONTESTED'].includes(u.state)&&u.boardId===boardId
     }))
    };
-  }).sort((a,b)=>a.publicOrder-b.publicOrder||a.id.localeCompare(b.id));
+  }).filter(Boolean).sort((a,b)=>a.publicOrder-b.publicOrder||a.id.localeCompare(b.id));
 
   // Selectable already-registered governance minutes with PDF attachments (no mandatory pre-registration).
   let availableMinutes=[];
-  try{
-   const drafts=get('institutionalGovernanceDrafts/current');
-   if(drafts?.records){
-    availableMinutes=drafts.records.filter(r=>!r.kind&&(r.attachments||[]).some(f=>f.mime==='application/pdf')).map(r=>({
-     governanceRecordId:r.id,governanceRecordRevision:r.revision,title:r.title,meetingDate:r.meetingDate||null,
-     files:r.attachments.filter(f=>f.mime==='application/pdf').map(f=>({fileId:f.fileId,name:f.name,sha256:f.sha256}))
-    }));
-   }
-  }catch(_){}
+  if(isDirector){
+   try{
+    const drafts=get('institutionalGovernanceDrafts/current');
+    if(drafts?.records){
+     availableMinutes=drafts.records.filter(r=>!r.kind&&(r.attachments||[]).some(f=>f.mime==='application/pdf')).map(r=>({
+      governanceRecordId:r.id,governanceRecordRevision:r.revision,title:r.title,meetingDate:r.meetingDate||null,
+      files:r.attachments.filter(f=>f.mime==='application/pdf').map(f=>({fileId:f.fileId,name:f.name,sha256:f.sha256}))
+     }));
+    }
+   }catch(_){}
+  }
 
   return {
    schemaVersion:'institutional-norm-management-view-v1',

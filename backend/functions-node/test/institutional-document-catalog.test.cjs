@@ -707,3 +707,112 @@ test('Per-version visibility transitions, mixed history, linked documents, attac
   const polEd = await execDoc(db, 'UID_ADMIN', { action: 'DOC_PUBLISH', boardId: f.boardId, instrumentId: 'DOC_POL_GUARD', expectedInstrumentRevision: rev }, f.now + 8600, f.provider);
   a.equal(polEd.execute.versionNumber, '1.1');
 });
+
+test('officialVersionNumber preserves 1.1 / 2.2 with internalSequenceNumber 1.0 and BOARD_ONLY stays hidden in readView', async () => {
+  const f = setupCatalogFixture();
+  const db = makeDb(f.docs);
+  const appCheck = makeAppCheck();
+
+  // Invalid officialVersionNumber rejected
+  await a.rejects(execDoc(db, 'UID_ADMIN', {
+    action: 'DOC_REGISTER', boardId: f.boardId, instrumentId: 'DOC_BAD_VER',
+    documentCategory: 'POLICY', documentSubtype: 'TERMOS_DE_USO', code: 'TER-BAD',
+    title: 'Termos Inválidos Teste', description: 'Versão fora do padrão.', accessLevel: 'PUBLIC', publicOrder: 20,
+    canonicalFormat: 'STRUCTURED_TEXT',
+    initialDraft: {
+      summary: 'Versão inválida para teste.', effectiveFrom: '2026-12-15', officialVersionNumber: '0.1',
+      structuredContent: { schemaVersion: 'institutional-doc-content-v1', format: 'SECTIONS_V1', sections: [{ id: 's1', heading: 'Item', body: 'Corpo válido.' }] }
+    }
+  }, f.now + 100, f.provider), /COMMAND_PAYLOAD_INVALID/);
+
+  // Termos 1.1 (PUBLIC) with officialVersionNumber: '1.1'
+  await execDoc(db, 'UID_ADMIN', {
+    action: 'DOC_REGISTER', boardId: f.boardId, instrumentId: 'DOC_TERMOS_11',
+    documentCategory: 'POLICY', documentSubtype: 'TERMOS_DE_USO', code: 'TER-11',
+    title: 'Termos de Uso do Portal GEAPA', description: 'Regras de uso do Portal.', accessLevel: 'PUBLIC', publicOrder: 11,
+    canonicalFormat: 'STRUCTURED_TEXT', publicSlug: 'termos-uso-11',
+    manifestationConfig: { mode: 'ACCEPTANCE', targetAudiences: ['ACTIVE_MEMBER'], blockingEnforced: false },
+    initialDraft: {
+      summary: 'Publicação oficial aprovada pela Diretoria.', effectiveFrom: '2026-12-15',
+      approvalReference: 'ATA-TESTE-11', officialVersionNumber: '1.1',
+      structuredContent: { schemaVersion: 'institutional-doc-content-v1', format: 'SECTIONS_V1', sections: [{ id: 't1', heading: 'Uso', body: 'Texto dos termos.' }] }
+    }
+  }, f.now + 200, f.provider);
+  const pubT = await execDoc(db, 'UID_PRES', { action: 'DOC_PUBLISH', boardId: f.boardId, instrumentId: 'DOC_TERMOS_11', expectedInstrumentRevision: 1 }, f.now + 300, f.provider);
+  a.equal(pubT.execute.versionNumber, '1.1');
+  a.equal(pubT.execute.internalSequenceNumber, '1.0');
+  const tv = f.docs['institutionalNormVersions/' + pubT.execute.publishedVersionId];
+  a.equal(tv.version, 'v1.1');
+  a.equal(tv.versionNumber, '1.1');
+  a.equal(tv.internalSequenceNumber, '1.0');
+  a.equal(tv.officialVersionNumber, '1.1');
+  const pubDoc = f.docs['publicDocuments/DOC_TERMOS_11'];
+  a.equal(pubDoc.published, true);
+  a.equal(pubDoc.versionNumber, '1.1');
+  a.equal(pubDoc.versionLabel, 'v1.1');
+  a.equal(pubDoc.internalSequenceNumber, undefined);
+
+  // Duplicate officialVersionNumber on same instrument rejected
+  await execDoc(db, 'UID_ADMIN', {
+    action: 'DOC_DRAFT_SAVE', boardId: f.boardId, instrumentId: 'DOC_TERMOS_11', expectedInstrumentRevision: 2,
+    changeNature: 'EDITORIAL', officialVersionNumber: '1.1', summary: 'Tentando repetir versão oficial.',
+    structuredContent: { schemaVersion: 'institutional-doc-content-v1', format: 'SECTIONS_V1', sections: [{ id: 't1', heading: 'Uso', body: 'Texto revisado.' }] }
+  }, f.now + 400, f.provider);
+  await a.rejects(execDoc(db, 'UID_ADMIN', { action: 'DOC_PUBLISH', boardId: f.boardId, instrumentId: 'DOC_TERMOS_11', expectedInstrumentRevision: 3 }, f.now + 500, f.provider), /OPERATION_CONFLICT/);
+
+  // Natural editorial increment 1.1 -> 1.2 (internal 1.0 -> 1.1)
+  await execDoc(db, 'UID_ADMIN', {
+    action: 'DOC_DRAFT_SAVE', boardId: f.boardId, instrumentId: 'DOC_TERMOS_11', expectedInstrumentRevision: 3,
+    changeNature: 'EDITORIAL', officialVersionNumber: null, summary: 'Ajuste editorial pós 1.1.',
+    structuredContent: { schemaVersion: 'institutional-doc-content-v1', format: 'SECTIONS_V1', sections: [{ id: 't1', heading: 'Uso', body: 'Texto revisado editorialmente.' }] }
+  }, f.now + 600, f.provider);
+  const pubT2 = await execDoc(db, 'UID_ADMIN', { action: 'DOC_PUBLISH', boardId: f.boardId, instrumentId: 'DOC_TERMOS_11', expectedInstrumentRevision: 4 }, f.now + 700, f.provider);
+  a.equal(pubT2.execute.versionNumber, '1.2');
+  a.equal(pubT2.execute.internalSequenceNumber, '1.1');
+
+  // Política Interna 2.2 (BOARD_ONLY) with officialVersionNumber: '2.2' + PDF
+  await execDoc(db, 'UID_ADMIN', {
+    action: 'DOC_REGISTER', boardId: f.boardId, instrumentId: 'DOC_POL_INT_22',
+    documentCategory: 'POLICY', documentSubtype: 'POLITICA_GESTAO_DADOS', code: 'PGD-22',
+    title: 'Política Interna de Gestão de Dados', description: 'Uso restrito à Diretoria.', accessLevel: 'BOARD_ONLY', publicOrder: 30,
+    canonicalFormat: 'OFFICIAL_PDF',
+    manifestationConfig: { mode: 'NONE', targetAudiences: [], blockingEnforced: false },
+    initialDraft: {
+      summary: 'Aprovada pela Diretoria.', effectiveFrom: '2026-12-15',
+      approvalReference: 'ATA-TESTE-22', officialVersionNumber: '2.2', officialPdf: makePdf('POL_INT_22')
+    }
+  }, f.now + 800, f.provider);
+  const pubP = await execDoc(db, 'UID_PRES', { action: 'DOC_PUBLISH', boardId: f.boardId, instrumentId: 'DOC_POL_INT_22', expectedInstrumentRevision: 1 }, f.now + 900, f.provider);
+  a.equal(pubP.execute.versionNumber, '2.2');
+  a.equal(pubP.execute.internalSequenceNumber, '1.0');
+  a.equal(f.docs['publicDocuments/DOC_POL_INT_22'], undefined);
+
+  // readView hides BOARD_ONLY instrument from non-director, exposes to director
+  const { createDomain } = require('../src/domain.cjs');
+  const domain = createDomain(() => 'null');
+  const callReadView = uid => JSON.parse(domain.run(`(x)=>{
+    const docs=x.docs;
+    const get=p=>docs[p];
+    return f4InstitutionalNormManagement_().readView(get,{config:{projectId:x.projectId},identity:{uid:x.uid,expiresAt:x.now+60000}},x.now);
+  }`, { docs: Object.fromEntries(Object.entries(f.docs).filter(([,v]) => v && typeof v === 'object')), projectId: PROJECT, uid, now: f.now + 950 }));
+
+  const memberView = callReadView('UID_MEM');
+  a.equal(memberView.instruments.some(i => i.id === 'DOC_POL_INT_22'), false, 'BOARD_ONLY must be hidden from non-director in readView');
+  a.equal(memberView.instruments.some(i => i.id === 'DOC_TERMOS_11'), true, 'PUBLIC document stays visible to member');
+  a.equal(memberView.availableMinutes.length, 0);
+
+  const dirView = callReadView('UID_ADMIN');
+  const polView = dirView.instruments.find(i => i.id === 'DOC_POL_INT_22');
+  a.ok(polView, 'BOARD_ONLY must be visible to active director in readView');
+  a.equal(polView.versions[0].versionNumber, '2.2');
+  a.equal(polView.versions[0].internalSequenceNumber, '1.0');
+
+  // Ex-director (mandate ended) denied attachment access
+  const exFn = { ...f.docs['memberFunctions/FN_PES_COM'], endDateReal: '2026-12-01', active: false };
+  f.docs['memberFunctions/FN_PES_COM'] = exFn;
+  await a.rejects(manageNorms({
+    db, auth: makeAuth('UID_COM', f.now + 1000), appCheck, token: 'syn', appCheckToken: 'syn', origin: ORIGIN,
+    body: { action: 'institutionalNormAttachment', request: { sourceKind: 'VERSION', id: pubP.execute.publishedVersionId, fileId: f.docs['institutionalNormVersions/' + pubP.execute.publishedVersionId].officialFile.fileId } },
+    hooks: { clock: () => f.now + 1000, pdfProvider: f.provider }
+  }), /AUTHORIZATION_DENIED|M13_AUTHZ_DENIED|ACCESS_REVOKED/);
+});
