@@ -107,13 +107,15 @@ function f4MinuteAutomation_(){
 
   const notifWrites=[];
   if(typeof f4MemberNotifications_==='function'){
-   const NMod=f4MemberNotifications_(),overlay=new Map();
+   const NMod=f4MemberNotifications_(),overlay=new Map(),touched=new Map();
+   const track=arr=>{for(const w of arr)touched.set(w.path,w);};
    const missedNames=ev.unackedAbsent.map(u=>u.name).join(', ');
    for(const p of m.composition.people){
-    notifWrites.push(...NMod.resolveMatching(get,overlay,p.personId,item=>item.metadata?.minuteId===id,now));
+    track(NMod.resolveMatching(get,overlay,p.personId,item=>item.metadata?.minuteId===id,now));
     const notifOp=C.hash({kind:'MINUTE_AUTO_ARCHIVED_NOTIF',operationId,personId:p.personId}).slice(0,32);
-    notifWrites.push(...NMod.emitWithOverlay(get,overlay,{personId:p.personId,operationId:notifOp,event:'MINUTE_AUTO_ARCHIVED',body:`A ata ${m.number} (versão ${m.contentRevision}) foi arquivada automaticamente após o vencimento do prazo de ${m.ackDeadline.hours}h.${missedNames?' Ciências não registradas no prazo: '+missedNames+'.':''}`,targetRoute:'/admin/gestao-institucional/governance',category:'GOVERNANCA',metadata:{minuteId:id,minuteNumber:m.number,contentRevision:m.contentRevision}},now));
+    track(NMod.emitWithOverlay(get,overlay,{personId:p.personId,operationId:notifOp,event:'MINUTE_AUTO_ARCHIVED',body:`A ata ${m.number} (versão ${m.contentRevision}) foi arquivada automaticamente após o vencimento do prazo de ${m.ackDeadline.hours}h.${missedNames?' Ciências não registradas no prazo: '+missedNames+'.':''}`,targetRoute:'/admin/gestao-institucional/governance',category:'GOVERNANCA',metadata:{minuteId:id,minuteNumber:m.number,contentRevision:m.contentRevision}},now));
    }
+   notifWrites.push(...touched.values());
   }
 
   const technicalWrites=[

@@ -49,15 +49,16 @@ function f4InstitutionalGovernance_(){
  function capability(input){const M=f4InstitutionalMinutes_();return f4BoardProcedures_().caps[input.action]||f4InstitutionalDocumentManagement_().caps[input.action]|| (input.action==='COMPOSITION'?CAP:input.action?M.caps[input.action]:input.minutes&&(input.id||input.submitAfterSave===true)?M.caps.EDIT:CAP);}
  function minuteNotificationWrites(get,o,action,old,record,submitAfterSave){
   if(!record?.minutes||typeof f4MemberNotifications_!=='function')return [];
-  const NMod=f4MemberNotifications_(),M=f4InstitutionalMinutes_(),overlay=new Map(),writes=[],now=o.clock(),opId=o.operationId;
+  const NMod=f4MemberNotifications_(),M=f4InstitutionalMinutes_(),overlay=new Map(),touched=new Map(),now=o.clock(),opId=o.operationId;
+  const track=arr=>{for(const w of arr)touched.set(w.path,w);};
   const m=record.minutes,people=m.composition?.people||[],attendance=m.attendance||[];
   const presenceOf=pid=>attendance.find(a=>a.personId===pid)?.presence;
   const rev=m.contentRevision,num=m.number;
   const add=(personId,event,salt,body,meta={})=>{
    const notifOpId=C.hash({kind:'MINUTE_NOTIF',opId,personId,event,salt}).slice(0,32);
-   writes.push(...NMod.emitWithOverlay(get,overlay,{personId,operationId:notifOpId,event,body,targetRoute:'/admin/gestao-institucional/governance',category:'GOVERNANCA',metadata:{minuteId:record.id,minuteNumber:num,contentRevision:rev,...meta}},now));
+   track(NMod.emitWithOverlay(get,overlay,{personId,operationId:notifOpId,event,body,targetRoute:'/admin/gestao-institucional/governance',category:'GOVERNANCA',metadata:{minuteId:record.id,minuteNumber:num,contentRevision:rev,...meta}},now));
   };
-  const resolve=(personId,pred)=>{writes.push(...NMod.resolveMatching(get,overlay,personId,pred,now));};
+  const resolve=(personId,pred)=>{track(NMod.resolveMatching(get,overlay,personId,pred,now));};
   const forMinute=item=>item.metadata?.minuteId===record.id;
   const effectiveAction=submitAfterSave?'SUBMIT':action;
   if(effectiveAction==='SUBMIT'){
@@ -106,7 +107,7 @@ function f4InstitutionalGovernance_(){
     resolve(p.personId,item=>forMinute(item));
    }
   }
-  return writes;
+  return [...touched.values()];
  }
  function preview(tx,o,input){const get=p=>tx.get(p).data(),now=o.clock(),cap=capability(input);N(cap,'COMMAND_TYPE_INVALID');const {c,auth}=control(get,o.config,o.identity,now,true,false,cap),v=state(get),M=f4InstitutionalMinutes_();f4DevAdministrativeAccess_().governanceInput(auth,input,v.records.find(r=>r.id===input.id));let documentHash,value,beforeValue,composition=null;if(input.attachments?.some(f=>!f.fileId))N(c.documentFilesEnabled===true,'PILOT_DISABLED');if(input.documentaryEvidence){N(c.documentaryLinksEnabled===true,'ACCESS_REVOKED');N(input.documentaryEvidence.relations.every(r=>c.documentaryNormVersionIds?.includes(r.normVersionId)),'SCOPE_INVALID');}if(input.documentaryEvidence?.relations?.length){const na=f4InstitutionalPolicies_(get,o.identity,now,get('institutionalDirectoryControl/current').policyIds,'INSTITUTIONAL_DIRECTORY_READ','institutionalDirectory/norms');N(na.mask.includes('fields')&&na.mask.includes('canonical'),'AUTHORIZATION_DENIED');}
  if(input.action==='COMPOSITION'){C.exact(input,['action','boardId','meetingDate']);M.enabled(c,'CREATE');M.scope(auth,input.boardId);composition=M.composition(get,o.config,input.boardId,input.meetingDate);documentHash=hash(composition);value='Composição canônica na data da reunião';beforeValue='Consulta';}
