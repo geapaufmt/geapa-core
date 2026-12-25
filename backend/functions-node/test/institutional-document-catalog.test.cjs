@@ -793,7 +793,20 @@ test('officialVersionNumber preserves 1.1 / 2.2 with internalSequenceNumber 1.0 
   for (const [k, v] of Object.entries(f.docs)) {
     if (v && typeof v === 'object') encodedDocs[k] = encode(v);
   }
-  const domain = createDomain(() => 'null');
+  const domain = createDomain(raw => {
+    const x = JSON.parse(raw);
+    if (x.kind === 'pilotConfig') return JSON.stringify({ root: '', shared: true, executor: EXECUTOR, settings: { commands: [], policyIds: [], jobs: [] } });
+    if (x.kind === 'query') {
+      const col = x.plan.collection;
+      const rows = Object.entries(encodedDocs)
+        .filter(([k]) => k.startsWith(col + '/') && !k.slice(col.length + 1).includes('/'))
+        .sort(([k1], [k2]) => k1.localeCompare(k2))
+        .filter(([k]) => (x.plan.filters || []).every(fl => fl.op === 'EQUAL' ? f.docs[k]?.[fl.field] === fl.value : true))
+        .map(([path, data]) => ({ path, data, updateTime: new Date(f.now).toISOString() }));
+      return JSON.stringify(rows);
+    }
+    return 'null';
+  });
   const callReadView = uid => JSON.parse(domain.run(`(x)=>{
     const raw=x.docs, F=f4Firestore_(), cache={};
     const get=p=>{if(!Object.prototype.hasOwnProperty.call(raw,p))return undefined;if(!Object.prototype.hasOwnProperty.call(cache,p))cache[p]=F.decode(raw[p]);return cache[p];};
@@ -812,7 +825,7 @@ test('officialVersionNumber preserves 1.1 / 2.2 with internalSequenceNumber 1.0 
   a.equal(polView.versions[0].internalSequenceNumber, '1.0');
 
   // Ex-director (mandate ended) denied attachment access
-  const exFn = { ...f.docs['memberFunctions/FN_PES_COM'], endDateReal: '2026-12-01', active: false };
+  const exFn = { ...f.docs['memberFunctions/FN_PES_COM'], endDateReal: '2026-12-01' };
   f.docs['memberFunctions/FN_PES_COM'] = exFn;
   await a.rejects(manageNorms({
     db, auth: makeAuth('UID_COM', f.now + 1000), appCheck, token: 'syn', appCheckToken: 'syn', origin: ORIGIN,
