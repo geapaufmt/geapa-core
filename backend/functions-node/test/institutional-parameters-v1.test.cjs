@@ -9,14 +9,15 @@ function setup(role='DIRETOR_ADMINISTRATIVO',mode='AWARENESS'){
  h.view=()=>h.read({section:'parameters'}).data;
  return h;
 }
-test('five fixed Portal effects, eight configurable consumers and no institutional catalog invented',()=>{
- const h=setup(),before=JSON.stringify(h.docs),v=h.view();a.equal(v.items.length,10);a(v.items.every(r=>r.parameter.effect==='PORTAL'));
+test('ten Portal effects, one GEAPA operational parameter and no unapproved catalog invented',()=>{
+ const h=setup(),before=JSON.stringify(h.docs),v=h.view();a.equal(v.items.length,11);a(v.items.slice(0,10).every(r=>r.parameter.effect==='PORTAL'));
  a.equal(v.items[0].parameter.mode,'DIRECT');a.equal(v.items[0].parameter.storedMode,'AWARENESS');a.equal(v.items[0].parameter.actions.PROPOSE,true);
  a.equal(v.items[1].id,'ATIVIDADES_ITENS_POR_PAGINA');a.equal(v.items[1].classification,'CONFIGURABLE');a.equal(v.items[1].parameter.type,'INTEGER');a.deepEqual(v.items[1].parameter.allowedValues,[10,15,20,25,30]);a.equal(v.items[1].parameter.group,'Paginação por módulo');
  a.equal(v.items[2].id,'APRESENTACOES_ITENS_POR_PAGINA');a.equal(v.items[2].classification,'CONFIGURABLE');a.equal(v.items[2].parameter.type,'INTEGER');a.deepEqual(v.items[2].parameter.allowedValues,[10,15,20,25]);a.equal(v.items[2].parameter.group,'Paginação por módulo');
  a.equal(v.items[3].id,'CICLOS_ITENS_POR_PAGINA');a.equal(v.items[3].classification,'CONFIGURABLE');a.equal(v.items[3].parameter.type,'INTEGER');a.deepEqual(v.items[3].parameter.allowedValues,[10,15,20,25]);a.equal(v.items[3].parameter.group,'Paginação por módulo');a.equal(v.items[3].kind,'Ciclos');a.equal(v.items[3].parameter.documentaryValue,'15');
  for(const r of v.items.slice(4,6)){a.equal(r.classification,'TECHNICAL_RESTRICTED');a.equal(r.parameter.editable,false);a.deepEqual(r.parameter.actions,{});a(r.parameter.blockedReason);}
- for(const r of v.items.slice(6)){a.equal(r.classification,'CONFIGURABLE');a.equal(r.parameter.editable,true);a.equal(r.kind,'Área Pública');}
+ for(const r of v.items.slice(6,10)){a.equal(r.classification,'CONFIGURABLE');a.equal(r.parameter.editable,true);a.equal(r.kind,'Área Pública');}
+ a.equal(v.items[10].id,'ATAS_PRAZO_CIENCIA_AUSENTES_HORAS');a.equal(v.items[10].classification,'CONFIGURABLE');a.equal(v.items[10].parameter.effect,'GEAPA');a.equal(v.items[10].kind,'Atas da Diretoria');a.deepEqual(v.items[10].parameter.allowedValues,[24,48,72,96,120,168]);a.equal(v.items[10].parameter.documentaryValue,'72');a.equal(v.items[10].parameter.unit,'Horas corridas');a.equal(v.items[10].status,'NOT_INTEGRATED');
  const mediaCfg=()=>JSON.parse(h.domain.run('()=>f4Firestore_().connect(nodeConfig).transaction(tx=>f4InstitutionalParameters_().editorialMediaConfig(p=>tx.get(p).data()))'));
  a.deepEqual(mediaCfg(),{schemaVersion:'editorial-media-config-v1',maxFileKb:1536,maxFileBytes:1536*1024,maxResolutionPx:1600,webpQuality:82,libraryPageSize:8,hardMaxFileBytes:3145728,hardMaxResolutionPx:2560,hardMaxPixels:6000000,hardMaxThumbBytes:262144,hardMaxRawBytes:15*1024*1024});
  a.equal(JSON.stringify(h.docs),before);

@@ -5,3 +5,23 @@ test('long narrative paginates; draft denied as final; changed layout and image 
 module.exports={sample};
 
 test('immutable PDF bytes are independent of host timezone',()=>{const previous=process.env.TZ;try{process.env.TZ='UTC';const utc=renderMinutePdf(sample());process.env.TZ='America/Cuiaba';a.deepEqual(renderMinutePdf(sample()).bytes,utc.bytes);}finally{if(previous===undefined)delete process.env.TZ;else process.env.TZ=previous;}});
+
+test('automatic expired-deadline archive PDF renders missing absent acknowledgments and automatic origin without altering legacy output',()=>{
+ const legacy=renderMinutePdf(sample());
+ const autoRec=sample();
+ autoRec.minutes.composition.people.push({personId:'S2',name:'Ausente Sintetico',functions:[{roleKey:'DIRETOR_EXTENSAO'}]});
+ autoRec.minutes.attendance.push({personId:'S2',presence:'ABSENT'});
+ autoRec.minutes.archive={
+  at:1793840400000+72*3600000,
+  origin:'AUTOMATIC_DEADLINE_EXPIRED',
+  contentHash:'a'.repeat(64),
+  deadlineApplied:{hours:72,parameterRevision:1,startedAt:1793840400000,dueAt:1793840400000+72*3600000},
+  unacknowledgedAbsent:[{personId:'S2',name:'Ausente Sintetico',functions:[{roleKey:'DIRETOR_EXTENSAO'}]}]
+ };
+ const autoPdf=renderMinutePdf(autoRec);
+ a(autoPdf.bytes.subarray(0,5).equals(Buffer.from('%PDF-')));
+ a.equal(autoPdf.renderer,VERSION);
+ a.notDeepEqual(autoPdf.bytes,legacy.bytes);
+ a(autoPdf.size>legacy.size);
+ a.deepEqual(renderMinutePdf(sample()).bytes,legacy.bytes);
+});

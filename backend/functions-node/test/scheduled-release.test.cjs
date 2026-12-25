@@ -53,4 +53,24 @@ for (const [environment, name] of [['DEV', 'geapaCommandDevPilot'], ['PROD', 'ge
     // Both disabled -> zero schedulers exported
     assert.deepEqual(Object.keys(inspect('false', 'false')).sort(), [name]);
   });
+
+  test(environment + ' exports MinuteAutoArchive standalone at 15m and shares BoardConsequences when both enabled', () => {
+    const inspect = (board, norm, minute) => JSON.parse(execFileSync(process.execPath, ['-e', [
+      "const functions = require('./src/index.cjs');",
+      "const endpoints = Object.entries(functions).map(([name, fn]) => [name, fn.__endpoint]);",
+      "process.stdout.write(JSON.stringify(Object.fromEntries(endpoints)));"
+    ].join('\n')], {
+      cwd: path.resolve(__dirname, '..'),
+      env: { ...process.env, GEAPA_TARGET_ENVIRONMENT: environment, GEAPA_BOARD_AUTOMATION_ENABLED: board, GEAPA_NORM_AUTOMATION_ENABLED: norm, GEAPA_MINUTE_AUTOMATION_ENABLED: minute },
+      encoding: 'utf8'
+    }));
+    const solo = inspect('false', 'false', 'true');
+    assert.deepEqual(Object.keys(solo).sort(), [name, name + 'MinuteAutoArchive']);
+    assert.equal(solo[name + 'MinuteAutoArchive'].scheduleTrigger.schedule, 'every 15 minutes');
+    assert.equal(solo[name + 'MinuteAutoArchive'].httpsTrigger, undefined);
+    assert.equal(solo[name + 'MinuteAutoArchive'].concurrency, 1);
+    assert.equal(solo[name + 'MinuteAutoArchive'].maxInstances, 1);
+    const shared = inspect('true', 'true', 'true');
+    assert.deepEqual(Object.keys(shared).sort(), [name, name + 'BoardConsequences']);
+  });
 }
