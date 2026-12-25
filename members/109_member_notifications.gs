@@ -309,8 +309,11 @@ function f4MemberNotifications_(){
   let canManifest=false;
   try{
    if(gCtrl?.enabled===true&&gCtrl.minutesV1Enabled===true){
-    f4InstitutionalGovernance_().control(get,{projectId:gCtrl.projectId},identity,now,true,true,'INSTITUTIONAL_MINUTES_MANIFEST');
-    canManifest=true;
+    const gCfg=typeof f4ExecutionConfig_==='function'?f4ExecutionConfig_():null;
+    if(gCfg){
+     f4InstitutionalGovernance_().control(get,gCfg,identity,now,true,true,'INSTITUTIONAL_MINUTES_MANIFEST');
+     canManifest=true;
+    }
    }
   }catch(e){
    if(!['AUTHORIZATION_DENIED','M13_AUTHZ_DENIED','ACCESS_REVOKED','PILOT_DISABLED','DESTINATION_INVALID'].includes(e?.code))throw e;
