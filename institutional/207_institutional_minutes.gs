@@ -2,6 +2,7 @@
 function f4InstitutionalMinutes_(){
  const C=f4Core_(),F=f4Firestore_(),N=C.need,copy=v=>F.decode(F.encode(v)),hash=v=>C.hash(F.encode(v));
  const actions=['SUBMIT','REQUEST_CORRECTION','APPROVE_SIGN','ACKNOWLEDGE','OBSERVE','ARCHIVE'];
+ const optionalReasonActions=['SUBMIT','APPROVE_SIGN','ACKNOWLEDGE','ARCHIVE'];
  const caps={EDIT:'INSTITUTIONAL_MINUTES_EDIT',SUBMIT:'INSTITUTIONAL_MINUTES_EDIT',REQUEST_CORRECTION:'INSTITUTIONAL_MINUTES_MANIFEST',APPROVE_SIGN:'INSTITUTIONAL_MINUTES_MANIFEST',ACKNOWLEDGE:'INSTITUTIONAL_MINUTES_MANIFEST',OBSERVE:'INSTITUTIONAL_MINUTES_MANIFEST',ARCHIVE:'INSTITUTIONAL_MINUTES_ARCHIVE'};
  const text=(v,max,min=1)=>typeof v==='string'&&v===v.trim()&&v.length>=min&&v.length<=max&&!/[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(v);
  function enabled(c,action){N(c.minutesV1Enabled===true&&Array.isArray(c.minutesActions)&&c.minutesActions.includes(action),'PILOT_DISABLED');}
@@ -29,16 +30,138 @@ function f4InstitutionalMinutes_(){
   const comp=composition(get,o.config,m.boardId,input.meetingDate);N(Array.isArray(m.attendance)&&m.attendance.length===comp.people.length&&new Set(m.attendance.map(p=>p.personId)).size===m.attendance.length,'COMPOSITION_MISMATCH');
   for(const p of m.attendance){C.exact(p,['personId','presence']);N(comp.people.some(x=>x.personId===p.personId)&&['PRESENT','ABSENT'].includes(p.presence),'COMPOSITION_MISMATCH');}
   N(m.rectifiesId===null||/^GOV_[a-f0-9]{32}$/.test(m.rectifiesId),'COMMAND_PAYLOAD_INVALID');if(m.rectifiesId){const origin=f4InstitutionalGovernance_().state(get).records.find(r=>r.id===m.rectifiesId);N(origin?.minutes?.state==='ARCHIVED'&&accessible(auth,origin),'RECTIFICATION_SOURCE_INVALID');}
-  return {...copy(m),state:'DRAFT',contentRevision:(old?.minutes?.contentRevision||0)+1,composition:comp,writerPersonId:old?.minutes?.writerPersonId||auth.actor.actor.h.id,manifestations:[],submitted:null,archive:null};
+  return {...copy(m),state:'DRAFT',contentRevision:(old?.minutes?.contentRevision||0)+1,composition:comp,writerPersonId:old?.minutes?.writerPersonId||auth.actor.actor.h.id,manifestations:[],submitted:null,ackDeadline:null,archive:null};
  }
- function payload(r){return {title:r.title,meetingDate:r.meetingDate,body:r.body,sourceRecordId:r.sourceRecordId,sourceHash:r.sourceHash,references:r.references,...(r.attachments?{attachments:r.attachments}:{}),...(r.documentaryEvidence?{documentaryEvidence:r.documentaryEvidence}:{}),minutes:Object.fromEntries(Object.entries(r.minutes).filter(([k])=>!['state','manifestations','submitted','archive'].includes(k)))};}
- function complete(r){const m=r.minutes;return m.composition.people.every(p=>{const presence=m.attendance.find(x=>x.personId===p.personId)?.presence,required=presence==='PRESENT'?'APPROVE_SIGN':'ACKNOWLEDGE';return m.manifestations.some(x=>x.personId===p.personId&&x.contentRevision===m.contentRevision&&x.action===required);})&&!m.manifestations.some(x=>x.action==='REQUEST_CORRECTION');}
+ function payload(r){return {title:r.title,meetingDate:r.meetingDate,body:r.body,sourceRecordId:r.sourceRecordId,sourceHash:r.sourceHash,references:r.references,...(r.attachments?{attachments:r.attachments}:{}),...(r.documentaryEvidence?{documentaryEvidence:r.documentaryEvidence}:{}),minutes:Object.fromEntries(Object.entries(r.minutes).filter(([k])=>!['state','manifestations','submitted','ackDeadline','archive','notificationRefs'].includes(k)))};}
+ function contentSignature(r){
+  const p=payload(r);
+  const refs=(p.references||[]).map(x=>({label:x.label,url:x.url,sha256:x.sha256||'',targetId:x.targetId??null,evidence:x.evidence}));
+  const atts=(p.attachments||[]).map(a=>{const f=a.existing||a.upload||a;const size=Number.isInteger(f.size)?f.size:(typeof f.base64==='string'?Utilities.base64Decode(f.base64).length:0);return {sha256:f.sha256||'',name:f.name||'',mime:f.mime||'',size,origin:f.origin||'',caption:a.caption!==undefined?a.caption:(f.caption||'')};});
+  const doc=p.documentaryEvidence?{modality:p.documentaryEvidence.modality,documentDate:p.documentaryEvidence.documentDate,documentDatePrecision:p.documentaryEvidence.documentDatePrecision,documentAuthors:p.documentaryEvidence.documentAuthors,sourceDescription:p.documentaryEvidence.sourceDescription,sourceSha256:p.documentaryEvidence.sourceSha256,relations:(p.documentaryEvidence.relations||[]).map(l=>({normVersionId:l.normVersionId,expectedNormRevision:l.expectedNormRevision,expectedNormHash:l.expectedNormHash,relation:l.relation,evidence:l.evidence}))}:null;
+  const mins=Object.fromEntries(Object.entries(p.minutes).filter(([k])=>!['contentRevision','writerPersonId'].includes(k)));
+  return hash({title:p.title,meetingDate:p.meetingDate,body:p.body,sourceRecordId:p.sourceRecordId,sourceHash:p.sourceHash,references:refs,attachments:atts,documentaryEvidence:doc,minutes:mins});
+ }
+ function priorVersionManifested(r,personId){
+  return !!(r.versions||[]).some(v=>v?.record?.minutes?.manifestations?.some(x=>x.personId===personId&&['APPROVE_SIGN','ACKNOWLEDGE'].includes(x.action)));
+ }
+ function evaluate(r,now,personId=null,canManifest=true){
+  const m=r.minutes,people=m.composition?.people||[],attendance=m.attendance||[],manifs=m.manifestations||[];
+  const expectedHash=m.submitted?.contentHash||null;
+  const dl=m.ackDeadline||null;
+  const deadlineElapsed=!!(dl&&!dl.suspendedAt&&!dl.completedEarlyAt&&now>=dl.dueAt);
+  const validManif=(pid,action)=>manifs.find(x=>x.personId===pid&&x.contentRevision===m.contentRevision&&x.action===action&&(!expectedHash||!x.contentHash||x.contentHash===expectedHash))||null;
+  const hasOpenCorrection=manifs.some(x=>x.action==='REQUEST_CORRECTION'&&x.contentRevision===m.contentRevision);
+  const board=people.map(p=>{
+   const presence=attendance.find(x=>x.personId===p.personId)?.presence||null;
+   const requiredAction=presence==='PRESENT'?'APPROVE_SIGN':presence==='ABSENT'?'ACKNOWLEDGE':null;
+   const hit=requiredAction?validManif(p.personId,requiredAction):null;
+   const expiredMiss=!hit&&presence==='ABSENT'&&((m.state==='ARCHIVED'&&m.archive?.unacknowledgedAbsent?.some(u=>u.personId===p.personId))||(m.state==='IN_REVIEW'&&deadlineElapsed&&!hasOpenCorrection));
+   const status=hit?'COMPLETED':expiredMiss?'NOT_REGISTERED_IN_TIME':m.state==='IN_REVIEW'?'PENDING':m.state==='CORRECTIONS_REQUESTED'?'WAITING_REVISION':'WAITING_SUBMISSION';
+   return {personId:p.personId,name:p.name,functions:p.functions,presence,requiredAction,status,at:hit?hit.at:null,contentRevision:hit?hit.contentRevision:m.contentRevision};
+  });
+  const presentRows=board.filter(b=>b.presence==='PRESENT'),absentRows=board.filter(b=>b.presence==='ABSENT');
+  const presentSigned=presentRows.filter(b=>b.status==='COMPLETED').length;
+  const absentAcked=absentRows.filter(b=>b.status==='COMPLETED').length;
+  const allPresentSigned=presentRows.length>0&&presentSigned===presentRows.length;
+  const allAbsentAcked=absentRows.every(b=>b.status==='COMPLETED');
+  let deadlineState='NOT_APPLICABLE';
+  if(m.state==='ARCHIVED'){
+   deadlineState=m.archive?.origin==='AUTOMATIC_DEADLINE_EXPIRED'?'EXPIRED':dl?.completedEarlyAt?'COMPLETED_EARLY':dl&&now>=dl.dueAt?'EXPIRED':'NOT_APPLICABLE';
+  }else if(m.state==='CORRECTIONS_REQUESTED'){
+   deadlineState=dl?'SUSPENDED':'NOT_STARTED';
+  }else if(m.state==='IN_REVIEW'){
+   if(absentRows.length===0)deadlineState='NOT_APPLICABLE';
+   else if(dl?.suspendedAt||hasOpenCorrection)deadlineState='SUSPENDED';
+   else if(allAbsentAcked)deadlineState=dl?'COMPLETED_EARLY':'NOT_APPLICABLE';
+   else if(dl&&now>=dl.dueAt)deadlineState='EXPIRED';
+   else if(!dl)deadlineState='NOT_STARTED';
+   else deadlineState='RUNNING';
+  }
+  const archiveEligible=m.state==='IN_REVIEW'&&!hasOpenCorrection&&allPresentSigned&&(allAbsentAcked||deadlineElapsed);
+  const pendingNames=m.state==='IN_REVIEW'?board.filter(b=>b.status==='PENDING').map(b=>b.name):[];
+  const mandatoryTotal=board.length,mandatoryDone=presentSigned+absentAcked;
+  const unackedAbsent=absentRows.filter(b=>b.status!=='COMPLETED').map(b=>({personId:b.personId,name:b.name,functions:b.functions}));
+  const archiveOrigin=m.state==='ARCHIVED'?(m.archive?.origin||'MANUAL'):null;
+  const summary={presentTotal:presentRows.length,presentSigned,absentTotal:absentRows.length,absentAcked,mandatoryTotal,mandatoryDone,pendingCount:pendingNames.length,hasOpenCorrection,allPresentSigned,allAbsentAcked,deadlineState,ackDeadline:dl,archiveOrigin};
+  let myStatus=null;
+  if(personId){
+   const me=board.find(b=>b.personId===personId)||null;
+   const prior=priorVersionManifested(r,personId);
+   let state='NOT_PARTICIPANT',needsMyAction=false,authUnavailable=false;
+   if(m.state==='DRAFT')state='DRAFT';
+   else if(m.state==='ARCHIVED')state=me?.status==='COMPLETED'?(me.requiredAction==='APPROVE_SIGN'?'SIGNED':'ACKNOWLEDGED'):me?.status==='NOT_REGISTERED_IN_TIME'?'NOT_REGISTERED_IN_TIME':'ARCHIVED';
+   else if(m.state==='CORRECTIONS_REQUESTED')state='CORRECTIONS_REQUESTED';
+   else if(me){
+    if(me.status==='COMPLETED')state=me.requiredAction==='APPROVE_SIGN'?'SIGNED':'ACKNOWLEDGED';
+    else if(me.status==='NOT_REGISTERED_IN_TIME'){state='NOT_REGISTERED_IN_TIME';needsMyAction=false;}
+    else{
+     needsMyAction=true;
+     authUnavailable=!canManifest;
+     state=prior?'NEW_VERSION_PENDING':(me.requiredAction==='APPROVE_SIGN'?'SIGNATURE_PENDING':'ACK_PENDING');
+    }
+   }else{
+    state=pendingNames.length?'WAITING_OTHERS':'READY_TO_ARCHIVE';
+   }
+   myStatus={presence:me?.presence||null,requiredAction:me?.requiredAction||null,state,needsMyAction,authUnavailable,priorVersionManifested:prior,at:me?.at||null,dueAt:needsMyAction&&me?.presence==='ABSENT'&&dl&&!dl.suspendedAt?dl.dueAt:null};
+  }
+  return {board,presentRows,absentRows,presentSigned,absentAcked,allPresentSigned,allAbsentAcked,hasOpenCorrection,deadlineState,deadlineElapsed,archiveEligible,pendingNames,unackedAbsent,summary,myStatus};
+ }
+ function complete(r,now=Date.now()){
+  return evaluate(r,now).archiveEligible;
+ }
+ function deadlineParam(get){
+  if(typeof f4InstitutionalParameters_!=='function')return null;
+  const p=f4InstitutionalParameters_().minutesAbsentAckDeadline(get);
+  return p?.configured&&Number.isSafeInteger(p.hours)&&p.hours>0?p:null;
+ }
+ function maybeStartDeadline(get,o,next,c,triggerPersonId){
+  const m=next.minutes,now=o.clock();
+  if(m.state!=='IN_REVIEW'||m.ackDeadline||c?.minutesAbsentAckAutoArchiveEnabled!==true)return false;
+  const ev=evaluate(next,now);
+  if(!ev.allPresentSigned||ev.hasOpenCorrection||ev.allAbsentAcked||ev.absentRows.length===0)return false;
+  const param=deadlineParam(get);
+  if(!param)return false;
+  m.ackDeadline={schemaVersion:'minute-ack-deadline-v1',parameterId:param.parameterId,parameterRevision:param.revision,hours:param.hours,startedAt:now,dueAt:now+param.hours*3600000,contentRevision:m.contentRevision,contentHash:m.submitted.contentHash,triggerOperationId:o.operationId||null,triggerPersonId:triggerPersonId||null,completedEarlyAt:null,suspendedAt:null,suspendedReason:null};
+  return true;
+ }
  function transition(get,o,input,v,auth,c){
-  C.exact(input,['action','id','expectedRevision','expectedRecordRevision','reason','excerpt']);N(actions.includes(input.action)&&text(input.reason,1500,10)&&text(input.excerpt,1500,0),'COMMAND_PAYLOAD_INVALID');enabled(c,input.action);N(v.revision===input.expectedRevision,'REVISION_CONFLICT');const old=v.records.find(r=>r.id===input.id);N(old?.minutes&&old.revision===input.expectedRecordRevision,'REVISION_CONFLICT');N(accessible(auth,old),'AUTHORIZATION_DENIED');N(old.minutes.state!=='ARCHIVED','MINUTE_IMMUTABLE');const next=copy(old),m=next.minutes,action=input.action,id=auth.actor.actor.h.id;
-  if(action==='SUBMIT'){N(m.state==='DRAFT','MINUTE_STATE_INVALID');const current=composition(get,o.config,m.boardId,old.meetingDate);N(hash(current)===hash(m.composition),'COMPOSITION_CHANGED');m.state='IN_REVIEW';m.submitted={at:o.clock(),personId:id,contentRevision:m.contentRevision,contentHash:hash(payload(old))};}
-  else if(action==='ARCHIVE'){N(m.state==='IN_REVIEW'&&complete(old),'MANIFESTATIONS_PENDING');N(hash(composition(get,o.config,m.boardId,old.meetingDate))===hash(m.composition),'COMPOSITION_CHANGED');m.state='ARCHIVED';m.archive={at:o.clock(),personId:id,contentRevision:m.contentRevision,contentHash:m.submitted.contentHash,confirmationKind:'INTERNAL_ELECTRONIC_NOT_ICP_BRASIL',approvalMeaning:'MINUTE_TEXT_ONLY_NOT_DECISION_VOTE'};}
-  else{N(m.state==='IN_REVIEW','MINUTE_STATE_INVALID');const person=m.composition.people.find(p=>p.personId===id),presence=m.attendance.find(p=>p.personId===id)?.presence;N(person,'NOT_MEETING_DIRECTOR');N(action!=='APPROVE_SIGN'||presence==='PRESENT','ABSENT_SIGNATURE_DENIED');N(action!=='ACKNOWLEDGE'||presence==='ABSENT','PRESENT_REQUIRES_SIGNATURE');N(!m.manifestations.some(x=>x.personId===id&&x.action===action),'DUPLICATE_MANIFESTATION');N(action!=='REQUEST_CORRECTION'||input.excerpt.length>=3,'CORRECTION_EXCERPT_REQUIRED');N(m.manifestations.length<80,'SCOPE_TOO_LARGE');m.manifestations.push({action,personId:id,functions:person.functions,at:o.clock(),contentRevision:m.contentRevision,contentHash:m.submitted.contentHash,reason:input.reason,excerpt:input.excerpt,confirmationKind:action==='APPROVE_SIGN'?'INTERNAL_ELECTRONIC_NOT_ICP_BRASIL':null});if(action==='REQUEST_CORRECTION')m.state='CORRECTIONS_REQUESTED';}
+  C.exact(input,['action','id','expectedRevision','expectedRecordRevision','reason','excerpt']);
+  const optionalReason=optionalReasonActions.includes(input.action);
+  N(actions.includes(input.action)&&(optionalReason&&(input.reason==='')||text(input.reason,1500,optionalReason?1:10))&&text(input.excerpt,1500,0),'COMMAND_PAYLOAD_INVALID');
+  enabled(c,input.action);N(v.revision===input.expectedRevision,'REVISION_CONFLICT');
+  const old=v.records.find(r=>r.id===input.id);N(old?.minutes&&old.revision===input.expectedRecordRevision,'REVISION_CONFLICT');
+  N(accessible(auth,old),'AUTHORIZATION_DENIED');N(old.minutes.state!=='ARCHIVED','MINUTE_IMMUTABLE');
+  const next=copy(old),m=next.minutes,action=input.action,id=auth.actor.actor.h.id,now=o.clock();
+  if(action==='SUBMIT'){
+   N(m.state==='DRAFT','MINUTE_STATE_INVALID');
+   const current=composition(get,o.config,m.boardId,old.meetingDate);N(hash(current)===hash(m.composition),'COMPOSITION_CHANGED');
+   m.state='IN_REVIEW';m.submitted={at:now,personId:id,contentRevision:m.contentRevision,contentHash:hash(payload(old))};m.ackDeadline=null;
+  }else if(action==='ARCHIVE'){
+   const ev=evaluate(old,now);N(m.state==='IN_REVIEW'&&ev.archiveEligible,'MANIFESTATIONS_PENDING');
+   N(hash(composition(get,o.config,m.boardId,old.meetingDate))===hash(m.composition),'COMPOSITION_CHANGED');
+   m.state='ARCHIVED';
+   m.archive={at:now,personId:id,origin:'MANUAL',contentRevision:m.contentRevision,contentHash:m.submitted.contentHash,confirmationKind:'INTERNAL_ELECTRONIC_NOT_ICP_BRASIL',approvalMeaning:'MINUTE_TEXT_ONLY_NOT_DECISION_VOTE',...(ev.unackedAbsent.length?{deadlineApplied:copy(m.ackDeadline),unacknowledgedAbsent:ev.unackedAbsent}:m.ackDeadline?{deadlineApplied:copy(m.ackDeadline)}:{})};
+  }else{
+   N(m.state==='IN_REVIEW','MINUTE_STATE_INVALID');
+   const person=m.composition.people.find(p=>p.personId===id),presence=m.attendance.find(p=>p.personId===id)?.presence;
+   N(person,'NOT_MEETING_DIRECTOR');N(action!=='APPROVE_SIGN'||presence==='PRESENT','ABSENT_SIGNATURE_DENIED');
+   N(action!=='ACKNOWLEDGE'||presence==='ABSENT','PRESENT_REQUIRES_SIGNATURE');
+   N(action!=='ACKNOWLEDGE'||!(m.ackDeadline&&!m.ackDeadline.suspendedAt&&now>=m.ackDeadline.dueAt),'ACK_DEADLINE_EXPIRED');
+   N(!m.manifestations.some(x=>x.personId===id&&x.action===action&&x.contentRevision===m.contentRevision),'DUPLICATE_MANIFESTATION');
+   N(action!=='REQUEST_CORRECTION'||input.excerpt.length>=3,'CORRECTION_EXCERPT_REQUIRED');
+   N(m.manifestations.length<80,'SCOPE_TOO_LARGE');
+   m.manifestations.push({action,personId:id,functions:person.functions,at:now,contentRevision:m.contentRevision,contentHash:m.submitted.contentHash,reason:input.reason,excerpt:input.excerpt,confirmationKind:action==='APPROVE_SIGN'?'INTERNAL_ELECTRONIC_NOT_ICP_BRASIL':null});
+   if(action==='REQUEST_CORRECTION'){
+    m.state='CORRECTIONS_REQUESTED';
+    if(m.ackDeadline&&!m.ackDeadline.suspendedAt){m.ackDeadline={...m.ackDeadline,suspendedAt:now,suspendedReason:'REQUEST_CORRECTION'};}
+   }else if(action==='APPROVE_SIGN'){
+    maybeStartDeadline(get,o,next,c,id);
+   }else if(action==='ACKNOWLEDGE'){
+    const evAfter=evaluate(next,now);
+    if(m.ackDeadline&&!m.ackDeadline.completedEarlyAt&&now<m.ackDeadline.dueAt&&evAfter.allAbsentAcked){m.ackDeadline={...m.ackDeadline,completedEarlyAt:now};}
+   }
+  }
   return {old,next};
  }
- return {actions,caps,enabled,composition,scope,accessible,validate,payload,complete,transition,hash};
+ return {actions,optionalReasonActions,caps,enabled,composition,scope,accessible,validate,payload,contentSignature,evaluate,complete,maybeStartDeadline,transition,hash};
 }

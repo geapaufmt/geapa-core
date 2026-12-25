@@ -3100,12 +3100,18 @@
       },
       "evidence": [
         "institutional/211_board_procedures.gs",
+        "institutional/206_institutional_governance.gs",
+        "institutional/207_institutional_minutes.gs",
+        "institutional/217_minute_automation.gs",
+        "institutional/204_institutional_parameters.gs",
+        "members/109_member_notifications.gs",
+        "PR geapa-core#132 / geapa-portal#123 (simplificação de atas, prazo ATAS_PRAZO_CIENCIA_AUSENTES_HORAS, arquivamento automático e notificações; ativação PROD pendente de autorização separada)",
         "PROD geapacommandboardconsequences-00014-vuj",
         "PROD Scheduler ENABLED"
       ],
-      "lastVerifiedAt": "2026-12-15",
+      "lastVerifiedAt": "2026-12-25",
       "verificationSource": "DIRECT_VERIFICATION",
-      "observacoes": "Pendência DIV-19 (auto-voto do alvo em BP_VOTE) mapeada para correção coordenada na Onda 2."
+      "observacoes": "Base produtiva operacional preservada. Pendência DIV-19 (auto-voto do alvo em BP_VOTE) mapeada na Onda 2. Campanha PR geapa-core#132 / geapa-portal#123 adiciona simplificação de atas, parâmetro ATAS_PRAZO_CIENCIA_AUSENTES_HORAS (effect GEAPA, inativo quando não configurado), executor automático institutional/217_minute_automation.gs (15 min, respeitando disponibilidade temporal de institutionalGovernanceControl/current) e notificações direcionadas de atas (resolveByIds). Ativação em PROD requer autorização separada, renovação de políticas expiradas (ex.: DIRETOR_EXTENSAO) e decisão de transição explícita para atas preexistentes (ATA_DIR-2026-005 e ATA_DIR-2026-006 permanecem sob fluxo manual)."
     },
     {
       "id": "FUNC-G02",
