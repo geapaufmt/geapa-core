@@ -1007,6 +1007,7 @@ function f4DocumentManifestationGate_(){
  function isFastAllowed(action,request){
   if(ALWAYS_ALLOWED_SET.has(action))return true;
   if(action==='actRead'&&ACT_READ_SET.has(request?.route))return true;
+  if(action==='actRead'&&request?.route==='/admin/gestao-institucional'&&['governance','norms'].includes(request?.params?.section))return true;
   if(action==='projectionRecover'){
    const vid=request?.viewId;
    if(ESSENTIAL_PROJECTION_VIEW_EXACT.includes(vid)||(/^activity_[A-Za-z0-9_-]{1,128}$/.test(vid||'')))return true;

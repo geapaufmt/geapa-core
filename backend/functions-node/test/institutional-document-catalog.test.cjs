@@ -710,8 +710,7 @@ test('Per-version visibility transitions, mixed history, linked documents, attac
 
 test('officialVersionNumber preserves 1.1 / 2.2 with internalSequenceNumber 1.0 and BOARD_ONLY stays hidden in readView', async () => {
   const f = setupCatalogFixture();
-  const db = makeDb(f.docs);
-  const appCheck = makeAppCheck();
+  const db = makeMemoryDb(f.docs);
 
   // Invalid officialVersionNumber rejected
   await a.rejects(execDoc(db, 'UID_ADMIN', {
@@ -789,12 +788,17 @@ test('officialVersionNumber preserves 1.1 / 2.2 with internalSequenceNumber 1.0 
 
   // readView hides BOARD_ONLY instrument from non-director, exposes to director
   const { createDomain } = require('../src/domain.cjs');
+  const { encode } = require('../src/firestore.cjs');
+  const encodedDocs = {};
+  for (const [k, v] of Object.entries(f.docs)) {
+    if (v && typeof v === 'object') encodedDocs[k] = encode(v);
+  }
   const domain = createDomain(() => 'null');
   const callReadView = uid => JSON.parse(domain.run(`(x)=>{
-    const docs=x.docs;
-    const get=p=>docs[p];
-    return f4InstitutionalNormManagement_().readView(get,{config:{projectId:x.projectId},identity:{uid:x.uid,expiresAt:x.now+60000}},x.now);
-  }`, { docs: Object.fromEntries(Object.entries(f.docs).filter(([,v]) => v && typeof v === 'object')), projectId: PROJECT, uid, now: f.now + 950 }));
+    const raw=x.docs, F=f4Firestore_(), cache={};
+    const get=p=>{if(!Object.prototype.hasOwnProperty.call(raw,p))return undefined;if(!Object.prototype.hasOwnProperty.call(cache,p))cache[p]=F.decode(raw[p]);return cache[p];};
+    return f4InstitutionalNormManagement_().readView(get,{config:nodeConfig,identity:{uid:x.uid,expiresAt:x.now+60000}},x.now);
+  }`, { docs: encodedDocs, uid, now: f.now + 950 }));
 
   const memberView = callReadView('UID_MEM');
   a.equal(memberView.instruments.some(i => i.id === 'DOC_POL_INT_22'), false, 'BOARD_ONLY must be hidden from non-director in readView');

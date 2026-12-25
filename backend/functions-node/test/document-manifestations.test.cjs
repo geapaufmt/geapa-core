@@ -1342,4 +1342,8 @@ test('Item 11.4: Atas signing, acknowledgment, reading and archive stay allowed 
   a.equal(isFastAllowed('institutionalGovernancePreview', { input: { minutes: {} } }), false, 'non-essential draft creation remains gated');
   a.equal(isFastAllowed('institutionalGovernanceExecute', { input: { action: 'SUBMIT' } }), false, 'non-essential minute submission remains gated');
   a.equal(isFastAllowed('institutionalGovernanceExecute', { input: { action: 'BP_OPEN' } }), false, 'unrelated board procedure remains gated');
+  a.equal(isFastAllowed('actRead', { route: '/admin/gestao-institucional', params: { section: 'governance' } }), true, 'reading Atas list remains allowed under pending blocking Termos');
+  a.equal(isFastAllowed('actRead', { route: '/admin/gestao-institucional', params: { section: 'norms' } }), true, 'reading norms/policies remains allowed under pending blocking Termos');
+  a.equal(isFastAllowed('actRead', { route: '/admin/gestao-institucional', params: { section: 'identity' } }), false, 'identity section remains gated');
+  a.equal(isFastAllowed('actRead', { route: '/admin/gestao-institucional', params: { section: 'parameters' } }), false, 'parameters section remains gated');
 });
