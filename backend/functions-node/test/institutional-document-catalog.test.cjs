@@ -871,3 +871,118 @@ test('officialVersionNumber preserves 1.1 / 2.2 with internalSequenceNumber 1.0 
     hooks: { clock: () => f.now + 1000, pdfProvider: f.provider }
   }), /AUTHORIZATION_DENIED|M13_AUTHZ_DENIED|ACCESS_REVOKED/);
 });
+
+test('DOC_PUBLISH distinguishes deliberation date, evidence recording, publication and vigência (and preserves null when indeterminate)', async () => {
+  const f = setupCatalogFixture();
+  const db = makeMemoryDb(f.docs);
+  const pubNow = f.now; // 2026-12-15 (civil date in fixture)
+  const expectedPubCivil = new Date(pubNow - 4 * 3600000).toISOString().slice(0, 10);
+
+  // Case 1: Explicit historical deliberation date distinct from publication & future vigência
+  await execDoc(db, 'UID_ADMIN', {
+    action: 'DOC_REGISTER', boardId: f.boardId, instrumentId: 'DOC_DATES_EXP',
+    documentCategory: 'POLICY', documentSubtype: 'TERMOS_DE_USO', code: 'DAT-EXP',
+    title: 'Política com Datas Distintas', description: 'Teste de separação temporal.',
+    accessLevel: 'PUBLIC', publicOrder: 40, canonicalFormat: 'STRUCTURED_TEXT',
+    publicSlug: 'datas-distintas',
+    initialDraft: {
+      summary: 'Publicação com deliberação em data histórica distinta.',
+      approvalReference: 'ATA-HIST-01',
+      approvedOn: '2026-12-01',
+      effectiveFrom: '2027-01-15',
+      officialVersionNumber: '1.1',
+      structuredContent: { schemaVersion: 'institutional-doc-content-v1', format: 'SECTIONS_V1', sections: [{ id: 'd1', heading: 'Vigência', body: 'Texto de teste.' }] }
+    }
+  }, pubNow, f.provider);
+
+  const pubExp = await execDoc(db, 'UID_PRES', {
+    action: 'DOC_PUBLISH', boardId: f.boardId, instrumentId: 'DOC_DATES_EXP', expectedInstrumentRevision: 1
+  }, pubNow + 1000, f.provider);
+  const vExp = f.docs['institutionalNormVersions/' + pubExp.execute.publishedVersionId];
+  const aprExp = f.docs['institutionalNormApprovals/' + vExp.approvalRef];
+  a.equal(vExp.approvedOn, '2026-12-01');
+  a.equal(vExp.approvalDateStatus, 'INFORMED');
+  a.equal(vExp.evidenceRecordedAt, pubNow + 1000);
+  a.equal(vExp.publishedAt, pubNow + 1000);
+  a.equal(vExp.effectiveFrom, '2027-01-15');
+  a.notEqual(vExp.approvedOn, expectedPubCivil);
+  a.equal(aprExp.approvedOn, '2026-12-01');
+  a.equal(aprExp.approvalDateStatus, 'INFORMED');
+  a.equal(aprExp.recordedAt, pubNow + 1000);
+  a.equal(aprExp.effectiveFrom, '2027-01-15');
+  a.equal(f.docs['publicDocuments/DOC_DATES_EXP'].approvedOn, '2026-12-01');
+  a.equal(f.docs['publicDocuments/DOC_DATES_EXP'].effectiveFrom, '2027-01-15');
+  a.equal(f.docs['publicDocuments/DOC_DATES_EXP'].approvalDateStatus, undefined, 'must not add new key outside publicDocuments rules allowlist');
+
+  // Case 2: Indeterminate historical deliberation date (approvalReference present, approvedOn absent/null)
+  await execDoc(db, 'UID_ADMIN', {
+    action: 'DOC_REGISTER', boardId: f.boardId, instrumentId: 'DOC_DATES_IND',
+    documentCategory: 'POLICY', documentSubtype: 'POLITICA_PRIVACIDADE', code: 'DAT-IND',
+    title: 'Política com Data Indeterminada', description: 'Teste sem data histórica.',
+    accessLevel: 'PUBLIC', publicOrder: 41, canonicalFormat: 'STRUCTURED_TEXT',
+    publicSlug: 'data-indeterminada',
+    initialDraft: {
+      summary: 'Publicação com placeholder de deliberação.',
+      approvalReference: 'ATA-PLACEHOLDER-02',
+      effectiveFrom: '2027-02-01',
+      officialVersionNumber: '1.1',
+      structuredContent: { schemaVersion: 'institutional-doc-content-v1', format: 'SECTIONS_V1', sections: [{ id: 'd2', heading: 'Vigência', body: 'Texto de teste.' }] }
+    }
+  }, pubNow + 2000, f.provider);
+
+  const pubInd = await execDoc(db, 'UID_PRES', {
+    action: 'DOC_PUBLISH', boardId: f.boardId, instrumentId: 'DOC_DATES_IND', expectedInstrumentRevision: 1
+  }, pubNow + 3000, f.provider);
+  const vInd = f.docs['institutionalNormVersions/' + pubInd.execute.publishedVersionId];
+  const aprInd = f.docs['institutionalNormApprovals/' + vInd.approvalRef];
+  a.equal(vInd.approvedOn, null, 'must never substitute publication day for indeterminate deliberation date');
+  a.equal(vInd.approvalDateStatus, 'INDETERMINATE');
+  a.equal(vInd.evidenceRecordedAt, pubNow + 3000);
+  a.equal(vInd.publishedAt, pubNow + 3000);
+  a.equal(vInd.effectiveFrom, '2027-02-01');
+  a.equal(aprInd.approvedOn, null, 'approval record must never substitute publication day for indeterminate deliberation date');
+  a.equal(aprInd.approvalDateStatus, 'INDETERMINATE');
+  a.equal(aprInd.recordedAt, pubNow + 3000);
+  a.equal(f.docs['publicDocuments/DOC_DATES_IND'].approvedOn, null);
+
+  // Case 3: DOC_DRAFT_SAVE can set and clear approvedOn, and rejects invalid dates
+  await a.rejects(execDoc(db, 'UID_ADMIN', {
+    action: 'DOC_DRAFT_SAVE', boardId: f.boardId, instrumentId: 'DOC_DATES_IND', expectedInstrumentRevision: 2,
+    approvedOn: '2026-02-30'
+  }, pubNow + 4000, f.provider), /DOCUMENTARY_DATE_INVALID/);
+  await execDoc(db, 'UID_ADMIN', {
+    action: 'DOC_DRAFT_SAVE', boardId: f.boardId, instrumentId: 'DOC_DATES_IND', expectedInstrumentRevision: 2,
+    changeNature: 'EDITORIAL', summary: 'Teste de limpeza de data.', approvedOn: '2026-12-10'
+  }, pubNow + 4100, f.provider);
+  a.equal(f.docs['institutionalNormInstruments/DOC_DATES_IND'].activeDraft.approvedOn, '2026-12-10');
+  await execDoc(db, 'UID_ADMIN', {
+    action: 'DOC_DRAFT_SAVE', boardId: f.boardId, instrumentId: 'DOC_DATES_IND', expectedInstrumentRevision: 3,
+    approvedOn: null
+  }, pubNow + 4200, f.provider);
+  a.equal(f.docs['institutionalNormInstruments/DOC_DATES_IND'].activeDraft.approvedOn, null);
+
+  // readView exposes approvalDateStatus and evidenceRecordedAt faithfully
+  const { createDomain } = require('../src/domain.cjs');
+  const { encode } = require('../src/firestore.cjs');
+  const encodedDocs = {};
+  for (const [k, v] of Object.entries(f.docs)) if (v && typeof v === 'object') encodedDocs[k] = encode(v);
+  const domain = createDomain(raw => {
+    const x = JSON.parse(raw);
+    if (x.kind === 'pilotConfig') return JSON.stringify({ root: '', shared: true, executor: EXECUTOR, settings: { commands: [], policyIds: [], jobs: [] } });
+    if (x.kind === 'query') return '[]';
+    return 'null';
+  });
+  const view = JSON.parse(domain.run(`(x)=>{
+    const raw=x.docs, F=f4Firestore_(), cache={};
+    const get=p=>{if(!Object.prototype.hasOwnProperty.call(raw,p))return undefined;if(!Object.prototype.hasOwnProperty.call(cache,p))cache[p]=F.decode(raw[p]);return cache[p];};
+    return f4InstitutionalNormManagement_().readView(get,{config:nodeConfig,identity:{uid:x.uid,expiresAt:x.now+60000}},x.now);
+  }`, { docs: encodedDocs, uid: 'UID_ADMIN', now: pubNow + 4300 }));
+  const rvExp = view.instruments.find(i => i.id === 'DOC_DATES_EXP').versions[0];
+  const rvInd = view.instruments.find(i => i.id === 'DOC_DATES_IND').versions[0];
+  a.equal(rvExp.approvedOn, '2026-12-01');
+  a.equal(rvExp.approvalDateStatus, 'INFORMED');
+  a.equal(rvExp.evidenceRecordedAt, pubNow + 1000);
+  a.equal(rvInd.approvedOn, null);
+  a.equal(rvInd.approvalDateStatus, 'INDETERMINATE');
+  a.equal(rvInd.evidenceRecordedAt, pubNow + 3000);
+});

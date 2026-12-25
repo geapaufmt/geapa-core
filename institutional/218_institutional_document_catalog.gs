@@ -173,6 +173,12 @@ function f4InstitutionalDocumentCatalog_(){
   return v;
  }
 
+ function validateOptionalCivilDate(v,Cal){
+  if(v===null||v===undefined||v==='')return null;
+  N(typeof v==='string'&&Cal.validDate(v),'DOCUMENTARY_DATE_INVALID');
+  return v;
+ }
+
  function prepareDocAction(get,o,input,deps){
   const {c,auth,competence,idx,Cal,now,validatePdfUpload,validatePublicUrl,assertUrlCorrespondence,effectiveVersion,versionDocId,versionAccessLevel}=deps;
   N(DOC_ACTIONS.includes(input.action),'COMMAND_TYPE_INVALID');
@@ -199,16 +205,17 @@ function f4InstitutionalDocumentCatalog_(){
    const externalAuthorityRef=validateExternalAuthorityRef(input.externalAuthorityRef,input.documentSubtype);
    const manifestationConfig=validateManifestationConfig(input.manifestationConfig,{documentCategory:input.documentCategory,documentSubtype:input.documentSubtype});
 
-   let draftSummary='',draftStructured=null,draftPublicUrl='',draftEffectiveFrom=Cal.civilDate(now),draftApprovalRef=null,draftOfficialUpload=null,draftChangeNature='MATERIAL',draftOfficialVersionNumber=null;
+   let draftSummary='',draftStructured=null,draftPublicUrl='',draftEffectiveFrom=Cal.civilDate(now),draftApprovalRef=null,draftApprovedOn=null,draftOfficialUpload=null,draftChangeNature='MATERIAL',draftOfficialVersionNumber=null;
    if(input.initialDraft&&typeof input.initialDraft==='object'&&!Array.isArray(input.initialDraft)){
     const d=input.initialDraft;
-    const dOpt=['summary','structuredContent','publicUrl','effectiveFrom','approvalReference','officialPdf','changeNature','officialVersionNumber'];
+    const dOpt=['summary','structuredContent','publicUrl','effectiveFrom','approvalReference','approvedOn','officialPdf','changeNature','officialVersionNumber'];
     C.exact(d,dOpt.filter(k=>Object.hasOwn(d,k)));
     if(Object.hasOwn(d,'summary')&&d.summary!==null&&d.summary!==''){N(text(d.summary,5,2000)&&!hasUnsafeMarkup(d.summary),'COMMAND_PAYLOAD_INVALID');draftSummary=d.summary;}
     if(Object.hasOwn(d,'structuredContent')&&d.structuredContent!==null)draftStructured=validateStructuredContent(d.structuredContent);
     if(Object.hasOwn(d,'publicUrl'))draftPublicUrl=validatePublicUrl(d.publicUrl);
     if(Object.hasOwn(d,'effectiveFrom')&&d.effectiveFrom!==null&&d.effectiveFrom!==''){N(Cal.validDate(d.effectiveFrom),'DOCUMENTARY_DATE_INVALID');draftEffectiveFrom=d.effectiveFrom;}
     if(Object.hasOwn(d,'approvalReference'))draftApprovalRef=validateApprovalReference(d.approvalReference);
+    if(Object.hasOwn(d,'approvedOn'))draftApprovedOn=validateOptionalCivilDate(d.approvedOn,Cal);
     if(Object.hasOwn(d,'officialVersionNumber'))draftOfficialVersionNumber=validateOfficialVersionNumber(d.officialVersionNumber);
     if(Object.hasOwn(d,'changeNature')&&d.changeNature!==null){N(d.changeNature==='MATERIAL','COMMAND_PAYLOAD_INVALID');draftChangeNature=d.changeNature;}
     if(Object.hasOwn(d,'officialPdf')&&d.officialPdf!==null){
@@ -221,13 +228,13 @@ function f4InstitutionalDocumentCatalog_(){
     c,auth,competence,idx,shortName,publicSlug,parentDocumentId,annexLabel,externalAuthorityRef,manifestationConfig,
     draft:{
      summary:draftSummary,structuredContent:draftStructured?.normalized||null,contentSha256:draftStructured?.contentSha256||null,
-     publicUrl:draftPublicUrl,effectiveFrom:draftEffectiveFrom,approvalReference:draftApprovalRef,changeNature:draftChangeNature,
+     publicUrl:draftPublicUrl,effectiveFrom:draftEffectiveFrom,approvalReference:draftApprovalRef,approvedOn:draftApprovedOn,changeNature:draftChangeNature,
      officialVersionNumber:draftOfficialVersionNumber,officialUpload:draftOfficialUpload
     },
     uploads:{official:draftOfficialUpload,minutes:null},
     beforeValue:'Novo documento institucional ('+input.instrumentId+')',
     value:input.title+' · '+input.documentCategory+'/'+input.documentSubtype+' · Rascunho inicial (não publicado)',
-    documentHash:hash({idxRevision:idx.revision,action:input.action,instrumentId:input.instrumentId,documentCategory:input.documentCategory,documentSubtype:input.documentSubtype,code:input.code,title:input.title,publicSlug,canonicalFormat:input.canonicalFormat,manifestationConfig,draftSummary,officialVersionNumber:draftOfficialVersionNumber,contentSha256:draftStructured?.contentSha256||null,officialSha256:draftOfficialUpload?.upload?.sha256||null})
+    documentHash:hash({idxRevision:idx.revision,action:input.action,instrumentId:input.instrumentId,documentCategory:input.documentCategory,documentSubtype:input.documentSubtype,code:input.code,title:input.title,publicSlug,canonicalFormat:input.canonicalFormat,manifestationConfig,draftSummary,officialVersionNumber:draftOfficialVersionNumber,approvedOn:draftApprovedOn,contentSha256:draftStructured?.contentSha256||null,officialSha256:draftOfficialUpload?.upload?.sha256||null})
    };
   }
 
@@ -239,7 +246,7 @@ function f4InstitutionalDocumentCatalog_(){
 
   if(input.action==='DOC_DRAFT_SAVE'){
    N(['DRAFT','ACTIVE'].includes(instrument.lifecycleState),'PROCEDURE_STATE_INVALID');
-   const opt=['title','shortName','description','accessLevel','publicOrder','publicSlug','parentDocumentId','annexLabel','canonicalFormat','changeNature','officialVersionNumber','summary','effectiveFrom','approvalReference','publicUrl','structuredContent','officialPdf','clearDraftPdf','manifestationConfig'];
+   const opt=['title','shortName','description','accessLevel','publicOrder','publicSlug','parentDocumentId','annexLabel','canonicalFormat','changeNature','officialVersionNumber','summary','effectiveFrom','approvalReference','approvedOn','publicUrl','structuredContent','officialPdf','clearDraftPdf','manifestationConfig'];
    C.exact(input,['action','boardId','instrumentId','expectedInstrumentRevision',...opt.filter(k=>Object.hasOwn(input,k))]);
    const curDraft=instrument.activeDraft||{};
    const nextTitle=Object.hasOwn(input,'title')?input.title:(curDraft.title||instrument.title);
@@ -268,6 +275,7 @@ function f4InstitutionalDocumentCatalog_(){
    const nextEff=Object.hasOwn(input,'effectiveFrom')&&input.effectiveFrom!==null&&input.effectiveFrom!==''?input.effectiveFrom:(curDraft.effectiveFrom||Cal.civilDate(now));
    N(Cal.validDate(nextEff),'DOCUMENTARY_DATE_INVALID');
    const nextApprovalRef=Object.hasOwn(input,'approvalReference')?validateApprovalReference(input.approvalReference):(curDraft.approvalReference||null);
+   const nextApprovedOn=Object.hasOwn(input,'approvedOn')?validateOptionalCivilDate(input.approvedOn,Cal):(curDraft.approvedOn||null);
    const nextOfficialVersionNumber=Object.hasOwn(input,'officialVersionNumber')?validateOfficialVersionNumber(input.officialVersionNumber):(curDraft.officialVersionNumber||null);
    const nextPublicUrl=Object.hasOwn(input,'publicUrl')?validatePublicUrl(input.publicUrl):(curDraft.publicUrl||'');
    const scResult=Object.hasOwn(input,'structuredContent')?validateStructuredContent(input.structuredContent):(curDraft.structuredContent?{normalized:curDraft.structuredContent,contentSha256:curDraft.contentSha256||hash(curDraft.structuredContent)}:null);
@@ -284,13 +292,13 @@ function f4InstitutionalDocumentCatalog_(){
     draftPayload:{
      title:nextTitle,shortName:nextShortName,description:nextDesc,accessLevel:nextAccess,publicOrder:nextOrder,
      publicSlug:nextSlug,parentDocumentId:nextParent,annexLabel:nextAnnex,canonicalFormat:nextFormat,
-     changeNature:nextChangeNature,officialVersionNumber:nextOfficialVersionNumber,summary:nextSummary,effectiveFrom:nextEff,approvalReference:nextApprovalRef,
+     changeNature:nextChangeNature,officialVersionNumber:nextOfficialVersionNumber,summary:nextSummary,effectiveFrom:nextEff,approvalReference:nextApprovalRef,approvedOn:nextApprovedOn,
      publicUrl:nextPublicUrl,structuredContent:scResult?.normalized||null,contentSha256:scResult?.contentSha256||null,
      keptOfficialFile:keepPdf,manifestationConfig:nextManifestCfg
     },
     beforeValue:instrument.title+' · '+(instrument.activeDraft?'Rascunho rev. '+instrument.activeDraft.draftRevision:'Sem rascunho ativo'),
     value:nextTitle+' · Rascunho salvo (versão vigente preservada intacta)',
-    documentHash:hash({instrumentHash:hash(instrument),action:input.action,nextTitle,nextShortName,nextDesc,nextAccess,nextOrder,nextSlug,nextFormat,nextChangeNature,nextOfficialVersionNumber,nextSummary,nextEff,nextApprovalRef,nextPublicUrl,contentSha256:scResult?.contentSha256||null,officialSha256:officialUpload?.upload?.sha256||keepPdf?.sha256||null,nextManifestCfg})
+    documentHash:hash({instrumentHash:hash(instrument),action:input.action,nextTitle,nextShortName,nextDesc,nextAccess,nextOrder,nextSlug,nextFormat,nextChangeNature,nextOfficialVersionNumber,nextSummary,nextEff,nextApprovalRef,nextApprovedOn,nextPublicUrl,contentSha256:scResult?.contentSha256||null,officialSha256:officialUpload?.upload?.sha256||keepPdf?.sha256||null,nextManifestCfg})
    };
   }
 
@@ -307,7 +315,7 @@ function f4InstitutionalDocumentCatalog_(){
 
   if(input.action==='DOC_PUBLISH'){
    N(['DRAFT','ACTIVE'].includes(instrument.lifecycleState),'PROCEDURE_STATE_INVALID');
-   C.exact(input,['action','boardId','instrumentId','expectedInstrumentRevision',...['expectedDraftRevision','officialVersionNumber'].filter(k=>Object.hasOwn(input,k))]);
+   C.exact(input,['action','boardId','instrumentId','expectedInstrumentRevision',...['expectedDraftRevision','officialVersionNumber','approvedOn'].filter(k=>Object.hasOwn(input,k))]);
    const draft=instrument.activeDraft;
    N(draft&&typeof draft==='object','PROCEDURE_STATE_INVALID');
    if(Object.hasOwn(input,'expectedDraftRevision'))N(draft.draftRevision===input.expectedDraftRevision,'REVISION_CONFLICT');
@@ -317,6 +325,8 @@ function f4InstitutionalDocumentCatalog_(){
    const prevVerRaw=instrument.latestPublishedVersionId?get('institutionalNormVersions/'+instrument.latestPublishedVersionId):(instrument.versionIds?.length?get('institutionalNormVersions/'+instrument.versionIds.at(-1)):null);
    const prevVer=prevVerRaw?effectiveVersion(prevVerRaw,instrument):null;
    const requestedOfficialVersion=Object.hasOwn(input,'officialVersionNumber')?validateOfficialVersionNumber(input.officialVersionNumber):validateOfficialVersionNumber(draft.officialVersionNumber||null);
+   const effectiveApprovedOn=Object.hasOwn(input,'approvedOn')?validateOptionalCivilDate(input.approvedOn,Cal):validateOptionalCivilDate(draft.approvedOn||null,Cal);
+   const approvalDateStatus=effectiveApprovedOn?'INFORMED':(draft.approvalReference?'INDETERMINATE':'NOT_APPLICABLE');
    const internalSequenceNumber=nextVersionNumber(prevVer?.internalSequenceNumber||prevVer?.versionNumber||null,changeNature);
    const targetSemver=requestedOfficialVersion||nextVersionNumber(prevVer?.versionNumber||null,changeNature);
    for(const existingId of instrument.versionIds||[]){
@@ -361,11 +371,11 @@ function f4InstitutionalDocumentCatalog_(){
    const nextOrder=Number.isInteger(draft.publicOrder)?draft.publicOrder:instrument.publicOrder;
    const nextAnnex=draft.annexLabel!==undefined?draft.annexLabel:(instrument.annexLabel||null);
    return {
-    c,auth,competence,idx,instrument,draft,prevVer,prevVerRaw,format,changeNature,targetSemver,internalSequenceNumber,officialVersionNumber:requestedOfficialVersion,
+    c,auth,competence,idx,instrument,draft,prevVer,prevVerRaw,format,changeNature,targetSemver,internalSequenceNumber,officialVersionNumber:requestedOfficialVersion,effectiveApprovedOn,approvalDateStatus,
     effectiveAccess,nextParent,nextShortName,nextDesc,nextOrder,nextAnnex,effectivePdf,effectiveUrl,manifestationConfig,uploads:{official:null,minutes:null},
     beforeValue:instrument.title+' · '+(prevVer?'v'+(prevVer.versionNumber||'1.0'):'Rascunho sem publicação'),
     value:instrument.title+' · Publicar versão v'+targetSemver+' ('+changeNature+') · acesso '+effectiveAccess,
-    documentHash:hash({instrumentHash:hash(instrument),action:input.action,draftRevision:draft.draftRevision,targetSemver,internalSequenceNumber,officialVersionNumber:requestedOfficialVersion,changeNature,format,effectiveAccess,nextParent,nextShortName,nextOrder,nextAnnex,manifestationConfig,contentSha256:draft.contentSha256||null,officialSha256:effectivePdf?.sha256||null,effectiveUrl,effectiveFrom:draft.effectiveFrom})
+    documentHash:hash({instrumentHash:hash(instrument),action:input.action,draftRevision:draft.draftRevision,targetSemver,internalSequenceNumber,officialVersionNumber:requestedOfficialVersion,approvedOn:effectiveApprovedOn,approvalDateStatus,changeNature,format,effectiveAccess,nextParent,nextShortName,nextOrder,nextAnnex,manifestationConfig,contentSha256:draft.contentSha256||null,officialSha256:effectivePdf?.sha256||null,effectiveUrl,effectiveFrom:draft.effectiveFrom})
    };
   }
 
@@ -405,6 +415,7 @@ function f4InstitutionalDocumentCatalog_(){
     summary:p.draft.summary,
     effectiveFrom:p.draft.effectiveFrom,
     approvalReference:p.draft.approvalReference,
+    approvedOn:p.draft.approvedOn||null,
     publicUrl:p.draft.publicUrl,
     structuredContent:p.draft.structuredContent,
     contentSha256:p.draft.contentSha256,
@@ -470,7 +481,7 @@ function f4InstitutionalDocumentCatalog_(){
     draftRevision:prevRev+1,
     title:d.title,shortName:d.shortName,description:d.description,accessLevel:d.accessLevel,publicOrder:d.publicOrder,
     publicSlug:d.publicSlug,parentDocumentId:d.parentDocumentId,annexLabel:d.annexLabel,canonicalFormat:d.canonicalFormat,
-    changeNature:d.changeNature,...(d.officialVersionNumber?{officialVersionNumber:d.officialVersionNumber}:{}),summary:d.summary,effectiveFrom:d.effectiveFrom,approvalReference:d.approvalReference,
+    changeNature:d.changeNature,...(d.officialVersionNumber?{officialVersionNumber:d.officialVersionNumber}:{}),summary:d.summary,effectiveFrom:d.effectiveFrom,approvalReference:d.approvalReference,approvedOn:d.approvedOn||null,
     publicUrl:d.publicUrl,structuredContent:d.structuredContent,contentSha256:d.contentSha256,
     officialFile:draftFile,manifestationConfig:d.manifestationConfig,
     updatedAt:now,updatedByPersonId:p.competence.personId
@@ -505,7 +516,9 @@ function f4InstitutionalDocumentCatalog_(){
     version:targetVersionLabel,versionNumber:p.targetSemver,internalSequenceNumber:p.internalSequenceNumber,...(p.officialVersionNumber?{officialVersionNumber:p.officialVersionNumber}:{}),changeNature:p.changeNature,
     officialDenomination:d.title||p.instrument.title,shortName:p.nextShortName,description:p.nextDesc,publicOrder:p.nextOrder,editorialRevision:1,
     status:'CURRENT',appliesToEnrollment:false,
-    approvedOn:d.approvalReference?todayDate:null,
+    approvedOn:p.effectiveApprovedOn||null,
+    approvalDateStatus:p.approvalDateStatus,
+    evidenceRecordedAt:d.approvalReference?now:null,
     approvalReference:d.approvalReference||null,
     effectiveFrom:d.effectiveFrom,
     submittedAt:d.updatedAt||now,publishedAt:now,
@@ -535,7 +548,7 @@ function f4InstitutionalDocumentCatalog_(){
     sourceWrites.push({path:'institutionalNormApprovals/'+approvalId,kind:'set',data:{
      schemaVersion:'institutional-norm-approval-v2',
      id:approvalId,normId:versionId,instrumentId:p.instrument.id,version:targetVersionLabel,
-     active:true,immutableVersionRef:immutableRef,approvedOn:todayDate,effectiveFrom:d.effectiveFrom,
+     active:true,immutableVersionRef:immutableRef,approvedOn:p.effectiveApprovedOn||null,approvalDateStatus:p.approvalDateStatus,effectiveFrom:d.effectiveFrom,
      formalReference:d.approvalReference,minutesEvidence:null,sourceUpdateId:null,recordedAt:now,
      meaning:'DOCUMENTARY_APPROVAL_RECORD_NOT_AUTOMATED_VOTE'
     }});
