@@ -70,9 +70,15 @@ function setupMinutes({withParam=true,paramHours=72,autoArchiveFlag=true}={}){
  d['memberAuthzPolicies/PEOPLE_POLICY'].targets.allowedResources=['institutionalDirectory/governance'];
  d['memberAuthzPolicies/DIR_PRES']={...p,id:'DIR_PRES',expiresAt:farExp,capabilities:['INSTITUTIONAL_DIRECTORY_READ'],actorSelector:{kind:'ROLE',roleKey:'PRESIDENTE',group:'DIRETORIA',actorScope:'PRESIDENCIA'},targets:{...p.targets,allowedPersons:['PES-000002'],allowedResources:['institutionalDirectory/governance']},fieldMasks:{INSTITUTIONAL_DIRECTORY_READ:['summary','fields','provenance','issues','canonical']}};
  d['memberAuthzPolicies/SELF_ADMIN']={...p,id:'SELF_ADMIN',expiresAt:farExp,proofKind:'SELF',capabilities:['MEMBER_OWN_STATUS_READ'],actorSelector:{kind:'SELF'},targets:{ownPerson:true,allowedPersons:['PES-000001'],allowedTargetScopes:[],allowedBoards:[],allowedRoles:[],allowedResources:['memberCurrentStates/PES-000001']},fieldMasks:{MEMBER_OWN_STATUS_READ:['idPessoa','state']}};
- d['memberAuthzPolicies/SELF_PRES']={...p,id:'SELF_PRES',expiresAt:farExp,proofKind:'SELF',capabilities:['MEMBER_OWN_STATUS_READ'],actorSelector:{kind:'SELF'},targets:{ownPerson:true,allowedPersons:['PES-000002'],allowedTargetScopes:[],allowedBoards:[],allowedRoles:[],allowedResources:['memberCurrentStates/PES-000002']},fieldMasks:{MEMBER_OWN_STATUS_READ:['idPessoa','state']}};
+ d['memberAuthzPolicies/SELF_PRES']={...p,id:'SELF_PRES',expiresAt:farExp,proofKind:'SELF',capabilities:['MEMBERS_SELF_READ'],actorSelector:{kind:'SELF'},targets:{ownPerson:true,allowedPersons:['PES-000002'],allowedTargetScopes:[],allowedBoards:[],allowedRoles:[],allowedResources:['memberCurrentStates/PES-000002']},fieldMasks:{MEMBERS_SELF_READ:['idPessoa','state','egressEndsAtExclusive']}};
+ if(d['memberOperationalConfig/portal']?.selfReadPolicy){
+  const sp=d['memberOperationalConfig/portal'].selfReadPolicy;
+  sp.issuedAt=new Date(now-3600000);sp.expiresAt=farExp;
+  const spDoc=d['memberAuthzPolicies/'+sp.policyId];
+  if(spDoc){spDoc.issuedAt=sp.issuedAt;spDoc.expiresAt=farExp;spDoc.revision=sp.policyRevision;if(!spDoc.targets.ownPerson)spDoc.targets.allowedPersons=[...new Set([...(spDoc.targets.allowedPersons||[]),'PES-000001','PES-000002'])];}
+ }
  d['institutionalDirectoryControl/current'].policyIds=['PEOPLE_POLICY','DIR_PRES'];
- d['memberOperationalConfig/portal'].policyIds=['PEOPLE_POLICY','DIR_PRES','SELF_ADMIN','SELF_PRES'];
+ d['memberOperationalConfig/portal'].policyIds=[...new Set([...(d['memberOperationalConfig/portal'].policyIds||[]),'PEOPLE_POLICY','DIR_PRES','SELF_ADMIN','SELF_PRES'])];
  d['institutionalGovernanceControl/current']={
   schemaVersion:'institutional-governance-control-v1',projectId:PROJECT,resource:'institutionalGovernanceDrafts/current',commandType:'institutional.governance.draft.save',executor:EXEC,
   enabled:true,publicationEnabled:false,formalApprovalEnabled:false,minutesV1Enabled:true,minutesAbsentAckAutoArchiveEnabled:autoArchiveFlag,
@@ -435,4 +441,72 @@ test('preview and execute on minute with existing PDF attachment throw NO_EFFECT
  a.equal(updated.state,'COMPLETED');
  const rAfter=h.docs['institutionalGovernanceDrafts/current'].records.find(x=>x.id===created.recordId);
  a.equal(rAfter.attachments[0].caption,'Lista de presença assinada');
+});
+
+test('mark(ACKNOWLEDGE_NORM, MARK_READ, MARK_ALL_READ) preserves pendingMinuteNotices including historical minutes without notifications',()=>{
+ const h=setupMinutes();
+ const selfSp=h.docs['memberAuthorityControl/MEMBERS'].selfReadPolicy;
+ h.docs['memberAuthzPolicies/SELF_PRES']={
+  ...h.docs['memberAuthzPolicies/SELF_PRES'],
+  issuedAt:selfSp.issuedAt,expiresAt:new Date(h.now+3600000*240),revision:1,
+  capabilities:['MEMBERS_SELF_READ'],fieldMasks:selfSp.fieldMasks,
+  targets:{ownPerson:true,allowedPersons:['PES-000002'],allowedTargetScopes:[],allowedBoards:[],allowedRoles:[],allowedResources:['memberCurrentStates/PES-000002']}
+ };
+ selfSp.policyId='SELF_PRES';selfSp.policyRevision=1;selfSp.expiresAt=new Date(h.now+3600000*240);
+ // Seed a historical IN_REVIEW minute WITHOUT any memberNotifications docs
+ const histId='GOV_'+'d'.repeat(32);
+ const comp={boardId:'DIR-001',boardName:'B',boardRevision:1,date:'2026-11-04',people:[{personId:'PES-000001',name:'Admin',functions:[{id:'V1',roleKey:'DIRETOR_ADMINISTRATIVO',scopeKey:'ADMINISTRACAO',revision:1}]},{personId:'PES-000002',name:'Pres',functions:[{id:'V2',roleKey:'PRESIDENTE',scopeKey:'PRESIDENCIA',revision:1}]}]};
+ h.docs['institutionalGovernanceDrafts/current']={
+  schemaVersion:'institutional-governance-drafts-v1',revision:2,
+  records:[{id:histId,revision:2,title:'Ata Histórica',meetingDate:'2026-11-04',body:'Body hist',sourceRecordId:null,sourceHash:null,references:[],minutes:{number:'HIST-001',meetingType:'Ordinária',boardId:'DIR-001',startTime:'19:00',endTime:'20:00',location:'S',modality:'REMOTE',agenda:'A',decisions:'D',outcomes:'O',access:'BOARD',rectifiesId:null,state:'IN_REVIEW',contentRevision:1,composition:comp,attendance:[{personId:'PES-000001',presence:'PRESENT'},{personId:'PES-000002',presence:'ABSENT'}],manifestations:[],submitted:{contentHash:'a'.repeat(64),contentRevision:1,at:h.now-10000,personId:'PES-000001'},ackDeadline:null,archive:null}}]
+ };
+ // Seed an active norm notice requiring acknowledgment + 1 unread generic notification for PES-000002
+ const nId='NNOT_'+'a'.repeat(24);
+ h.docs['institutionalNormNoticeIndex/active']={schemaVersion:'institutional-norm-notice-index-v1',noticeIds:[nId]};
+ h.docs['institutionalNormNotices/'+nId]={schemaVersion:'institutional-norm-notice-v1',id:nId,instrumentId:'REG',instrumentTitle:'Regimento',versionId:'V3',versionLabel:'V3',officialDenomination:'Regimento V3',operationKind:'NORMATIVE_UPDATE',summary:'Resumo',approvedOn:'2026-11-26',effectiveFrom:'2026-11-26',publishedAt:h.now-5000,publicUrl:'',active:true,requiresAcknowledgment:true};
+ const notifId='f'.repeat(32);
+ h.docs['memberNotifications/'+notifId]={schemaVersion:'member-notification-v1',id:notifId,personId:'PES-000002',revision:1,event:'SYNTHETIC_INFO',title:'Aviso',body:'Corpo',targetRoute:'minha-situacao',category:'INFO',read:false,readAt:null,createdAt:h.now-2000,operationId:null,metadata:{}};
+ h.docs['memberNotificationIndexes/PES-000002']={schemaVersion:'member-notification-index-v2',id:'PES-000002',personId:'PES-000002',revision:1,unreadCount:1,notificationIds:[notifId],updatedAt:h.now-2000};
+
+ const runMark=(params)=>JSON.parse(h.domain.run('(x)=>{nodeIdentity({uid:"CF_PRES",expiresAt:x.now+3600000});return f4Firestore_().connect(nodeConfig).transaction(tx=>f4MemberNotifications_().mark(tx,nodeActor,x.params,x.now));}',{now:h.now+1000,params}));
+
+ // 1. ACKNOWLEDGE_NORM must preserve pendingMinuteNotices
+ const rAck=runMark({action:'ACKNOWLEDGE_NORM',noticeId:nId});
+ a.equal(rAck.pendingNormNotices,undefined);
+ a.equal(rAck.pendingMinuteNotices.length,1);
+ a.equal(rAck.pendingMinuteNotices[0].minuteId,histId);
+
+ // 2. MARK_READ must preserve pendingMinuteNotices
+ const rOne=runMark({action:'MARK_READ',notificationId:notifId});
+ a.equal(rOne.unreadCount,0);
+ a.equal(rOne.pendingMinuteNotices.length,1);
+ a.equal(rOne.pendingMinuteNotices[0].minuteId,histId);
+
+ // 3. MARK_ALL_READ must preserve pendingMinuteNotices
+ const rAll=runMark({action:'MARK_ALL_READ',expectedRevision:rOne.revision});
+ a.equal(rAll.unreadCount,0);
+ a.equal(rAll.pendingMinuteNotices.length,1);
+ a.equal(rAll.pendingMinuteNotices[0].minuteId,histId);
+});
+
+test('evaluate preserves COMPLETED_EARLY even after dueAt when all absents acknowledged before deadline',()=>{
+ const h=setupMinutes();
+ h.runMinute('CF_ADMIN',h.now,h.baseInput([{personId:'PES-000001',presence:'PRESENT'},{personId:'PES-000002',presence:'ABSENT'}],{submitAfterSave:true}));
+ let v=h.docs['institutionalGovernanceDrafts/current'],r=v.records[0];
+ h.runMinute('CF_ADMIN',h.now+1000,{action:'APPROVE_SIGN',id:r.id,expectedRevision:v.revision,expectedRecordRevision:r.revision,reason:'',excerpt:''});
+ v=h.docs['institutionalGovernanceDrafts/current'];r=v.records[0];
+ const dueAt=r.minutes.ackDeadline.dueAt;
+ h.runMinute('CF_PRES',h.now+2000,{action:'ACKNOWLEDGE',id:r.id,expectedRevision:v.revision,expectedRecordRevision:r.revision,reason:'',excerpt:''});
+ r=h.docs['institutionalGovernanceDrafts/current'].records[0];
+ a.ok(r.minutes.ackDeadline.completedEarlyAt,'completedEarlyAt must be recorded');
+
+ // Evaluate STRICTLY AFTER dueAt!
+ const evAfter=JSON.parse(h.domain.run('(x)=>f4InstitutionalMinutes_().evaluate(x.r,x.now,"PES-000001",true)',{r,now:dueAt+60000}));
+ a.equal(evAfter.deadlineState,'COMPLETED_EARLY');
+ a.equal(evAfter.archiveEligible,true);
+ a.deepEqual(evAfter.pendingNames,[]);
+ const cands=JSON.parse(h.domain.run('(x)=>f4MinuteAutomation_().candidates(p=>nodeTx.get(p).data(),{config:nodeConfig,clock:()=>x.now})',{now:dueAt+60000}));
+ a(!cands.includes(r.id),'completed-early minute must not be queued for auto-archive');
+ const autoRes=h.autoArchive(r.id,dueAt+60000);
+ a.equal(autoRes.state,'COMPLETED_BY_MANIFESTATIONS');
 });

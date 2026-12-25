@@ -388,6 +388,7 @@ function f4MemberNotifications_(){
  }
  function mark(tx,identity,params,now){
   const get=p=>tx.get(p).data(),person=ownPerson(get,identity,now);
+  const minuteNotices=pendingMinuteNotices(get,identity,now);
   if(params?.action==='ACKNOWLEDGE_NORM'){
    C.exact(params,['action','noticeId']);
    N(C.op(params.noticeId)||C.id(params.noticeId),'COMMAND_PAYLOAD_INVALID');
@@ -399,7 +400,7 @@ function f4MemberNotifications_(){
    if(!existing){
     tx.set(ackPath,{schemaVersion:'institutional-norm-acknowledgment-v1',id:ackId,noticeId:notice.id,instrumentId:notice.instrumentId,versionId:notice.versionId,personId:person,actorUid:identity.uid,at:now,meaning:'ACKNOWLEDGMENT_NOT_APPROVAL_OR_WAIVER'});
    }
-   return {...view(items,person,now,ix.revision,remaining),acknowledgedNotice:{noticeId:notice.id,ackId,at:existing?existing.at:now,replay:!!existing,meaning:'ACKNOWLEDGMENT_NOT_APPROVAL_OR_WAIVER'}};
+   return {...view(items,person,now,ix.revision,remaining,minuteNotices),acknowledgedNotice:{noticeId:notice.id,ackId,at:existing?existing.at:now,replay:!!existing,meaning:'ACKNOWLEDGMENT_NOT_APPROVAL_OR_WAIVER'}};
   }
   const all=params?.action==='MARK_ALL_READ';
   C.exact(params,all?['action','expectedRevision']:['action','notificationId']);
@@ -420,7 +421,7 @@ function f4MemberNotifications_(){
   });
   const changed=count>0||ix.unreadCount!==unreadCount;
   if(changed)tx.set('memberNotificationIndexes/'+person,{...ix,revision:ix.revision+1,updatedAt:now,unreadCount:unreadCount-count});
-  return view(updated,person,now,ix.revision+(changed?1:0),notices);
+  return view(updated,person,now,ix.revision+(changed?1:0),notices,minuteNotices);
  }
  return {plan,source,render,consumer,delivery,emit,emitWithOverlay,notificationIdFor,resolveByIds,resolveMatching,readAuthorized,mark,normAckId,brand,message,welcomeContext,pendingMinuteNotices};
 }

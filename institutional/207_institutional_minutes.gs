@@ -48,7 +48,7 @@ function f4InstitutionalMinutes_(){
   const m=r.minutes,people=m.composition?.people||[],attendance=m.attendance||[],manifs=m.manifestations||[];
   const expectedHash=m.submitted?.contentHash||null;
   const dl=m.ackDeadline||null;
-  const deadlineElapsed=!!(dl&&!dl.suspendedAt&&now>=dl.dueAt);
+  const deadlineElapsed=!!(dl&&!dl.suspendedAt&&!dl.completedEarlyAt&&now>=dl.dueAt);
   const validManif=(pid,action)=>manifs.find(x=>x.personId===pid&&x.contentRevision===m.contentRevision&&x.action===action&&(!expectedHash||!x.contentHash||x.contentHash===expectedHash))||null;
   const hasOpenCorrection=manifs.some(x=>x.action==='REQUEST_CORRECTION'&&x.contentRevision===m.contentRevision);
   const board=people.map(p=>{
@@ -72,8 +72,8 @@ function f4InstitutionalMinutes_(){
   }else if(m.state==='IN_REVIEW'){
    if(absentRows.length===0)deadlineState='NOT_APPLICABLE';
    else if(dl?.suspendedAt||hasOpenCorrection)deadlineState='SUSPENDED';
-   else if(dl&&now>=dl.dueAt)deadlineState='EXPIRED';
    else if(allAbsentAcked)deadlineState=dl?'COMPLETED_EARLY':'NOT_APPLICABLE';
+   else if(dl&&now>=dl.dueAt)deadlineState='EXPIRED';
    else if(!dl)deadlineState='NOT_STARTED';
    else deadlineState='RUNNING';
   }
