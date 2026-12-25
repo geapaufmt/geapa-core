@@ -91,7 +91,7 @@ function setupMinutes({withParam=true,paramHours=72,autoArchiveFlag=true}={}){
    nodeIdentity({uid:x.uid,expiresAt:x.clock+3600000});
    const G=f4InstitutionalGovernance_();
    return f4Firestore_().connect(nodeConfig).transaction(tx=>{
-    const o={config:nodeConfig,identity:nodeActor,clock:()=>x.clock,operationId:x.opId,renderDocument:(r)=>({renderer:r.minutes.documentLayoutVersion,sourceHash:r.minutes.archive.contentHash,sha256:'b'.repeat(64),size:100,storage:'ON_DEMAND',objectName:null,bucket:null})};
+    const o={config:nodeConfig,identity:nodeActor,clock:()=>x.clock,operationId:x.opId,stageAttachment:(f,id,ver,pid)=>({fileId:'f'.repeat(32),documentId:id,documentVersion:ver,name:f.name,mime:f.mime,size:Math.floor(f.base64.length*3/4),sha256:f.sha256,origin:f.origin,actorPersonId:pid,addedAt:x.clock,objectName:'act-dev/'+'f'.repeat(32),bucket:'syn-bucket',storage:'PRIVATE_STORAGE'}),renderDocument:(r)=>({renderer:r.minutes.documentLayoutVersion,sourceHash:r.minutes.archive.contentHash,sha256:'b'.repeat(64),size:100,storage:'ON_DEMAND',objectName:null,bucket:null})};
     const q=G.preview(tx,o,x.input);
     const req={operationId:x.opId,input:x.input,documentHash:q.documentHash,epoch:q.epoch,controlRevision:q.controlRevision,validUntil:q.validUntil};
     return G.execute(tx,o,{...req,digest:G.digest(nodeConfig,x.uid,req)});
@@ -395,4 +395,44 @@ test('Rafael-like expired policy exposes authUnavailable in read & pendingMinute
  h.runMinute('CF_ADMIN',h.now+2000,{action:'APPROVE_SIGN',id:r.id,expectedRevision:v.revision,expectedRecordRevision:r.revision,reason:'',excerpt:''});
  const govAdminMine=h.readGov('CF_ADMIN',h.now+3000,{query:'',meetingType:'',boardId:'',state:'',from:'',to:'',normVersionId:'',page:1,section:'minutes',bucket:'mine'});
  a.equal(govAdminMine.records.length,0);
+});
+
+test('preview and execute on minute with existing PDF attachment throw NO_EFFECTIVE_CHANGE (never SCHEMA_INVALID) and allow caption updates; CANONICAL_ERROR_CODES includes new minute codes',()=>{
+ const {CANONICAL_ERROR_CODES}=require('../src/projection-telemetry.cjs');
+ a(CANONICAL_ERROR_CODES.has('ACK_DEADLINE_EXPIRED'),'CANONICAL_ERROR_CODES must include ACK_DEADLINE_EXPIRED');
+ a(CANONICAL_ERROR_CODES.has('NO_EFFECTIVE_CHANGE'),'CANONICAL_ERROR_CODES must include NO_EFFECTIVE_CHANGE');
+
+ const h=setupMinutes();
+ h.docs['institutionalGovernanceControl/current'].documentFilesEnabled=true;
+ const pdfBytes=Buffer.from('%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n','utf8');
+ const pdfHash=crypto.createHash('sha256').update(pdfBytes).digest('hex');
+ const att=[{personId:'PES-000001',presence:'PRESENT'},{personId:'PES-000002',presence:'ABSENT'}];
+ const createInput={
+  ...h.baseInput(att),
+  attachments:[{name:'ata-anexo.pdf',mime:'application/pdf',base64:pdfBytes.toString('base64'),sha256:pdfHash,origin:'LOCAL_UPLOAD',caption:''}]
+ };
+ const created=h.runMinute('CF_ADMIN',h.now,createInput);
+ const v=h.docs['institutionalGovernanceDrafts/current'],r=v.records.find(x=>x.id===created.recordId);
+ a.equal(r.attachments.length,1);
+ const fileId=r.attachments[0].fileId;
+
+ // Preview unchanged draft with existing attachment MUST throw NO_EFFECTIVE_CHANGE (NOT SCHEMA_INVALID)
+ const unchanged={
+  ...h.baseInput(att,{id:r.id,expectedRevision:v.revision,expectedRecordRevision:r.revision}),
+  attachments:[{fileId,caption:''}]
+ };
+ a.throws(
+  ()=>h.domain.run('(x)=>f4InstitutionalGovernance_().preview(nodeTx,{config:nodeConfig,identity:nodeActor,clock:()=>x.now,operationId:"b".repeat(32)},x.input)',{now:h.now+1000,input:unchanged}),
+  err=>err.code==='NO_EFFECTIVE_CHANGE'||/NO_EFFECTIVE_CHANGE/.test(err.message||'')
+ );
+
+ // Changing ONLY the attachment caption MUST succeed in preview & execute
+ const captionChanged={
+  ...h.baseInput(att,{id:r.id,expectedRevision:v.revision,expectedRecordRevision:r.revision}),
+  attachments:[{fileId,caption:'Lista de presença assinada'}]
+ };
+ const updated=h.runMinute('CF_ADMIN',h.now+2000,captionChanged);
+ a.equal(updated.state,'COMPLETED');
+ const rAfter=h.docs['institutionalGovernanceDrafts/current'].records.find(x=>x.id===created.recordId);
+ a.equal(rAfter.attachments[0].caption,'Lista de presença assinada');
 });

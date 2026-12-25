@@ -36,7 +36,7 @@ function f4InstitutionalMinutes_(){
  function contentSignature(r){
   const p=payload(r);
   const refs=(p.references||[]).map(x=>({label:x.label,url:x.url,sha256:x.sha256||'',targetId:x.targetId??null,evidence:x.evidence}));
-  const atts=(p.attachments||[]).map(a=>({sha256:a.sha256,name:a.name,mime:a.mime,size:a.size,origin:a.origin,caption:a.caption||''}));
+  const atts=(p.attachments||[]).map(a=>{const f=a.existing||a.upload||a;const size=Number.isInteger(f.size)?f.size:(typeof f.base64==='string'?Utilities.base64Decode(f.base64).length:0);return {sha256:f.sha256||'',name:f.name||'',mime:f.mime||'',size,origin:f.origin||'',caption:a.caption!==undefined?a.caption:(f.caption||'')};});
   const doc=p.documentaryEvidence?{modality:p.documentaryEvidence.modality,documentDate:p.documentaryEvidence.documentDate,documentDatePrecision:p.documentaryEvidence.documentDatePrecision,documentAuthors:p.documentaryEvidence.documentAuthors,sourceDescription:p.documentaryEvidence.sourceDescription,sourceSha256:p.documentaryEvidence.sourceSha256,relations:(p.documentaryEvidence.relations||[]).map(l=>({normVersionId:l.normVersionId,expectedNormRevision:l.expectedNormRevision,expectedNormHash:l.expectedNormHash,relation:l.relation,evidence:l.evidence}))}:null;
   const mins=Object.fromEntries(Object.entries(p.minutes).filter(([k])=>!['contentRevision','writerPersonId'].includes(k)));
   return hash({title:p.title,meetingDate:p.meetingDate,body:p.body,sourceRecordId:p.sourceRecordId,sourceHash:p.sourceHash,references:refs,attachments:atts,documentaryEvidence:doc,minutes:mins});
