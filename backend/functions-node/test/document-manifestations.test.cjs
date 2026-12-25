@@ -1331,3 +1331,19 @@ test('Core Codex fixes: 3C-R01 voluntary actions, 3C-R03 App Check fail-closed, 
   const stSrc = fs.readFileSync(path.resolve(__dirname, '../src/storage-transfer.cjs'), 'utf8');
   a.ok(stSrc.indexOf('store.beforeWrites=verifyBeforeWrites') < stSrc.indexOf("phase('acquire'"), 'storage-transfer must arm beforeWrites before acquire lease transaction');
 });
+
+test('Item 11.4: Atas signing, acknowledgment, reading and archive stay allowed under pending blocking Termos', () => {
+  a.equal(isFastAllowed('institutionalGovernanceAttachment', {}), true);
+  a.equal(isFastAllowed('institutionalGovernanceDocument', {}), true);
+  for (const act of ['APPROVE_SIGN', 'ACKNOWLEDGE', 'REQUEST_CORRECTION', 'OBSERVE', 'ARCHIVE']) {
+    a.equal(isFastAllowed('institutionalGovernancePreview', { input: { action: act } }), true, `preview ${act} must stay allowed`);
+    a.equal(isFastAllowed('institutionalGovernanceExecute', { input: { action: act } }), true, `execute ${act} must stay allowed`);
+  }
+  a.equal(isFastAllowed('institutionalGovernancePreview', { input: { minutes: {} } }), false, 'non-essential draft creation remains gated');
+  a.equal(isFastAllowed('institutionalGovernanceExecute', { input: { action: 'SUBMIT' } }), false, 'non-essential minute submission remains gated');
+  a.equal(isFastAllowed('institutionalGovernanceExecute', { input: { action: 'BP_OPEN' } }), false, 'unrelated board procedure remains gated');
+  a.equal(isFastAllowed('actRead', { route: '/admin/gestao-institucional', params: { section: 'governance' } }), true, 'reading Atas list remains allowed under pending blocking Termos');
+  a.equal(isFastAllowed('actRead', { route: '/admin/gestao-institucional', params: { section: 'norms' } }), true, 'reading norms/policies remains allowed under pending blocking Termos');
+  a.equal(isFastAllowed('actRead', { route: '/admin/gestao-institucional', params: { section: 'identity' } }), false, 'identity section remains gated');
+  a.equal(isFastAllowed('actRead', { route: '/admin/gestao-institucional', params: { section: 'parameters' } }), false, 'parameters section remains gated');
+});

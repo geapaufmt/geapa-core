@@ -874,7 +874,7 @@ function f4DocumentManifestationGate_(){
   'privacyGovSelfRequestList','privacyGovSelfRequestSubmit','privacyGovAdminSummary','privacyGovRequestCreate','privacyGovRequestUpdate','privacyGovIncidentCreate','privacyGovIncidentUpdate',
   'status','recover','memberStatus','memberRecover','storageStatus','storageNotice',
   'institutionalNormStatus','institutionalNormAttachment',
-  'institutionalRegistryStatus','institutionalGovernanceStatus','institutionalParameterStatus','institutionalVisibilityStatus','institutionalStatus',
+  'institutionalRegistryStatus','institutionalGovernanceStatus','institutionalGovernanceAttachment','institutionalGovernanceDocument','institutionalParameterStatus','institutionalVisibilityStatus','institutionalStatus',
   'editorialStatus','memberCourseCatalogStatus','memberBindingStatus','projectionStatus',
   'memberEnrollmentOpen','memberEnrollmentRead','memberEnrollmentPrepare'
  ];
@@ -1007,12 +1007,14 @@ function f4DocumentManifestationGate_(){
  function isFastAllowed(action,request){
   if(ALWAYS_ALLOWED_SET.has(action))return true;
   if(action==='actRead'&&ACT_READ_SET.has(request?.route))return true;
+  if(action==='actRead'&&request?.route==='/admin/gestao-institucional'&&['governance','norms'].includes(request?.params?.section))return true;
   if(action==='projectionRecover'){
    const vid=request?.viewId;
    if(ESSENTIAL_PROJECTION_VIEW_EXACT.includes(vid)||(/^activity_[A-Za-z0-9_-]{1,128}$/.test(vid||'')))return true;
    return false;
   }
   if((action==='institutionalNormPreview'||action==='institutionalNormExecute')&&request?.input?.action==='NORM_UPDATE_CONTEST')return true;
+  if((action==='institutionalGovernancePreview'||action==='institutionalGovernanceExecute')&&['APPROVE_SIGN','ACKNOWLEDGE','REQUEST_CORRECTION','OBSERVE','ARCHIVE'].includes(request?.input?.action))return true;
   if(action==='memberPrepare'){
    const r=request?.route;
    if(MEMBER_SELF_ROUTE_SET.has(r)){
