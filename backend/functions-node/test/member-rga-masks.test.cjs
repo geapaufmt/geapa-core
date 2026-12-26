@@ -29,9 +29,10 @@ test('f4MemberRga_: parses UFMT 12-digit and alphanumeric RGAs, preserves leadin
     const overlap = R.masksOverlap('######801###', '2024##801###');
     const disjoint = R.masksOverlap('######801###', '######802###');
     const sample = R.testMask(() => null, () => [], { institution: 'UFMT', campus: 'Sinop', mask: '######801###', sampleRga: '202411801007' });
-    const semOk = R.extractEntrySemester('202411801007', { rga: '202411801007' });
-    const semInvalid = R.extractEntrySemester('202451801007', { rga: '202451801007' });
-    return { ufmt, zero, alpha, mask, overlap, disjoint, sample, semOk, semInvalid };
+    const semOk = R.extractEntrySemester('202411801007', { rga: '202411801007', institution: 'UFMT', mask: '######801###' });
+    const semNoInst = R.extractEntrySemester('202411801007', { rga: '202411801007' });
+    const semInvalid = R.extractEntrySemester('202451801007', { rga: '202451801007', institution: 'UFMT', mask: '######801###' });
+    return { ufmt, zero, alpha, mask, overlap, disjoint, sample, semOk, semNoInst, semInvalid };
   }`, {}));
 
   assert.equal(res.ufmt.validFormat, true);
@@ -47,6 +48,7 @@ test('f4MemberRga_: parses UFMT 12-digit and alphanumeric RGAs, preserves leadin
   assert.equal(res.sample.valid, true);
   assert.equal(res.sample.sampleTest.matchesCandidate, true);
   assert.equal(res.semOk, '2024/1');
+  assert.equal(res.semNoInst, null);
   assert.equal(res.semInvalid, null);
 });
 

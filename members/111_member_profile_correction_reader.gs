@@ -24,14 +24,20 @@ function f4MemberProfileCorrectionReader_({config,identity,clock=Date.now,auditC
   const dynamic=!self&&source.targets.commandScopes?.includes('PROFILE_CORRECTION_CURRENT_MEMBERS'),persons=self?[actor.binding.idPessoa]:dynamic?null:source.targets.allowedPersons.length?source.targets.allowedPersons:f4ExecutionEnvironment_().production?[]:null;
   return {actor,source,persons,dynamic,mask:self?W.fields:W.fields.filter(f=>source.fieldMasks[cap].includes(f)),expires:Math.min(identity.expiresAt,C.ms(source.expiresAt),C.ms(actor.state.validUntil)),technical:false};
  }
+ function resolveAcadLabel(get,personId){
+  if(typeof f4MemberRga_!=='function')return 'Código de identificação acadêmica';
+  const priv=get('memberPrivateProfiles/'+personId);
+  const course=priv?.courseId?get('memberCourseCatalog/'+priv.courseId):null;
+  return f4MemberRga_().resolveAcademicIdNomenclature(get,{course}).label;
+ }
  function dto(get,v,reveal){
-  const privateField=['cpf','rga','birthDate'].includes(v.field),mask=x=>x==null?'':privateField?'••••'+String(x).slice(-2):String(x),identity=get('memberIdentities/'+v.personId),portalProf=get('memberPortalProfiles/'+v.personId);
+  const privateField=['cpf','rga','birthDate'].includes(v.field),acadLabel=resolveAcadLabel(get,v.personId),mask=x=>x==null?'':privateField?'••••'+String(x).slice(-2):String(x),identity=get('memberIdentities/'+v.personId),portalProf=get('memberPortalProfiles/'+v.personId);
   N(identity?.idPessoa===v.personId,'RECONCILIATION_REQUIRED');
   const social=typeof portalProf?.socialName==='string'?portalProf.socialName.trim():'';
   const personObj=social
    ?{nomeExibicao:social,socialName:social,everydayName:f4MemberNames_().everydayName({socialName:social}),...(identity.institutionalCode?{institutionalCode:identity.institutionalCode}:{}),rgaMascarado:'',emailMascarado:''}
    :{nomeExibicao:identity.displayName,...(Object.hasOwn(identity,'givenNames')?{givenNames:identity.givenNames,familyNames:identity.familyNames}:{}),everydayName:f4MemberNames_().everydayName(identity),...(identity.institutionalCode?{institutionalCode:identity.institutionalCode}:{}),rgaMascarado:'',emailMascarado:''};
-  return {id:v.id,revision:v.revision,campo:fields[v.field],field:v.field,status:v.status,solicitadoEm:new Date(v.createdAt).toISOString(),valorSolicitadoMascarado:mask(v.proposedValue),pessoa:personObj,requerRevelacao:true,dadosRevelados:reveal,valorAtual:reveal?W.source(get,v.personId,v.field).value:mask(W.source(get,v.personId,v.field).value),valorSolicitado:reveal?v.proposedValue:mask(v.proposedValue),...(reveal?{valorAnterior:v.previousValue,justificativa:v.history[0].reason,historicoDecisoes:v.history.map(h=>({status:h.action,motivoPublico:h.reason,analisadoEm:new Date(h.at).toISOString()})),canAnalyze:!W.terminal.includes(v.status),canApply:['PENDENTE','EM_ANALISE'].includes(v.status)}:{canAnalyze:false,canApply:false})};
+  return {id:v.id,revision:v.revision,campo:fields[v.field],field:v.field,academicIdLabel:acadLabel,status:v.status,solicitadoEm:new Date(v.createdAt).toISOString(),valorSolicitadoMascarado:mask(v.proposedValue),pessoa:personObj,requerRevelacao:true,dadosRevelados:reveal,valorAtual:reveal?W.source(get,v.personId,v.field).value:mask(W.source(get,v.personId,v.field).value),valorSolicitado:reveal?v.proposedValue:mask(v.proposedValue),...(reveal?{valorAnterior:v.previousValue,justificativa:v.history[0].reason,historicoDecisoes:v.history.map(h=>({status:h.action,motivoPublico:h.reason,analisadoEm:new Date(h.at).toISOString()})),canAnalyze:!W.terminal.includes(v.status),canApply:['PENDENTE','EM_ANALISE'].includes(v.status)}:{canAnalyze:false,canApply:false})};
  }
  function read(input){
   C.exact(input,['route','params']);const {route,params}=input;
@@ -43,7 +49,7 @@ function f4MemberProfileCorrectionReader_({config,identity,clock=Date.now,auditC
    const courses=courseIds.map(id=>get('memberCourseCatalog/'+id)).filter(c=>c?.active).map(c=>({id:c.id,name:c.name}));
    const selfIdentity=get('memberIdentities/'+id);
    const selfFields=Object.hasOwn(selfIdentity||{},'givenNames')?W.fields.filter(f=>f!=='displayName'):W.fields.filter(f=>!['givenNames','familyNames'].includes(f));
-   return {ok:true,data:{items,fields:selfFields,courses,personRevision:a.actor.actor.h.revision,validUntil:a.expires}};
+   return {ok:true,data:{items,fields:selfFields,courses,academicIdLabel:resolveAcadLabel(get,id),personRevision:a.actor.actor.h.revision,validUntil:a.expires}};
   });
   const detail=route.endsWith('/detalhe');
   C.exact(params,detail?['idSolicitacao','revelarDados',...(Object.hasOwn(params,'purpose')?['purpose']:[])]:['cursor','status','field']);

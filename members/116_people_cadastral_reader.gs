@@ -189,7 +189,14 @@ function f4PeopleCadastralReader_({config,identity,clock=Date.now,auditClock=clo
    if(mask.includes('contactEmail'))out.contactEmail=priv?.contactEmail??null;
    if(mask.includes('phone'))out.phone=priv?.phone??null;
    if(mask.includes('phoneConfirmationStatus'))out.phoneConfirmationStatus=priv?.phoneConfirmationStatus??null;
-   if(mask.includes('course'))out.course=priv?.courseId?(course?.id===priv.courseId&&typeof course.name==='string'?{id:course.id,name:course.name,shortName:course.shortName||'',institution:course.institution||'',campus:course.campus||'',academicUnit:course.academicUnit||'',level:course.level||'',active:course.active===true}:{id:priv.courseId,name:null,shortName:null,institution:null,campus:null,academicUnit:null,level:null,active:null}):null;
+   if(mask.includes('course')){
+    if(priv?.courseId&&course?.id===priv.courseId&&typeof course.name==='string'){
+     const acadMeta=typeof f4MemberRga_==='function'?f4MemberRga_().resolveAcademicIdNomenclature(get,{course}):{label:'Código de identificação acadêmica'};
+     out.course={id:course.id,name:course.name,shortName:course.shortName||'',institution:course.institution||'',institutionId:course.institutionId||null,academicIdLabel:acadMeta.label,campus:course.campus||'',academicUnit:course.academicUnit||'',level:course.level||'',active:course.active===true};
+    }else{
+     out.course=priv?.courseId?{id:priv.courseId,name:null,shortName:null,institution:null,institutionId:null,academicIdLabel:typeof f4MemberRga_==='function'?f4MemberRga_().DEFAULT_ACADEMIC_ID_DENOMINATION:'Código de identificação acadêmica',campus:null,academicUnit:null,level:null,active:null}:null;
+    }
+   }
    if(mask.includes('entrySemester'))out.entrySemester=priv?.entrySemester??null;
    if(mask.includes('academicReference'))out.academicReference=priv?.academicReference??null;
    if(mask.includes('accountBindingStatus'))out.accountBindingStatus=accountBindingStatus;
