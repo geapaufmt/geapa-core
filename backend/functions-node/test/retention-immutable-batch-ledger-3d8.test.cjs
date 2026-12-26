@@ -23,7 +23,9 @@ Object.assign(process.env, {
 
 const {
   BATCH_SCHEMA,
+  buildLedger,
   buildBatch,
+  writeLedgerFile,
   reconcileLedgerFromTombstones,
   writeLedgerBatchGcs,
   readLedgerBatchesGcs
@@ -31,6 +33,7 @@ const {
 const {
   runIdentifierPurgeCli
 } = require('../scripts/retention-identifier-purge.cjs');
+const { runPostRestoreReconcile } = require('../scripts/retention-post-restore-reconcile.cjs');
 const { runPostRestoreSuppression } = require('../src/retention-prep.cjs');
 const { PROJECT, DEMO } = require('../src/environment.cjs');
 const { Timestamp } = require('firebase-admin/firestore');
@@ -433,4 +436,186 @@ test('7. Tentativa de alteração/exclusão indevida ou adulteração de digest 
   tampered.batchDigest = '0'.repeat(64);
   adapter.objects.set(key, JSON.stringify(tampered));
   await assert.rejects(() => readLedgerBatchesGcs(GCS_URI, { environment: 'DEV', projectId: 'geapa-convergencia-dev', rootPrefix: '', storageAdapter: adapter }), /LEDGER_BATCH_DIGEST_MISMATCH/);
+});
+
+test('8. Supersessão pós-restauração (POST_RESTORE_SUPPRESSION) consolida deterministicamente e divergência ilegal bloqueia ANTES da gravação', async () => {
+  const adapter = makeStrictIamGcsAdapter();
+  const original = makeTombstone('PES-SUP-1', 'RGA', 'op-orig', 1798200700000);
+  await reconcileLedgerFromTombstones({
+    environment: 'DEV',
+    projectId: 'geapa-convergencia-dev',
+    rootPrefix: '',
+    tombstones: [original],
+    gcsUri: GCS_URI,
+    storageAdapter: adapter,
+    now: 1798200700100
+  });
+  assert.equal(adapter.stats.creates, 1);
+
+  const recovery = {
+    ...original,
+    operationId: hex32('op-recovery'),
+    approvalRef: 'POST_RESTORE_SUPPRESSION',
+    purgedAt: 1798200705000,
+    personRevisionAtPurge: 5
+  };
+  const recRes = await reconcileLedgerFromTombstones({
+    environment: 'DEV',
+    projectId: 'geapa-convergencia-dev',
+    rootPrefix: '',
+    tombstones: [recovery],
+    gcsUri: GCS_URI,
+    storageAdapter: adapter,
+    now: 1798200705100
+  });
+  assert.equal(recRes.confirmed, true);
+  assert.equal(recRes.entryCount, 1);
+  assert.equal(adapter.stats.creates, 2);
+
+  const consolidated = await readLedgerBatchesGcs(GCS_URI, {
+    environment: 'DEV',
+    projectId: 'geapa-convergencia-dev',
+    rootPrefix: '',
+    storageAdapter: adapter
+  });
+  assert.equal(consolidated.batchCount, 2);
+  assert.equal(consolidated.ledger.entryCount, 1);
+  assert.equal(consolidated.ledger.entries[0].operationId, recovery.operationId);
+  assert.equal(consolidated.ledger.entries[0].approvalRef, 'POST_RESTORE_SUPPRESSION');
+  assert.equal(consolidated.ledger.entries[0].personRevisionAtPurge, 5);
+
+  // Illegal non-recovery divergence for the same personId_scope MUST fail BEFORE writing to GCS
+  const illegal = {
+    ...original,
+    operationId: hex32('op-illegal'),
+    approvalRef: 'OTHER_APPROVAL_REF',
+    purgedAt: 1798200710000,
+    personRevisionAtPurge: 9
+  };
+  await assert.rejects(
+    () => reconcileLedgerFromTombstones({
+      environment: 'DEV',
+      projectId: 'geapa-convergencia-dev',
+      rootPrefix: '',
+      tombstones: [illegal],
+      gcsUri: GCS_URI,
+      storageAdapter: adapter,
+      now: 1798200710100
+    }),
+    /LEDGER_BATCH_CONFLICT:ENTRY_DIVERGENCE:PES-SUP-1_RGA/
+  );
+  assert.equal(adapter.stats.creates, 2);
+});
+
+test('9. Entradas pré-existentes no ledger local ausentes do GCS são exportadas em lotes imutáveis e confirmadas via read-back', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'geapa-batch-local-export-'));
+  try {
+    const ledgerOut = path.join(tmpDir, 'ledger.json');
+    const localOnly = makeTombstone('PES-LOC-1', 'CPF', 'op-local-1', 1798200800000);
+    const localLedger = buildLedger({
+      environment: 'DEV',
+      projectId: 'geapa-convergencia-dev',
+      rootPrefix: '',
+      entries: [localOnly],
+      exportedAt: 1798200800100
+    });
+    writeLedgerFile(ledgerOut, localLedger);
+
+    const adapter = makeStrictIamGcsAdapter();
+    const newTombstone = makeTombstone('PES-LOC-2', 'RGA', 'op-new-2', 1798200801000);
+    const res = await reconcileLedgerFromTombstones({
+      environment: 'DEV',
+      projectId: 'geapa-convergencia-dev',
+      rootPrefix: '',
+      tombstones: [newTombstone],
+      ledgerOut,
+      gcsUri: GCS_URI,
+      storageAdapter: adapter,
+      now: 1798200801100
+    });
+    assert.equal(res.confirmed, true);
+    assert.equal(res.destinations.gcs.confirmed, true);
+    assert.equal(res.destinations.gcs.batchCount, 2);
+    assert.equal(res.destinations.gcs.entryCount, 2);
+
+    const readBack = await readLedgerBatchesGcs(GCS_URI, {
+      environment: 'DEV',
+      projectId: 'geapa-convergencia-dev',
+      rootPrefix: '',
+      storageAdapter: adapter
+    });
+    assert.equal(readBack.ledger.entryCount, 2);
+    assert.equal(readBack.ledger.ledgerDigest, res.destinations.gcs.ledgerDigest);
+    assert.deepEqual(
+      readBack.ledger.entries.map(e => e.id),
+      ['PES-LOC-1_CPF', 'PES-LOC-2_RGA']
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('10. Transição de formato preserva ledger único legado existente antes e depois de novos lotes imutáveis', async () => {
+  const adapter = makeStrictIamGcsAdapter();
+  const legacyEntry = makeTombstone('PES-LEG-1', 'RGA', 'op-legacy-1', 1798200900000);
+  const legacyLedger = buildLedger({
+    environment: 'DEV',
+    projectId: 'geapa-convergencia-dev',
+    rootPrefix: '',
+    entries: [legacyEntry],
+    exportedAt: 1798200900100
+  });
+  const legacyKey = 'portal-geapa-retention-ledger-dev/dev/ledger.json';
+  const legacyBody = JSON.stringify(legacyLedger, null, 2) + '\n';
+  adapter.objects.set(legacyKey, legacyBody);
+
+  // Before any batch exists, readLedgerBatchesGcs reads the legacy single-object ledger
+  const before = await readLedgerBatchesGcs(GCS_URI, {
+    environment: 'DEV',
+    projectId: 'geapa-convergencia-dev',
+    rootPrefix: '',
+    storageAdapter: adapter
+  });
+  assert.equal(before.batchCount, 0);
+  assert.equal(before.legacyEntryCount, 1);
+  assert.deepEqual(before.ledger.entries.map(e => e.id), ['PES-LEG-1_RGA']);
+
+  // Appending a new immutable batch preserves legacy ledger untouched and consolidates both
+  const batchEntry = makeTombstone('PES-NEW-2', 'CPF', 'op-batch-2', 1798200905000);
+  const res = await reconcileLedgerFromTombstones({
+    environment: 'DEV',
+    projectId: 'geapa-convergencia-dev',
+    rootPrefix: '',
+    tombstones: [batchEntry],
+    gcsUri: GCS_URI,
+    storageAdapter: adapter,
+    now: 1798200905100
+  });
+  assert.equal(res.entryCount, 2);
+  assert.equal(res.destinations.gcs.legacyEntryCount, 1);
+  assert.equal(res.destinations.gcs.batchCount, 1);
+  assert.equal(adapter.objects.get(legacyKey), legacyBody);
+  assert.equal(adapter.stats.denied403, 0);
+
+  // runPostRestoreReconcile (dry-run) sees both legacy and new batch entries
+  const emptyDb = {
+    collection: () => ({
+      where() { return this; },
+      async get() { return { docs: [] }; }
+    })
+  };
+  const reconcileReport = await runPostRestoreReconcile({
+    dryRun: true,
+    project: 'geapa-convergencia-dev',
+    environment: 'DEV',
+    rootPrefix: '',
+    gcsUri: GCS_URI,
+    db: emptyDb,
+    storageAdapter: adapter
+  });
+  assert.equal(reconcileReport.checkedPersons, 2);
+  assert.deepEqual(
+    reconcileReport.results.map(r => r.personId).sort(),
+    ['PES-LEG-1', 'PES-NEW-2']
+  );
 });
