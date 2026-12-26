@@ -19,6 +19,7 @@ const { createDomain } = require('../src/domain.cjs');
 const { readAct } = require('../src/act-readers.cjs');
 const { CONTROL: PRC_CONTROL } = require('../src/projection-recovery.cjs');
 const { PROJECT, ROOT, fence } = require('../src/environment.cjs');
+const { grant: devGrant } = require('./dev-administrative-fixture.cjs');
 
 const FULL_CADASTRAL_MASK = [
   'displayName', 'preferredName', 'rga', 'contactEmail', 'phone', 'course',
@@ -629,4 +630,31 @@ test('readAct falha fechado (ACCESS_REVOKED) quando peopleCadastralControl/curre
     err => (err.code || err.message) === 'ACCESS_REVOKED'
   );
   assert.equal(hookCalled, true);
+});
+
+test('readAct com DEV synthetic grant carrega peopleCadastralControl/current no cache (ausente e presente)', async () => {
+  for (const includeSectoral of [false, true]) {
+    const env = setupReadActEnv({ cpfRevealEnabled: false });
+    if (!includeSectoral) delete env.docs['peopleCadastralControl/current'];
+    const now = Date.now();
+    devGrant({ docs: env.docs, now, ids: [env.targetId] });
+    env.docs['coreDevAdministrativeGrants/CF_ADMIN'].capabilities = ['PEOPLE_CADASTRAL_READ', 'PEOPLE_DIRECTORY_READ'];
+    env.docs['coreDevAdministrativeGrants/CF_ADMIN'].syntheticPersonIds = [env.targetId];
+    env.docs['coreDevAdministrativeGrants/CF_ADMIN'].fieldMasks = {
+      PEOPLE_CADASTRAL_READ: FULL_CADASTRAL_MASK,
+      PEOPLE_DIRECTORY_READ: ['idPessoa', 'displayLabel', 'state']
+    };
+    const db = makeReadActDb(env.docs);
+    const res = await readAct({
+      db,
+      auth: env.auth,
+      appCheck: env.appCheck,
+      token: 'id-tok',
+      appCheckToken: 'tok-cadastral',
+      origin: 'https://example.invalid',
+      body: env.body
+    });
+    assert.equal(res.result.ok, true, `expected ok for includeSectoral=${includeSectoral}`);
+    assert.equal(res.result.data.fields.cpfMasked, '***.***.***-01');
+  }
 });

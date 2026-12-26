@@ -29,6 +29,7 @@ class ReaderStore extends Store{
   const selfMemberActive=Boolean(raw?.selfMembersEnabled===true&&!raw.actorUids?.includes(this.identity.uid)&&!linked&&isActiveSelfMember(p=>this.hostRead(p),this.identity.uid,Date.now(),{allowEgresso:true}));
   const c=control(raw,this.identity.uid,this.request.route,linked,selfMemberActive);
   if(this.pinned&&JSON.stringify(c)!==JSON.stringify(this.pinned))fail('ACCESS_REVOKED');
+  if(this.request.route==='/admin/pessoas/dados-cadastrais')this.hostRead('peopleCadastralControl/current');
   this.control=c;return c;
  }
  io(raw){
