@@ -4,6 +4,7 @@ function f4PeopleDirectory_({config,identity,clock=Date.now,auditClock=clock}) {
  const C=f4Core_(),K=f4MemberAuthzContracts_(),N=K.need,A=f4MemberAuthz_(),F=f4Firestore_(),db=F.connect(config);
  const routes=['/admin/pessoas','/admin/pessoas/detalhe','/admin/pessoas/rga'],cap='PEOPLE_DIRECTORY_READ';
  const fields=['idPessoa','displayLabel','state','categories','functions','relations','academicSummary','rga'];
+ const P7A_FIELDS=['academicSummary','rga'];
  const RGA_PURPOSES=['ACADEMIC_ACTIVITY_REGISTRATION','EXTENSION_OR_EVENT_CERTIFICATION','INSTITUTIONAL_ACADEMIC_VERIFICATION','ADMINISTRATIVE_OR_HR_DUTY'];
  const WINDOW_MS=10*60*1000,MAX_READS=60;
  const generalPath=p=>/^member(Identities|Links|Events|Functions)\/[A-Za-z0-9_-]{1,48}$/.test(p);
@@ -59,21 +60,46 @@ function f4PeopleDirectory_({config,identity,clock=Date.now,auditClock=clock}) {
   C.exact(identity,['uid','expiresAt']);N(C.id(identity.uid)&&now<identity.expiresAt,'ACCESS_REVOKED');
   // A separately issued UID grant is synthetic-only; DEV_ADMIN is not a role.
   const dev=f4DevAdministrativeAccess_().source(get,identity,now,cap);
-  if(dev){N(dev.source.syntheticPersonIds.length>0&&['idPessoa','displayLabel'].every(f=>dev.mask.includes(f)),'ACCESS_REVOKED');return {actor:dev.actor,sources:[dev.source],ids:dev.source.syntheticPersonIds,masks:()=>dev.mask,canReadDynamic:false,dynamicMask:[],expiresAt:dev.validUntil};}
+  if(dev){
+   N(dev.source.syntheticPersonIds.length>0&&['idPessoa','displayLabel'].every(f=>dev.mask.includes(f)),'ACCESS_REVOKED');
+   const devMasks=(id,dynamicEligible=false)=>dynamicEligible===true?dev.mask:dev.mask.filter(f=>!P7A_FIELDS.includes(f));
+   return {actor:dev.actor,sources:[dev.source],ids:dev.source.syntheticPersonIds,masks:devMasks,canReadDynamic:false,canReadP7aDynamic:dev.mask.some(f=>P7A_FIELDS.includes(f)),dynamicMask:[],expiresAt:dev.validUntil};
+  }
   const actor=A.identify(get,identity.uid,now),settings=f4MemberPortalPrepare_({config,identity,clock}).configuration(get);
   const sources=settings.policyIds.map(id=>get('memberAuthzPolicies/'+id)).filter(p=>p?.capabilities?.includes(cap)).filter(p=>{
-   K.policy(p);return p.active&&p.proofKind==='ROLE'&&C.ms(p.issuedAt)<=now&&now<C.ms(p.expiresAt)&&actor.derived.currentFunctions.some(f=>f.roleKey===p.actorSelector.roleKey&&f.group===p.actorSelector.group&&f.scopeKey===p.actorSelector.actorScope);
+   K.policy(p);
+   if(!p.active||p.proofKind!=='ROLE'||p.targets.ownPerson||!(C.ms(p.issuedAt)<=now&&now<C.ms(p.expiresAt)))return false;
+   return actor.derived.currentFunctions.some(f=>{
+    if(f.roleKey!==p.actorSelector.roleKey||f.group!==p.actorSelector.group||f.scopeKey!==p.actorSelector.actorScope)return false;
+    const role=actor.actor.d['memberRoleCatalog/'+f.idCargo];
+    return role&&actor.actor.M.functionEligible(actor.derived.state.state,role);
+   });
   });
   N(sources.length>0,'ACCESS_REVOKED');
   const ids=[...new Set(sources.flatMap(p=>p.targets.allowedPersons))].sort();
-  const dynamicSources=sources.filter(p=>!p.targets.ownPerson&&p.targets.commandScopes?.includes('PEOPLE_DIRECTORY_CURRENT_MEMBERS'));
+  const dynamicSources=sources.filter(p=>!p.targets.ownPerson&&p.actorSelector?.group==='DIRETORIA'&&p.targets.commandScopes?.includes('PEOPLE_DIRECTORY_CURRENT_MEMBERS'));
   const dynamicMask=[...new Set(dynamicSources.flatMap(p=>p.fieldMasks[cap]))];
   const canReadDynamic=dynamicSources.length>0&&['idPessoa','displayLabel'].every(f=>dynamicMask.includes(f));
+  const canReadP7aDynamic=dynamicSources.some(p=>p.fieldMasks[cap].some(f=>P7A_FIELDS.includes(f)));
   N(ids.length<=250&&(canReadDynamic||ids.length>0),'SCOPE_TOO_LARGE');
-  const masks=(id,dynamicEligible=false)=>[...new Set(sources.filter(p=>!p.targets.ownPerson&&(p.targets.allowedPersons.includes(id)&&p.targets.allowedResources.includes('memberIdentities/'+id)||dynamicEligible===true&&p.targets.commandScopes?.includes('PEOPLE_DIRECTORY_CURRENT_MEMBERS'))).flatMap(p=>p.fieldMasks[cap]))];
+  // P7-A fields (academicSummary, rga) NEVER come from static allowedPersons/allowedResources lists;
+  // they are restricted strictly to active, non-blocked members via DIRETORIA dynamic scope.
+  const masks=(id,dynamicEligible=false)=>[...new Set(sources.flatMap(p=>{
+   if(p.targets.ownPerson)return [];
+   const out=[];
+   const staticMatch=p.targets.allowedPersons.includes(id)&&p.targets.allowedResources.includes('memberIdentities/'+id);
+   if(staticMatch)out.push(...p.fieldMasks[cap].filter(f=>!P7A_FIELDS.includes(f)));
+   const dynamicMatch=dynamicEligible===true&&p.actorSelector?.group==='DIRETORIA'&&p.targets.commandScopes?.includes('PEOPLE_DIRECTORY_CURRENT_MEMBERS');
+   if(dynamicMatch)out.push(...p.fieldMasks[cap]);
+   return out;
+  }))];
   const visible=ids.filter(id=>['idPessoa','displayLabel'].every(f=>masks(id,false).includes(f)));
   N(visible.length>0||canReadDynamic,'ACCESS_REVOKED');
-  return {actor,sources,ids:visible,masks,canReadDynamic,dynamicMask,expiresAt:Math.min(identity.expiresAt,C.ms(actor.state.validUntil),C.ms(actor.derived.state.validUntil),...sources.map(p=>C.ms(p.expiresAt)))};
+  const fnEnds=actor.derived.currentFunctions
+   .filter(f=>sources.some(p=>p.actorSelector.roleKey===f.roleKey&&p.actorSelector.group===f.group&&p.actorSelector.actorScope===f.scopeKey))
+   .map(f=>actor.actor.M.interval(f.startDate,f.endDateReal||f.endDatePlanned).z)
+   .filter(z=>z>now);
+  return {actor,sources,ids:visible,masks,canReadDynamic,canReadP7aDynamic,dynamicMask,expiresAt:Math.min(identity.expiresAt,C.ms(actor.state.validUntil),C.ms(actor.derived.state.validUntil),...sources.map(p=>C.ms(p.expiresAt)),...fnEnds)};
  }
  function discoverCurrentMemberIds(){
   const root=typeof f4DevBoundary_==='function'?f4DevBoundary_().root:'';
@@ -112,7 +138,7 @@ function f4PeopleDirectory_({config,identity,clock=Date.now,auditClock=clock}) {
   N(person,'RECONCILIATION_REQUIRED');
   if(person.technicalAccount)return null;
   const d=target.M.derive(target.d,id,target.h.revision,now);
-  const activeMember=person.active===true&&!d.state.blocked&&['MEMBRO_EFETIVO','MEMBRO_INGRESSANTE'].includes(d.state.state);
+  const activeMember=person.active===true&&!person.technicalAccount&&!d.state.blocked&&['MEMBRO_EFETIVO','MEMBRO_INGRESSANTE'].includes(d.state.state);
   if(requireActiveMember&&!activeMember)return null;
   const mask=a.masks(id,activeMember);
   if(!['idPessoa','displayLabel'].every(f=>mask.includes(f)))return null;
@@ -137,21 +163,22 @@ function f4PeopleDirectory_({config,identity,clock=Date.now,auditClock=clock}) {
   if(mask.includes('categories'))dto.categories=categories;
   if(mask.includes('functions'))dto.functions=d.currentFunctions.map(f=>({roleKey:f.roleKey,group:f.group,startDate:f.startDate,endDate:f.endDateReal||f.endDatePlanned}));
   if(mask.includes('relations'))dto.relations=relations;
-  if(mask.includes('academicSummary')&&isBoardActor(a)){dto.academicSummary=buildAcademicSummary(get,id,d.state.state,now);dto.entryDate=extractGeapaEntryDate(target);}
-  return {dto,target,derived:d,mask};
+  if(activeMember&&mask.includes('academicSummary')&&isBoardActor(a)){dto.academicSummary=buildAcademicSummary(get,id,d.state.state,now);dto.entryDate=extractGeapaEntryDate(target);}
+  return {dto,target,derived:d,mask,activeMember};
  }
- function prefetch(tx,ids,staticSet,includeAcademic=false){
+ function prefetch(tx,ids,staticSet,academicIds=null){
   // Bounded server-side lookup of the approved cohort, never a private browser
   // dump or an unbounded collection scan. 250-person cap is explicit.
   const get=p=>tx.get(p).data(),batch=paths=>{for(let i=0;i<paths.length;i+=150)tx.getAll(paths.slice(i,i+150));};
   batch(ids.map(id=>'memberAggregateHeads/'+id));
   const paths=[...new Set(ids.flatMap(id=>{const h=get('memberAggregateHeads/'+id);if(!staticSet.has(id)&&!validHead(h,id))return [];N(h&&h.id===id&&h.kind==='PERSON'&&Array.isArray(h.paths),'RECONCILIATION_REQUIRED');return h.paths.filter(generalPath);} ))];
   N(paths.length<=2500,'SCOPE_TOO_LARGE');batch(paths);
-  const extras=ids.flatMap(id=>['memberInstitutionalRelations/'+id,'memberPortalProfiles/'+id,...(includeAcademic?['memberPrivateProfiles/'+id]:[])]);
-  if(includeAcademic)extras.push('memberOperationalConfig/registration');
+  const acadSet=academicIds instanceof Set?academicIds:new Set();
+  const extras=ids.flatMap(id=>['memberInstitutionalRelations/'+id,'memberPortalProfiles/'+id,...(acadSet.has(id)?['memberPrivateProfiles/'+id]:[])]);
+  if(acadSet.size)extras.push('memberOperationalConfig/registration');
   batch(extras);
-  if(includeAcademic){
-   const coursePaths=[...new Set(ids.map(id=>get('memberPrivateProfiles/'+id)?.courseId).filter(C.id).map(cid=>'memberCourseCatalog/'+cid))];
+  if(acadSet.size){
+   const coursePaths=[...new Set([...acadSet].map(id=>get('memberPrivateProfiles/'+id)?.courseId).filter(C.id).map(cid=>'memberCourseCatalog/'+cid))];
    const reg=get('memberOperationalConfig/registration');
    const semPaths=[...new Set((Array.isArray(reg?.semesterIds)?reg.semesterIds:[]).filter(C.id).map(sid=>'academicSemesters/'+sid))];
    const refs=[...coursePaths,...semPaths];
@@ -169,11 +196,11 @@ function f4PeopleDirectory_({config,identity,clock=Date.now,auditClock=clock}) {
   return db.transaction(tx=>{
    const now=clock(),get=q=>tx.get(q).data(),a=access(get,now);
    N(isBoardActor(a),'ACCESS_REVOKED');
-   const isStatic=a.ids.includes(p.personId);
-   N(isStatic||a.canReadDynamic,'ACCESS_REVOKED');
-   const x=general(get,p.personId,a,now,!isStatic);
-   N(x,isStatic?'RESOURCE_NOT_FOUND':'ACCESS_REVOKED');
-   N(x.mask.includes('rga'),'ACCESS_REVOKED');
+   const isDevSynthetic=a.sources.some(s=>s.syntheticPersonIds?.includes(p.personId));
+   N(isDevSynthetic||a.canReadP7aDynamic,'ACCESS_REVOKED');
+   // Static allowedPersons NEVER grant /admin/pessoas/rga; target MUST be an active, unblocked member.
+   const x=general(get,p.personId,a,now,true);
+   N(x&&x.activeMember===true&&x.mask.includes('rga'),'ACCESS_REVOKED');
    const counterId='PCR_'+C.hash({uid:identity.uid,env:config.environment}).slice(0,32);
    const counterPath='memberCadastralReadCounters/'+counterId;
    const prevCounter=get(counterPath);
@@ -194,11 +221,10 @@ function f4PeopleDirectory_({config,identity,clock=Date.now,auditClock=clock}) {
    const rawRga=activeRgas[0]||null;
    const rgaPurged=get('memberPrivacyPurgeTombstones/'+p.personId+'_RGA')?.suppressReimport===true;
    const person=x.target.d['memberIdentities/'+p.personId];
-   const activeMember=person?.active===true&&!x.derived.state.blocked&&['MEMBRO_EFETIVO','MEMBRO_INGRESSANTE'].includes(x.derived.state.state);
    const source=a.sources.find(s=>{
-    if(s.syntheticPersonIds)return s.syntheticPersonIds.includes(p.personId);
-    if(s.targets?.ownPerson||!s.fieldMasks?.[cap]?.includes('rga'))return false;
-    return (s.targets?.allowedPersons?.includes(p.personId)&&s.targets?.allowedResources?.includes('memberIdentities/'+p.personId))||(activeMember&&s.targets?.commandScopes?.includes('PEOPLE_DIRECTORY_CURRENT_MEMBERS'));
+    if(s.syntheticPersonIds)return s.syntheticPersonIds.includes(p.personId)&&s.fieldMasks?.[cap]?.includes('rga');
+    if(s.targets?.ownPerson||s.actorSelector?.group!=='DIRETORIA'||!s.fieldMasks?.[cap]?.includes('rga'))return false;
+    return s.targets?.commandScopes?.includes('PEOPLE_DIRECTORY_CURRENT_MEMBERS')===true;
    });
    N(source,'ACCESS_REVOKED');
    const actorRoleKey=source.syntheticPersonIds?'DEV_SYNTHETIC_GRANT':(source.actorSelector?.roleKey||'DIRETORIA');
@@ -257,15 +283,18 @@ function f4PeopleDirectory_({config,identity,clock=Date.now,auditClock=clock}) {
      // A history grant must not bypass the independent state/function masks.
      detail.presentation={...view,links:view.links.map(({state,...link})=>({...link,...(mask.includes('state')?{state}:{})})),tenures:mask.includes('functions')?view.tenures.map(t=>{const fnId=t.segments?.find(s=>responsibleByFnId[s.idVigencia])?.idVigencia;return fnId?{...t,responsibleDirectorName:responsibleByFnId[fnId]}:t;}):[]};
     }
-    detail.rgaConsultationAvailable=mask.includes('rga')&&isBoardActor(a);
+    detail.rgaConsultationAvailable=Boolean(x.activeMember&&mask.includes('rga')&&isBoardActor(a));
     detail.privateFieldsAvailable=f4PeopleCadastralReader_({config,identity,clock}).probeAvailability(get,p.personId,now);
     return {ok:true,data:detail,validUntil:a.expiresAt};
    }
    const staticSet=new Set(a.ids);
-   const allIds=a.canReadDynamic?[...new Set([...a.ids,...discoverCurrentMemberIds()])].sort():a.ids;
+   const discoveredIds=a.canReadDynamic?discoverCurrentMemberIds():[];
+   const allIds=a.canReadDynamic?[...new Set([...a.ids,...discoveredIds])].sort():a.ids;
    N(allIds.length<=250,'SCOPE_TOO_LARGE');
-   const includeAcademic=isBoardActor(a)&&(a.dynamicMask.includes('academicSummary')||a.sources.some(s=>s.fieldMasks?.[cap]?.includes('academicSummary')||s.syntheticPersonIds));
-   if(allIds.length)prefetch(tx,allIds,staticSet,includeAcademic);
+   const isDevSynthetic=a.sources.some(s=>Array.isArray(s.syntheticPersonIds));
+   const includeAcademic=isBoardActor(a)&&(a.dynamicMask.includes('academicSummary')||(isDevSynthetic&&a.canReadP7aDynamic));
+   const academicIds=includeAcademic?new Set(isDevSynthetic?allIds:discoveredIds):null;
+   if(allIds.length)prefetch(tx,allIds,staticSet,academicIds);
    const resolved=allIds.map(id=>general(get,id,a,now,!staticSet.has(id))).filter(Boolean),all=resolved.map(x=>x.dto);
    const maskEvery=field=>resolved.length?resolved.every(x=>x.mask.includes(field)):a.dynamicMask.includes(field);
    N((!p.category||maskEvery('categories'))&&(!p.state||maskEvery('state'))&&(!p.role||maskEvery('functions')),'ACCESS_REVOKED');

@@ -1,0 +1,385 @@
+'use strict';
+
+// P7-A (DIV-23) containment test suite: proves static allowedPersons/allowedResources
+// lists (alone or combined) NEVER expand academicSummary or /admin/pessoas/rga to
+// EGRESSO, DESLIGADO, suspended, inactive, or waiting targets.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { Timestamp } = require('firebase-admin/firestore');
+
+Object.assign(process.env, {
+  GEAPA_RUNTIME: 'EMULATOR',
+  GEAPA_PILOT_MODE: 'SHARED_DEV',
+  GCLOUD_PROJECT: 'demo-geapa-functions-local',
+  FUNCTIONS_EMULATOR: 'true',
+  FIRESTORE_EMULATOR_HOST: '127.0.0.1:8187',
+  FIREBASE_AUTH_EMULATOR_HOST: '127.0.0.1:9197'
+});
+
+const { seed } = require('./fixtures.cjs');
+const { encode, decode } = require('../src/firestore.cjs');
+const { readAct } = require('../src/act-readers.cjs');
+const { createDomain } = require('../src/domain.cjs');
+const E = require('../src/environment.cjs');
+
+const FULL_DIR_MASK = ['idPessoa', 'displayLabel', 'state', 'categories', 'functions', 'relations', 'history', 'academicSummary', 'rga'];
+
+function makeDb(docs) {
+  const cloneDoc = v => (v === undefined ? undefined : decode(encode(v)));
+  const deepEq = (x, y) => JSON.stringify(x) === JSON.stringify(y);
+  const reads = [];
+  let seq = 0;
+  let failSetMatch = null;
+  const makeQuery = (col, wheres = [], limitVal = 500) => ({
+    where(f, op, v) { return makeQuery(col, [...wheres, { field: f, op, value: v }], limitVal); },
+    orderBy() { return makeQuery(col, wheres, limitVal); },
+    startAfter() { return makeQuery(col, wheres, limitVal); },
+    limit(n) { return makeQuery(col, wheres, n); },
+    async get() {
+      const pfx = col + '/';
+      const rows = Object.entries(docs)
+        .filter(([k, v]) => k.startsWith(pfx) && !k.slice(pfx.length).includes('/') && v && wheres.every(w => (w.op !== '==' && w.op !== 'EQUAL') || v[w.field] === w.value || deepEq(v[w.field], w.value)))
+        .sort(([a], [b]) => a.localeCompare(b))
+        .slice(0, limitVal)
+        .map(([p, data]) => ({ id: p.slice(pfx.length), exists: true, ref: { path: p }, updateTime: Timestamp.fromMillis(1700000000000 + seq), data: () => cloneDoc(data) }));
+      return { docs: rows, empty: rows.length === 0, size: rows.length };
+    }
+  });
+  return {
+    projectId: E.fence().projectId,
+    reads,
+    setFailSetMatch(re) { failSetMatch = re; },
+    bumpSeq() { seq++; },
+    collection: col => makeQuery(col),
+    doc: p => ({
+      path: p,
+      async get() {
+        reads.push(p);
+        const v = docs[p];
+        return { id: p.split('/').pop(), exists: v !== undefined, ref: { path: p }, updateTime: Timestamp.fromMillis(1700000000000 + seq), data: () => (v === undefined ? undefined : cloneDoc(v)) };
+      }
+    }),
+    async getAll(...refs) {
+      for (const r of refs) reads.push(r.path);
+      return refs.map(r => {
+        const v = docs[r.path];
+        return { id: r.path.split('/').pop(), exists: v !== undefined, ref: r, updateTime: Timestamp.fromMillis(1700000000000 + seq), data: () => (v === undefined ? undefined : cloneDoc(v)) };
+      });
+    },
+    async runTransaction(fn) {
+      const writes = [];
+      const tx = {
+        async get(t) {
+          if (t && typeof t.get === 'function' && !t.path) return t.get();
+          const p = t.path;
+          reads.push(p);
+          const v = docs[p];
+          return { id: p.split('/').pop(), exists: v !== undefined, ref: { path: p }, updateTime: Timestamp.fromMillis(1700000000000 + seq), data: () => (v === undefined ? undefined : cloneDoc(v)) };
+        },
+        async getAll(...refs) {
+          for (const r of refs) reads.push(r.path);
+          return refs.map(r => {
+            const v = docs[r.path];
+            return { id: r.path.split('/').pop(), exists: v !== undefined, ref: r, updateTime: Timestamp.fromMillis(1700000000000 + seq), data: () => (v === undefined ? undefined : cloneDoc(v)) };
+          });
+        },
+        set(r, d) {
+          if (failSetMatch && failSetMatch.test(r.path)) throw Object.assign(new Error('SIMULATED_AUDIT_WRITE_FAILURE'), { code: 'AUDIT_WRITE_FAILED' });
+          writes.push({ op: 'set', path: r.path, data: cloneDoc(d) });
+        },
+        delete(r) { writes.push({ op: 'delete', path: r.path }); }
+      };
+      const out = await fn(tx);
+      seq++;
+      for (const w of writes) { if (w.op === 'delete') delete docs[w.path]; else docs[w.path] = w.data; }
+      return out;
+    }
+  };
+}
+
+function setupP7a({
+  actorRole = 'DIRETOR_ADMINISTRATIVO',
+  actorGroup = 'DIRETORIA',
+  actorScope = 'ADMINISTRACAO',
+  actorState = 'MEMBRO_EFETIVO',
+  expiredDirector = false,
+  dualPolicy = false,
+  staticOnlyPolicy = false
+} = {}) {
+  const f = seed();
+  const docs = Object.fromEntries(Object.entries(f.docs).map(([k, v]) => [k, decode({ mapValue: v })]));
+  for (const k of Object.keys(docs)) if (k.startsWith('coreDevAdmins/')) delete docs[k];
+  const now = Date.now();
+  const pastIso = new Date(now - 86400000 * 30).toISOString();
+  const futureIso = new Date(now + 86400000 * 30).toISOString();
+  const today = new Date(now - 4 * 3600000).toISOString().slice(0, 10);
+  const year = Number(today.slice(0, 4));
+  const half = Number(today.slice(5, 7)) <= 6 ? 1 : 2;
+  const entrySem = (year - 1) + '/' + half;
+
+  docs['memberRoleCatalog/CARGO-001'].roleKey = actorRole;
+  docs['memberRoleCatalog/CARGO-001'].group = actorGroup;
+  docs['memberFunctions/VIG-001'].scopeKey = actorScope;
+
+  if (actorState === 'EGRESSO') {
+    docs['memberLinks/VINC-001'] = { ...docs['memberLinks/VINC-001'], type: 'EGRESSO', startDate: '2026-06-01', endDate: null, exitDate: '2026-05-31' };
+    docs['memberEvents/EVT_ACT_EG'] = { schemaVersion: 'm1-memberEvents-v1', id: 'EVT_ACT_EG', revision: 1, origin: 'SYNTHETIC_M1', idPessoa: 'PES-000001', idVinculo: 'VINC-001', type: 'EGRESSO', effect: 'EGRESSO', effectiveDate: '2026-06-01', endDate: null, supersedes: null, correctionPath: null, prior: null };
+    docs['memberAggregateHeads/PES-000001'].paths.push('memberEvents/EVT_ACT_EG');
+    delete docs['memberFunctions/VIG-001'];
+    docs['memberAggregateHeads/PES-000001'].paths = docs['memberAggregateHeads/PES-000001'].paths.filter(p => p !== 'memberFunctions/VIG-001');
+  } else if (actorState === 'DESLIGADO') {
+    docs['memberEvents/EVT_ACT_DE'] = { schemaVersion: 'm1-memberEvents-v1', id: 'EVT_ACT_DE', revision: 1, origin: 'SYNTHETIC_M1', idPessoa: 'PES-000001', idVinculo: 'VINC-001', type: 'DESLIGAMENTO', effect: 'DESLIGAMENTO', effectiveDate: '2026-05-15', endDate: null, supersedes: null, correctionPath: null, prior: null };
+    docs['memberAggregateHeads/PES-000001'].paths.push('memberEvents/EVT_ACT_DE');
+  }
+  if (expiredDirector) {
+    docs['memberFunctions/VIG-001'].startDate = '2025-01-01';
+    docs['memberFunctions/VIG-001'].endDatePlanned = '2026-01-31';
+    docs['memberFunctions/VIG-001'].endDateReal = '2026-01-31';
+  }
+
+  docs['memberCourseCatalog/CRS_AGRO'] = { schemaVersion: 'member-course-v1', id: 'CRS_AGRO', revision: 1, active: true, name: 'Agronomia', shortName: 'Agro', institution: 'UFMT', campus: 'Sinop', academicUnit: 'ICAA' };
+  docs['academicSemesters/SEM_CUR'] = { schemaVersion: 'academic-semester-v1', id: 'SEM_CUR', revision: 1, label: year + '/' + half, civilStart: year + (half === 1 ? '-01-01' : '-07-01'), civilEnd: year + (half === 1 ? '-06-30' : '-12-31') };
+  docs['memberOperationalConfig/registration'] = { schemaVersion: 'member-registration-policy-v1', revision: 1, enabled: true, courseIds: ['CRS_AGRO'], semesterIds: ['SEM_CUR'] };
+
+  const addPerson = (id, kind, code, rgaVal, { purged = false, blockedOverride = false, activeIdentity = true } = {}) => {
+    docs['memberIdentities/' + id] = { ...docs['memberIdentities/PES-000001'], id, idPessoa: id, displayName: 'Pessoa ' + id, institutionalCode: code, active: activeIdentity, technicalAccount: false };
+    const paths = ['memberIdentities/' + id];
+    if (kind === 'EFETIVO' || kind === 'INGRESSANTE') {
+      const t = kind === 'EFETIVO' ? 'MEMBRO_EFETIVO' : 'MEMBRO_INGRESSANTE';
+      docs['memberLinks/L_' + id] = { ...docs['memberLinks/VINC-001'], id: 'L_' + id, revision: 1, idPessoa: id, type: t, startDate: '2025-03-01', endDate: null, exitDate: null };
+      paths.push('memberLinks/L_' + id);
+      docs['memberCurrentStates/' + id] = { ...docs['memberCurrentStates/PES-000001'], idPessoa: id, state: t, blocked: blockedOverride };
+    } else if (kind === 'EGRESSO') {
+      docs['memberLinks/L_' + id] = { ...docs['memberLinks/VINC-001'], id: 'L_' + id, revision: 1, idPessoa: id, type: 'EGRESSO', startDate: '2026-06-01', endDate: null, exitDate: '2026-05-31' };
+      docs['memberEvents/E_' + id] = { schemaVersion: 'm1-memberEvents-v1', id: 'E_' + id, revision: 1, origin: 'SYNTHETIC_M1', idPessoa: id, idVinculo: 'L_' + id, type: 'EGRESSO', effect: 'EGRESSO', effectiveDate: '2026-06-01', endDate: null, supersedes: null, correctionPath: null, prior: null };
+      paths.push('memberLinks/L_' + id, 'memberEvents/E_' + id);
+      docs['memberCurrentStates/' + id] = { ...docs['memberCurrentStates/PES-000001'], idPessoa: id, state: 'EGRESSO', blocked: false };
+    } else if (kind === 'DESLIGADO') {
+      docs['memberLinks/L_' + id] = { ...docs['memberLinks/VINC-001'], id: 'L_' + id, revision: 1, idPessoa: id, type: 'MEMBRO_EFETIVO', startDate: '2025-01-01', endDate: null, exitDate: null };
+      docs['memberEvents/E_' + id] = { schemaVersion: 'm1-memberEvents-v1', id: 'E_' + id, revision: 1, origin: 'SYNTHETIC_M1', idPessoa: id, idVinculo: 'L_' + id, type: 'DESLIGAMENTO', effect: 'DESLIGAMENTO', effectiveDate: '2026-05-15', endDate: null, supersedes: null, correctionPath: null, prior: null };
+      paths.push('memberLinks/L_' + id, 'memberEvents/E_' + id);
+      docs['memberCurrentStates/' + id] = { ...docs['memberCurrentStates/PES-000001'], idPessoa: id, state: 'DESLIGADO', blocked: true };
+    }
+    if (!purged) {
+      docs['memberIdentifiers/R_' + id] = { schemaVersion: 'm1-memberIdentifiers-v1', id: 'R_' + id, revision: 1, origin: 'SYNTHETIC_M1', idPessoa: id, kind: 'RGA', value: rgaVal, active: true };
+      paths.push('memberIdentifiers/R_' + id);
+    } else {
+      docs['memberPrivacyPurgeTombstones/' + id + '_RGA'] = { schemaVersion: 'member-privacy-purge-tombstone-v1', personId: id, identifierKind: 'RGA', suppressReimport: true };
+    }
+    docs['memberPrivateProfiles/' + id] = { schemaVersion: 'm1-memberPrivateProfiles-v2', id, idPessoa: id, revision: 1, origin: 'M13_COMMAND', contactEmail: id.toLowerCase() + '@example.invalid', courseId: 'CRS_AGRO', entrySemester: entrySem, entrySemesterSource: 'DECLARED', academicReference: '' };
+    paths.push('memberPrivateProfiles/' + id);
+    docs['memberAggregateHeads/' + id] = { schemaVersion: 'm11-head-v1', id, kind: 'PERSON', revision: 1, paths };
+  };
+
+  addPerson('SYN_EF_IN', 'EFETIVO', 'GEAPA-990201', '2025110201');
+  addPerson('SYN_EF_OUT', 'EFETIVO', 'GEAPA-990202', '2025110202');
+  addPerson('SYN_IN_IN', 'INGRESSANTE', 'GEAPA-990203', '2025110203');
+  addPerson('SYN_IN_OUT', 'INGRESSANTE', 'GEAPA-990204', '2025110204');
+  addPerson('SYN_EG_IN', 'EGRESSO', 'GEAPA-990205', '2025110205');
+  addPerson('SYN_EG_OUT', 'EGRESSO', 'GEAPA-990206', '2025110206');
+  addPerson('SYN_DE_IN', 'DESLIGADO', 'GEAPA-990207', '2025110207');
+  addPerson('SYN_DE_OUT', 'DESLIGADO', 'GEAPA-990208', '2025110208');
+  addPerson('SYN_EF_PURGED', 'EFETIVO', 'GEAPA-990209', '2025110209', { purged: true });
+  addPerson('SYN_EG_PURGED', 'EGRESSO', 'GEAPA-990210', '2025110210', { purged: true });
+  addPerson('SYN_INACTIVE_IN', 'EFETIVO', 'GEAPA-990211', '2025110211', { activeIdentity: false });
+
+  const staticIds = ['SYN_EF_IN', 'SYN_IN_IN', 'SYN_EG_IN', 'SYN_DE_IN', 'SYN_EG_PURGED', 'SYN_INACTIVE_IN'];
+  const policyIds = [];
+  if (staticOnlyPolicy) {
+    docs['memberAuthzPolicies/POL_STATIC_ONLY'] = {
+      schemaVersion: 'member-authz-policy-v13', id: 'POL_STATIC_ONLY', revision: 1, active: true,
+      origin: 'F4_M621_INSTITUTIONAL', approvalRef: 'SYN',
+      issuedAt: Timestamp.fromMillis(Date.parse(pastIso)), expiresAt: Timestamp.fromMillis(Date.parse(futureIso)),
+      proofKind: 'ROLE', capabilities: ['PEOPLE_DIRECTORY_READ'],
+      actorSelector: { kind: 'ROLE', roleKey: actorRole, group: actorGroup, actorScope },
+      targets: { ownPerson: false, allowedTargetScopes: [], allowedBoards: [], allowedRoles: [], allowedPersons: staticIds, allowedResources: staticIds.map(i => 'memberIdentities/' + i) },
+      fieldMasks: { PEOPLE_DIRECTORY_READ: FULL_DIR_MASK }
+    };
+    policyIds.push('POL_STATIC_ONLY');
+  } else {
+    docs['memberAuthzPolicies/POL_HYBRID'] = {
+      schemaVersion: 'member-authz-policy-v13', id: 'POL_HYBRID', revision: 3, active: true,
+      origin: 'F4_M621_INSTITUTIONAL', approvalRef: 'SYN',
+      issuedAt: Timestamp.fromMillis(Date.parse(pastIso)), expiresAt: Timestamp.fromMillis(Date.parse(futureIso)),
+      proofKind: 'ROLE', capabilities: ['PEOPLE_DIRECTORY_READ'],
+      actorSelector: { kind: 'ROLE', roleKey: actorRole, group: actorGroup, actorScope },
+      targets: { ownPerson: false, allowedTargetScopes: [], allowedBoards: [], allowedRoles: [], allowedPersons: staticIds, allowedResources: staticIds.map(i => 'memberIdentities/' + i), commandScopes: ['PEOPLE_DIRECTORY_CURRENT_MEMBERS'] },
+      fieldMasks: { PEOPLE_DIRECTORY_READ: FULL_DIR_MASK }
+    };
+    policyIds.push('POL_HYBRID');
+    if (dualPolicy) {
+      docs['memberAuthzPolicies/POL_STATIC_COMBINE'] = {
+        schemaVersion: 'member-authz-policy-v13', id: 'POL_STATIC_COMBINE', revision: 5, active: true,
+        origin: 'F4_M621_INSTITUTIONAL', approvalRef: 'SYN',
+        issuedAt: Timestamp.fromMillis(Date.parse(pastIso)), expiresAt: Timestamp.fromMillis(Date.parse(futureIso)),
+        proofKind: 'ROLE', capabilities: ['PEOPLE_DIRECTORY_READ'],
+        actorSelector: { kind: 'ROLE', roleKey: actorRole, group: actorGroup, actorScope },
+        targets: { ownPerson: false, allowedTargetScopes: [], allowedBoards: [], allowedRoles: [], allowedPersons: staticIds, allowedResources: staticIds.map(i => 'memberIdentities/' + i) },
+        fieldMasks: { PEOPLE_DIRECTORY_READ: FULL_DIR_MASK }
+      };
+      policyIds.unshift('POL_STATIC_COMBINE');
+    }
+  }
+
+  docs['memberOperationalConfig/portal'] = { schemaVersion: 'member-operational-portal-v1', revision: 8, enabled: true, approvalRef: 'SYN', commands: ['members.self.update'], policyIds };
+  docs['projectionRecoveryControl/current'] = {
+    schemaVersion: 'activity-projection-recovery-v1', projectId: E.PROJECT, namespace: '', mode: 'DEV_READERS_OPERATIONAL',
+    revision: 28, enabled: true, operationalWrites: false, browserEnabled: true, startsAt: now - 86400000, expiresAt: now + 86400000,
+    actorUids: ['CF_ADMIN'], readModelCommands: [], policyIds, appCheck: { mode: 'REQUIRED', appIds: ['test-app'] },
+    specializedReaders: { enabled: true, actorUids: ['CF_ADMIN'], routes: ['/admin/pessoas', '/admin/pessoas/detalhe', '/admin/pessoas/rga', '/members/own'] }
+  };
+  const db = makeDb(docs);
+  const auth = { async verifyIdToken() { const sec = Math.floor(now / 1000); const proj = E.fence().projectId; return { uid: 'CF_ADMIN', sub: 'CF_ADMIN', aud: proj, iss: 'https://securetoken.google.com/' + proj, iat: sec - 10, auth_time: sec - 10, exp: sec + 3600, email_verified: true }; } };
+  const appCheck = { async verifyToken() { return { appId: 'test-app' }; } };
+  return { docs, db, auth, appCheck, now };
+}
+
+test('P7-A fix (DIV-23): EGRESSO (M1_EXIT_BOUNDARY válido) e DESLIGADO na lista estática NÃO recebem academicSummary nem /admin/pessoas/rga', async () => {
+  const ctx = setupP7a({ dualPolicy: true });
+  const listRes = await readAct({
+    db: ctx.db, auth: ctx.auth, appCheck: ctx.appCheck, token: 't', appCheckToken: 'ac', origin: '',
+    body: { action: 'actRead', request: { route: '/admin/pessoas', params: { query: '', category: '', state: '', role: '', order: 'name-asc', page: 1, pageSize: 50 } } }
+  });
+  const byId = new Map(listRes.result.data.items.map(i => [i.idPessoa, i]));
+
+  // Active members (both in static and out of static) get academicSummary, NO inline rga
+  for (const id of ['SYN_EF_IN', 'SYN_EF_OUT', 'SYN_IN_IN', 'SYN_IN_OUT']) {
+    assert.ok(byId.get(id)?.academicSummary, id + ' should have academicSummary');
+    assert.equal(Object.hasOwn(byId.get(id), 'rga'), false);
+    const det = await readAct({ db: ctx.db, auth: ctx.auth, appCheck: ctx.appCheck, token: 't', appCheckToken: 'ac', origin: '', body: { action: 'actRead', request: { route: '/admin/pessoas/detalhe', params: { personId: id } } } });
+    assert.ok(det.result.data.academicSummary);
+    assert.equal(det.result.data.rgaConsultationAvailable, true);
+    assert.equal(Object.hasOwn(det.result.data, 'rga'), false);
+    const rga = await readAct({ db: ctx.db, auth: ctx.auth, appCheck: ctx.appCheck, token: 't', appCheckToken: 'ac', origin: '', body: { action: 'actRead', request: { route: '/admin/pessoas/rga', params: { personId: id, purpose: 'INSTITUTIONAL_ACADEMIC_VERIFICATION', justification: 'Verificacao academica de membro ativo.' } } } });
+    assert.equal(rga.result.ok, true);
+    assert.match(rga.result.data.rga, /^202511020/);
+  }
+  // Audit must attribute POL_HYBRID (dynamic scope), NEVER POL_STATIC_COMBINE
+  const rgaAudits = Object.values(ctx.docs).filter(v => v?.schemaVersion === 'member-rga-read-v1');
+  assert.equal(rgaAudits.length, 4);
+  assert.ok(rgaAudits.every(a => a.authorizationSource === 'POL_HYBRID'));
+
+  // Historical static-listed EGRESSO, DESLIGADO, and inactive identity get basic directory row ONLY, zero P7-A
+  for (const id of ['SYN_EG_IN', 'SYN_DE_IN', 'SYN_INACTIVE_IN']) {
+    assert.ok(byId.has(id), id + ' basic historical row documented separately');
+    assert.equal(byId.get(id).academicSummary, undefined);
+    assert.equal(Object.hasOwn(byId.get(id), 'rga'), false);
+    const det = await readAct({ db: ctx.db, auth: ctx.auth, appCheck: ctx.appCheck, token: 't', appCheckToken: 'ac', origin: '', body: { action: 'actRead', request: { route: '/admin/pessoas/detalhe', params: { personId: id } } } });
+    assert.equal(det.result.data.academicSummary, undefined);
+    assert.equal(det.result.data.rgaConsultationAvailable, false);
+    assert.equal(Object.hasOwn(det.result.data, 'rga'), false);
+    await assert.rejects(
+      () => readAct({ db: ctx.db, auth: ctx.auth, appCheck: ctx.appCheck, token: 't', appCheckToken: 'ac', origin: '', body: { action: 'actRead', request: { route: '/admin/pessoas/rga', params: { personId: id, purpose: 'INSTITUTIONAL_ACADEMIC_VERIFICATION', justification: 'Tentativa sobre ex-integrante na lista estatica.' } } } }),
+      e => e.code === 'ACCESS_REVOKED'
+    );
+  }
+  // Out-of-list EGRESSO & DESLIGADO are fully blocked
+  for (const id of ['SYN_EG_OUT', 'SYN_DE_OUT']) {
+    assert.equal(byId.has(id), false);
+    await assert.rejects(
+      () => readAct({ db: ctx.db, auth: ctx.auth, appCheck: ctx.appCheck, token: 't', appCheckToken: 'ac', origin: '', body: { action: 'actRead', request: { route: '/admin/pessoas/detalhe', params: { personId: id } } } }),
+      e => e.code === 'ACCESS_REVOKED'
+    );
+    await assert.rejects(
+      () => readAct({ db: ctx.db, auth: ctx.auth, appCheck: ctx.appCheck, token: 't', appCheckToken: 'ac', origin: '', body: { action: 'actRead', request: { route: '/admin/pessoas/rga', params: { personId: id, purpose: 'INSTITUTIONAL_ACADEMIC_VERIFICATION', justification: 'Tentativa sobre ex-integrante fora da lista.' } } } }),
+      e => e.code === 'ACCESS_REVOKED'
+    );
+  }
+  // Ensure list read NEVER prefetched memberPrivateProfiles of static-only EGRESSO/DESLIGADO
+  assert.equal(ctx.reads.includes('memberPrivateProfiles/SYN_EG_IN'), false);
+  assert.equal(ctx.reads.includes('memberPrivateProfiles/SYN_DE_IN'), false);
+});
+
+test('P7-A fix: política exclusivamente estática NÃO concede academicSummary nem /admin/pessoas/rga nem para membro ativo', async () => {
+  const ctx = setupP7a({ staticOnlyPolicy: true });
+  const det = await readAct({ db: ctx.db, auth: ctx.auth, appCheck: ctx.appCheck, token: 't', appCheckToken: 'ac', origin: '', body: { action: 'actRead', request: { route: '/admin/pessoas/detalhe', params: { personId: 'SYN_EF_IN' } } } });
+  assert.equal(det.result.data.academicSummary, undefined);
+  assert.equal(det.result.data.rgaConsultationAvailable, false);
+  await assert.rejects(
+    () => readAct({ db: ctx.db, auth: ctx.auth, appCheck: ctx.appCheck, token: 't', appCheckToken: 'ac', origin: '', body: { action: 'actRead', request: { route: '/admin/pessoas/rga', params: { personId: 'SYN_EF_IN', purpose: 'INSTITUTIONAL_ACADEMIC_VERIFICATION', justification: 'Tentativa com politica estatica apenas.' } } } }),
+    e => e.code === 'ACCESS_REVOKED'
+  );
+});
+
+test('P7-A fix: mudança de vínculo com sessão aberta (EFETIVO->EGRESSO/DESLIGADO) e TOCTOU revogam imediatamente', async () => {
+  const ctx = setupP7a();
+  const ok1 = await readAct({ db: ctx.db, auth: ctx.auth, appCheck: ctx.appCheck, token: 't', appCheckToken: 'ac', origin: '', body: { action: 'actRead', request: { route: '/admin/pessoas/rga', params: { personId: 'SYN_EF_IN', purpose: 'ADMINISTRATIVE_OR_HR_DUTY', justification: 'Antes da mudanca de vinculo.' } } } });
+  assert.equal(ok1.result.ok, true);
+
+  // Transition SYN_EF_IN -> EGRESSO (valid M1_EXIT_BOUNDARY)
+  ctx.docs['memberLinks/L_SYN_EF_IN'] = { ...ctx.docs['memberLinks/L_SYN_EF_IN'], type: 'EGRESSO', startDate: '2026-06-01', endDate: null, exitDate: '2026-05-31' };
+  ctx.docs['memberEvents/E_SYN_EF_IN_EG'] = { schemaVersion: 'm1-memberEvents-v1', id: 'E_SYN_EF_IN_EG', revision: 1, origin: 'SYNTHETIC_M1', idPessoa: 'SYN_EF_IN', idVinculo: 'L_SYN_EF_IN', type: 'EGRESSO', effect: 'EGRESSO', effectiveDate: '2026-06-01', endDate: null, supersedes: null, correctionPath: null, prior: null };
+  ctx.docs['memberAggregateHeads/SYN_EF_IN'].paths.push('memberEvents/E_SYN_EF_IN_EG');
+  ctx.docs['memberAggregateHeads/SYN_EF_IN'].revision++;
+  ctx.db.bumpSeq();
+
+  const detAfter = await readAct({ db: ctx.db, auth: ctx.auth, appCheck: ctx.appCheck, token: 't', appCheckToken: 'ac', origin: '', body: { action: 'actRead', request: { route: '/admin/pessoas/detalhe', params: { personId: 'SYN_EF_IN' } } } });
+  assert.equal(detAfter.result.data.academicSummary, undefined);
+  assert.equal(detAfter.result.data.rgaConsultationAvailable, false);
+  await assert.rejects(
+    () => readAct({ db: ctx.db, auth: ctx.auth, appCheck: ctx.appCheck, token: 't', appCheckToken: 'ac', origin: '', body: { action: 'actRead', request: { route: '/admin/pessoas/rga', params: { personId: 'SYN_EF_IN', purpose: 'ADMINISTRATIVE_OR_HR_DUTY', justification: 'Apos transicao para egresso.' } } } }),
+    e => e.code === 'ACCESS_REVOKED'
+  );
+
+  // TOCTOU: mid-read mutation revokes before returning response
+  await assert.rejects(
+    () => readAct({
+      db: ctx.db, auth: ctx.auth, appCheck: ctx.appCheck, token: 't', appCheckToken: 'ac', origin: '',
+      body: { action: 'actRead', request: { route: '/admin/pessoas/rga', params: { personId: 'SYN_EF_OUT', purpose: 'ADMINISTRATIVE_OR_HR_DUTY', justification: 'Teste TOCTOU de mutacao simultanea.' } } },
+      hooks: {
+        beforeReturn: async () => {
+          ctx.docs['memberEvents/E_TOCTOU'] = { schemaVersion: 'm1-memberEvents-v1', id: 'E_TOCTOU', revision: 1, origin: 'SYNTHETIC_M1', idPessoa: 'SYN_EF_OUT', idVinculo: 'L_SYN_EF_OUT', type: 'DESLIGAMENTO', effect: 'DESLIGAMENTO', effectiveDate: '2026-05-15', endDate: null, supersedes: null, correctionPath: null, prior: null };
+          ctx.docs['memberAggregateHeads/SYN_EF_OUT'].paths.push('memberEvents/E_TOCTOU');
+          ctx.db.bumpSeq();
+        }
+      }
+    }),
+    e => e.code === 'ACCESS_REVOKED'
+  );
+});
+
+test('P7-A fix: perda do cargo retira acesso diretivo sem encerrar vínculo SELF; perfis não autorizados negados', async () => {
+  const expired = setupP7a({ expiredDirector: true });
+  await assert.rejects(
+    () => readAct({ db: expired.db, auth: expired.auth, appCheck: expired.appCheck, token: 't', appCheckToken: 'ac', origin: '', body: { action: 'actRead', request: { route: '/admin/pessoas/rga', params: { personId: 'SYN_EF_IN', purpose: 'ADMINISTRATIVE_OR_HR_DUTY', justification: 'Ex-diretor tentando consultar RGA.' } } } }),
+    e => e.code === 'ACCESS_REVOKED'
+  );
+  // Ex-director's own membership remains MEMBRO_EFETIVO and SELF read succeeds
+  expired.docs['memberAuthorityControl/MEMBERS'].selfReadPolicy.eligibleStates = ['MEMBRO_EFETIVO', 'MEMBRO_INGRESSANTE', 'EGRESSO'];
+  const selfRes = await readAct({ db: expired.db, auth: expired.auth, appCheck: expired.appCheck, token: 't', appCheckToken: 'ac', origin: '', body: { action: 'actRead', request: { route: '/members/own', params: { view: 'profile' } } } });
+  assert.equal(selfRes.result.ok, true);
+
+  for (const cfg of [
+    { actorRole: 'ASSESSOR_ADMINISTRATIVO_1', actorGroup: 'ASSESSORIA', actorScope: 'ADMINISTRACAO' },
+    { actorState: 'EGRESSO' },
+    { actorState: 'DESLIGADO' }
+  ]) {
+    const unauth = setupP7a(cfg);
+    await assert.rejects(
+      () => readAct({ db: unauth.db, auth: unauth.auth, appCheck: unauth.appCheck, token: 't', appCheckToken: 'ac', origin: '', body: { action: 'actRead', request: { route: '/admin/pessoas/rga', params: { personId: 'SYN_EF_IN', purpose: 'ADMINISTRATIVE_OR_HR_DUTY', justification: 'Perfil nao autorizado tentando RGA.' } } } }),
+      e => ['ACCESS_REVOKED', 'M13_AUTHZ_DENIED'].includes(e.code)
+    );
+  }
+});
+
+test('P7-A fix: falha de auditoria falha fechado e RGA descartado (RET-03) trata ativo vs egresso corretamente', async () => {
+  const ctx = setupP7a();
+  ctx.db.setFailSetMatch(/^memberAudit\//);
+  await assert.rejects(
+    () => readAct({ db: ctx.db, auth: ctx.auth, appCheck: ctx.appCheck, token: 't', appCheckToken: 'ac', origin: '', body: { action: 'actRead', request: { route: '/admin/pessoas/rga', params: { personId: 'SYN_EF_IN', purpose: 'ADMINISTRATIVE_OR_HR_DUTY', justification: 'Simulacao de falha na gravacao de auditoria.' } } } }),
+    e => e.code === 'AUDIT_WRITE_FAILED'
+  );
+  ctx.db.setFailSetMatch(null);
+
+  // Active member with RET-03 purged RGA returns rga: null, rgaPurged: true cleanly
+  const purgedActive = await readAct({ db: ctx.db, auth: ctx.auth, appCheck: ctx.appCheck, token: 't', appCheckToken: 'ac', origin: '', body: { action: 'actRead', request: { route: '/admin/pessoas/rga', params: { personId: 'SYN_EF_PURGED', purpose: 'INSTITUTIONAL_ACADEMIC_VERIFICATION', justification: 'Verificacao de RGA ja descartado (RET-03).' } } } });
+  assert.equal(purgedActive.result.ok, true);
+  assert.equal(purgedActive.result.data.rga, null);
+  assert.equal(purgedActive.result.data.rgaPurged, true);
+
+  // Static-listed EGRESSO with purged RGA is denied with ACCESS_REVOKED before lookup
+  await assert.rejects(
+    () => readAct({ db: ctx.db, auth: ctx.auth, appCheck: ctx.appCheck, token: 't', appCheckToken: 'ac', origin: '', body: { action: 'actRead', request: { route: '/admin/pessoas/rga', params: { personId: 'SYN_EG_PURGED', purpose: 'INSTITUTIONAL_ACADEMIC_VERIFICATION', justification: 'Egresso com RGA descartado na lista estatica.' } } } }),
+    e => e.code === 'ACCESS_REVOKED'
+  );
+});
