@@ -7,6 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const LEDGER_SCHEMA = 'member-privacy-purge-ledger-v1';
+const BATCH_SCHEMA = 'member-privacy-purge-batch-v1';
 const ALLOWED_ENTRY_KEYS = Object.freeze([
   'id',
   'personId',
@@ -211,11 +212,18 @@ async function reconcileLedgerFromTombstones({
   tombstones = [],
   ledgerOut = null,
   gcsUri = null,
-  readGcsFn = readLedgerGcs,
-  writeGcsFn = writeLedgerGcs,
+  gcsMode = undefined,
+  readGcsFn = undefined,
+  writeGcsFn = undefined,
+  writeBatchGcsFn = writeLedgerBatchGcs,
+  readBatchesGcsFn = readLedgerBatchesGcs,
+  storageAdapter = null,
   maxGcsRetries = 3,
   now = Date.now()
 }) {
+  const effectiveMode = gcsMode || ((readGcsFn || writeGcsFn) && !storageAdapter ? 'LEGACY_SINGLE_OBJECT' : 'IMMUTABLE_BATCH');
+  const legacyRead = readGcsFn || readLedgerGcs;
+  const legacyWrite = writeGcsFn || writeLedgerGcs;
   if (!ledgerOut && !gcsUri) {
     throw new Error('COMMAND_PAYLOAD_INVALID: External zero-PII ledger destination (--ledger-out or --gcs-uri) is required');
   }
@@ -230,29 +238,77 @@ async function reconcileLedgerFromTombstones({
   }
 
   if (gcsUri) {
-    let lastErr = null;
-    for (let attempt = 1; attempt <= Math.max(1, maxGcsRetries); attempt++) {
-      try {
-        const priorGcs = await readGcsFn(gcsUri, { allowMissing: true, withGeneration: true });
-        const gcsExisting = priorGcs?.ledger ? priorGcs.ledger.entries : [];
-        const localEntries = finalLedger ? finalLedger.entries : [];
-        const merged = mergeLedgerEntries(mergeLedgerEntries(localEntries, gcsExisting), tombstones);
-        finalLedger = buildLedger({ environment, projectId, rootPrefix, entries: merged, exportedAt: now });
-        destinations.gcs = await writeGcsFn(gcsUri, finalLedger, { ifGenerationMatch: priorGcs?.generation || 0 });
-        if (ledgerOut) {
-          destinations.file = writeLedgerFile(ledgerOut, finalLedger);
-        }
-        lastErr = null;
-        break;
-      } catch (err) {
-        lastErr = err;
-        const msg = String(err?.code || err?.message || '');
-        if (!/412|precondition|generation/i.test(msg) || attempt === Math.max(1, maxGcsRetries)) {
-          throw err;
+    if (effectiveMode === 'IMMUTABLE_BATCH') {
+      const grouped = new Map();
+      const sourceEntries = mergeLedgerEntries([], tombstones);
+      for (const e of sourceEntries) {
+        if (!grouped.has(e.operationId)) grouped.set(e.operationId, []);
+        grouped.get(e.operationId).push(e);
+      }
+      const batchReceipts = [];
+      for (const [operationId, entries] of grouped.entries()) {
+        const batch = buildBatch({
+          environment,
+          projectId,
+          rootPrefix,
+          batchId: operationId,
+          entries,
+          createdAt: now
+        });
+        const receipt = await writeBatchGcsFn(gcsUri, batch, { storageAdapter });
+        batchReceipts.push(receipt);
+      }
+      const consolidated = await readBatchesGcsFn(gcsUri, {
+        allowMissing: grouped.size === 0,
+        environment,
+        projectId,
+        rootPrefix,
+        exportedAt: now,
+        storageAdapter
+      });
+      const mergedAll = mergeLedgerEntries(
+        finalLedger ? finalLedger.entries : [],
+        consolidated.ledger ? consolidated.ledger.entries : []
+      );
+      finalLedger = buildLedger({ environment, projectId, rootPrefix, entries: mergedAll, exportedAt: now });
+      destinations.gcs = {
+        mode: 'IMMUTABLE_BATCH',
+        batchPrefix: resolveBatchPrefixUri(gcsUri),
+        batchCount: batchReceipts.length,
+        batches: batchReceipts,
+        consolidatedBatchCount: consolidated.batchCount || 0,
+        ledgerDigest: finalLedger.ledgerDigest,
+        entryCount: finalLedger.entryCount,
+        confirmed: true
+      };
+      if (ledgerOut) {
+        destinations.file = writeLedgerFile(ledgerOut, finalLedger);
+      }
+    } else {
+      let lastErr = null;
+      for (let attempt = 1; attempt <= Math.max(1, maxGcsRetries); attempt++) {
+        try {
+          const priorGcs = await legacyRead(gcsUri, { allowMissing: true, withGeneration: true });
+          const gcsExisting = priorGcs?.ledger ? priorGcs.ledger.entries : [];
+          const localEntries = finalLedger ? finalLedger.entries : [];
+          const merged = mergeLedgerEntries(mergeLedgerEntries(localEntries, gcsExisting), tombstones);
+          finalLedger = buildLedger({ environment, projectId, rootPrefix, entries: merged, exportedAt: now });
+          destinations.gcs = await legacyWrite(gcsUri, finalLedger, { ifGenerationMatch: priorGcs?.generation || 0 });
+          if (ledgerOut) {
+            destinations.file = writeLedgerFile(ledgerOut, finalLedger);
+          }
+          lastErr = null;
+          break;
+        } catch (err) {
+          lastErr = err;
+          const msg = String(err?.code || err?.message || '');
+          if (!/412|precondition|generation/i.test(msg) || attempt === Math.max(1, maxGcsRetries)) {
+            throw err;
+          }
         }
       }
+      if (lastErr) throw lastErr;
     }
-    if (lastErr) throw lastErr;
   }
 
   return {
@@ -273,6 +329,177 @@ function parseGcsUri(uri) {
   const m = /^gs:\/\/([a-z0-9][a-z0-9._-]{1,220})\/(.+)$/.exec(String(uri || ''));
   if (!m) throw new Error('LEDGER_GCS_URI_INVALID');
   return { bucket: m[1], objectPath: m[2] };
+}
+
+function resolveBatchPrefixUri(gcsUri) {
+  const { bucket, objectPath } = parseGcsUri(gcsUri);
+  let base = objectPath.replace(/\/+$/, '');
+  if (base.endsWith('.json')) {
+    const idx = base.lastIndexOf('/');
+    base = idx >= 0 ? base.slice(0, idx) : '';
+  }
+  if (base === 'batches' || base.endsWith('/batches')) {
+    return `gs://${bucket}/${base}/`;
+  }
+  return `gs://${bucket}/${base ? base + '/' : ''}batches/`;
+}
+
+function assertZeroPiiBatch(batch) {
+  if (!batch || typeof batch !== 'object' || Array.isArray(batch)) {
+    throw new Error('LEDGER_BATCH_INVALID');
+  }
+  if (batch.schemaVersion !== BATCH_SCHEMA) throw new Error('LEDGER_BATCH_INVALID:schemaVersion');
+  if (!/^[a-f0-9]{32}$/.test(String(batch.batchId || ''))) throw new Error('LEDGER_BATCH_INVALID:batchId');
+  if (!['DEV', 'PROD', 'SYNTHETIC_LOCAL'].includes(batch.environment)) throw new Error('LEDGER_BATCH_INVALID:environment');
+  if (!/^[a-z0-9-]{4,64}$/.test(String(batch.projectId || ''))) throw new Error('LEDGER_BATCH_INVALID:projectId');
+  if (typeof batch.rootPrefix !== 'string') throw new Error('LEDGER_BATCH_INVALID:rootPrefix');
+  if (!Number.isSafeInteger(batch.createdAt) || batch.createdAt <= 0) throw new Error('LEDGER_BATCH_INVALID:createdAt');
+  if (!Array.isArray(batch.entries) || batch.entries.length === 0) throw new Error('LEDGER_BATCH_INVALID:entries');
+  if (batch.entryCount !== batch.entries.length) throw new Error('LEDGER_BATCH_COUNT_MISMATCH');
+  const seen = new Set();
+  for (const e of batch.entries) {
+    assertZeroPiiEntry(e);
+    if (seen.has(e.id)) throw new Error(`LEDGER_DUPLICATE_ENTRY:${e.id}`);
+    seen.add(e.id);
+  }
+  if (batch.batchDigest !== computeLedgerDigest(batch.entries)) {
+    throw new Error('LEDGER_BATCH_DIGEST_MISMATCH');
+  }
+  return batch;
+}
+
+function buildBatch({ environment, projectId, rootPrefix = '', batchId, entries = [], createdAt = Date.now() }) {
+  const ordered = canonicalizeEntries(entries);
+  const batch = {
+    schemaVersion: BATCH_SCHEMA,
+    batchId,
+    environment,
+    projectId,
+    rootPrefix,
+    createdAt,
+    entryCount: ordered.length,
+    batchDigest: computeLedgerDigest(ordered),
+    entries: ordered
+  };
+  return assertZeroPiiBatch(batch);
+}
+
+function defaultGcsStorageAdapter() {
+  const { getStorage } = require('firebase-admin/storage');
+  return {
+    async createImmutable(bucket, objectPath, body, metadata) {
+      const file = getStorage().bucket(bucket).file(objectPath);
+      await file.save(body, {
+        contentType: 'application/json; charset=utf-8',
+        resumable: false,
+        preconditionOpts: { ifGenerationMatch: 0 },
+        metadata: { cacheControl: 'no-store', metadata }
+      });
+    },
+    async getObject(bucket, objectPath) {
+      const file = getStorage().bucket(bucket).file(objectPath);
+      const [exists] = await file.exists();
+      if (!exists) return null;
+      const [buf] = await file.download();
+      return buf.toString('utf8');
+    },
+    async listObjects(bucket, prefix) {
+      const [files] = await getStorage().bucket(bucket).getFiles({ prefix });
+      return files.map((f) => f.name).filter((n) => n.endsWith('.json')).sort();
+    }
+  };
+}
+
+function isPreconditionError(err) {
+  const code = Number(err?.code || err?.status || err?.response?.statusCode || 0);
+  if (code === 412) return true;
+  return /\b412\b|precondition|already exists/i.test(String(err?.message || ''));
+}
+
+// Writes an immutable batch object (<prefix>/batches/<batchId>.json) with ifGenerationMatch: 0.
+// Requires ONLY storage.objects.create (+ objectViewer on idempotent re-run); ZERO delete permission.
+async function writeLedgerBatchGcs(gcsUri, batch, options = {}) {
+  assertZeroPiiBatch(batch);
+  const prefixUri = resolveBatchPrefixUri(gcsUri);
+  const { bucket, objectPath: prefixPath } = parseGcsUri(prefixUri);
+  const objectPath = `${prefixPath}${batch.batchId}.json`;
+  const objectUri = `gs://${bucket}/${objectPath}`;
+  const adapter = options.storageAdapter || defaultGcsStorageAdapter();
+  const payload = JSON.stringify(batch, null, 2) + '\n';
+  const meta = {
+    schemaVersion: BATCH_SCHEMA,
+    batchId: batch.batchId,
+    batchDigest: batch.batchDigest,
+    entryCount: String(batch.entryCount)
+  };
+  try {
+    await adapter.createImmutable(bucket, objectPath, payload, meta);
+    return { gcsUri: objectUri, batchId: batch.batchId, batchDigest: batch.batchDigest, entryCount: batch.entryCount, idempotent: false, confirmed: true };
+  } catch (err) {
+    if (!isPreconditionError(err)) throw err;
+    const raw = await adapter.getObject(bucket, objectPath);
+    if (!raw) throw new Error(`LEDGER_BATCH_CONFLICT:PRECONDITION_WITHOUT_OBJECT:${batch.batchId}`);
+    const existing = assertZeroPiiBatch(JSON.parse(raw));
+    if (
+      existing.batchDigest !== batch.batchDigest ||
+      existing.environment !== batch.environment ||
+      existing.projectId !== batch.projectId ||
+      existing.rootPrefix !== batch.rootPrefix
+    ) {
+      throw new Error(`LEDGER_BATCH_CONFLICT:${batch.batchId}`);
+    }
+    return { gcsUri: objectUri, batchId: existing.batchId, batchDigest: existing.batchDigest, entryCount: existing.entryCount, idempotent: true, confirmed: true };
+  }
+}
+
+// Lists and consolidates all immutable batch objects under <prefix>/batches/ into a deterministic
+// member-privacy-purge-ledger-v1 view, rejecting tampered digests or conflicting duplicate entries.
+async function readLedgerBatchesGcs(gcsUri, options = {}) {
+  const prefixUri = resolveBatchPrefixUri(gcsUri);
+  const { bucket, objectPath: prefixPath } = parseGcsUri(prefixUri);
+  const adapter = options.storageAdapter || defaultGcsStorageAdapter();
+  const names = (await adapter.listObjects(bucket, prefixPath)).filter((n) => n.endsWith('.json')).sort();
+  if (!names.length) {
+    if (options.allowMissing) {
+      return { ledger: null, batchCount: 0, batchIds: [], batchPrefix: prefixUri };
+    }
+    throw new Error('LEDGER_GCS_NOT_FOUND');
+  }
+  const byId = new Map();
+  const batchIds = [];
+  let env = options.environment || null;
+  let proj = options.projectId || null;
+  let rootPrefix = options.rootPrefix !== undefined ? options.rootPrefix : null;
+  let maxCreatedAt = 0;
+
+  for (const name of names) {
+    const raw = await adapter.getObject(bucket, name);
+    if (!raw) throw new Error(`LEDGER_BATCH_MISSING_ON_READ:${name}`);
+    const batch = assertZeroPiiBatch(JSON.parse(raw));
+    if (env !== null && batch.environment !== env) throw new Error(`LEDGER_ENV_MISMATCH:${name}`);
+    if (proj !== null && batch.projectId !== proj) throw new Error(`LEDGER_ENV_MISMATCH:${name}`);
+    if (rootPrefix !== null && batch.rootPrefix !== rootPrefix) throw new Error(`LEDGER_ENV_MISMATCH:${name}`);
+    env = batch.environment;
+    proj = batch.projectId;
+    rootPrefix = batch.rootPrefix;
+    if (batch.createdAt > maxCreatedAt) maxCreatedAt = batch.createdAt;
+    batchIds.push(batch.batchId);
+    for (const entry of batch.entries) {
+      const prev = byId.get(entry.id);
+      if (prev && JSON.stringify(prev) !== JSON.stringify(entry)) {
+        throw new Error(`LEDGER_BATCH_CONFLICT:ENTRY_DIVERGENCE:${entry.id}`);
+      }
+      byId.set(entry.id, entry);
+    }
+  }
+  const ledger = buildLedger({
+    environment: env,
+    projectId: proj,
+    rootPrefix: rootPrefix || '',
+    entries: [...byId.values()],
+    exportedAt: options.exportedAt || maxCreatedAt || Date.now()
+  });
+  return { ledger, batchCount: batchIds.length, batchIds, batchPrefix: prefixUri };
 }
 
 async function writeLedgerGcs(gcsUri, ledger, options = {}) {
@@ -317,19 +544,25 @@ async function readLedgerGcs(gcsUri, options = {}) {
 
 module.exports = {
   LEDGER_SCHEMA,
+  BATCH_SCHEMA,
   PENDING_RECEIPT_SCHEMA,
   ALLOWED_ENTRY_KEYS,
   computeLedgerDigest,
   assertZeroPiiEntry,
   assertZeroPiiLedger,
+  assertZeroPiiBatch,
   assertZeroPiiPendingReceipt,
   buildLedger,
+  buildBatch,
   mergeLedgerEntries,
+  resolveBatchPrefixUri,
   writeLedgerFile,
   readLedgerFile,
   writePendingSyncReceipt,
   readPendingSyncReceipt,
   reconcileLedgerFromTombstones,
+  writeLedgerBatchGcs,
+  readLedgerBatchesGcs,
   writeLedgerGcs,
   readLedgerGcs
 };

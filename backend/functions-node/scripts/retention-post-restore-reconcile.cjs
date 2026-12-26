@@ -6,7 +6,7 @@
 // restores any lost Firestore tombstones, and atomically suppresses reintroduced CPF/RGA/claims/projections.
 const crypto = require('node:crypto');
 const { runPostRestoreSuppression } = require('../src/retention-prep.cjs');
-const { readLedgerFile, readLedgerGcs } = require('../src/retention-ledger.cjs');
+const { readLedgerFile, readLedgerGcs, readLedgerBatchesGcs } = require('../src/retention-ledger.cjs');
 const { discoverPersonDocs } = require('./retention-identifier-purge.cjs');
 
 function parseArgs(argv) {
@@ -44,12 +44,27 @@ async function runPostRestoreReconcile(opts = {}) {
   const { initializeApp, getApps } = require('firebase-admin/app');
   const { getFirestore } = require('firebase-admin/firestore');
   if (!getApps().length) initializeApp({ projectId: args.project });
-  const db = getFirestore();
+  const db = args.db || getFirestore();
   const rootPrefix = (opts.rootPrefix ?? process.env.GEAPA_FIRESTORE_ROOT ?? '').replace(/\/+$/, '');
   const rootSlash = rootPrefix ? `${rootPrefix}/` : '';
   const now = Number.isSafeInteger(args.now) ? args.now : Date.now();
 
-  const ledger = args.gcsUri ? await readLedgerGcs(args.gcsUri) : readLedgerFile(args.ledgerIn);
+  let ledger;
+  if (args.gcsUri) {
+    if (args.gcsMode === 'LEGACY_SINGLE_OBJECT') {
+      ledger = await readLedgerGcs(args.gcsUri);
+    } else {
+      const consolidated = await readLedgerBatchesGcs(args.gcsUri, {
+        environment: resolvedEnv,
+        projectId: args.project,
+        rootPrefix,
+        storageAdapter: args.storageAdapter || null
+      });
+      ledger = consolidated.ledger;
+    }
+  } else {
+    ledger = readLedgerFile(args.ledgerIn);
+  }
   if (ledger.projectId !== args.project || ledger.rootPrefix !== rootPrefix) {
     throw new Error('LEDGER_ENV_MISMATCH');
   }

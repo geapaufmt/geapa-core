@@ -64,8 +64,8 @@
 
 | Status da Decisão | Quantidade |
 |---|---:|
-| `APPROVED` | 14 |
-| `PENDING` | 5 |
+| `APPROVED` | 15 |
+| `PENDING` | 4 |
 | `REQUIRES_CONFIRMATION` | 1 |
 | `UNAPPROVED_PROPOSAL` | 2 |
 | `SUPERSEDED` | 1 |
@@ -104,12 +104,12 @@
 
 | ID | Componente | `main` | DEV Live | PROD Live |
 |---|---|---|---|---|
-| `BASE-01` | Repositório geapa-core (main) | main pós-3D.7 (sobre Core PR #138 89fb35e69cb3 / PR #137 19761b2d2e8f) | 30a5307e34588707ee7cdb4fb65e0fad3d5b9231 (Cloud Run DEV geapacommanddevpilot-00238-hoc / geapacommanddevpilotboardconsequences-00028-xag, paridade 70/70, envPreserved=true) | 19761b2d2e8f-prod (geapacommand-00079-kev / geapacommandboardconsequences-00020-him, paridade 71/71) |
+| `BASE-01` | Repositório geapa-core (main) | main pós-3D.8 (Core PR #139 702da984f1a0 + PR #140 P8 ledger imutável por lote) | 702da984f1a0 (geapacommanddevpilot-00249-vod / geapacommanddevpilotboardconsequences-00037-veq, manifestSha256 e4805a87...) | 702da984f1a0-prod (geapacommand-00080-xat / geapacommandboardconsequences-00021-ned, manifestSha256 0d3d7c26...) |
 | `BASE-02` | Repositório geapa-portal (main) | 5fc3270bb5ed2b8db30f54a0fb826b6c30edf37f (Portal PR #127) | d35be3688b0348a799ac3ec84733b19be1cd6caf (editorial 2026.12.18.1, releaseId 99a7b4a0e631, /service-worker.js 200) | 5fc3270bb5ed2b8db30f54a0fb826b6c30edf37f (releaseId 072948613510, Hosting dc356727cd8094d4, 217 arquivos; rollback b55b8fc85b63b67d) |
-| `BASE-03` | Cloud Run / Functions API | backend/functions-node/src/index.cjs | geapacommanddevpilot-00238-hoc (sha 30a5307e3458, envPreserved=true, paridade 70/70) | geapacommand-00079-kev (19761b2d2e8f-prod, PR #137, zero erros nos logs pós-3D.7) |
-| `BASE-04` | Cloud Run / Worker Consequências | board/norm automation | geapacommanddevpilotboardconsequences-00028-xag (sha 30a5307e3458, envPreserved=true, paridade 70/70) | geapacommandboardconsequences-00020-him (19761b2d2e8f-prod, GEAPA_NORM_AUTOMATION_ENABLED=true, scheduler geapa-board-extraordinary-prod ENABLED) |
+| `BASE-03` | Cloud Run / Functions API | backend/functions-node/src/index.cjs | geapacommanddevpilot-00238-hoc (sha 30a5307e3458, envPreserved=true, paridade 70/70) | geapacommand-00080-xat (702da984f1a0-prod, PR #139, rollback 00079-kev, 0 erros) |
+| `BASE-04` | Cloud Run / Worker Consequências | board/norm automation | geapacommanddevpilotboardconsequences-00028-xag (sha 30a5307e3458, envPreserved=true, paridade 70/70) | geapacommandboardconsequences-00021-ned (702da984f1a0-prod, PR #139, GEAPA_NORM_AUTOMATION_ENABLED=true, rollback 00020-him) |
 | `BASE-05` | Firebase Hosting | dist/<ambiente> | releaseId 99a7b4a0e631 / editorial 2026.12.18.1 (d35be368, 216 assets, SW geapa-static-99a7b4a0e631) | versionId dc356727cd8094d4 / releaseId 072948613510 / editorial 2026.12.25.1 (5fc3270bb5ed, 217 arquivos; rollback b55b8fc85b63b67d) |
 | `BASE-06` | Regras Firestore & Incorporação Grupo B | backend/functions-node/scripts/compose-editorial-rules.cjs + incorporate-institutional-identity.cjs (#96) | Rules DEV rulesets/553f8813-78c0-4dbd-ac3f-441f29e89adb (composed sha256 2053e991fc29df0bca7c62bfdbb21c1a6cf69a229306f41f1337fad7a47c6a05; 35 chaves publicDocuments) | Rules PROD rulesets/7c42811b-8ad2-4aad-8261-8c2259880295 (composed sha256 d96042d09ecf74686b622345bd91d66abe2f82877bf7f999ccb7ded3a5dcfb09; 35 chaves publicDocuments) |
-| `BASE-07` | Capacidades Desativadas e Consulta Cadastral | GEAPA_* flags & Control Docs | GEAPA_ACT_WORKSPACE_ENABLED=false; consulta cadastral homologada em DEV | GEAPA_ACT_WORKSPACE_ENABLED=false; P3 ativo (rev. 1); P5 ativo (EGRESSO, rev. 13); P6 ativo (privacyGovernanceControl rev. 1, smallAgentFormalized=false); P4B=404 (Opção B); P7 desativado (portal.policyIds=14, PEOPLE_CADASTRAL_READ inativo); P8=404; notifications.mode=DRY_RUN |
+| `BASE-07` | Capacidades Desativadas e Consulta Cadastral | GEAPA_* flags & Control Docs | GEAPA_ACT_WORKSPACE_ENABLED=false; consulta cadastral homologada em DEV | GEAPA_ACT_WORKSPACE_ENABLED=false; P3 ativo (rev. 1); P5 ativo (EGRESSO rev. 13); P6 ativo (rev. 1, smallAgentFormalized=false); P7-B ativo (peopleCadastralControl rev. 1, cpfRevealEnabled=false, portal.policyIds=14/16); P7-A preparado (manifesto efc5ca35... para 2027-01-04); P7-C bloqueada (dupla trava); P4B=404; P8=404; notifications.mode=DRY_RUN |
 | `BASE-08` | Paired Portal Fixture (Core CI) | 48714e72137cec72dae52b12824cd76593467e6a (09/12) | N/A | N/A |
 | `BASE-09` | Políticas, Manifestos Consolidados e Plano de Recuperação | apply-operational-config-manifest.cjs (#98) + member-cadastral-regularization-manifest.cjs (#99/#101) + rollback-compatibility-e720d96b.test.cjs (#96) | REGIMENTO_2026_OFICIAL_20260514 (reportado); compatibilidade v1->v2 validada em DEV | REGIMENTO_GEAPA_V3_20261126; OpConfig 29415f0d... APLICADO (audit 809ace00..., 9 docs, portal 14<=16, 4 PROD_INST_REG_* em institutionalRegistryControl, directory 7, prc 32); Cenário B 6805906d... APLICADO (audit 1ea32d63..., 91 perfis / 242 ocorrências / 85 HISTORICAL_UNCONFIRMED / 101 v2) + reparos versionados PR #99 (audit b8d4e6e4..., 102/102 states.technicalAccount) e PR #101 (audit a416294b..., 102/102 portalAccessStatus updatedAt==asOf); members/98_member_portal_prepare.gs ainda mantém trava <=16; downgrade direto para e720d96b PROIBIDO após primeira escrita de campo novo |
