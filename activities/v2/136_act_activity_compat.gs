@@ -13,7 +13,7 @@ function f4ActivitiesActivityCompat_(options){
  function priorJustification(a,c,personId,read=p=>db.get(p)){
   if(['HISTORICAL_PARTIAL','HISTORICAL_RECOGNIZED'].includes(a.recordMode)||!c||!personId)return {};
   const id='a_'+M.hash({activity:a.id,person:personId}).slice(0,32),fact=read('activityAttendance/'+id),jr=fact?.pendingJustificationRef||fact?.lastJustificationRef,j=jr&&read(M.path(jr)),now=clock();
-  return {podeJustificarAusenciaFutura:!!(a.typeSnapshot.allowsJustification&&now<M.ms(a.startsAt)&&c.justificationOpensAt&&now>=M.ms(c.justificationOpensAt)&&!j&&fact?.applicableAtDate!==false&&a.status==='SCHEDULED'),justificativaPreviaEnviada:!!j&&j.state==='PREVIOUS',statusJustificativaPrevia:j?.state==='PREVIOUS'?'PREVIA':'',mensagemJustificativaPrevia:j?'Acompanhe em Meu vínculo > Minha frequência.':''};
+  return {podeJustificarAusenciaFutura:!!(a.typeSnapshot?.allowsJustification===true&&now<M.ms(a.startsAt)&&c.justificationOpensAt&&now>=M.ms(c.justificationOpensAt)&&!j&&fact?.applicableAtDate!==false&&a.status==='SCHEDULED'),justificativaPreviaEnviada:!!j&&j.state==='PREVIOUS',statusJustificativaPrevia:j?.state==='PREVIOUS'?'PREVIA':'',mensagemJustificativaPrevia:j?'Acompanhe em Meu vínculo > Minha frequência.':''};
  }
  function prefetchPriorJustifications(rows,collectionsMap,personId,cacheMap){
   if(!personId||!rows.length)return;
