@@ -999,21 +999,19 @@ test('Validação final: toCamp07AcademicPosition, atestado acadêmico vs médic
   assert.equal(docChecks.ambPos.referencePeriod, 'CALENDAR_UNRESOLVED');
   assert.equal(docChecks.ambPos.calculationReliable, false);
 
-  // 5. Simulated DRY_RUN notifications (jobOutbox + in-app memberNotifications) on REQUEST_COMPLEMENT, APPLY, REJECT
-  const notifDocs = {
-    ...docs,
-    'memberOperationalConfig/notifications': {
+  const notifRes = makeDomainWithDocs(docs).run(`(x, get) => {
+    const env = f4ExecutionEnvironment_();
+    const policyDoc = {
       schemaVersion: 'member-notification-policy-v1',
       enabled: true,
       mode: 'DRY_RUN',
-      projectId: E.PROJECT,
-      environment: 'EMULATOR',
+      projectId: env.project,
+      environment: env.environment,
       revision: 1,
       approvalRef: 'APR_SYN_NOTIF',
       presidencyEmail: 'pres@example.invalid'
-    }
-  };
-  const notifRes = makeDomainWithDocs(notifDocs).run(`(x, get) => {
+    };
+    const g = p => p === 'memberOperationalConfig/notifications' ? policyDoc : get(p);
     const N = f4MemberNotifications_();
     const mk = (action, opId) => ({
       operationId: opId,
@@ -1025,8 +1023,8 @@ test('Validação final: toCamp07AcademicPosition, atestado acadêmico vs médic
     const out = ['REQUEST_COMPLEMENT', 'APPLY', 'REJECT'].map((act, idx) => {
       const opId = String(idx + 1).repeat(32);
       const r = mk(act, opId);
-      const p = N.plan(get, r, []);
-      const d = N.delivery(get, { personId: p.personId, operationId: p.operationId, event: p.event }, x.now + idx);
+      const p = N.plan(g, r, []);
+      const d = N.delivery(g, { personId: p.personId, operationId: p.operationId, event: p.event }, x.now + idx);
       return { action: act, event: p.event, mode: p.mode, targetRoute: d.notification.targetRoute, title: d.notification.title, writes: d.writes.length };
     });
     return out;

@@ -438,7 +438,7 @@ test('P7-A fix: matriz completa das 7 políticas PROD_PEOPLE_DIRECTORY_* (com e 
   for (const [role, scope] of sevenPolicies) {
     // 1. With static allowedPersons containing BOTH active and egress/dismissed
     const withStatic = setupP7a({ actorRole: role, actorScope: scope, actorGroup: 'DIRETORIA', staticOnlyPolicy: false });
-    for (const activeId of ['SYN_EF_IN', 'SYN_ING_IN', 'SYN_EF_OUT', 'SYN_ING_OUT']) {
+    for (const activeId of ['SYN_EF_IN', 'SYN_IN_IN', 'SYN_EF_OUT', 'SYN_IN_OUT']) {
       const det = await readAct({ db: withStatic.db, auth: withStatic.auth, appCheck: withStatic.appCheck, token: 't', appCheckToken: 'ac', origin: '', body: { action: 'actRead', request: { route: '/admin/pessoas/detalhe', params: { personId: activeId } } } });
       assert.equal(det.result.ok, true, role + ' active ' + activeId);
       assert.ok(det.result.data.academicSummary, role + ' should see academicSummary for active ' + activeId);
