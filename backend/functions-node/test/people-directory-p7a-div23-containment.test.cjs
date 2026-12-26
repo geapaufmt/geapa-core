@@ -348,9 +348,28 @@ test('P7-A fix: perda do cargo retira acesso diretivo sem encerrar vínculo SELF
     e => e.code === 'ACCESS_REVOKED'
   );
   // Ex-director's own membership remains MEMBRO_EFETIVO and SELF read succeeds
-  expired.docs['memberAuthorityControl/MEMBERS'].selfReadPolicy.eligibleStates = ['MEMBRO_EFETIVO', 'MEMBRO_INGRESSANTE', 'EGRESSO'];
+  const sp = expired.docs['memberAuthorityControl/MEMBERS'].selfReadPolicy;
+  sp.policyId = 'POL_SELF_EX_DIR';
+  sp.policyRevision = 1;
+  sp.eligibleStates = ['MEMBRO_EFETIVO', 'MEMBRO_INGRESSANTE', 'EGRESSO'];
+  expired.docs['memberAuthzPolicies/POL_SELF_EX_DIR'] = {
+    schemaVersion: 'member-authz-policy-v13',
+    id: 'POL_SELF_EX_DIR',
+    revision: 1,
+    active: true,
+    origin: 'F4_M621_INSTITUTIONAL',
+    approvalRef: 'SYN_SELF',
+    issuedAt: sp.issuedAt,
+    expiresAt: sp.expiresAt,
+    proofKind: 'SELF',
+    capabilities: ['MEMBERS_SELF_READ'],
+    actorSelector: { kind: 'SELF' },
+    targets: { ownPerson: true, allowedTargetScopes: [], allowedBoards: [], allowedRoles: [], allowedPersons: [], allowedResources: [], commandScopes: ['OWN_MEMBER_RESOURCES'] },
+    fieldMasks: { MEMBERS_SELF_READ: [...sp.fieldMasks.MEMBERS_SELF_READ] }
+  };
   const selfRes = await readAct({ db: expired.db, auth: expired.auth, appCheck: expired.appCheck, token: 't', appCheckToken: 'ac', origin: '', body: { action: 'actRead', request: { route: '/members/own', params: { view: 'profile' } } } });
-  assert.equal(selfRes.result.ok, true);
+  const selfData = selfRes.result?.data || selfRes.result;
+  assert.equal(selfData.idPessoa || selfData.profile?.idPessoa, 'PES-000001');
 
   for (const cfg of [
     { actorRole: 'ASSESSOR_ADMINISTRATIVO_1', actorGroup: 'ASSESSORIA', actorScope: 'ADMINISTRACAO' },
