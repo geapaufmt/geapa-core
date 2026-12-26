@@ -8,7 +8,7 @@ function f4MemberProfileContract_() {
     'interestAxisIds', 'optionalCommunications', 'sex', 'birthplace', 'declinedComplementary',
     'stateCode', 'city', 'municipalityCode', 'birthCity'
   ];
-  const sensitive = ['birthDate', 'countryCode', 'courseId', 'entrySemester', 'entrySemesterSource', 'phoneConfirmedAt'];
+  const sensitive = ['birthDate', 'countryCode', 'courseId', 'entrySemester', 'entrySemesterSource', 'phoneConfirmedAt', 'academicSemesterOverride'];
   const extra = [...new Set([...editable.filter(k => k !== 'contactEmail'), ...sensitive])];
   const passiveReserved = [];
   const readFields = ['idPessoa', 'displayLabel', 'profileDetails'];
@@ -65,6 +65,8 @@ function f4MemberProfileContract_() {
         if (k === 'contactEmail') N(/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v), 'COMMAND_PAYLOAD_INVALID');
         if (k === 'phone' && v) N(/^\+[1-9][0-9]{6,14}$/.test(v), 'COMMAND_PAYLOAD_INVALID');
         if (['displayName', 'givenNames'].includes(k)) N(out[k].length > 0, 'COMMAND_PAYLOAD_INVALID');
+      } else if (k === 'academicSemesterOverride') {
+        out[k] = typeof f4AcademicPeriod_ === 'function' ? f4AcademicPeriod_().validateOverride(v) : v;
       } else {
         enrollment[k] = v;
       }
@@ -98,7 +100,7 @@ function f4MemberProfileContract_() {
     return v;
   }
 
-  function detail(d, id, get = () => null) {
+  function detail(d, id, get = () => null, now = Date.now()) {
     const identity = d['memberIdentities/' + id], p = d['memberPrivateProfiles/' + id];
     N(identity, 'AUTH_BINDING_INVALID');
     const ids = Object.entries(d).filter(([path, v]) => path.startsWith('memberIdentifiers/') && v.idPessoa === id && v.active).map(([, v]) => v);
@@ -124,13 +126,22 @@ function f4MemberProfileContract_() {
     const purgedIdentifiers = [cpfPurged ? 'CPF' : null, rgaPurged ? 'RGA' : null].filter(Boolean);
     const course = fields.courseId ? get('memberCourseCatalog/' + fields.courseId) : null;
     const comp = computeCompleteness(identity, fields, cpfVal, rgaVal, course, { cpfPurged, rgaPurged });
-    const derivedEntrySemester = typeof f4MemberRga_ === 'function' && rgaVal ? f4MemberRga_().extractEntrySemester(rgaVal, null) : null;
+    const derivedEntrySemester = typeof f4MemberRga_ === 'function' && rgaVal ? f4MemberRga_().extractEntrySemester(rgaVal, null, { institution: course?.institution || '' }) : null;
+    const acadMeta = typeof f4MemberRga_ === 'function'
+      ? f4MemberRga_().resolveAcademicIdNomenclature(get, { course })
+      : { schemaVersion: 'academic-id-nomenclature-v1', institutionId: null, denomination: 'Código de identificação acadêmica', acronym: null, label: 'Código de identificação acadêmica', shortLabel: 'Código de identificação acadêmica', source: 'DEFAULT', ruleIndependent: true };
+    const academicSemester = typeof f4AcademicPeriod_ === 'function'
+      ? f4AcademicPeriod_().evaluate(get, id, { now, priv: p })
+      : null;
     return {
       schemaVersion: 'member-own-profile-details-v1',
       profileRevision: p?.revision || 0,
       personRevision: null,
       cpf: cpfVal,
       rga: rgaVal,
+      academicIdLabel: acadMeta.label,
+      academicIdMeta: acadMeta,
+      ...(academicSemester ? { academicSemester } : {}),
       ...(purgedIdentifiers.length ? { purgedIdentifiers } : {}),
       fields,
       missing: comp.missing,

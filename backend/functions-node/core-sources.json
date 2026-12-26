@@ -201,6 +201,7 @@
     "members/92_member_registration_identity.gs",
     "members/93_member_rga.gs",
     "members/93a_member_course_catalog.gs",
+    "members/93b_member_academic_period.gs",
     "members/93_member_voluntary_rules.gs",
     "members/94_member_voluntary_workflow.gs",
     "members/95_member_voluntary_commands.gs",

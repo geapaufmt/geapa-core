@@ -39,14 +39,33 @@ function f4PeopleDirectory_({config,identity,clock=Date.now,auditClock=clock}) {
   const priv=get('memberPrivateProfiles/'+id);
   const courseId=priv&&typeof priv.courseId==='string'&&C.id(priv.courseId)?priv.courseId:null;
   const rawCourse=courseId?get('memberCourseCatalog/'+courseId):null;
+  const acadMeta=typeof f4MemberRga_==='function'
+   ?f4MemberRga_().resolveAcademicIdNomenclature(get,{course:rawCourse})
+   :{label:'Código de identificação acadêmica'};
   const course=courseId
    ?(rawCourse&&rawCourse.id===courseId&&typeof rawCourse.name==='string'
-    ?{id:rawCourse.id,name:rawCourse.name,shortName:rawCourse.shortName||'',institution:rawCourse.institution||'',campus:rawCourse.campus||'',academicUnit:rawCourse.academicUnit||''}
-    :{id:courseId,name:null,shortName:null,institution:null,campus:null,academicUnit:null})
+    ?{id:rawCourse.id,name:rawCourse.name,shortName:rawCourse.shortName||'',institution:rawCourse.institution||'',institutionId:rawCourse.institutionId||null,academicIdLabel:acadMeta.label,campus:rawCourse.campus||'',academicUnit:rawCourse.academicUnit||''}
+    :{id:courseId,name:null,shortName:null,institution:null,institutionId:null,academicIdLabel:acadMeta.label,campus:null,academicUnit:null})
    :null;
   const institutionEntrySemester=(priv&&typeof priv.entrySemester==='string'&&semRe.test(priv.entrySemester.trim()))?priv.entrySemester.trim():null;
-  const currentAcademicPeriod=computeCurrentAcademicPeriod(get,institutionEntrySemester,state,now);
-  return {course,institutionEntrySemester,currentAcademicPeriod};
+  const evaluation=typeof f4AcademicPeriod_==='function'?f4AcademicPeriod_().evaluate(get,id,{now,priv}):null;
+  const currentAcademicPeriod=evaluation&&evaluation.applicableSemester!==null
+   ?{
+     periodNumber:evaluation.applicableSemester,
+     label:evaluation.applicableSemesterLabel,
+     referenceSemester:evaluation.referencePeriod,
+     referenceDate:evaluation.referenceDate,
+     origin:evaluation.origin,
+     originLabel:evaluation.originLabel,
+     reviewStatus:evaluation.reviewStatus,
+     hasPendingContestation:evaluation.hasPendingContestation,
+     decisionReference:evaluation.decisionReference,
+     needsAdministrativeVerification:evaluation.needsAdministrativeVerification,
+     isRegularEnrollmentProof:false
+    }
+   :null;
+  // Strictly ZERO raw RGA, ZERO documentary proofs, ZERO justifications in academicSummary.
+  return {course,institutionEntrySemester,academicIdLabel:acadMeta.label,currentAcademicPeriod,...(evaluation?{academicPeriodEvaluation:evaluation}:{})};
  }
  function extractGeapaEntryDate(target){
   const eventRows=target.M.rows(target.d,'memberEvents'),linkRows=target.M.rows(target.d,'memberLinks');
@@ -175,13 +194,15 @@ function f4PeopleDirectory_({config,identity,clock=Date.now,auditClock=clock}) {
   N(paths.length<=2500,'SCOPE_TOO_LARGE');batch(paths);
   const acadSet=academicIds instanceof Set?academicIds:new Set();
   const extras=ids.flatMap(id=>['memberInstitutionalRelations/'+id,'memberPortalProfiles/'+id,...(acadSet.has(id)?['memberPrivateProfiles/'+id]:[])]);
-  if(acadSet.size)extras.push('memberOperationalConfig/registration');
+  if(acadSet.size)extras.push('memberOperationalConfig/registration','institutionalCourseIndex/current');
+  if(acadSet.size)extras.push(...[...acadSet].map(id=>'memberProfileCorrectionIndexes/'+id));
   batch(extras);
   if(acadSet.size){
    const coursePaths=[...new Set([...acadSet].map(id=>get('memberPrivateProfiles/'+id)?.courseId).filter(C.id).map(cid=>'memberCourseCatalog/'+cid))];
    const reg=get('memberOperationalConfig/registration');
    const semPaths=[...new Set((Array.isArray(reg?.semesterIds)?reg.semesterIds:[]).filter(C.id).map(sid=>'academicSemesters/'+sid))];
-   const refs=[...coursePaths,...semPaths];
+   const corrPaths=[...new Set([...acadSet].flatMap(id=>{const ix=get('memberProfileCorrectionIndexes/'+id);return Array.isArray(ix?.requestIds)?ix.requestIds.slice(-10).filter(C.op).map(cid=>'memberProfileCorrections/'+cid):[];}))];
+   const refs=[...coursePaths,...semPaths,...corrPaths];
    if(refs.length)batch(refs);
   }
  }
@@ -220,6 +241,9 @@ function f4PeopleDirectory_({config,identity,clock=Date.now,auditClock=clock}) {
    N(activeRgas.length<=1,'RECONCILIATION_REQUIRED');
    const rawRga=activeRgas[0]||null;
    const rgaPurged=get('memberPrivacyPurgeTombstones/'+p.personId+'_RGA')?.suppressReimport===true;
+   const targetPriv=get('memberPrivateProfiles/'+p.personId);
+   const targetCourse=targetPriv?.courseId&&C.id(targetPriv.courseId)?get('memberCourseCatalog/'+targetPriv.courseId):null;
+   const acadMeta=typeof f4MemberRga_==='function'?f4MemberRga_().resolveAcademicIdNomenclature(get,{course:targetCourse}):{label:'Código de identificação acadêmica',source:'DEFAULT'};
    const person=x.target.d['memberIdentities/'+p.personId];
    const source=a.sources.find(s=>{
     if(s.syntheticPersonIds)return s.syntheticPersonIds.includes(p.personId)&&s.fieldMasks?.[cap]?.includes('rga');
@@ -230,7 +254,7 @@ function f4PeopleDirectory_({config,identity,clock=Date.now,auditClock=clock}) {
    const actorRoleKey=source.syntheticPersonIds?'DEV_SYNTHETIC_GRANT':(source.actorSelector?.roleKey||'DIRETORIA');
    tx.set(counterPath,{schemaVersion:'member-cadastral-read-counter-v1',id:counterId,uid:identity.uid,revision:nextCounterRevision,windowStart,readCount:nextReads,cpfRevealCount:prevReveals,updatedAt:F.Timestamp.fromMillis(auditAt)});
    tx.set(auditPath,{schemaVersion:'member-rga-read-v1',actorUid:identity.uid,actorPersonId:a.actor.binding.idPessoa,actorRoleKey,targetPersonId:p.personId,purpose:p.purpose,justification,authorizationSource:source.id,authorizationRevision:source.revision,result:'ALLOWED',createdAt:F.Timestamp.fromMillis(auditAt)});
-   return {ok:true,data:{schemaVersion:'people-rga-detail-v1',idPessoa:p.personId,...(person?.institutionalCode?{institutionalCode:person.institutionalCode}:{}),rga:rawRga,rgaPurged,purpose:p.purpose,allowedPurposes:RGA_PURPOSES,legalBasis:'POLITICA_INTERNA_V2_2_ART_10_PAR_3',notice:'Consulta pontual de RGA autorizada para finalidade institucional específica e registrada em auditoria.'},validUntil:a.expiresAt};
+   return {ok:true,data:{schemaVersion:'people-rga-detail-v1',idPessoa:p.personId,...(person?.institutionalCode?{institutionalCode:person.institutionalCode}:{}),rga:rawRga,rgaPurged,academicIdLabel:acadMeta.label,academicIdMeta:acadMeta,purpose:p.purpose,allowedPurposes:RGA_PURPOSES,legalBasis:'POLITICA_INTERNA_V2_2_ART_10_PAR_3',notice:'Consulta pontual de '+acadMeta.label+' autorizada para finalidade institucional específica e registrada em auditoria.'},validUntil:a.expiresAt};
   });
  }
  function read(input){

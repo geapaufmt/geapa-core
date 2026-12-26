@@ -892,6 +892,7 @@ function f4MemberPrivacySelf_(){
   const priv=d['memberPrivateProfiles/'+id]||null;
   const course=priv?.courseId?get('memberCourseCatalog/'+priv.courseId):null;
   const acadMeta=typeof f4MemberRga_==='function'?f4MemberRga_().resolveAcademicIdNomenclature(get,{course}):{label:'Código de identificação acadêmica',source:'DEFAULT'};
+  const academicSemesterEvaluation=typeof f4AcademicPeriod_==='function'?f4AcademicPeriod_().evaluate(get,id,{now,priv}):null;
   const exportPick=(obj,keys)=>sanitizeExportValue_(pickAllowed_(obj,keys));
   const identifiers=Object.entries(d)
    .filter(([p,v])=>p.startsWith('memberIdentifiers/')&&v?.idPessoa===id)
@@ -1075,6 +1076,7 @@ function f4MemberPrivacySelf_(){
     currentState:state,
     identity:exportPick(person,['schemaVersion','id','idPessoa','institutionalCode','displayName','givenNames','familyNames','active']),
     privateProfile:priv?exportPick({...priv,courseName:course?.name||null,courseInstitution:course?.institution||null,courseCampus:course?.campus||null,academicIdLabel:acadMeta.label},['schemaVersion','id','idPessoa','contactEmail','phone','phoneConfirmationStatus','phoneConfirmedAt','preferredName','nickname','socialName','instagram','lattes','orcid','linkedin','website','photoUrl','academicBio','academicHistory','interestAxisIds','optionalCommunications','sex','birthDate','birthplace','declinedComplementary','countryCode','stateCode','city','municipalityCode','birthCity','courseId','entrySemester','entrySemesterSource','academicReference','courseName','courseInstitution','courseCampus','academicIdLabel']):null,
+    ...(academicSemesterEvaluation?{academicSemesterEvaluation}:{}),
     identifiers
    },
    accountBindingSummary:{

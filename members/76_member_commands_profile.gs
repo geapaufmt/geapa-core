@@ -22,7 +22,15 @@ function f4MemberProfileCommands_(){
   N(q.target.personId===r.target.personId,'AUTH_BINDING_INVALID');
   const self=r.commandType==='members.self.update',W=f4MemberProfileCorrections_(),workflow=W.is(r),patch=workflow?null:f4MemberProfileContract_().patch(self?r.payload.patch:r.payload.corrections,self,Utilities.formatDate(new Date(now),'America/Cuiaba','yyyy-MM-dd'));
   N(q.capability===(self?'MEMBERS_SELF_UPDATE':'MEMBERS_PROFILE_CORRECT')&&(!self||['SELF','DEV_ADMIN'].includes(q.kind)),'AUTH_BINDING_INVALID');
-  if(!self)f4MemberActContent_().empty(get,r,now);
+  if(!self){
+   f4MemberActContent_().empty(get,r,now);
+   if(workflow&&q.kind!=='DEV_ADMIN'){
+    const actorBinding=get('memberAuthBindings/'+r.ownerUid);
+    if(actorBinding&&actorBinding.idPessoa===r.target.personId){
+     const e=new Error('SELF_DECISION_FORBIDDEN');e.code='SELF_DECISION_FORBIDDEN';throw e;
+    }
+   }
+  }
   N(K.equal([...q.target.fieldMask].sort(),workflow?(self?[]:[r.payload.field]):Object.keys(patch).sort()),'AUTH_BINDING_INVALID');
   f4MemberAuthz_().recheck(get,q,proof,now);
   const changes=workflow?W.changes(get,r,now,profileChanges):profileChanges(get,r,patch,now);

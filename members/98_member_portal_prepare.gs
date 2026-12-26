@@ -44,6 +44,7 @@ function f4MemberPortalPrepare_({config,identity,clock=Date.now}){
     C.exact(p,submit?['field','value','reason','personRevision']:['requestId','revision','action','reason']);
     let old=null;if(!submit){N(C.op(p.requestId)&&C.rev(p.revision),'COMMAND_PAYLOAD_INVALID');old=W.record(get('memberProfileCorrections/'+p.requestId));N(old.revision===p.revision,'REVISION_CONFLICT');}
     const personId=submit?binding.idPessoa:old.personId;N(!self||personId===binding.idPessoa,'ACCESS_REVOKED');
+    if(!self&&personId===binding.idPessoa){const e=new Error('SELF_DECISION_FORBIDDEN');e.code='SELF_DECISION_FORBIDDEN';throw e;}
     if(submit)N(C.rev(p.personRevision)&&get('memberAggregateHeads/'+personId)?.revision===p.personRevision,'REVISION_CONFLICT');
     r.commandType=self?'members.self.update':'members.profile.correct';r.target={personId};r.payload={operation:'CORRECTION_REQUEST',action:submit?'SUBMIT':p.action,requestId:submit?op:p.requestId,field:submit?p.field:old.field,value:submit?p.value:null,reason:p.reason};
     cap=self?'MEMBERS_SELF_UPDATE':'MEMBERS_PROFILE_CORRECT';paths=W.paths(get,r);resources=paths.slice();if(!self){facts={};r.decisionRef='CORR_'+p.requestId;}
