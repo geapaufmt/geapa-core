@@ -37,8 +37,7 @@ function isValidRecoverySupersession(earlier, later) {
     earlier.suppressReimport === true &&
     later.suppressReimport === true &&
     later.approvalRef === 'POST_RESTORE_SUPPRESSION' &&
-    later.purgedAt > earlier.purgedAt &&
-    later.personRevisionAtPurge >= earlier.personRevisionAtPurge
+    later.purgedAt > earlier.purgedAt
   );
 }
 

@@ -452,9 +452,9 @@ test('7. Tentativa de alteração/exclusão indevida ou adulteração de digest 
   await assert.rejects(() => readLedgerBatchesGcs(GCS_URI, { environment: 'DEV', projectId: 'geapa-convergencia-dev', rootPrefix: '', storageAdapter: adapter }), /LEDGER_BATCH_DIGEST_MISMATCH/);
 });
 
-test('8. Supersessão pós-restauração (POST_RESTORE_SUPPRESSION) consolida deterministicamente e divergência ilegal bloqueia ANTES da gravação', async () => {
+test('8. Supersessão pós-restauração (POST_RESTORE_SUPPRESSION) consolida deterministicamente mesmo após rollback de revisão PITR e divergência ilegal bloqueia ANTES da gravação', async () => {
   const adapter = makeStrictIamGcsAdapter();
-  const original = makeTombstone('PES-SUP-1', 'RGA', 'op-orig', 1798200700000);
+  const original = { ...makeTombstone('PES-SUP-1', 'RGA', 'op-orig', 1798200700000), personRevisionAtPurge: 10 };
   await reconcileLedgerFromTombstones({
     environment: 'DEV',
     projectId: 'geapa-convergencia-dev',
@@ -471,7 +471,7 @@ test('8. Supersessão pós-restauração (POST_RESTORE_SUPPRESSION) consolida de
     operationId: hex32('op-recovery'),
     approvalRef: 'POST_RESTORE_SUPPRESSION',
     purgedAt: 1798200705000,
-    personRevisionAtPurge: 5
+    personRevisionAtPurge: 4
   };
   const recRes = await reconcileLedgerFromTombstones({
     environment: 'DEV',
@@ -496,7 +496,7 @@ test('8. Supersessão pós-restauração (POST_RESTORE_SUPPRESSION) consolida de
   assert.equal(consolidated.ledger.entryCount, 1);
   assert.equal(consolidated.ledger.entries[0].operationId, recovery.operationId);
   assert.equal(consolidated.ledger.entries[0].approvalRef, 'POST_RESTORE_SUPPRESSION');
-  assert.equal(consolidated.ledger.entries[0].personRevisionAtPurge, 5);
+  assert.equal(consolidated.ledger.entries[0].personRevisionAtPurge, 4);
 
   // Illegal non-recovery divergence for the same personId_scope MUST fail BEFORE writing to GCS
   const illegal = {
