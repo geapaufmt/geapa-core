@@ -201,7 +201,7 @@ test('3. Concorrência: lotes simultâneos gravam em paralelo sem contenção ne
   assert.equal(adapter.stats.preconditions412, 0);
 });
 
-test('4. Reprocessamento do mesmo lote é idempotente (412 -> read-back verificado -> sem delete)', async () => {
+test('4. Reprocessamento do mesmo lote é idempotente (skip em reconcile e 412 -> read-back verificado em retry direto)', async () => {
   const adapter = makeStrictIamGcsAdapter();
   const t1 = makeTombstone('PES-000021', 'RGA', 'op-idem');
   const first = await reconcileLedgerFromTombstones({
@@ -223,8 +223,22 @@ test('4. Reprocessamento do mesmo lote é idempotente (412 -> read-back verifica
     now: 1798200209999
   });
   assert.equal(first.destinations.gcs.batches[0].idempotent, false);
-  assert.equal(second.destinations.gcs.batches[0].idempotent, true);
+  assert.equal(second.confirmed, true);
+  assert.equal(second.destinations.gcs.batchCount, 0);
   assert.equal(first.ledgerDigest, second.ledgerDigest);
+  assert.equal(adapter.stats.creates, 1);
+
+  // Concurrent/direct retry of the exact same batch hits 412 -> read-back verified -> idempotent without delete
+  const sameBatch = buildBatch({
+    environment: 'DEV',
+    projectId: 'geapa-convergencia-dev',
+    rootPrefix: '',
+    batchId: t1.operationId,
+    entries: [t1],
+    createdAt: 1798200200000
+  });
+  const directRetry = await writeLedgerBatchGcs(GCS_URI, sameBatch, { storageAdapter: adapter });
+  assert.equal(directRetry.idempotent, true);
   assert.equal(adapter.stats.preconditions412, 1);
   assert.equal(adapter.stats.creates, 1);
 });
@@ -618,4 +632,41 @@ test('10. Transição de formato preserva ledger único legado existente antes e
     reconcileReport.results.map(r => r.personId).sort(),
     ['PES-LEG-1', 'PES-NEW-2']
   );
+});
+
+test('11. Reconciliação parcial de operação multi-escopo (CPF+RGA no mesmo operationId) ignora entrada já confirmada sem LEDGER_BATCH_CONFLICT', async () => {
+  const adapter = makeStrictIamGcsAdapter();
+  const tCpf = makeTombstone('PES-MULTI-1', 'CPF', 'op-shared-multi', 1798201000000);
+  const tRga = makeTombstone('PES-MULTI-1', 'RGA', 'op-shared-multi', 1798201000000);
+
+  const initial = await reconcileLedgerFromTombstones({
+    environment: 'DEV',
+    projectId: 'geapa-convergencia-dev',
+    rootPrefix: '',
+    tombstones: [tCpf, tRga],
+    gcsUri: GCS_URI,
+    storageAdapter: adapter,
+    now: 1798201000100
+  });
+  assert.equal(initial.confirmed, true);
+  assert.equal(initial.entryCount, 2);
+  assert.equal(initial.destinations.gcs.batchCount, 1);
+  assert.equal(adapter.stats.creates, 1);
+
+  // Partial reconcile passing ONLY the CPF tombstone must NOT rebuild the shared operationId batch
+  const partial = await reconcileLedgerFromTombstones({
+    environment: 'DEV',
+    projectId: 'geapa-convergencia-dev',
+    rootPrefix: '',
+    tombstones: [tCpf],
+    gcsUri: GCS_URI,
+    storageAdapter: adapter,
+    now: 1798201005000
+  });
+  assert.equal(partial.confirmed, true);
+  assert.equal(partial.destinations.gcs.batchCount, 0);
+  assert.equal(partial.entryCount, 2);
+  assert.equal(partial.ledgerDigest, initial.ledgerDigest);
+  assert.equal(adapter.stats.creates, 1);
+  assert.equal(adapter.stats.preconditions412, 0);
 });

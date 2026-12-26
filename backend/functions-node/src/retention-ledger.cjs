@@ -279,19 +279,25 @@ async function reconcileLedgerFromTombstones({
       for (const e of tombstoneEntries) {
         resolveEntryFold(existingById.get(e.id), e);
       }
-      const localEntriesToSync = [];
+      const candidatesById = new Map();
       for (const e of (finalLedger ? finalLedger.entries : [])) {
+        candidatesById.set(e.id, resolveEntryFold(candidatesById.get(e.id), e));
+      }
+      for (const e of tombstoneEntries) {
+        candidatesById.set(e.id, resolveEntryFold(candidatesById.get(e.id), e));
+      }
+      const entriesToWrite = [];
+      for (const e of candidatesById.values()) {
         const inGcs = existingById.get(e.id);
         if (!inGcs) {
-          localEntriesToSync.push(e);
+          entriesToWrite.push(e);
           continue;
         }
         const winner = resolveEntryFold(inGcs, e);
         if (!entriesEqual(winner, inGcs)) {
-          localEntriesToSync.push(e);
+          entriesToWrite.push(winner);
         }
       }
-      const entriesToWrite = mergeLedgerEntries(localEntriesToSync, tombstoneEntries);
       const grouped = new Map();
       for (const e of entriesToWrite) {
         if (!grouped.has(e.operationId)) grouped.set(e.operationId, []);
@@ -319,7 +325,7 @@ async function reconcileLedgerFromTombstones({
         storageAdapter
       });
       const confirmedById = new Map((consolidated?.ledger?.entries || []).map((e) => [e.id, e]));
-      for (const e of entriesToWrite) {
+      for (const e of candidatesById.values()) {
         const confirmedEntry = confirmedById.get(e.id);
         if (!confirmedEntry || (!entriesEqual(confirmedEntry, e) && !isValidRecoverySupersession(e, confirmedEntry))) {
           throw new Error(`LEDGER_GCS_CONFIRMATION_MISSING:${e.id}`);
