@@ -132,9 +132,12 @@ function setupP7a({
     docs['memberAggregateHeads/PES-000001'].paths.push('memberEvents/EVT_ACT_DE');
   }
   if (expiredDirector) {
-    docs['memberFunctions/VIG-001'].startDate = '2025-01-01';
-    docs['memberFunctions/VIG-001'].endDatePlanned = '2026-01-31';
-    docs['memberFunctions/VIG-001'].endDateReal = '2026-01-31';
+    docs['memberLinks/VINC-001'].startDate = '2020-01-01';
+    docs['memberGovernanceTerms/TERM-001'].startDate = '2020-01-01';
+    docs['memberGovernanceTerms/TERM-001'].endDate = '2020-12-31';
+    docs['memberFunctions/VIG-001'].startDate = '2020-01-01';
+    docs['memberFunctions/VIG-001'].endDatePlanned = '2020-01-31';
+    docs['memberFunctions/VIG-001'].endDateReal = '2020-01-31';
   }
 
   docs['memberCourseCatalog/CRS_AGRO'] = { schemaVersion: 'member-course-v1', id: 'CRS_AGRO', revision: 1, active: true, name: 'Agronomia', shortName: 'Agro', institution: 'UFMT', campus: 'Sinop', academicUnit: 'ICAA' };
@@ -286,8 +289,8 @@ test('P7-A fix (DIV-23): EGRESSO (M1_EXIT_BOUNDARY válido) e DESLIGADO na lista
     );
   }
   // Ensure list read NEVER prefetched memberPrivateProfiles of static-only EGRESSO/DESLIGADO
-  assert.equal(ctx.reads.includes('memberPrivateProfiles/SYN_EG_IN'), false);
-  assert.equal(ctx.reads.includes('memberPrivateProfiles/SYN_DE_IN'), false);
+  assert.equal(ctx.db.reads.includes('memberPrivateProfiles/SYN_EG_IN'), false);
+  assert.equal(ctx.db.reads.includes('memberPrivateProfiles/SYN_DE_IN'), false);
 });
 
 test('P7-A fix: política exclusivamente estática NÃO concede academicSummary nem /admin/pessoas/rga nem para membro ativo', async () => {
