@@ -12,10 +12,13 @@ Object.assign(process.env, {
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
+const { Timestamp } = require('firebase-admin/firestore');
 const { seed } = require('./fixtures.cjs');
 const { encode, decode } = require('../src/firestore.cjs');
 const { createDomain } = require('../src/domain.cjs');
-const { PROJECT } = require('../src/environment.cjs');
+const { readAct } = require('../src/act-readers.cjs');
+const { CONTROL: PRC_CONTROL } = require('../src/projection-recovery.cjs');
+const { PROJECT, ROOT, fence } = require('../src/environment.cjs');
 
 const FULL_CADASTRAL_MASK = [
   'displayName', 'preferredName', 'rga', 'contactEmail', 'phone', 'course',
@@ -453,4 +456,177 @@ test('Teto setorial: peopleCadastralControl/current com mais de 4 políticas fal
     })
   });
   assert.throws(() => h.readCadastral({ personId: h.targetId }), /ACCESS_REVOKED/);
+});
+
+function makeReadActDb(docs) {
+  const cloneDoc = v => (v === undefined ? undefined : decode(encode(v)));
+  const stamp = new Map();
+  let seq = 1;
+  const getStamp = p => {
+    if (!stamp.has(p)) stamp.set(p, Timestamp.fromMillis(1700000000000 + seq++));
+    return stamp.get(p);
+  };
+  const snap = p => {
+    const v = docs[p];
+    return {
+      id: p.split('/').pop(),
+      exists: v !== undefined,
+      ref: { path: p },
+      updateTime: getStamp(p),
+      data: () => (v === undefined ? undefined : cloneDoc(v))
+    };
+  };
+  function makeQuery(collection, wheres = [], limitVal = 500) {
+    return {
+      where(f, op, v) { return makeQuery(collection, [...wheres, { field: f, op, value: v }], limitVal); },
+      orderBy() { return makeQuery(collection, wheres, limitVal); },
+      startAfter() { return makeQuery(collection, wheres, limitVal); },
+      limit(n) { return makeQuery(collection, wheres, n); },
+      async get() {
+        const prefix = collection + '/';
+        const rows = Object.entries(docs)
+          .filter(([k, v]) => k.startsWith(prefix) && !k.slice(prefix.length).includes('/') && v && wheres.every(w => {
+            if (w.op === '==' || w.op === 'EQUAL') return v[w.field] === w.value;
+            return true;
+          }))
+          .slice(0, limitVal)
+          .map(([p]) => snap(p));
+        return { docs: rows, empty: rows.length === 0, size: rows.length };
+      }
+    };
+  }
+  return {
+    projectId: fence().projectId,
+    bump(p, next) {
+      if (next === undefined) delete docs[p];
+      else docs[p] = cloneDoc(next);
+      stamp.set(p, Timestamp.fromMillis(1700000000000 + (++seq)));
+    },
+    collection: name => makeQuery(name),
+    doc: p => ({ path: p, async get() { return snap(p); } }),
+    async getAll(...refs) { return refs.map(r => snap(r.path)); },
+    async runTransaction(fn) {
+      const writes = [];
+      const tx = {
+        async get(target) {
+          if (target && typeof target.get === 'function' && !target.path) return target.get();
+          return snap(target.path);
+        },
+        async getAll(...refs) { return refs.map(r => snap(r.path)); },
+        set(ref, data) { writes.push({ op: 'set', path: ref.path, data: cloneDoc(data) }); },
+        delete(ref) { writes.push({ op: 'delete', path: ref.path }); }
+      };
+      const out = await fn(tx);
+      for (const w of writes) {
+        if (w.op === 'delete') delete docs[w.path];
+        else docs[w.path] = w.data;
+        stamp.set(w.path, Timestamp.fromMillis(1700000000000 + (++seq)));
+      }
+      return out;
+    }
+  };
+}
+
+function setupReadActEnv({ cpfRevealEnabled = false } = {}) {
+  const h = setupScenario({
+    role: 'DIRETOR_ADMINISTRATIVO',
+    sectoralControl: makeSectoralControl({
+      cpfRevealEnabled,
+      appCheck: { mode: 'REQUIRED', appIds: ['app-cadastral'] }
+    })
+  });
+  const nowMs = Date.now();
+  const nowSec = Math.floor(nowMs / 1000);
+  const prc = {
+    schemaVersion: 'activity-projection-recovery-v1',
+    projectId: PROJECT,
+    namespace: ROOT,
+    mode: 'DEV_READERS_OPERATIONAL',
+    revision: 1,
+    enabled: true,
+    browserEnabled: true,
+    startsAt: nowMs - 60000,
+    expiresAt: nowMs + 3600000,
+    actorUids: ['CF_ADMIN'],
+    appCheck: { mode: 'REQUIRED', appIds: ['app-general', 'app-cadastral'] },
+    readModelCommands: [],
+    policyIds: h.portalPolicyIds,
+    specializedReaders: {
+      enabled: true,
+      actorUids: ['CF_ADMIN'],
+      routes: ['/admin/pessoas/dados-cadastrais']
+    }
+  };
+  h.docs[PRC_CONTROL] = prc;
+  const db = makeReadActDb(h.docs);
+  const auth = {
+    async verifyIdToken() {
+      return {
+        uid: 'CF_ADMIN',
+        sub: 'CF_ADMIN',
+        aud: fence().projectId,
+        iss: 'https://securetoken.google.com/' + fence().projectId,
+        exp: nowSec + 3600,
+        iat: nowSec - 10,
+        auth_time: nowSec - 10
+      };
+    }
+  };
+  const appCheck = {
+    async verifyToken(tok) {
+      if (tok === 'tok-general') return { appId: 'app-general' };
+      if (tok === 'tok-cadastral') return { appId: 'app-cadastral' };
+      throw new Error('INVALID_APP_CHECK_TOKEN');
+    }
+  };
+  const body = {
+    action: 'actRead',
+    request: { route: '/admin/pessoas/dados-cadastrais', params: { personId: h.targetId } }
+  };
+  return { ...h, db, auth, appCheck, body };
+}
+
+test('readAct impõe allowlist App Check de peopleCadastralControl/current quando subconjunto do leitor geral', async () => {
+  const env = setupReadActEnv({ cpfRevealEnabled: false });
+
+  // Token de app permitido pelo leitor geral mas excluído pelo controle setorial deve ser bloqueado.
+  await assert.rejects(
+    () => readAct({ db: env.db, auth: env.auth, appCheck: env.appCheck, token: 'id-tok', appCheckToken: 'tok-general', origin: 'https://example.invalid', body: env.body }),
+    err => (err.code || err.message) === 'APP_CHECK_INVALID'
+  );
+
+  // Token de app autorizado pelo controle setorial passa, preservando cpfRevealEnabled=false.
+  const res = await readAct({ db: env.db, auth: env.auth, appCheck: env.appCheck, token: 'id-tok', appCheckToken: 'tok-cadastral', origin: 'https://example.invalid', body: env.body });
+  assert.equal(res.result.ok, true);
+  assert.equal(res.result.data.canRevealCpf, false);
+  assert.equal(res.result.data.fields.cpfMasked, '***.***.***-01');
+  assert.equal(res.result.data.fields.cpf, undefined);
+});
+
+test('readAct falha fechado (ACCESS_REVOKED) quando peopleCadastralControl/current muda durante a execução', async () => {
+  const env = setupReadActEnv({ cpfRevealEnabled: false });
+  let hookCalled = false;
+
+  await assert.rejects(
+    () => readAct({
+      db: env.db,
+      auth: env.auth,
+      appCheck: env.appCheck,
+      token: 'id-tok',
+      appCheckToken: 'tok-cadastral',
+      origin: 'https://example.invalid',
+      body: env.body,
+      hooks: {
+        beforeReturn: async () => {
+          hookCalled = true;
+          env.db.bump('peopleCadastralControl/current', {
+            ...env.docs['peopleCadastralControl/current'],
+            enabled: false
+          });
+        }
+      }
+    }),
+    err => (err.code || err.message) === 'ACCESS_REVOKED'
+  );
+  assert.equal(hookCalled, true);
 });

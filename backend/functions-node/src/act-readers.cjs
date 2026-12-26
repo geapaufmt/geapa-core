@@ -5,7 +5,7 @@ const {Store}=require('./firestore.cjs');
 const {createDomain}=require('./domain.cjs');
 const {authenticate,appCheckGate}=require('./auth.cjs');
 const {CONTROL,validateControl}=require('./projection-recovery.cjs');
-const {ROOT,fence,fail}=require('./environment.cjs');
+const {PROJECT,ROOT,fence,fail}=require('./environment.cjs');
 const {routes:bootstrapRoutes}=require('./member-readers.cjs');
 const {READER_ROUTES,BLOCKED_OPERATIONAL_READER_ROUTES}=require('./canonical-catalogs.cjs');
 const {isActiveSelfMember}=require('./self-member-actor.cjs');
@@ -69,8 +69,12 @@ async function readAct({db,auth,appCheck,token,appCheckToken,origin,body,hooks={
  const verify=async()=>{const t=performance.now();timing.authCalls++;try{return await authenticate(auth,token);}finally{timing.authMs+=performance.now()-t;}};
  let probe=null,store=null;
  try{
-  const identity=await verify();probe=new ReaderStore(db,identity,request);const pinned=await probe.read(()=>probe.guard());
-  const at=performance.now();try{await appCheckGate(appCheck,appCheckToken,pinned,origin);}finally{timing.appCheckMs=performance.now()-at;}
+  const identity=await verify();probe=new ReaderStore(db,identity,request);let sectoralCadastral=null;
+  const pinned=await probe.read(()=>{const c=probe.guard();if(request.route==='/admin/pessoas/dados-cadastrais')sectoralCadastral=probe.hostRead('peopleCadastralControl/current')??null;return c;});
+  if(sectoralCadastral!==null){
+   if(sectoralCadastral.schemaVersion!=='people-cadastral-control-v1'||sectoralCadastral.enabled!==true||sectoralCadastral.browserEnabled!==true||(sectoralCadastral.projectId!==undefined&&sectoralCadastral.projectId!==PROJECT)||sectoralCadastral.appCheck?.mode!=='REQUIRED'||!Array.isArray(sectoralCadastral.appCheck.appIds)||!sectoralCadastral.appCheck.appIds.length)fail('ACCESS_REVOKED');
+  }
+  const at=performance.now();try{await appCheckGate(appCheck,appCheckToken,pinned,origin);if(sectoralCadastral!==null)await appCheckGate(appCheck,appCheckToken,sectoralCadastral,origin);}finally{timing.appCheckMs=performance.now()-at;}
   if(telemetry&&typeof telemetry==='object'&&READER_ROUTES.has(request.route))telemetry.route=request.route;
   store=new ReaderStore(db,identity,request,pinned);const domain=createDomain(x=>store.io(x));
  if(hooks.queryConcurrency===1)store.queryConcurrency=1;
@@ -83,11 +87,16 @@ async function readAct({db,auth,appCheck,token,appCheckToken,origin,body,hooks={
  // Token revocation is checked again before returning any private response.
  store.beforeWrites=gateRecheck?(tx=>gateRecheck(tx)):null;
  store.beforeCommit=async()=>{
-  await hooks.beforeReturn?.();await verify();const linked=require('./dev-linked-reader-scope.cjs').admitted(p=>store.hostRead(p),identity.uid,request.route,Date.now(),require('./environment.cjs').PRODUCTION);const selfMemberActive=Boolean(pinned?.selfMembersEnabled===true&&!pinned.actorUids?.includes(identity.uid)&&!linked&&isActiveSelfMember(p=>store.hostRead(p),identity.uid,Date.now(),{allowEgresso:true}));control(pinned,identity.uid,request.route,linked,selfMemberActive);
+  await hooks.beforeReturn?.();await verify();
+  if(request.route==='/admin/pessoas/dados-cadastrais'){
+   const currentSectoral=store.hostRead('peopleCadastralControl/current')??null;
+   if(JSON.stringify(currentSectoral)!==JSON.stringify(sectoralCadastral))fail('ACCESS_REVOKED');
+  }
+  const linked=require('./dev-linked-reader-scope.cjs').admitted(p=>store.hostRead(p),identity.uid,request.route,Date.now(),require('./environment.cjs').PRODUCTION);const selfMemberActive=Boolean(pinned?.selfMembersEnabled===true&&!pinned.actorUids?.includes(identity.uid)&&!linked&&isActiveSelfMember(p=>store.hostRead(p),identity.uid,Date.now(),{allowEgresso:true}));control(pinned,identity.uid,request.route,linked,selfMemberActive);
   if(gateRecheck)await gateRecheck();
   // A read-only SDK transaction need not issue a commit. Explicitly recheck the
   // observed authorization/epoch versions after producing the DTO.
-  const paths=[...store.active.touched].filter(p=>/^(editorialControl|canonicalEditorial|canonicalEditorialHistory|institutionalGovernance|institutionalOperationalParameters|institutionalParameter|institutionalDirectory|institutionalEditControl|institutionalIdentity|institutionalRegistry|institutionalNorm|institutionalCourseIndex\/|institutionalPresentation|institutionalVisibilityControl|institutionalPresidentialSubstitutions\/|activityPolicies\/|presentationCycles\/|commandExecutorRoutes\/|actFlowExecutorScopes\/|member|coreDevAdmins\/|coreDevAdministrativeGrants\/|coreDevLinkedReaderGrants\/|projectionRecoveryControl\/|actStorageControl\/|actHistoricalFile|presentationArtifacts\/|canonicalPresentations\/|canonicalActivities\/|activityRectificationProposals\/|activityExecutorControl\/|portalReaderControl\/|portalReaderResourceFences\/|activityAttendanceRegistry\/|presentationCapacityHeads\/registry$)/.test(p));
+  const paths=[...store.active.touched].filter(p=>/^(editorialControl|canonicalEditorial|canonicalEditorialHistory|institutionalGovernance|institutionalOperationalParameters|institutionalParameter|institutionalDirectory|institutionalEditControl|institutionalIdentity|institutionalRegistry|institutionalNorm|institutionalCourseIndex\/|institutionalPresentation|institutionalVisibilityControl|institutionalPresidentialSubstitutions\/|activityPolicies\/|presentationCycles\/|commandExecutorRoutes\/|actFlowExecutorScopes\/|member|peopleCadastralControl\/|coreDevAdmins\/|coreDevAdministrativeGrants\/|coreDevLinkedReaderGrants\/|projectionRecoveryControl\/|actStorageControl\/|actHistoricalFile|presentationArtifacts\/|canonicalPresentations\/|canonicalActivities\/|activityRectificationProposals\/|activityExecutorControl\/|portalReaderControl\/|portalReaderResourceFences\/|activityAttendanceRegistry\/|presentationCapacityHeads\/registry$)/.test(p));
   for(let i=0;i<paths.length;i+=180){
    const part=paths.slice(i,i+180),docs=await store.measure(()=>db.getAll(...part.map(p=>store.ref(p))));store.metrics.reads+=part.length;
    docs.forEach((d,j)=>{const old=store.active.cache.get(part[j]);if(d.exists!==old.exists||d.exists&&require('./firestore.cjs').encode(d.updateTime).timestampValue!==old.stamp)fail('ACCESS_REVOKED');});
