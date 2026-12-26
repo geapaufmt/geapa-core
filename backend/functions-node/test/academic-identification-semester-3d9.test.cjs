@@ -32,7 +32,7 @@ const { readAct } = require('../src/act-readers.cjs');
 const E = require('../src/environment.cjs');
 
 const FULL_DIR_MASK = ['idPessoa', 'displayLabel', 'state', 'categories', 'functions', 'relations', 'history', 'academicSummary', 'rga'];
-const DEMO_OUT = 'C:\\GEAPA-NOVO\\verificacoes-locais\\camp07-p7-revisao-20261226\\demo-visibilidade-3-atores-semestre.json';
+const DEMO_OUT = process.env.GEAPA_DEMO_OUT || null;
 
 function makeDb(docs) {
   const cloneDoc = v => (v === undefined ? undefined : decode(encode(v)));
@@ -852,9 +852,10 @@ test('Self-decision block, concurrent CAS, unauthorized reader, P7-A/P7-B regres
   assert.ok(!JSON.stringify(cad18).includes('202311801999'), 'P7-B 18-field read leaked mirrored RGA value');
   assert.equal(cad18.fields.course.academicIdLabel, 'Código de identificação acadêmica (RGA)');
 
-  // Write sanitized 3-actor local visibility demo artifact
-  fs.mkdirSync(path.dirname(DEMO_OUT), { recursive: true });
-  fs.writeFileSync(DEMO_OUT, JSON.stringify({
+  // Write sanitized 3-actor local visibility demo artifact only when GEAPA_DEMO_OUT is explicitly configured
+  if (DEMO_OUT) {
+    fs.mkdirSync(path.dirname(DEMO_OUT), { recursive: true });
+    fs.writeFileSync(DEMO_OUT, JSON.stringify({
     generatedAt: new Date().toISOString(),
     syntheticOnly: true,
     targetPersonId: 'PES-000002',
@@ -893,7 +894,8 @@ test('Self-decision block, concurrent CAS, unauthorized reader, P7-A/P7-B regres
         courseAcademicIdLabel: cad18.fields.course.academicIdLabel
       }
     }
-  }, null, 2) + '\n');
+    }, null, 2) + '\n');
+  }
 });
 
 test('Validação final: toCamp07AcademicPosition, atestado acadêmico vs médico, caso inverso, calendário ambíguo, perda de acesso e notificações DRY_RUN', async () => {

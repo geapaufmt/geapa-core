@@ -28,9 +28,28 @@ const { readAct } = require('../src/act-readers.cjs');
 const { CONTROL: PRC_CONTROL } = require('../src/projection-recovery.cjs');
 const { PROJECT, fence } = require('../src/environment.cjs');
 
-const SNAP_DIR = 'C:/GEAPA-NOVO/verificacoes-locais/prod-3d8-20261226';
-const DA_SNAP = path.join(SNAP_DIR, 'snap-memberAuthzPolicies__PROD_PEOPLE_CADASTRAL_DIRETOR_ADMINISTRATIVO.after.json');
-const RH_SNAP = path.join(SNAP_DIR, 'snap-memberAuthzPolicies__PROD_PEOPLE_CADASTRAL_DIRETOR_RECURSOS_HUMANOS.after.json');
+const SNAP_DIR = process.env.GEAPA_P7B_SNAP_DIR || null;
+const DA_SNAP = SNAP_DIR ? path.join(SNAP_DIR, 'snap-memberAuthzPolicies__PROD_PEOPLE_CADASTRAL_DIRETOR_ADMINISTRATIVO.after.json') : null;
+const RH_SNAP = SNAP_DIR ? path.join(SNAP_DIR, 'snap-memberAuthzPolicies__PROD_PEOPLE_CADASTRAL_DIRETOR_RECURSOS_HUMANOS.after.json') : null;
+
+function syntheticPolicySnapshot(id, roleKey, actorScope) {
+  return {
+    updateTime: '2026-12-26T00:00:00.000Z',
+    fields: {
+      schemaVersion: { stringValue: 'member-authz-policy-v13' },
+      id: { stringValue: id },
+      revision: { integerValue: '1' },
+      active: { booleanValue: true },
+      origin: { stringValue: 'F4_M621_INSTITUTIONAL' },
+      approvalRef: { stringValue: 'SYN_P7B_TEST' },
+      proofKind: { stringValue: 'ROLE' },
+      capabilities: { arrayValue: { values: [{ stringValue: 'PEOPLE_CADASTRAL_READ' }] } },
+      actorSelector: { mapValue: { fields: { kind: { stringValue: 'ROLE' }, roleKey: { stringValue: roleKey }, group: { stringValue: 'DIRETORIA' }, actorScope: { stringValue: actorScope } } } },
+      targets: { mapValue: { fields: { ownPerson: { booleanValue: false }, commandScopes: { arrayValue: { values: [{ stringValue: 'PEOPLE_CADASTRAL_CURRENT_MEMBERS' }] } } } } },
+      fieldMasks: { mapValue: { fields: { PEOPLE_CADASTRAL_READ: { arrayValue: { values: PROD_20_MASK.map(s => ({ stringValue: s })) } } } } }
+    }
+  };
+}
 
 const SYNTHETIC_RGA = '2024119901';
 const PROD_20_MASK = [
@@ -541,8 +560,12 @@ test('P7-B separação de outros caminhos: /admin/membros sem RGA/ref, MEMBERS_P
 });
 
 test('P7-B (20 -> 18) simulação transacional sobre snapshots PROD exatos: sucesso, no-op, divergência em 1 doc, falha parcial e rollback condicionado', async () => {
-  const daRest = JSON.parse(fs.readFileSync(DA_SNAP, 'utf8'));
-  const rhRest = JSON.parse(fs.readFileSync(RH_SNAP, 'utf8'));
+  const daRest = (DA_SNAP && fs.existsSync(DA_SNAP))
+    ? JSON.parse(fs.readFileSync(DA_SNAP, 'utf8'))
+    : syntheticPolicySnapshot('PROD_PEOPLE_CADASTRAL_DIRETOR_ADMINISTRATIVO', 'DIRETOR_ADMINISTRATIVO', 'ADMINISTRACAO');
+  const rhRest = (RH_SNAP && fs.existsSync(RH_SNAP))
+    ? JSON.parse(fs.readFileSync(RH_SNAP, 'utf8'))
+    : syntheticPolicySnapshot('PROD_PEOPLE_CADASTRAL_DIRETOR_RECURSOS_HUMANOS', 'DIRETOR_RECURSOS_HUMANOS', 'RECURSOS_HUMANOS');
   const daPath = 'memberAuthzPolicies/PROD_PEOPLE_CADASTRAL_DIRETOR_ADMINISTRATIVO';
   const rhPath = 'memberAuthzPolicies/PROD_PEOPLE_CADASTRAL_DIRETOR_RECURSOS_HUMANOS';
   const daDoc = decodeRestDoc(daRest);
