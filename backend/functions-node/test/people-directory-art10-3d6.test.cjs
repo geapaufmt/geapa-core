@@ -354,7 +354,7 @@ test('Art. 10 § 2º: Diretor de Comunicação (DIRETORIA) receives academicSumm
   assert.equal(d.academicSummary.course.name, 'Agronomia');
   assert.equal(d.academicSummary.institutionEntrySemester, ctx.entrySem);
   assert.equal(d.academicSummary.currentAcademicPeriod.periodNumber, 3);
-  assert.equal(d.academicSummary.currentAcademicPeriod.label, '3º período');
+  assert.equal(d.academicSummary.currentAcademicPeriod.label, '3º semestre');
   // RGA must NEVER appear inline in /admin/pessoas/detalhe; only availability flag
   assert.equal(d.rga, undefined);
   assert.equal(d.rgaConsultationAvailable, true);
