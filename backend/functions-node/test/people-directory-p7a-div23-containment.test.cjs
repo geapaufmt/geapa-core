@@ -405,3 +405,22 @@ test('P7-A fix: falha de auditoria falha fechado e RGA descartado (RET-03) trata
     e => e.code === 'ACCESS_REVOKED'
   );
 });
+
+test('P7-A Config 1 (equivalente PROD instalado sem P7-A) e histórico básico sem dados privados', async () => {
+  const ctx = setupP7a();
+  // Match PROD installed state without P7-A: 7-field mask and /admin/pessoas/rga absent
+  ctx.docs['memberAuthzPolicies/POL_HYBRID'].fieldMasks.PEOPLE_DIRECTORY_READ = ['idPessoa', 'displayLabel', 'state', 'categories', 'functions', 'relations', 'history'];
+  ctx.docs['projectionRecoveryControl/current'].specializedReaders.routes = ['/admin/pessoas', '/admin/pessoas/detalhe'];
+
+  const det = await readAct({ db: ctx.db, auth: ctx.auth, appCheck: ctx.appCheck, token: 't', appCheckToken: 'ac', origin: '', body: { action: 'actRead', request: { route: '/admin/pessoas/detalhe', params: { personId: 'SYN_EG_IN' } } } });
+  assert.equal(det.result.data.academicSummary, undefined);
+  assert.equal(det.result.data.rgaConsultationAvailable, false);
+  const raw = JSON.stringify(det.result.data);
+  for (const forbidden of ['2025110205', 'contactEmail', 'phone', 'cpf', 'birthDate', 'academicReference']) {
+    assert.equal(raw.includes(forbidden), false, 'Basic historical detail leaked ' + forbidden);
+  }
+  await assert.rejects(
+    () => readAct({ db: ctx.db, auth: ctx.auth, appCheck: ctx.appCheck, token: 't', appCheckToken: 'ac', origin: '', body: { action: 'actRead', request: { route: '/admin/pessoas/rga', params: { personId: 'SYN_EF_IN', purpose: 'INSTITUTIONAL_ACADEMIC_VERIFICATION', justification: 'Config 1 sem rota /admin/pessoas/rga.' } } } }),
+    e => e.code === 'PILOT_DISABLED'
+  );
+});

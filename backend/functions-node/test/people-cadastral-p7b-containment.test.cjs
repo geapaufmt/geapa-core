@@ -1,6 +1,9 @@
 'use strict';
 
-// P7-B (DIV-22) containment verification & atomic 2-policy transactional simulation.
+// P7-B (DIV-22) containment verification & atomic 2-policy transactional simulation (20 -> 18 fields).
+// Tests DA and RH across 20, 19 (superseded), and 18 (final) field masks with 4 academicReference variants,
+// alternative purposes, cumulative policies, role loss, other readers (SELF, /admin/membros, MEMBERS_PRIVATE_AUDIT),
+// and atomic CAS simulation (success, no-op repeat, single-doc divergence, partial failure, conditioned rollback).
 // Local/synthetic ONLY — zero network calls, zero live PROD writes.
 const fs = require('node:fs');
 const path = require('node:path');
@@ -20,6 +23,7 @@ Object.assign(process.env, {
 
 const { seed } = require('./fixtures.cjs');
 const { encode, decode } = require('../src/firestore.cjs');
+const { createDomain } = require('../src/domain.cjs');
 const { readAct } = require('../src/act-readers.cjs');
 const { CONTROL: PRC_CONTROL } = require('../src/projection-recovery.cjs');
 const { PROJECT, fence } = require('../src/environment.cjs');
@@ -28,6 +32,7 @@ const SNAP_DIR = 'C:/GEAPA-NOVO/verificacoes-locais/prod-3d8-20261226';
 const DA_SNAP = path.join(SNAP_DIR, 'snap-memberAuthzPolicies__PROD_PEOPLE_CADASTRAL_DIRETOR_ADMINISTRATIVO.after.json');
 const RH_SNAP = path.join(SNAP_DIR, 'snap-memberAuthzPolicies__PROD_PEOPLE_CADASTRAL_DIRETOR_RECURSOS_HUMANOS.after.json');
 
+const SYNTHETIC_RGA = '2024119901';
 const PROD_20_MASK = [
   'displayName', 'givenNames', 'familyNames', 'preferredName', 'nickname',
   'socialName', 'rga', 'contactEmail', 'phone', 'phoneConfirmationStatus',
@@ -35,7 +40,25 @@ const PROD_20_MASK = [
   'profileCompleteness', 'cpfMasked', 'birthDate', 'naturalness', 'sex',
   'individualAuthorizations'
 ];
-const CONTAINMENT_19_MASK = PROD_20_MASK.filter(f => f !== 'rga');
+const SUPERSEDED_19_MASK = PROD_20_MASK.filter(f => f !== 'rga');
+const CONTAINMENT_18_MASK = PROD_20_MASK.filter(f => f !== 'rga' && f !== 'academicReference');
+
+const COMMON_PURPOSES = [
+  'ADMINISTRATIVE_CADASTRAL_CONSULTATION',
+  'CIVIL_IDENTITY_VERIFICATION',
+  'CADASTRAL_REGULARIZATION',
+  'DUPLICATE_VERIFICATION',
+  'INGRESS_PROCEDURES',
+  'TENURE_MANAGEMENT'
+];
+const DA_PURPOSES = [...COMMON_PURPOSES, 'DOCUMENT_AND_CERTIFICATE_ISSUANCE'];
+
+const ACADEMIC_REF_VARIANTS = [
+  { name: 'identical_to_rga', value: SYNTHETIC_RGA, containsRga: true },
+  { name: 'contains_rga_in_text', value: `Matrícula UFMT ${SYNTHETIC_RGA} - Agronomia`, containsRga: true },
+  { name: 'independent_non_rga', value: 'Turma 2024 - Projeto PIBIC', containsRga: false },
+  { name: 'empty', value: '', containsRga: false }
+];
 
 function canonicalJson(v) {
   if (v === null || v === undefined) return 'null';
@@ -56,7 +79,7 @@ function decodeRestDoc(restJson) {
   return decode({ mapValue: { fields: restJson.fields } });
 }
 
-function makeDb(docs, meta = {}) {
+function makeDb(docs, meta = {}, { failOnWriteNumber = 0 } = {}) {
   const cloneDoc = v => (v === undefined ? undefined : decode(encode(v)));
   const deepEq = (x, y) => canonicalJson(x) === canonicalJson(y);
   let seq = 1;
@@ -119,7 +142,12 @@ function makeDb(docs, meta = {}) {
             return { id: r.path.split('/').pop(), exists: v !== undefined, ref: r, updateTime: getUpdateTime(r.path), data: () => (v === undefined ? undefined : cloneDoc(v)) };
           });
         },
-        set(ref, data) { writes.push({ op: 'set', path: ref.path, data: cloneDoc(data) }); },
+        set(ref, data) {
+          writes.push({ op: 'set', path: ref.path, data: cloneDoc(data) });
+          if (failOnWriteNumber > 0 && writes.length === failOnWriteNumber) {
+            throw Object.assign(new Error('SIMULATED_PARTIAL_TX_FAILURE'), { code: 'ABORTED' });
+          }
+        },
         delete(ref) { writes.push({ op: 'delete', path: ref.path }); }
       };
       const out = await fn(tx);
@@ -136,7 +164,13 @@ function makeDb(docs, meta = {}) {
   };
 }
 
-function setupP7b({ role = 'DIRETOR_ADMINISTRATIVO', mask = PROD_20_MASK, academicRef = '2024119901', cumulativePortalPolicy = false } = {}) {
+function setupP7b({
+  role = 'DIRETOR_ADMINISTRATIVO',
+  mask = PROD_20_MASK,
+  academicRef = SYNTHETIC_RGA,
+  cumulativePortalPolicy = false,
+  expiredDirector = false
+} = {}) {
   const f = seed();
   const docs = Object.fromEntries(Object.entries(f.docs).map(([k, v]) => [k, decode({ mapValue: v })]));
   for (const k of Object.keys(docs)) {
@@ -147,6 +181,15 @@ function setupP7b({ role = 'DIRETOR_ADMINISTRATIVO', mask = PROD_20_MASK, academ
   docs['memberRoleCatalog/CARGO-001'].roleKey = role;
   docs['memberRoleCatalog/CARGO-001'].group = 'DIRETORIA';
   docs['memberFunctions/VIG-001'].scopeKey = actorScope;
+
+  if (expiredDirector) {
+    docs['memberLinks/VINC-001'].startDate = '2020-01-01';
+    docs['memberGovernanceTerms/TERM-001'].startDate = '2020-01-01';
+    docs['memberGovernanceTerms/TERM-001'].endDate = '2020-12-31';
+    docs['memberFunctions/VIG-001'].startDate = '2020-01-01';
+    docs['memberFunctions/VIG-001'].endDatePlanned = '2020-01-31';
+    docs['memberFunctions/VIG-001'].endDateReal = '2020-01-31';
+  }
 
   docs['memberCourseCatalog/CRS_AGRO'] = {
     schemaVersion: 'member-course-v1',
@@ -210,7 +253,7 @@ function setupP7b({ role = 'DIRETOR_ADMINISTRATIVO', mask = PROD_20_MASK, academ
     origin: 'M13_COMMAND',
     idPessoa: targetId,
     kind: 'RGA',
-    value: '2024119901',
+    value: SYNTHETIC_RGA,
     active: true
   };
   docs['memberLinks/LNK_P7B'] = {
@@ -302,7 +345,6 @@ function setupP7b({ role = 'DIRETOR_ADMINISTRATIVO', mask = PROD_20_MASK, academ
   };
 
   if (cumulativePortalPolicy) {
-    // Inject a rogue cumulative policy into portal.policyIds carrying 'rga' to verify sectoral override blocks it.
     docs['memberAuthzPolicies/ROGUE_CUMULATIVE_CADASTRAL'] = mkPolicy(
       'ROGUE_CUMULATIVE_CADASTRAL', role, actorScope, PROD_20_MASK
     );
@@ -350,7 +392,7 @@ function setupP7b({ role = 'DIRETOR_ADMINISTRATIVO', mask = PROD_20_MASK, academ
     specializedReaders: {
       enabled: true,
       actorUids: ['CF_ADMIN'],
-      routes: ['/admin/membros', '/admin/pessoas', '/admin/pessoas/detalhe', '/admin/pessoas/dados-cadastrais']
+      routes: ['/admin/membros', '/admin/pessoas', '/admin/pessoas/detalhe', '/admin/pessoas/dados-cadastrais', '/members/own']
     }
   };
 
@@ -366,90 +408,139 @@ function setupP7b({ role = 'DIRETOR_ADMINISTRATIVO', mask = PROD_20_MASK, academ
   return { docs, db, auth, appCheck, targetId };
 }
 
-test('P7-B (20 campos PROD): reproduz vazamento de fields.rga sob finalidade padrão para DA e RH (sem cpfReveal)', async () => {
+test('P7-B matriz 20 vs 19 (substituído) vs 18 (contenção) × DA/RH × 4 variantes de academicReference', async () => {
   for (const role of ['DIRETOR_ADMINISTRATIVO', 'DIRETOR_RECURSOS_HUMANOS']) {
-    const ctx = setupP7b({ role, mask: PROD_20_MASK, academicRef: '' });
-    const res = await readAct({
-      db: ctx.db, auth: ctx.auth, appCheck: ctx.appCheck, token: 't', appCheckToken: 'ac', origin: '',
-      body: { action: 'actRead', request: { route: '/admin/pessoas/dados-cadastrais', params: { personId: ctx.targetId } } }
-    });
-    assert.equal(res.result.ok, true);
-    const d = res.result.data;
-    assert.equal(d.purpose, 'ADMINISTRATIVE_CADASTRAL_CONSULTATION');
-    assert.equal(d.authorizedFields.length, 20);
-    assert.equal(d.authorizedFields.includes('rga'), true);
-    assert.equal(d.fields.rga, '2024119901');
-    assert.equal(d.canRevealCpf, false);
-    assert.equal(d.cpfRevealed, false);
-    assert.equal(d.fields.cpf, undefined);
-    assert.equal(d.fields.cpfMasked, '***.***.***-01');
-    assert.equal(d.demographicsDisclosed, false);
+    for (const variant of ACADEMIC_REF_VARIANTS) {
+      // 20-field baseline (installed PROD): leaks rga AND academicReference
+      const ctx20 = setupP7b({ role, mask: PROD_20_MASK, academicRef: variant.value });
+      const r20 = (await readAct({
+        db: ctx20.db, auth: ctx20.auth, appCheck: ctx20.appCheck, token: 't', appCheckToken: 'ac', origin: '',
+        body: { action: 'actRead', request: { route: '/admin/pessoas/dados-cadastrais', params: { personId: ctx20.targetId } } }
+      })).result.data;
+      assert.equal(r20.authorizedFields.length, 20);
+      assert.equal(r20.fields.rga, SYNTHETIC_RGA);
+      assert.equal(r20.fields.academicReference, variant.value);
+      assert.equal(r20.canRevealCpf, false);
+
+      // 19-field (superseded): removes rga, but STILL leaks academicReference when it contains RGA
+      const ctx19 = setupP7b({ role, mask: SUPERSEDED_19_MASK, academicRef: variant.value });
+      const r19 = (await readAct({
+        db: ctx19.db, auth: ctx19.auth, appCheck: ctx19.appCheck, token: 't', appCheckToken: 'ac', origin: '',
+        body: { action: 'actRead', request: { route: '/admin/pessoas/dados-cadastrais', params: { personId: ctx19.targetId } } }
+      })).result.data;
+      assert.equal(r19.authorizedFields.length, 19);
+      assert.equal(Object.hasOwn(r19.fields, 'rga'), false);
+      assert.equal(Object.hasOwn(r19.fields, 'academicReference'), true);
+      assert.equal(JSON.stringify(r19).includes(SYNTHETIC_RGA), variant.containsRga, `19-field leak check failed for ${role}/${variant.name}`);
+
+      // 18-field (containment): removes BOTH rga AND academicReference — zero RGA anywhere in response!
+      const ctx18 = setupP7b({ role, mask: CONTAINMENT_18_MASK, academicRef: variant.value });
+      const r18 = (await readAct({
+        db: ctx18.db, auth: ctx18.auth, appCheck: ctx18.appCheck, token: 't', appCheckToken: 'ac', origin: '',
+        body: { action: 'actRead', request: { route: '/admin/pessoas/dados-cadastrais', params: { personId: ctx18.targetId } } }
+      })).result.data;
+      assert.equal(r18.authorizedFields.length, 18);
+      assert.equal(r18.authorizedFields.includes('rga'), false);
+      assert.equal(r18.authorizedFields.includes('academicReference'), false);
+      assert.equal(Object.hasOwn(r18.fields, 'rga'), false);
+      assert.equal(Object.hasOwn(r18.fields, 'academicReference'), false);
+      assert.equal(JSON.stringify(r18).includes(SYNTHETIC_RGA), false, `18-field MUST NOT leak RGA for ${role}/${variant.name}`);
+      // Preserved fields & completeness (no re-collection request!)
+      assert.equal(r18.canRevealCpf, false);
+      assert.equal(r18.cpfRevealed, false);
+      assert.equal(r18.fields.cpfMasked, '***.***.***-01');
+      assert.equal(r18.fields.course.name, 'Agronomia');
+      assert.equal(r18.fields.course.institution, 'UFMT');
+      assert.equal(r18.fields.course.campus, 'Sinop');
+      assert.equal(r18.fields.entrySemester, '2024/1');
+      assert.deepEqual(r18.fields.profileCompleteness.essentialMissing, []);
+      // Stored data untouched
+      assert.equal(ctx18.docs['memberIdentifiers/RGA_P7B'].value, SYNTHETIC_RGA);
+      assert.equal(ctx18.docs['memberPrivateProfiles/' + ctx18.targetId].academicReference, variant.value);
+    }
   }
 });
 
-test('P7-B (19 campos contenção): remove exclusivamente rga para DA e RH preservando os 19 campos e profileCompleteness sem pedir nova coleta', async () => {
+test('P7-B (18 campos): todas as finalidades alternativas, includeDemographics, política cumulativa e perda da função', async () => {
   for (const role of ['DIRETOR_ADMINISTRATIVO', 'DIRETOR_RECURSOS_HUMANOS']) {
-    const ctx = setupP7b({ role, mask: CONTAINMENT_19_MASK, academicRef: '' });
-    const res = await readAct({
-      db: ctx.db, auth: ctx.auth, appCheck: ctx.appCheck, token: 't', appCheckToken: 'ac', origin: '',
-      body: { action: 'actRead', request: { route: '/admin/pessoas/dados-cadastrais', params: { personId: ctx.targetId } } }
-    });
-    assert.equal(res.result.ok, true);
-    const d = res.result.data;
-    assert.equal(d.authorizedFields.length, 19);
-    assert.equal(d.authorizedFields.includes('rga'), false);
-    assert.equal(Object.hasOwn(d.fields, 'rga'), false);
-    assert.equal(d.canRevealCpf, false);
-    assert.equal(d.cpfRevealed, false);
-    assert.equal(d.fields.cpfMasked, '***.***.***-01');
-    assert.equal(d.fields.displayName, 'Marina Alves Sintética');
-    assert.equal(d.fields.contactEmail, 'marina.syn@example.invalid');
-    assert.equal(d.fields.course.name, 'Agronomia');
-    assert.equal(d.fields.entrySemester, '2024/1');
-    assert.equal(d.fields.profileCompleteness.essentialMissing.includes('rga'), false);
-    assert.equal(ctx.docs['memberIdentifiers/RGA_P7B'].value, '2024119901');
-    assert.equal(ctx.docs['memberIdentifiers/RGA_P7B'].active, true);
+    const purposes = role === 'DIRETOR_ADMINISTRATIVO' ? DA_PURPOSES : COMMON_PURPOSES;
+    const ctx = setupP7b({ role, mask: CONTAINMENT_18_MASK, academicRef: SYNTHETIC_RGA, cumulativePortalPolicy: true });
+    for (const purpose of purposes) {
+      const params = { personId: ctx.targetId, purpose };
+      if (purpose !== 'ADMINISTRATIVE_CADASTRAL_CONSULTATION') params.includeDemographics = true;
+      const res = (await readAct({
+        db: ctx.db, auth: ctx.auth, appCheck: ctx.appCheck, token: 't', appCheckToken: 'ac', origin: '',
+        body: { action: 'actRead', request: { route: '/admin/pessoas/dados-cadastrais', params } }
+      })).result.data;
+      assert.equal(res.authorizedFields.length, 18);
+      assert.equal(Object.hasOwn(res.fields, 'rga'), false);
+      assert.equal(Object.hasOwn(res.fields, 'academicReference'), false);
+      assert.equal(JSON.stringify(res).includes(SYNTHETIC_RGA), false);
+    }
   }
+
+  // Director losing office immediately gets ACCESS_REVOKED
+  const expired = setupP7b({ role: 'DIRETOR_ADMINISTRATIVO', mask: CONTAINMENT_18_MASK, academicRef: SYNTHETIC_RGA, expiredDirector: true });
+  await assert.rejects(
+    () => readAct({
+      db: expired.db, auth: expired.auth, appCheck: expired.appCheck, token: 't', appCheckToken: 'ac', origin: '',
+      body: { action: 'actRead', request: { route: '/admin/pessoas/dados-cadastrais', params: { personId: expired.targetId } } }
+    }),
+    e => e.code === 'ACCESS_REVOKED'
+  );
 });
 
-test('P7-B contenção: política cumulativa em portal.policyIds NÃO reinjeta rga e /admin/membros entrega rga: null', async () => {
-  const ctx = setupP7b({ role: 'DIRETOR_ADMINISTRATIVO', mask: CONTAINMENT_19_MASK, academicRef: '', cumulativePortalPolicy: true });
-  const cad = await readAct({
-    db: ctx.db, auth: ctx.auth, appCheck: ctx.appCheck, token: 't', appCheckToken: 'ac', origin: '',
-    body: { action: 'actRead', request: { route: '/admin/pessoas/dados-cadastrais', params: { personId: ctx.targetId } } }
-  });
-  assert.equal(cad.result.data.authorizedFields.includes('rga'), false);
-  assert.equal(Object.hasOwn(cad.result.data.fields, 'rga'), false);
-
+test('P7-B separação de outros caminhos: /admin/membros sem RGA/ref, MEMBERS_PRIVATE_AUDIT rejeitado em ROLE e SELF preservado', async () => {
+  const ctx = setupP7b({ role: 'DIRETOR_ADMINISTRATIVO', mask: CONTAINMENT_18_MASK, academicRef: SYNTHETIC_RGA });
   const leg = await readAct({
     db: ctx.db, auth: ctx.auth, appCheck: ctx.appCheck, token: 't', appCheckToken: 'ac', origin: '',
-    body: {
-      action: 'actRead',
-      request: {
-        route: '/admin/membros',
-        params: { filtros: JSON.stringify({ pagina: 1, pageSize: 25 }) }
-      }
-    }
+    body: { action: 'actRead', request: { route: '/admin/membros', params: { filtros: JSON.stringify({ pagina: 1, pageSize: 25 }) } } }
   });
   assert.equal(leg.result.ok, true);
-  assert.equal(leg.result.data.itens.length, 1);
   assert.equal(leg.result.data.itens[0].rga, null);
-});
+  assert.equal(Object.hasOwn(leg.result.data.itens[0], 'academicReference'), false);
+  assert.equal(JSON.stringify(leg.result.data).includes(SYNTHETIC_RGA), false);
 
-test('P7-B achado residual documentado: academicReference espelhando RGA permanece exposto sob máscara de 19 campos (decisão adicional necessária)', async () => {
-  const ctx = setupP7b({ role: 'DIRETOR_ADMINISTRATIVO', mask: CONTAINMENT_19_MASK, academicRef: '2024119901' });
-  const res = await readAct({
+  // MEMBERS_PRIVATE_AUDIT is strictly rejected for ROLE policies (independent basis required)
+  const domain = createDomain(() => 'null');
+  const badRolePolicy = {
+    schemaVersion: 'member-authz-policy-v13',
+    id: 'BAD_AUDIT_ROLE',
+    revision: 1,
+    active: true,
+    origin: 'F4_M621_INSTITUTIONAL',
+    approvalRef: 'SYN_BAD',
+    issuedAt: Timestamp.fromMillis(Date.now() - 1000),
+    expiresAt: Timestamp.fromMillis(Date.now() + 86400000),
+    proofKind: 'ROLE',
+    capabilities: ['MEMBERS_PRIVATE_AUDIT'],
+    actorSelector: { kind: 'ROLE', roleKey: 'DIRETOR_ADMINISTRATIVO', group: 'DIRETORIA', actorScope: 'ADMINISTRACAO' },
+    targets: { ownPerson: false, allowedTargetScopes: [], allowedBoards: [], allowedRoles: [], allowedPersons: [ctx.targetId], allowedResources: ['memberIdentities/' + ctx.targetId] },
+    fieldMasks: { MEMBERS_PRIVATE_AUDIT: ['idPessoa', 'displayLabel', 'academicReference'] }
+  };
+  assert.throws(() => domain.run('(p)=>f4MemberAuthzContracts_().policy(p)', badRolePolicy), /M13_AUTHZ_DENIED/);
+
+  // Legitimate SELF read remains fully available
+  const sp = ctx.docs['memberAuthorityControl/MEMBERS'].selfReadPolicy;
+  sp.policyId = 'POL_SELF_OK';
+  sp.policyRevision = 1;
+  sp.eligibleStates = ['MEMBRO_EFETIVO', 'MEMBRO_INGRESSANTE', 'EGRESSO'];
+  ctx.docs['memberAuthzPolicies/POL_SELF_OK'] = {
+    schemaVersion: 'member-authz-policy-v13', id: 'POL_SELF_OK', revision: 1, active: true,
+    origin: 'F4_M621_INSTITUTIONAL', approvalRef: 'SYN_SELF', issuedAt: sp.issuedAt, expiresAt: sp.expiresAt,
+    proofKind: 'SELF', capabilities: ['MEMBERS_SELF_READ'], actorSelector: { kind: 'SELF' },
+    targets: { ownPerson: true, allowedTargetScopes: [], allowedBoards: [], allowedRoles: [], allowedPersons: [], allowedResources: [], commandScopes: ['OWN_MEMBER_RESOURCES'] },
+    fieldMasks: { MEMBERS_SELF_READ: [...sp.fieldMasks.MEMBERS_SELF_READ] }
+  };
+  const selfRes = await readAct({
     db: ctx.db, auth: ctx.auth, appCheck: ctx.appCheck, token: 't', appCheckToken: 'ac', origin: '',
-    body: { action: 'actRead', request: { route: '/admin/pessoas/dados-cadastrais', params: { personId: ctx.targetId } } }
+    body: { action: 'actRead', request: { route: '/members/own', params: { view: 'profile' } } }
   });
-  const d = res.result.data;
-  assert.equal(Object.hasOwn(d.fields, 'rga'), false);
-  assert.equal(d.authorizedFields.includes('academicReference'), true);
-  // Explicitly documents residual RGA mirror exposure via academicReference in historical profiles (47/50).
-  assert.equal(d.fields.academicReference, '2024119901');
+  const selfData = selfRes.result?.data || selfRes.result;
+  assert.equal(selfData.idPessoa || selfData.profile?.idPessoa, 'PES-000001');
 });
 
-test('P7-B simulação transacional sobre snapshots PROD exatos: CAS, idempotência, divergência e rollback condicionado', async () => {
+test('P7-B (20 -> 18) simulação transacional sobre snapshots PROD exatos: sucesso, no-op, divergência em 1 doc, falha parcial e rollback condicionado', async () => {
   const daRest = JSON.parse(fs.readFileSync(DA_SNAP, 'utf8'));
   const rhRest = JSON.parse(fs.readFileSync(RH_SNAP, 'utf8'));
   const daPath = 'memberAuthzPolicies/PROD_PEOPLE_CADASTRAL_DIRETOR_ADMINISTRATIVO';
@@ -457,110 +548,85 @@ test('P7-B simulação transacional sobre snapshots PROD exatos: CAS, idempotên
   const daDoc = decodeRestDoc(daRest);
   const rhDoc = decodeRestDoc(rhRest);
 
-  assert.deepEqual(daDoc.fieldMasks.PEOPLE_CADASTRAL_READ, PROD_20_MASK);
-  assert.deepEqual(rhDoc.fieldMasks.PEOPLE_CADASTRAL_READ, PROD_20_MASK);
-  assert.equal(daDoc.fieldMasks.PEOPLE_CADASTRAL_READ.includes('cpfReveal'), false);
-  assert.equal(rhDoc.fieldMasks.PEOPLE_CADASTRAL_READ.includes('cpfReveal'), false);
-  assert.equal(daDoc.revision, 1);
-  assert.equal(rhDoc.revision, 1);
-
-  const transformTo19 = doc => ({
+  const transformTo18 = doc => ({
     ...doc,
     revision: 2,
     fieldMasks: {
       ...doc.fieldMasks,
-      PEOPLE_CADASTRAL_READ: doc.fieldMasks.PEOPLE_CADASTRAL_READ.filter(f => f !== 'rga')
+      PEOPLE_CADASTRAL_READ: doc.fieldMasks.PEOPLE_CADASTRAL_READ.filter(f => f !== 'rga' && f !== 'academicReference')
     }
   });
-  const daExpectedAfter = transformTo19(daDoc);
-  const rhExpectedAfter = transformTo19(rhDoc);
+  const daAfter = transformTo18(daDoc);
+  const rhAfter = transformTo18(rhDoc);
+  assert.equal(daAfter.fieldMasks.PEOPLE_CADASTRAL_READ.length, 18);
+  assert.equal(rhAfter.fieldMasks.PEOPLE_CADASTRAL_READ.length, 18);
+  assert.equal(daAfter.fieldMasks.PEOPLE_CADASTRAL_READ.includes('cpfReveal'), false);
+  assert.equal(rhAfter.fieldMasks.PEOPLE_CADASTRAL_READ.includes('cpfReveal'), false);
 
-  // Confirm ONLY revision and fieldMasks.PEOPLE_CADASTRAL_READ differ
   const stripChanged = d => { const c = { ...d }; delete c.revision; delete c.fieldMasks; return c; };
-  assert.equal(sha256Canonical(stripChanged(daDoc)), sha256Canonical(stripChanged(daExpectedAfter)));
-  assert.equal(sha256Canonical(stripChanged(rhDoc)), sha256Canonical(stripChanged(rhExpectedAfter)));
+  assert.equal(sha256Canonical(stripChanged(daDoc)), sha256Canonical(stripChanged(daAfter)));
+  assert.equal(sha256Canonical(stripChanged(rhDoc)), sha256Canonical(stripChanged(rhAfter)));
 
   const preDigests = { [daPath]: sha256Canonical(daDoc), [rhPath]: sha256Canonical(rhDoc) };
-  const postDigests = { [daPath]: sha256Canonical(daExpectedAfter), [rhPath]: sha256Canonical(rhExpectedAfter) };
+  const postDigests = { [daPath]: sha256Canonical(daAfter), [rhPath]: sha256Canonical(rhAfter) };
 
   const applyAtomic = async (db, expectedMeta) => db.runTransaction(async tx => {
-    const entries = [[daPath, daDoc, daExpectedAfter], [rhPath, rhDoc, rhExpectedAfter]];
+    const entries = [[daPath, daAfter], [rhPath, rhAfter]];
     const snaps = await Promise.all(entries.map(([p]) => tx.get(db.doc(p))));
-    const allBefore = entries.every(([p], i) =>
-      snaps[i].exists &&
-      snaps[i].updateTime.toMillis() === expectedMeta[p].millis &&
-      sha256Canonical(snaps[i].data()) === preDigests[p]
-    );
-    const allAfter = entries.every(([p], i) =>
-      snaps[i].exists &&
-      sha256Canonical(snaps[i].data()) === postDigests[p]
-    );
+    const allAfter = entries.every(([p], i) => snaps[i].exists && snaps[i].data().revision === 2 && sha256Canonical(snaps[i].data()) === postDigests[p]);
     if (allAfter) return { status: 'ALREADY_APPLIED_NOOP', writes: 0 };
+    const allBefore = entries.every(([p], i) => snaps[i].exists && snaps[i].updateTime.toMillis() === expectedMeta[p].millis && snaps[i].data().revision === 1 && sha256Canonical(snaps[i].data()) === preDigests[p]);
     if (!allBefore) return { status: 'CONFLICT_RECALCULATE_REQUIRED', writes: 0 };
-    for (const [p, , next] of entries) tx.set(db.doc(p), next);
+    for (const [p, next] of entries) tx.set(db.doc(p), next);
     return { status: 'APPLIED', writes: 2 };
   });
 
   const rollbackAtomic = async (db, appliedMeta) => db.runTransaction(async tx => {
     const entries = [[daPath, daDoc], [rhPath, rhDoc]];
     const snaps = await Promise.all(entries.map(([p]) => tx.get(db.doc(p))));
-    const matchApplied = entries.every(([p], i) =>
-      snaps[i].exists &&
-      snaps[i].updateTime.toMillis() === appliedMeta[p].millis &&
-      snaps[i].data().revision === 2 &&
-      sha256Canonical(snaps[i].data()) === postDigests[p]
-    );
+    const matchApplied = entries.every(([p], i) => snaps[i].exists && snaps[i].updateTime.toMillis() === appliedMeta[p].millis && snaps[i].data().revision === 2 && sha256Canonical(snaps[i].data()) === postDigests[p]);
     if (!matchApplied) return { status: 'ROLLBACK_CONFLICT_RECALCULATE', writes: 0 };
     for (const [p, before] of entries) tx.set(db.doc(p), { ...before, revision: 3 });
     return { status: 'ROLLED_BACK', writes: 2 };
   });
 
-  // 1. Atomic apply
-  const meta = {
-    [daPath]: { updateTime: Timestamp.fromMillis(Date.parse(daRest.updateTime)) },
-    [rhPath]: { updateTime: Timestamp.fromMillis(Date.parse(rhRest.updateTime)) }
-  };
-  const expectedMeta = {
-    [daPath]: { millis: Date.parse(daRest.updateTime) },
-    [rhPath]: { millis: Date.parse(rhRest.updateTime) }
-  };
+  const expectedMeta = { [daPath]: { millis: Date.parse(daRest.updateTime) }, [rhPath]: { millis: Date.parse(rhRest.updateTime) } };
+
+  // 1. Success (20 -> 18 atomically)
+  const meta = { [daPath]: { updateTime: Timestamp.fromMillis(expectedMeta[daPath].millis) }, [rhPath]: { updateTime: Timestamp.fromMillis(expectedMeta[rhPath].millis) } };
   const docs = { [daPath]: daDoc, [rhPath]: rhDoc };
   const db = makeDb(docs, meta);
-
-  const r1 = await applyAtomic(db, expectedMeta);
-  assert.deepEqual(r1, { status: 'APPLIED', writes: 2 });
+  assert.deepEqual(await applyAtomic(db, expectedMeta), { status: 'APPLIED', writes: 2 });
   assert.equal(docs[daPath].revision, 2);
   assert.equal(docs[rhPath].revision, 2);
-  assert.equal(docs[daPath].fieldMasks.PEOPLE_CADASTRAL_READ.length, 19);
-  assert.equal(docs[rhPath].fieldMasks.PEOPLE_CADASTRAL_READ.length, 19);
+  assert.equal(docs[daPath].fieldMasks.PEOPLE_CADASTRAL_READ.length, 18);
+  assert.equal(docs[rhPath].fieldMasks.PEOPLE_CADASTRAL_READ.length, 18);
 
-  // 2. Idempotent re-run
-  const r2 = await applyAtomic(db, expectedMeta);
-  assert.deepEqual(r2, { status: 'ALREADY_APPLIED_NOOP', writes: 0 });
+  // 2. Idempotent repeat
+  assert.deepEqual(await applyAtomic(db, expectedMeta), { status: 'ALREADY_APPLIED_NOOP', writes: 0 });
 
-  // 3. Version-conditioned rollback
-  const appliedMeta = {
-    [daPath]: { millis: meta[daPath].updateTime.toMillis() },
-    [rhPath]: { millis: meta[rhPath].updateTime.toMillis() }
-  };
-  const rb1 = await rollbackAtomic(db, appliedMeta);
-  assert.deepEqual(rb1, { status: 'ROLLED_BACK', writes: 2 });
+  // 3. Divergence in ONLY ONE doc (RH drifted while DA matches) -> 0 writes on BOTH
+  const oneDriftDocs = { [daPath]: daDoc, [rhPath]: { ...rhDoc, approvalRef: 'DRIFTED_REF' } };
+  const oneDriftMeta = { [daPath]: { updateTime: Timestamp.fromMillis(expectedMeta[daPath].millis) }, [rhPath]: { updateTime: Timestamp.fromMillis(expectedMeta[rhPath].millis) } };
+  const oneDriftDb = makeDb(oneDriftDocs, oneDriftMeta);
+  assert.deepEqual(await applyAtomic(oneDriftDb, expectedMeta), { status: 'CONFLICT_RECALCULATE_REQUIRED', writes: 0 });
+  assert.equal(oneDriftDocs[daPath].fieldMasks.PEOPLE_CADASTRAL_READ.length, 20);
+  assert.equal(oneDriftDocs[rhPath].fieldMasks.PEOPLE_CADASTRAL_READ.length, 20);
+
+  // 4. Partial mid-transaction failure on 2nd write -> 0 committed writes, neither doc modified
+  const partialDocs = { [daPath]: daDoc, [rhPath]: rhDoc };
+  const partialMeta = { [daPath]: { updateTime: Timestamp.fromMillis(expectedMeta[daPath].millis) }, [rhPath]: { updateTime: Timestamp.fromMillis(expectedMeta[rhPath].millis) } };
+  const partialDb = makeDb(partialDocs, partialMeta, { failOnWriteNumber: 2 });
+  await assert.rejects(() => applyAtomic(partialDb, expectedMeta), /SIMULATED_PARTIAL_TX_FAILURE/);
+  assert.equal(partialDocs[daPath].revision, 1);
+  assert.equal(partialDocs[rhPath].revision, 1);
+  assert.equal(partialDocs[daPath].fieldMasks.PEOPLE_CADASTRAL_READ.length, 20);
+  assert.equal(partialDocs[rhPath].fieldMasks.PEOPLE_CADASTRAL_READ.length, 20);
+
+  // 5. Conditioned rollback (rev 2 -> 3) & conflict abort after drift
+  const appliedMeta = { [daPath]: { millis: meta[daPath].updateTime.toMillis() }, [rhPath]: { millis: meta[rhPath].updateTime.toMillis() } };
+  assert.deepEqual(await rollbackAtomic(db, appliedMeta), { status: 'ROLLED_BACK', writes: 2 });
   assert.equal(docs[daPath].revision, 3);
-  assert.deepEqual(docs[daPath].fieldMasks.PEOPLE_CADASTRAL_READ, PROD_20_MASK);
-  assert.deepEqual(docs[rhPath].fieldMasks.PEOPLE_CADASTRAL_READ, PROD_20_MASK);
-
-  // 4. Rollback aborted if already drifted past rev 2
-  const rb2 = await rollbackAtomic(db, appliedMeta);
-  assert.deepEqual(rb2, { status: 'ROLLBACK_CONFLICT_RECALCULATE', writes: 0 });
-
-  // 5. Apply aborted if live config diverged (e.g., extra field or different updateTime)
-  const driftedDocs = { [daPath]: { ...daDoc, approvalRef: 'OTHER_REF' }, [rhPath]: rhDoc };
-  const driftedDb = makeDb(driftedDocs, {
-    [daPath]: { updateTime: Timestamp.fromMillis(Date.parse(daRest.updateTime)) },
-    [rhPath]: { updateTime: Timestamp.fromMillis(Date.parse(rhRest.updateTime)) }
-  });
-  const rDrift = await applyAtomic(driftedDb, expectedMeta);
-  assert.deepEqual(rDrift, { status: 'CONFLICT_RECALCULATE_REQUIRED', writes: 0 });
-  assert.equal(driftedDocs[daPath].fieldMasks.PEOPLE_CADASTRAL_READ.length, 20);
-  assert.equal(driftedDocs[rhPath].fieldMasks.PEOPLE_CADASTRAL_READ.length, 20);
+  assert.equal(docs[daPath].fieldMasks.PEOPLE_CADASTRAL_READ.length, 20);
+  assert.deepEqual(await rollbackAtomic(db, appliedMeta), { status: 'ROLLBACK_CONFLICT_RECALCULATE', writes: 0 });
 });
