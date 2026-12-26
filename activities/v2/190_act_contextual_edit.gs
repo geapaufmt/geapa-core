@@ -30,49 +30,9 @@ function f4ActivityEditPolicy_(){
   return (!start||today>=start)&&!f.endDateReal&&(!end||today<=end);
  }
  function presidentialAuthorityInfo(get,actorPersonId,clockFn,config=null){
-  if(!get||!actorPersonId)return {authorized:false,kind:null,functionId:null,boardId:null,substitutionRef:null};
-  const now=typeof clockFn==='function'?clockFn():Date.now(),today=M.day(now);
-  const head=get('memberAggregateHeads/'+actorPersonId);
-  if(!head?.paths)return {authorized:false,kind:null,functionId:null,boardId:null,substitutionRef:null};
-  let activePres=null,activeVice=null;
-  for(const path of head.paths){
-   if(!path.startsWith('memberFunctions/'))continue;
-   const f=get(path),role=f?.idCargo&&get('memberRoleCatalog/'+f.idCargo);
-   if(!f||!role)continue;
-   const start=f.startDate||'',end=f.endDateReal||f.endDatePlanned||'';
-   if((start&&today<start)||(end&&today>end))continue;
-   if(role.roleKey==='PRESIDENTE'&&f.scopeKey==='PRESIDENCIA')activePres=f;
-   if(role.roleKey==='VICE_PRESIDENTE'&&f.scopeKey==='PRESIDENCIA')activeVice=f;
-  }
-  if(activePres)return {authorized:true,kind:'PRESIDENTE',functionId:activePres.id,boardId:activePres.idDiretoria||null,substitutionRef:null};
-  if(!activeVice)return {authorized:false,kind:null,functionId:null,boardId:null,substitutionRef:null};
-  const sub=get('institutionalPresidentialSubstitutions/current');
-  if(sub&&sub.active===true&&sub.personId===actorPersonId&&sub.functionId===activeVice.id&&Number.isSafeInteger(sub.startsAt)&&Number.isSafeInteger(sub.endsAt)&&sub.startsAt<=now&&now<sub.endsAt){
-   return {authorized:true,kind:'VICE_PRESIDENTE_SUBSTITUICAO',functionId:activeVice.id,boardId:activeVice.idDiretoria||null,substitutionRef:'institutionalPresidentialSubstitutions/current'};
-  }
-  if(activeVice.idDiretoria&&config){
-   const fns=f4Firestore_().connect(config).query({collection:'memberFunctions',filters:[{field:'idDiretoria',op:'EQUAL',value:activeVice.idDiretoria}],limit:20,order:[{field:'__name__',direction:'ASCENDING'}]});
-   let boardHasPres=false;
-   for(const row of fns){
-    const bf=row.data,bRole=bf?.idCargo&&get('memberRoleCatalog/'+bf.idCargo);
-    if(bRole?.roleKey!=='PRESIDENTE'||bf.scopeKey!=='PRESIDENCIA')continue;
-    if(hasOccupationPresidential(bf,today)){boardHasPres=true;break;}
-   }
-   if(!boardHasPres)return {authorized:true,kind:'VICE_PRESIDENTE_VACANCIA',functionId:activeVice.id,boardId:activeVice.idDiretoria||null,substitutionRef:null};
-   return {authorized:false,kind:null,functionId:null,boardId:null,substitutionRef:null};
-  }
-  const board=activeVice.idDiretoria&&get('memberBoardHeads/'+activeVice.idDiretoria);
-  if(board?.paths){
-   let boardHasPres=false;
-   for(const bp of board.paths){
-    if(!bp.startsWith('memberFunctions/'))continue;
-    const bf=get(bp),bRole=bf?.idCargo&&get('memberRoleCatalog/'+bf.idCargo);
-    if(bRole?.roleKey!=='PRESIDENTE'||bf.scopeKey!=='PRESIDENCIA')continue;
-    if(hasOccupationPresidential(bf,today)){boardHasPres=true;break;}
-   }
-   if(!boardHasPres)return {authorized:true,kind:'VICE_PRESIDENTE_VACANCIA',functionId:activeVice.id,boardId:activeVice.idDiretoria||null,substitutionRef:null};
-  }
-  return {authorized:false,kind:null,functionId:null,boardId:null,substitutionRef:null};
+  const now=typeof clockFn==='function'?clockFn():Date.now();
+  const r=f4PresidentialAuthority_().resolve(get,actorPersonId,null,now,{config,allowQuery:!!config});
+  return {authorized:r.authorized,kind:r.kind==='VACANT_PRESIDENCY_AND_VICE_AMBIGUOUS'?null:r.kind,functionId:r.functionId,boardId:r.boardId,substitutionRef:r.substitutionRef==='LEGACY_CONTROL_FALLBACK'?null:r.substitutionRef};
  }
  function hasPresidentialAuthority(get,actorPersonId,clockFn,config=null){
   return presidentialAuthorityInfo(get,actorPersonId,clockFn,config).authorized;

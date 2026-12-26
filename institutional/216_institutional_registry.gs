@@ -234,8 +234,7 @@ function f4InstitutionalRegistryCommands_(){
  const hash=v=>C.hash(F.encode(v)),hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 
  function hasActiveSubstitution(get,c,boardId,personId,functionId,now){
-  const sub=get('institutionalPresidentialSubstitutions/current')||c.presidentialSubstitution||null;
-  return !!(sub&&sub.active===true&&sub.boardId===boardId&&sub.personId===personId&&sub.functionId===functionId&&Number.isSafeInteger(sub.startsAt)&&Number.isSafeInteger(sub.endsAt)&&sub.startsAt<=now&&now<sub.endsAt&&typeof sub.reason==='string'&&sub.reason.trim().length>=5);
+  return f4PresidentialAuthority_().hasActiveSubstitution(get,boardId,personId,functionId,now,{requireBoard:true,requireReason:true,legacyFallback:c?.presidentialSubstitution||null});
  }
 
  function requiredMaskFor(input,currentDoc){

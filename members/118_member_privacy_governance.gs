@@ -97,9 +97,8 @@ function f4PrivacyGovernance_(){
   }
   if(activeRoles.includes('VICE_PRESIDENTE')){
    const vp=dirs.find(d=>d.roleKey==='VICE_PRESIDENTE');
-   const sub=get&&get('institutionalPresidentialSubstitutions/current');
-   const hasSub=!!(vp&&sub&&sub.active===true&&sub.boardId===vp.idDiretoria&&sub.personId===identified.actor.h.id&&sub.functionId===vp.idVigencia&&Number.isSafeInteger(sub.startsAt)&&Number.isSafeInteger(sub.endsAt)&&sub.startsAt<=now&&now<sub.endsAt&&typeof sub.reason==='string'&&sub.reason.trim().length>=5);
-   if(vp?.hasActiveSubstitution===true||hasSub){
+   const pres=vp?f4PresidentialAuthority_().resolve(get,identified.actor.h.id,vp.idDiretoria,now,{requireBoard:true,requireReason:true}):{authorized:false};
+   if(pres.authorized){
     return {personId:identified.actor.h.id,roleKey:'VICE_PRESIDENTE',scopeKey:'PRESIDENCIA'};
    }
   }

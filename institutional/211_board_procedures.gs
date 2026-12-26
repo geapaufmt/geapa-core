@@ -9,18 +9,23 @@ function f4BoardProcedures_(){
   ORDINARY_EXTENSION:{label:'Prorrogação ordinária',rule:'CONSENT',basis:'Arts. 23 e 24',president:true},
   EXTRAORDINARY_EXTENSION:{label:'Prorrogação extraordinária',rule:'ABSOLUTE_MAJORITY',basis:'Art. 25; exceção específica necessária',president:true},
   VOLUNTARY_EXIT:{label:'Desligamento voluntário da função',rule:'NOTICE',basis:'Art. 27, §1º',president:false},
-  DIRECTOR_DISMISSAL:{label:'Destituição de diretor não eletivo',rule:'ABSOLUTE_MAJORITY',basis:'Art. 27, §3º',president:true},
+  ADMINISTRATIVE_DISMISSAL:{label:'Dispensa administrativa de cargo de livre designação',rule:'ADMINISTRATIVE',basis:'Art. 27, III e §2º',president:true},
+  DIRECTOR_WARNING:{label:'Advertência disciplinar de diretor',rule:'ABSOLUTE_MAJORITY',basis:'Art. 27, §§3º e 4º',president:true},
+  DIRECTOR_SUSPENSION:{label:'Suspensão temporária de funções diretivas',rule:'ABSOLUTE_MAJORITY',basis:'Art. 27, §§3º e 4º',president:true},
+  DIRECTOR_DISMISSAL:{label:'Destituição de diretor não eletivo',rule:'ABSOLUTE_MAJORITY',basis:'Art. 27, §§3º e 4º',president:true},
   ADVISOR_END:{label:'Encerramento não disciplinar de assessoria',rule:'ADMINISTRATIVE',basis:'Art. 22',president:false}
  };
  const caps={BP_ACCESS:'INSTITUTIONAL_BOARD_MANIFEST',BP_ACK:'INSTITUTIONAL_BOARD_MANIFEST',BP_NOTICE:'INSTITUTIONAL_BOARD_PROPOSE',BP_ENACT:'INSTITUTIONAL_BOARD_ENACT',BP_CREATE:'INSTITUTIONAL_BOARD_PROPOSE',BP_OPEN:'INSTITUTIONAL_BOARD_PROPOSE',BP_CANCEL:'INSTITUTIONAL_BOARD_PROPOSE',BP_VOTE:'INSTITUTIONAL_BOARD_MANIFEST',BP_CONSENT:'INSTITUTIONAL_BOARD_MANIFEST',BP_DEFEND:'INSTITUTIONAL_BOARD_MANIFEST',BP_CLOSE:'INSTITUTIONAL_BOARD_PROPOSE',BP_CLEARANCE:'INSTITUTIONAL_BOARD_PROPOSE'};
  const text=(v,min,max)=>typeof v==='string'&&v===v.trim()&&v.length>=min&&v.length<=max&&!/[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(v);
  const person=auth=>auth.actor.actor.h.id;
  const directors=auth=>auth.actor.derived.currentDirectors;
- const president=(auth,board)=>directors(auth).some(f=>f.idDiretoria===board&&f.roleKey==='PRESIDENTE');
+ const isDisciplinary=type=>['DIRECTOR_WARNING','DIRECTOR_SUSPENSION','DIRECTOR_DISMISSAL'].includes(type);
+ const excludesTargetFromVoting=type=>['EXTRAORDINARY_EXTENSION','DIRECTOR_WARNING','DIRECTOR_SUSPENSION','DIRECTOR_DISMISSAL'].includes(type);
+ const president=(auth,board,get=null,now=null,config=null)=>directors(auth).some(f=>f.idDiretoria===board&&f.roleKey==='PRESIDENTE')||(!!get&&Number.isSafeInteger(now)&&typeof f4PresidentialAuthority_==='function'&&f4PresidentialAuthority_().resolve(get,person(auth),board,now,{config,allowQuery:!!config,requireBoard:true,requireReason:true}).authorized);
  const collective=p=>['UNANIMITY','ABSOLUTE_MAJORITY'].includes(types[p.type].rule);
  const isAdvisorType=type=>['ADVISOR_APPOINTMENT','ADVISOR_END'].includes(type);
  const eligibleState=(type,state)=>isAdvisorType(type)?['MEMBRO_EFETIVO','MEMBRO_INGRESSANTE'].includes(state):state==='MEMBRO_EFETIVO';
- const DYNAMIC_TYPES=['ADVISOR_APPOINTMENT','ADVISOR_END','DIRECTOR_APPOINTMENT','TEMPORARY_OFFICE','ORDINARY_EXTENSION','VOLUNTARY_EXIT','DIRECTOR_DISMISSAL'];
+ const DYNAMIC_TYPES=['ADVISOR_APPOINTMENT','ADVISOR_END','DIRECTOR_APPOINTMENT','TEMPORARY_OFFICE','ORDINARY_EXTENSION','VOLUNTARY_EXIT','ADMINISTRATIVE_DISMISSAL','DIRECTOR_WARNING','DIRECTOR_SUSPENSION','DIRECTOR_DISMISSAL'];
  const generalPath=p=>/^member(Identities|Links|Events|Functions)\/[A-Za-z0-9_-]{1,48}$/.test(p);
  function dynamicTypes(c){
   const list=c?.boardProcedures?.dynamicTargetTypes;
@@ -53,7 +58,7 @@ function f4BoardProcedures_(){
   const d=loaded.M.derive(loaded.d,personId,loaded.h.revision,o.clock());
   if(type==='ADVISOR_END')return d.currentFunctions.some(f=>f.idDiretoria===boardId&&f.group==='ASSESSORIA')||openAdvisoryFunctions(get,loaded,boardId,o.clock()).length>0;
   if(person.active!==true||d.state.blocked||!eligibleState(type,d.state.state))return false;
-  if(['ORDINARY_EXTENSION','VOLUNTARY_EXIT','DIRECTOR_DISMISSAL'].includes(type))return d.currentDirectors.some(f=>f.idDiretoria===boardId);
+  if(['ORDINARY_EXTENSION','VOLUNTARY_EXIT','ADMINISTRATIVE_DISMISSAL','DIRECTOR_WARNING','DIRECTOR_SUSPENSION','DIRECTOR_DISMISSAL'].includes(type))return d.currentDirectors.some(f=>f.idDiretoria===boardId);
   return true;
  }
  function discoverMemberIds(config,includeIngressante,openAdvisorBoards=[]){
@@ -98,15 +103,17 @@ function f4BoardProcedures_(){
   }).sort((a,b)=>a.id.localeCompare(b.id)),criterion:'CURRENT_CANONICAL_DIRECTOR'})).sort((a,b)=>a.personId.localeCompare(b.personId))};
  }
  function target(get,o,type,boardId,value){
-  const fields={TEMPORARY_OFFICE:['personId','linkId','roleName','purpose','duties','startDate','endDate','advisoryAllowed'],DIRECTOR_APPOINTMENT:['personId','linkId','roleId','startDate','endDate'],ADVISOR_APPOINTMENT:['personId','linkId','responsibleFunctionId','purpose','duties','startDate','endDate'],ORDINARY_EXTENSION:['personId','functionId','endDate'],EXTRAORDINARY_EXTENSION:['personId','functionId','endDate'],VOLUNTARY_EXIT:['personId','functionId','endDate'],DIRECTOR_DISMISSAL:['personId','functionId','grounds','defenseDeadline'],ADVISOR_END:['personId','functionId','endDate','reason']};
-  C.exact(value,fields[type]);N(C.id(value.personId),'COMMAND_PAYLOAD_INVALID');
+  const fields={TEMPORARY_OFFICE:['personId','linkId','roleName','purpose','duties','startDate','endDate','advisoryAllowed'],DIRECTOR_APPOINTMENT:['personId','linkId','roleId','startDate','endDate'],ADVISOR_APPOINTMENT:['personId','linkId','responsibleFunctionId','purpose','duties','startDate','endDate'],ORDINARY_EXTENSION:['personId','functionId','endDate'],EXTRAORDINARY_EXTENSION:['personId','functionId','endDate'],VOLUNTARY_EXIT:['personId','functionId','endDate'],ADMINISTRATIVE_DISMISSAL:['personId','functionId','endDate','reason'],DIRECTOR_WARNING:['personId','functionId','grounds','defenseDeadline'],DIRECTOR_SUSPENSION:['personId','functionId','grounds','defenseDeadline','suspensionStartDate','suspensionEndDate'],DIRECTOR_DISMISSAL:['personId','functionId','grounds','defenseDeadline'],ADVISOR_END:['personId','functionId','endDate','reason']};
+  const optionalFields={TEMPORARY_OFFICE:['freeDismissalAllowed'],ADMINISTRATIVE_DISMISSAL:['communicationRef']};
+  const allowed=[...fields[type],...((optionalFields[type]||[]).filter(k=>Object.hasOwn(value||{},k)))];
+  C.exact(value,allowed);N(C.id(value.personId),'COMMAND_PAYLOAD_INVALID');
   const authority=f4MemberAuthority_().validate(get('memberAuthorityControl/MEMBERS')),loaded=f4MemberAuthz_().load(get,value.personId,authority),d=loaded.M.derive(loaded.d,value.personId,loaded.h.revision,o.clock()),board=get('memberGovernanceBoards/'+boardId);
   N(board&&C.civilStart(board.startDate)<=o.clock()&&o.clock()<C.civilStart(C.nextDay(board.endDate)),'BOARD_NOT_CURRENT');
   const fn=value.functionId?loaded.d['memberFunctions/'+value.functionId]:null;
   if(value.functionId){N(fn&&fn.idPessoa===value.personId&&fn.idDiretoria===boardId,'RESOURCE_NOT_FOUND');const role=get('memberRoleCatalog/'+fn.idCargo);N(role,'RESOURCE_NOT_FOUND');const occupiedIds=f4MemberOccupations_().members(loaded.M.rows(loaded.d,'memberFunctions'),fn).filter(f4MemberOccupations_().active).map(f=>f.id);
    if(type==='ADVISOR_END')N(!loaded.d['memberIdentities/'+value.personId]?.technicalAccount&&role.group==='ASSESSORIA'&&(d.currentFunctions.some(f=>occupiedIds.includes(f.idVigencia))||openAdvisoryFunctions(get,loaded,boardId,o.clock()).some(f=>occupiedIds.includes(f.id))),'TARGET_FUNCTION_INVALID');
    else N(d.currentDirectors.some(f=>occupiedIds.includes(f.idVigencia)),'TARGET_FUNCTION_INVALID');
-   if(type==='DIRECTOR_DISMISSAL'||type.endsWith('EXTENSION'))N(!['PRESIDENTE','VICE_PRESIDENTE'].includes(role.roleKey),'ELECTIVE_ROLE_PROTECTED');
+   if(isDisciplinary(type)||type==='ADMINISTRATIVE_DISMISSAL'||type.endsWith('EXTENSION'))N(!['PRESIDENTE','VICE_PRESIDENTE'].includes(role.roleKey),'ELECTIVE_ROLE_PROTECTED');
   }
   if(value.linkId){const link=loaded.d['memberLinks/'+value.linkId];N(link&&link.idPessoa===value.personId&&!d.state.blocked&&eligibleState(type,d.state.state)&&link.type===d.state.state,'MEMBER_NOT_ELIGIBLE');N(C.civilStart(link.startDate)<=o.clock()&&(!link.endDate||o.clock()<C.civilStart(C.nextDay(link.endDate))),'MEMBER_NOT_ELIGIBLE');}
   if(value.roleId){const role=get('memberRoleCatalog/'+value.roleId);N(role?.active&&role.group==='DIRETORIA'&&!['PRESIDENTE','VICE_PRESIDENTE'].includes(role.roleKey),'ELECTIVE_ROLE_PROTECTED');}
@@ -114,9 +121,13 @@ function f4BoardProcedures_(){
   if(value.endDate){C.civilStart(value.endDate);N(value.endDate<=board.endDate,'TERM_OUTSIDE_BOARD');}
   if(type.includes('EXTENSION'))N(value.endDate>f4MemberOccupations_().end(f4MemberOccupations_().members(loaded.M.rows(loaded.d,'memberFunctions'),fn).filter(f4MemberOccupations_().active).at(-1)),'EXTENSION_INVALID');
   if(type==='VOLUNTARY_EXIT')N(C.civilStart(C.nextDay(value.endDate))>o.clock()&&value.endDate>=fn.startDate&&value.endDate<=board.endDate,'TERM_OUTSIDE_BOARD');
-  if(type==='TEMPORARY_OFFICE')N(text(value.roleName,3,120)&&text(value.purpose,10,2000)&&text(value.duties,10,4000)&&typeof value.advisoryAllowed==='boolean','COMMAND_PAYLOAD_INVALID');
-  if(type==='ADVISOR_APPOINTMENT'){N(text(value.purpose,10,2000)&&text(value.duties,10,4000),'COMMAND_PAYLOAD_INVALID');const responsible=get('memberFunctions/'+value.responsibleFunctionId);N(responsible&&composition(get,o,boardId).people.some(p=>p.functions.some(f=>f.id===responsible.id))&&value.endDate<=(responsible.endDateReal||responsible.endDatePlanned),'RESPONSIBLE_DIRECTOR_INVALID');}
-  if(type==='DIRECTOR_DISMISSAL')N(text(value.grounds,20,4000)&&Number.isSafeInteger(value.defenseDeadline)&&value.defenseDeadline>0,'DEFENSE_PERIOD_REQUIRED');
+  if(type==='TEMPORARY_OFFICE')N(text(value.roleName,3,120)&&text(value.purpose,10,2000)&&text(value.duties,10,4000)&&typeof value.advisoryAllowed==='boolean'&&(!Object.hasOwn(value,'freeDismissalAllowed')||typeof value.freeDismissalAllowed==='boolean'),'COMMAND_PAYLOAD_INVALID');
+  // Decisões 03 & 05: PRESIDENTE may designate shared Presidency advisory (supports Pres & VP without transferring presidential power).
+  // VICE_PRESIDENTE cannot independently receive an advisory appointment; temporary offices require advisoryAllowed=true.
+  if(type==='ADVISOR_APPOINTMENT'){N(text(value.purpose,10,2000)&&text(value.duties,10,4000),'COMMAND_PAYLOAD_INVALID');const responsible=get('memberFunctions/'+value.responsibleFunctionId);const respRole=responsible&&get('memberRoleCatalog/'+responsible.idCargo);N(responsible&&respRole&&respRole.roleKey!=='VICE_PRESIDENTE'&&(respRole.schemaVersion!=='m1-memberRoleCatalog-v2'||respRole.advisoryAllowed===true)&&composition(get,o,boardId).people.some(p=>p.functions.some(f=>f.id===responsible.id))&&value.endDate<=(responsible.endDateReal||responsible.endDatePlanned),'RESPONSIBLE_DIRECTOR_INVALID');}
+  if(type==='ADMINISTRATIVE_DISMISSAL')N(text(value.reason,10,2000)&&(!Object.hasOwn(value,'communicationRef')||text(value.communicationRef,1,200))&&C.civilStart(C.nextDay(value.endDate))>o.clock()&&value.endDate>=fn.startDate&&value.endDate<=board.endDate,'TERM_OUTSIDE_BOARD');
+  if(isDisciplinary(type))N(text(value.grounds,20,4000)&&Number.isSafeInteger(value.defenseDeadline)&&value.defenseDeadline>0,'DEFENSE_PERIOD_REQUIRED');
+  if(type==='DIRECTOR_SUSPENSION'){loaded.M.interval(value.suspensionStartDate,value.suspensionEndDate);N(value.suspensionStartDate>=fn.startDate&&value.suspensionEndDate<=board.endDate,'DISCIPLINARY_MEASURE_INVALID');}
   if(type==='ADVISOR_END')N(['VOLUNTARY_REQUEST','ASSIGNMENT_COMPLETED','RESPONSIBILITY_ENDED'].includes(value.reason),'COMMAND_PAYLOAD_INVALID');
   return {personId:value.personId,personRevision:loaded.h.revision,functionRevision:fn?.revision||null,boardRevision:board.revision};
  }
@@ -169,22 +180,36 @@ function f4BoardProcedures_(){
   const openingTime=o.clock();o={...o,clock:()=>openingTime};
   const prior=originalProposal(get,o,p);N(c.actorUids.includes(prior.receipt.ownerUid),'AUTHORIZATION_DENIED');
   const actor=f4MemberAuthz_().identify(get,prior.receipt.ownerUid,o.clock()),auth=f4InstitutionalRolePolicies_(get,actor,o.clock(),c.policyIds,caps.BP_OPEN,'institutionalGovernanceDrafts/current');
-  N(auth.mask.includes('procedures')&&person(auth)===p.proposer&&president(auth,p.boardId),'PRESIDENT_REQUIRED');enabled(c,'BP_OPEN',p.boardId,p.type);
+  N(auth.mask.includes('procedures')&&person(auth)===p.proposer&&president(auth,p.boardId,get,o.clock(),o.config),'PRESIDENT_REQUIRED');enabled(c,'BP_OPEN',p.boardId,p.type);
   N(targetAllowed(get,o,c,p.type,p.boardId,p.target.personId,auth)&&(c.boardProcedures.votingDaysByType?.[p.type]||[7]).includes(p.days),'SCOPE_INVALID');
   const b=f4MemberBoardEffects_().basis(get,c,p,o.clock()),w=p.workflow,q=b.basis.procedureRequirements?.[p.type];
   N(b.ref===w.basisRef&&b.contentHash===w.basisHash&&q?.conventionalMinuteId===w.minuteId&&q.conventionalMinuteHash===w.minuteHash,'CONTENT_VERSION_CONFLICT');
-  p.targetSnapshot=target(get,o,p.type,p.boardId,p.target);p.deadline=votingDeadline(get,o,p);p.electorate=composition(get,o,p.boardId);p.openedAt=o.clock();p.openingOperationId=o.operationId;p.openingMode='CONSENT_AUTOMATIC';p.allowEarlyClose=c.boardProcedures.earlyCloseTypes?.includes(p.type)===true;p.state='OPEN';p.absenceOfDefenseIsAdmission=false;
+  const comp=composition(get,o,p.boardId);
+  const excludedPersonIds=excludesTargetFromVoting(p.type)?comp.people.filter(x=>x.personId===p.target.personId).map(x=>x.personId):[];
+  p.targetSnapshot=target(get,o,p.type,p.boardId,p.target);p.deadline=votingDeadline(get,o,p);p.electorate={...comp,quorumCount:comp.people.length,excludedPersonIds};p.openedAt=o.clock();p.openingOperationId=o.operationId;p.openingMode='CONSENT_AUTOMATIC';p.allowEarlyClose=c.boardProcedures.earlyCloseTypes?.includes(p.type)===true;p.state='OPEN';p.absenceOfDefenseIsAdmission=false;
  }
  function outcome(p,now){
   if(p.state!=='OPEN')return p.state;
-  const n=p.electorate.people.length,yes=p.votes.filter(v=>v.choice==='YES').length,no=p.votes.filter(v=>v.choice==='NO').length,abstain=p.votes.filter(v=>v.choice==='ABSTAIN').length;
-  if(now<p.deadline&&!(p.allowEarlyClose&&p.votes.length===n))return 'OPEN';
-  const required=p.rule==='UNANIMITY'?n:Math.floor(n/2)+1;
+  const people=p.electorate.people||[];
+  const quorumCount=Number.isInteger(p.electorate.quorumCount)?p.electorate.quorumCount:people.length;
+  const excluded=Array.isArray(p.electorate.excludedPersonIds)?p.electorate.excludedPersonIds:[];
+  const voters=people.filter(x=>!excluded.includes(x.personId));
+  // Never count votes from excluded interested directors, even if injected directly.
+  const validVotes=(p.votes||[]).filter(v=>voters.some(x=>x.personId===v.personId));
+  const yes=validVotes.filter(v=>v.choice==='YES').length,no=validVotes.filter(v=>v.choice==='NO').length,abstain=validVotes.filter(v=>v.choice==='ABSTAIN').length;
+  if(now<p.deadline&&!(p.allowEarlyClose&&validVotes.length===voters.length))return 'OPEN';
+  const required=p.rule==='UNANIMITY'?quorumCount:Math.floor(quorumCount/2)+1;
   if(yes>=required)return 'APPROVED';
-  if(p.rule==='UNANIMITY'&&(no||abstain)||no+abstain>n-required)return 'REJECTED';
+  if((p.rule==='UNANIMITY'&&(no||abstain))||yes+(voters.length-validVotes.length)<required)return 'REJECTED';
   return 'INSUFFICIENT_MANIFESTATIONS';
  }
- function effective(p,current,now){if(p.state==='OPEN'&&hash(p.electorate)!==hash(current))return 'SUSPENDED_COMPOSITION';return outcome(p,now);}
+ function electorateBase(e){
+  if(!e||typeof e!=='object')return e;
+  const out={};
+  for(const k of Object.keys(e))if(k!=='quorumCount'&&k!=='excludedPersonIds')out[k]=e[k];
+  return out;
+ }
+ function effective(p,current,now){if(p.state==='OPEN'&&hash(electorateBase(p.electorate))!==hash(current))return 'SUSPENDED_COMPOSITION';return outcome(p,now);}
  function readiness(p){
   if(p.enactment?.state==='ENACTED')return copy(p.enactment);const blocks=[];if(!['APPROVED','RECORDED'].includes(p.state))blocks.push('PROCEDURE_NOT_APPROVED');
   if(collective(p))blocks.push('ELECTRONIC_PROCEDURE_NORMATIVE_ENABLEMENT_REQUIRED');
@@ -205,18 +230,40 @@ function f4BoardProcedures_(){
    C.exact(input,['action','id','expectedRevision','expectedRecordRevision','reason','proposal']);N(input.id===''&&input.expectedRecordRevision===0,'REVISION_CONFLICT');const compact=input.proposal?.flowVersion===2,p=compact?simplified(get,o,input.proposal,c):input.proposal;
    C.exact(p,['type','title','object','basis','boardId','target','documents','days',...(Object.hasOwn(p,'exception')?['exception']:[]),...(compact?['workflow']:[])]);N(Object.hasOwn(types,p.type)&&text(p.title,5,240)&&text(p.object,10,4000)&&text(p.basis,5,1500)&&Number.isSafeInteger(p.days)&&p.days>=1&&p.days<=30,'COMMAND_PAYLOAD_INVALID');
    if(Object.hasOwn(p,'exception')){N(p.type==='EXTRAORDINARY_EXTENSION','COMMAND_PAYLOAD_INVALID');f4BoardExtraordinary_().declaration(p.exception);}
-   scope(auth,p.boardId);enabled(c,input.action,p.boardId,p.type);N(targetAllowed(get,o,c,p.type,p.boardId,p.target.personId,auth),'SCOPE_INVALID');if(types[p.type].president)N(president(auth,p.boardId),'PRESIDENT_REQUIRED');
+   scope(auth,p.boardId);enabled(c,input.action,p.boardId,p.type);N(targetAllowed(get,o,c,p.type,p.boardId,p.target.personId,auth),'SCOPE_INVALID');if(types[p.type].president)N(president(auth,p.boardId,get,now,o.config),'PRESIDENT_REQUIRED');
    const allowedDays=c.boardProcedures.votingDaysByType?.[p.type]||[7];N(Array.isArray(allowedDays)&&allowedDays.length>0&&allowedDays.every(n=>Number.isSafeInteger(n)&&n>=1&&n<=30)&&allowedDays.includes(p.days),'COMMAND_PAYLOAD_INVALID');
-   if(p.type==='ADVISOR_APPOINTMENT')N(president(auth,p.boardId)||get('memberFunctions/'+p.target.responsibleFunctionId)?.idPessoa===actor,'AUTHORIZATION_DENIED');
+   if(p.type==='ADVISOR_APPOINTMENT'){
+    const respFn=get('memberFunctions/'+p.target.responsibleFunctionId);
+    const respRole=respFn&&get('memberRoleCatalog/'+respFn.idCargo);
+    const isPres=president(auth,p.boardId,get,now,o.config);
+    if(respRole?.roleKey==='PRESIDENTE')N(isPres,'PRESIDENT_REQUIRED');
+    else N(isPres||respFn?.idPessoa===actor,'AUTHORIZATION_DENIED');
+   }
    if(p.type==='VOLUNTARY_EXIT')N(p.target.personId===actor,'SELF_REQUIRED');
-   if(p.type==='DIRECTOR_DISMISSAL')N(p.target.defenseDeadline>=now+7*DAY,'DEFENSE_PERIOD_REQUIRED');
+   if(isDisciplinary(p.type))N(p.target.defenseDeadline>=now+7*DAY,'DEFENSE_PERIOD_REQUIRED');
    const targetSnapshot=target(get,o,p.type,p.boardId,p.target);N(Array.isArray(p.documents)&&p.documents.length<=10,'COMMAND_PAYLOAD_INVALID');
    for(const ref of p.documents){C.exact(ref,['recordId','revision','sha256']);const r=v.records.find(r=>r.id===ref.recordId);N(r&&r.revision===ref.revision&&r.attachments?.some(f=>f.sha256===ref.sha256)&&f4InstitutionalDocumentManagement_().readable(get,o,r,auth),'DOCUMENT_FILE_SCOPE_INVALID');}
-   const state=p.type==='DIRECTOR_DISMISSAL'?'DEFENSE_PENDING':['ORDINARY_EXTENSION','EXTRAORDINARY_EXTENSION'].includes(p.type)?'CONSENT_PENDING':collective({type:p.type})?'DRAFT':'RECORDED';
+   const state=isDisciplinary(p.type)?'DEFENSE_PENDING':['ORDINARY_EXTENSION','EXTRAORDINARY_EXTENSION'].includes(p.type)?'CONSENT_PENDING':collective({type:p.type})?'DRAFT':'RECORDED';
    const procedure={...copy(p),schemaVersion:'board-procedure-v1',reason:input.reason,proposer:actor,createdAt:now,state,contentVersion:1,targetSnapshot,electorate:null,rule:types[p.type].rule,openedAt:null,deadline:null,closedAt:null,votes:[],consent:null,defense:null,clearance:null,allowEarlyClose:false,enactment:{state:'NOT_ENACTED'}};
+   if(p.type==='ADVISOR_APPOINTMENT'){
+    const respFn=get('memberFunctions/'+p.target.responsibleFunctionId);
+    const respRole=respFn&&get('memberRoleCatalog/'+respFn.idCargo);
+    if(respRole?.roleKey==='PRESIDENTE'){
+     procedure.advisoryMetadata={sharedPresidencyAdvisory:true,supportsRoles:['PRESIDENTE','VICE_PRESIDENTE'],transfersPresidentialAuthority:false};
+    }else if(respFn&&respFn.idPessoa!==actor&&president(auth,p.boardId,get,now,o.config)){
+     procedure.presidentialIntervention={actorPersonId:actor,responsiblePersonId:respFn.idPessoa,reason:input.reason,at:now};
+    }
+   }else if(p.type==='ADVISOR_END'){
+    const advFn=get('memberFunctions/'+p.target.functionId);
+    if(advFn&&advFn.idPessoa!==actor&&president(auth,p.boardId,get,now,o.config)){
+     const source=v.records.find(x=>x.procedure?.type==='ADVISOR_APPOINTMENT'&&x.procedure.enactment?.state==='ENACTED'&&x.procedure.enactment.functionId===p.target.functionId);
+     const respFn=source&&get('memberFunctions/'+source.procedure.target.responsibleFunctionId);
+     if(respFn&&respFn.idPessoa!==actor)procedure.presidentialIntervention={actorPersonId:actor,responsiblePersonId:respFn.idPessoa,reason:input.reason,at:now};
+    }
+   }
    if(compact)procedure.creationOperationId=o.operationId||null;
    procedure.contentHash=hash(content(procedure));
-   if(p.type==='DIRECTOR_DISMISSAL')procedure.notice={availableAt:now,recipientPersonId:p.target.personId,contentHash:procedure.contentHash,access:null,acknowledgment:null,externalEvidence:null,receivedAt:null,defenseUntil:p.target.defenseDeadline};
+   if(isDisciplinary(p.type))procedure.notice={availableAt:now,recipientPersonId:p.target.personId,contentHash:procedure.contentHash,access:null,acknowledgment:null,externalEvidence:null,receivedAt:null,defenseUntil:p.target.defenseDeadline};
    return {old:null,next:{kind:'BOARD_PROCEDURE',title:p.title,meetingDate:null,body:p.object,documentaryState:state,publication:'CLOSED',formalApproval:null,effectiveFrom:null,sourceRecordId:null,references:[],createdAt:now,procedure}};
   }
   N(old?.kind==='BOARD_PROCEDURE'&&old.revision===input.expectedRecordRevision,'REVISION_CONFLICT');const next=copy(old),p=next.procedure;scope(auth,p.boardId);enabled(c,input.action,p.boardId,p.type);
@@ -226,27 +273,29 @@ function f4BoardProcedures_(){
   if(input.action==='BP_ENACT'){
    const effect=f4MemberBoardEffects_().resolve(get,o,old,auth,c);
    p.enactment={documentaryAuthorization:effect.documentaryAuthorization,state:'ENACTED',at:now,actorPersonId:actor,operationId:o.operationId,functionId:effect.functionId,evidence:effect.evidence,tenure:effect.summary,responsibleFunctionId:effect.responsibleFunctionId};
-  }else if(input.action==='BP_CANCEL'){N(actor===p.proposer||president(auth,p.boardId),'AUTHORIZATION_DENIED');N(!['APPROVED','REJECTED','INSUFFICIENT_MANIFESTATIONS','CANCELLED'].includes(outcome(p,now)),'PROCEDURE_IMMUTABLE');p.state='CANCELLED';p.cancelled={at:now,personId:actor,reason:input.reason};}
+  }else if(input.action==='BP_CANCEL'){N(actor===p.proposer||president(auth,p.boardId,get,now,o.config),'AUTHORIZATION_DENIED');N(!['APPROVED','REJECTED','INSUFFICIENT_MANIFESTATIONS','CANCELLED'].includes(outcome(p,now)),'PROCEDURE_IMMUTABLE');p.state='CANCELLED';p.cancelled={at:now,personId:actor,reason:input.reason};}
   else if(input.action==='BP_CONSENT'){N(p.state==='CONSENT_PENDING'&&p.target.personId===actor,'SELF_REQUIRED');N(input.contentHash===p.contentHash&&typeof input.accepted==='boolean','CONTENT_VERSION_CONFLICT');p.consent={personId:actor,at:now,accepted:input.accepted,contentHash:p.contentHash,operationId:o.operationId};p.state=input.accepted?(collective(p)?'DRAFT':'RECORDED'):'REJECTED';if(input.accepted&&p.workflow)openOnConsent(get,o,p,c);}
   else if(['BP_ACCESS','BP_ACK','BP_NOTICE'].includes(input.action)){
-   N(p.type==='DIRECTOR_DISMISSAL'&&p.state==='DEFENSE_PENDING','PROCEDURE_STATE_INVALID');N(input.contentHash===p.contentHash,'CONTENT_VERSION_CONFLICT');
+   N(isDisciplinary(p.type)&&p.state==='DEFENSE_PENDING','PROCEDURE_STATE_INVALID');N(input.contentHash===p.contentHash,'CONTENT_VERSION_CONFLICT');
    p.notice=p.notice||{availableAt:p.createdAt,recipientPersonId:p.target.personId,contentHash:p.contentHash,access:null,acknowledgment:null,externalEvidence:null,receivedAt:null,defenseUntil:p.target.defenseDeadline};
    const n=p.notice;N(n.contentHash===p.contentHash&&n.recipientPersonId===p.target.personId,'CONTENT_VERSION_CONFLICT');
    if(input.action==='BP_ACCESS'){N(actor===p.target.personId,'SELF_REQUIRED');N(!n.access,'DUPLICATE_MANIFESTATION');n.access={personId:actor,at:now,operationId:o.operationId,meaning:'AUTHENTICATED_ACCESS_NOT_RECEIPT_OR_AGREEMENT'};}
    else if(input.action==='BP_ACK'){N(actor===p.target.personId,'SELF_REQUIRED');N(!n.acknowledgment,'DUPLICATE_MANIFESTATION');n.acknowledgment={personId:actor,at:now,operationId:o.operationId,meaning:'RECEIPT_NOT_AGREEMENT'};n.receivedAt=n.receivedAt||now;n.defenseUntil=Math.max(n.defenseUntil,now+7*DAY);}
-   else{N(president(auth,p.boardId),'PRESIDENT_REQUIRED');N(!n.externalEvidence,'DUPLICATE_MANIFESTATION');N(Number.isSafeInteger(input.receivedAt)&&input.receivedAt>=p.createdAt&&input.receivedAt<=now,'NOTICE_EVIDENCE_INVALID');validateDocuments(get,o,v,auth,input.documents);n.externalEvidence={recordedBy:actor,recordedAt:now,receivedAt:input.receivedAt,documents:copy(input.documents),operationId:o.operationId,verification:'PENDING_INSTITUTIONAL_BASIS'};n.receivedAt=n.receivedAt||input.receivedAt;n.defenseUntil=Math.max(n.defenseUntil,input.receivedAt+7*DAY);}
+   else{N(president(auth,p.boardId,get,now,o.config),'PRESIDENT_REQUIRED');N(!n.externalEvidence,'DUPLICATE_MANIFESTATION');N(Number.isSafeInteger(input.receivedAt)&&input.receivedAt>=p.createdAt&&input.receivedAt<=now,'NOTICE_EVIDENCE_INVALID');validateDocuments(get,o,v,auth,input.documents);n.externalEvidence={recordedBy:actor,recordedAt:now,receivedAt:input.receivedAt,documents:copy(input.documents),operationId:o.operationId,verification:'PENDING_INSTITUTIONAL_BASIS'};n.receivedAt=n.receivedAt||input.receivedAt;n.defenseUntil=Math.max(n.defenseUntil,input.receivedAt+7*DAY);}
   }
   else if(input.action==='BP_DEFEND'){N(p.state==='DEFENSE_PENDING'&&p.target.personId===actor&&now<(p.notice?.defenseUntil||p.target.defenseDeadline),'SELF_REQUIRED');N(!p.defense&&input.contentHash===p.contentHash&&text(input.statement,1,8000),'DEFENSE_INVALID');p.defense={personId:actor,at:now,statement:input.statement,contentHash:p.contentHash,operationId:o.operationId};}
-  else if(input.action==='BP_CLEARANCE'){N(p.type==='VOLUNTARY_EXIT'&&president(auth,p.boardId),'PRESIDENT_REQUIRED');N(p.state==='RECORDED'&&text(input.pendingDuties,0,4000),'COMMAND_PAYLOAD_INVALID');p.clearance={at:now,personId:actor,pendingDuties:input.pendingDuties,meaning:'DUTIES_RECORD_NOT_RESIGNATION_VETO'};}
+  else if(input.action==='BP_CLEARANCE'){N(p.type==='VOLUNTARY_EXIT'&&president(auth,p.boardId,get,now,o.config),'PRESIDENT_REQUIRED');N(p.state==='RECORDED'&&text(input.pendingDuties,0,4000),'COMMAND_PAYLOAD_INVALID');p.clearance={at:now,personId:actor,pendingDuties:input.pendingDuties,meaning:'DUTIES_RECORD_NOT_RESIGNATION_VETO'};}
   else if(input.action==='BP_OPEN'){
    // A date passing is not proof the affected person had a real opportunity
    // to respond. Until documented delivery is supported, only their actual
    // authenticated response can complete this stage.
-   N(president(auth,p.boardId)&&collective(p),'PRESIDENT_REQUIRED');N(p.state==='DRAFT'||p.state==='DEFENSE_PENDING'&&noticeReady(p,now),'DEFENSE_OR_CONSENT_PENDING');
-   if(p.type==='DIRECTOR_DISMISSAL'&&!p.defense)f4MemberBoardEffects_().defenseBasis(get,c,p,now);
-   p.targetSnapshot=target(get,o,p.type,p.boardId,p.target);p.electorate=composition(get,o,p.boardId);p.openedAt=now;p.openingOperationId=o.operationId;p.deadline=now+p.days*DAY;p.allowEarlyClose=c.boardProcedures.earlyCloseTypes?.includes(p.type)===true;p.state='OPEN';p.absenceOfDefenseIsAdmission=false;
+   N(president(auth,p.boardId,get,now,o.config)&&collective(p),'PRESIDENT_REQUIRED');N(p.state==='DRAFT'||p.state==='DEFENSE_PENDING'&&noticeReady(p,now),'DEFENSE_OR_CONSENT_PENDING');
+   if(isDisciplinary(p.type)&&!p.defense)f4MemberBoardEffects_().defenseBasis(get,c,p,now);
+   const comp=composition(get,o,p.boardId);
+   const excludedPersonIds=excludesTargetFromVoting(p.type)?comp.people.filter(x=>x.personId===p.target.personId).map(x=>x.personId):[];
+   p.targetSnapshot=target(get,o,p.type,p.boardId,p.target);p.electorate={...comp,quorumCount:comp.people.length,excludedPersonIds};p.openedAt=now;p.openingOperationId=o.operationId;p.deadline=now+p.days*DAY;p.allowEarlyClose=c.boardProcedures.earlyCloseTypes?.includes(p.type)===true;p.state='OPEN';p.absenceOfDefenseIsAdmission=false;
   }else if(input.action==='BP_VOTE'){
-   N(p.state==='OPEN'&&now<p.deadline,'VOTING_CLOSED');N(effective(p,composition(get,o,p.boardId),now)!=='SUSPENDED_COMPOSITION','COMPOSITION_CHANGED');N(p.electorate.people.some(x=>x.personId===actor),'NOT_ELECTOR');N(!p.votes.some(x=>x.personId===actor),'DUPLICATE_MANIFESTATION');N(['YES','NO','ABSTAIN'].includes(input.choice)&&input.contentHash===p.contentHash,'CONTENT_VERSION_CONFLICT');
+   N(p.state==='OPEN'&&now<p.deadline,'VOTING_CLOSED');N(effective(p,composition(get,o,p.boardId),now)!=='SUSPENDED_COMPOSITION','COMPOSITION_CHANGED');N(p.electorate.people.some(x=>x.personId===actor),'NOT_ELECTOR');N(!(p.electorate.excludedPersonIds||[]).includes(actor),'INTERESTED_DIRECTOR_CANNOT_VOTE');N(!p.votes.some(x=>x.personId===actor),'DUPLICATE_MANIFESTATION');N(['YES','NO','ABSTAIN'].includes(input.choice)&&input.contentHash===p.contentHash,'CONTENT_VERSION_CONFLICT');
    p.votes.push({personId:actor,choice:input.choice,at:now,contentVersion:p.contentVersion,contentHash:p.contentHash,operationId:o.operationId,confirmationKind:'INTERNAL_ELECTRONIC_NOT_ICP_BRASIL'});
   }else if(input.action==='BP_CLOSE'){
    N(p.state==='OPEN','PROCEDURE_STATE_INVALID');const state=effective(p,composition(get,o,p.boardId),now);N(state!=='OPEN','VOTING_STILL_OPEN');p.state=state;p.closedAt=now;p.closedBy=actor;
@@ -256,19 +305,20 @@ function f4BoardProcedures_(){
  function view(get,o,r,auth,c){
   const p=copy(r.procedure),actor=person(auth);scope(auth,p.boardId);
   if(p.state==='OPEN')p.state=effective(p,composition(get,o,p.boardId),o.clock());
-  const possible=[];if(president(auth,p.boardId)&&collective(p)&&(p.state==='DRAFT'||p.state==='DEFENSE_PENDING'&&noticeReady(p,o.clock())))possible.push('BP_OPEN');
-  if(p.state==='OPEN'&&p.electorate.people.some(x=>x.personId===actor)&&!p.votes.some(x=>x.personId===actor))possible.push('BP_VOTE');
+  const possible=[];if(president(auth,p.boardId,get,o.clock(),o.config)&&collective(p)&&(p.state==='DRAFT'||p.state==='DEFENSE_PENDING'&&noticeReady(p,o.clock())))possible.push('BP_OPEN');
+  const excludedIds=Array.isArray(p.electorate?.excludedPersonIds)?p.electorate.excludedPersonIds:[];
+  if(p.state==='OPEN'&&p.electorate.people.some(x=>x.personId===actor)&&!excludedIds.includes(actor)&&!p.votes.some(x=>x.personId===actor))possible.push('BP_VOTE');
   if(p.target.personId===actor&&p.state==='CONSENT_PENDING')possible.push('BP_CONSENT');
   if(p.target.personId===actor&&p.state==='DEFENSE_PENDING'&&!p.defense&&o.clock()<(p.notice?.defenseUntil||p.target.defenseDeadline))possible.push('BP_DEFEND');
-  if(p.type==='DIRECTOR_DISMISSAL'&&p.state==='DEFENSE_PENDING'){
+  if(isDisciplinary(p.type)&&p.state==='DEFENSE_PENDING'){
    if(p.target.personId===actor){if(!p.notice?.access)possible.push('BP_ACCESS');if(!p.notice?.acknowledgment)possible.push('BP_ACK');}
-   if(president(auth,p.boardId)&&!p.notice?.externalEvidence)possible.push('BP_NOTICE');
+   if(president(auth,p.boardId,get,o.clock(),o.config)&&!p.notice?.externalEvidence)possible.push('BP_NOTICE');
   }
   if(r.procedure.state==='OPEN'&&p.state!=='OPEN')possible.push('BP_CLOSE');
-  if(p.type==='VOLUNTARY_EXIT'&&p.state==='RECORDED'&&president(auth,p.boardId))possible.push('BP_CLEARANCE');
-  if((actor===p.proposer||president(auth,p.boardId))&&!['APPROVED','REJECTED','INSUFFICIENT_MANIFESTATIONS','CANCELLED'].includes(p.state))possible.push('BP_CANCEL');
+  if(p.type==='VOLUNTARY_EXIT'&&p.state==='RECORDED'&&president(auth,p.boardId,get,o.clock(),o.config))possible.push('BP_CLEARANCE');
+  if((actor===p.proposer||president(auth,p.boardId,get,o.clock(),o.config))&&!['APPROVED','REJECTED','INSUFFICIENT_MANIFESTATIONS','CANCELLED'].includes(p.state))possible.push('BP_CANCEL');
   if(['RECORDED','APPROVED'].includes(p.state)&&p.enactment?.state!=='ENACTED'&&c?.boardProcedures?.actions?.includes('BP_ENACT'))possible.push('BP_ENACT');
-  const actions=possible.filter(action=>{if(p.enactment?.state==='ENACTED')return false;try{enabled(c,action,p.boardId,p.type);if(action==='BP_OPEN'&&p.type==='DIRECTOR_DISMISSAL'&&!p.defense)f4MemberBoardEffects_().defenseBasis(get,c,p,o.clock());f4InstitutionalGovernance_().control(get,o.config,o.identity,o.clock(),true,true,caps[action]);return true;}catch(e){if(['AUTHORIZATION_DENIED','M13_AUTHZ_DENIED','ACCESS_REVOKED','PILOT_DISABLED','DEFENSE_PROCESS_BASIS_REQUIRED','NOTICE_EVIDENCE_UNVERIFIED','M13_ACT_INVALID','ELECTRONIC_PROCEDURE_NORMATIVE_ENABLEMENT_REQUIRED','ELECTRONIC_FORMALIZATION_REQUIRED','MEETING_REQUIRED'].includes(e.code))return false;throw e;}});
+  const actions=possible.filter(action=>{if(p.enactment?.state==='ENACTED')return false;try{enabled(c,action,p.boardId,p.type);if(action==='BP_OPEN'&&isDisciplinary(p.type)&&!p.defense)f4MemberBoardEffects_().defenseBasis(get,c,p,o.clock());f4InstitutionalGovernance_().control(get,o.config,o.identity,o.clock(),true,true,caps[action]);return true;}catch(e){if(['AUTHORIZATION_DENIED','M13_AUTHZ_DENIED','ACCESS_REVOKED','PILOT_DISABLED','DEFENSE_PROCESS_BASIS_REQUIRED','NOTICE_EVIDENCE_UNVERIFIED','M13_ACT_INVALID','ELECTRONIC_PROCEDURE_NORMATIVE_ENABLEMENT_REQUIRED','ELECTRONIC_FORMALIZATION_REQUIRED','MEETING_REQUIRED'].includes(e.code))return false;throw e;}});
   let enactment=readiness(p);if(actions.includes('BP_ENACT')){try{const effect=f4MemberBoardEffects_().resolve(get,o,r,auth,c);enactment={state:'READY_FOR_ENACTMENT',blocks:[],tenure:effect.summary};}catch(e){actions.splice(actions.indexOf('BP_ENACT'),1);enactment={state:'NOT_ENACTED',blocks:[e.code||'RECONCILIATION_REQUIRED']};}}
   const auto=get('institutionalBoardAutomationControl/current');
   if(p.type==='EXTRAORDINARY_EXTENSION'&&['DRAFT','CONSENT_PENDING','OPEN','APPROVED'].includes(p.state)&&f4BoardExtraordinary_().candidate(auto,r)&&p.enactment?.state!=='ENACTED'&&auto?.enabled===true&&auto.projectId===o.config.projectId&&auto.startsAt<=o.clock()&&o.clock()<auto.expiresAt&&auto.boardIds?.includes(p.boardId)){
@@ -276,8 +326,8 @@ function f4BoardProcedures_(){
    const inspection=f4BoardExtraordinary_().inspect(r.procedure,get('memberFunctions/'+p.target.functionId),o.clock(),get);
    enactment={state:'AUTOMATIC_VALIDATION_PENDING',blocks:inspection.blocks};
   }
-  const fn=p.target.functionId&&get('memberFunctions/'+p.target.functionId),role=fn&&get('memberRoleCatalog/'+fn.idCargo),people=p.electorate?.people||[],required=people.length?(p.rule==='UNANIMITY'?people.length:Math.floor(people.length/2)+1):null;
-  const presentation={typeLabel:types[p.type].label,personName:get('memberIdentities/'+p.target.personId)?.displayName||p.target.personId,roleName:role?.name||role?.roleKey||p.target.roleName||null,boardName:get('memberGovernanceBoards/'+p.boardId)?.name||p.boardId,currentEnd:fn?occupationEnd(get,p.target.personId,p.target.functionId):null,currentEndStatus:fn&&get('memberAggregateHeads/'+p.target.personId)?.paths?.includes('memberFunctions/'+p.target.functionId)?'CANONICAL':'HISTORICAL_REFERENCE_ONLY',proposedEnd:p.target.endDate||null,votesRecorded:p.votes.length,requiredVotes:required,remainingVotes:people.length-p.votes.length,nextActor:p.state==='CONSENT_PENDING'?'Interessado':p.state==='OPEN'?'Diretoria vigente':p.state==='DEFENSE_PENDING'?'Interessado':enactment.state==='AUTOMATIC_VALIDATION_PENDING'?'Validação automática':null,myAction:actions.some(a=>['BP_CONSENT','BP_VOTE','BP_DEFEND','BP_ACK','BP_CLEARANCE','BP_ENACT','BP_OPEN'].includes(a))};
+  const fn=p.target.functionId&&get('memberFunctions/'+p.target.functionId),role=fn&&get('memberRoleCatalog/'+fn.idCargo),people=p.electorate?.people||[],quorumCount=Number.isInteger(p.electorate?.quorumCount)?p.electorate.quorumCount:people.length,votersCount=people.filter(x=>!excludedIds.includes(x.personId)).length,required=quorumCount?(p.rule==='UNANIMITY'?quorumCount:Math.floor(quorumCount/2)+1):null;
+  const presentation={typeLabel:types[p.type].label,personName:get('memberIdentities/'+p.target.personId)?.displayName||p.target.personId,roleName:role?.name||role?.roleKey||p.target.roleName||null,boardName:get('memberGovernanceBoards/'+p.boardId)?.name||p.boardId,currentEnd:fn?occupationEnd(get,p.target.personId,p.target.functionId):null,currentEndStatus:fn&&get('memberAggregateHeads/'+p.target.personId)?.paths?.includes('memberFunctions/'+p.target.functionId)?'CANONICAL':'HISTORICAL_REFERENCE_ONLY',proposedEnd:p.target.endDate||null,votesRecorded:p.votes.length,requiredVotes:required,remainingVotes:votersCount-p.votes.filter(v=>!excludedIds.includes(v.personId)).length,quorumCount,eligibleVotersCount:votersCount,excludedFromVoting:excludedIds,nextActor:p.state==='CONSENT_PENDING'?'Interessado':p.state==='OPEN'?'Diretoria vigente':p.state==='DEFENSE_PENDING'?'Interessado':enactment.state==='AUTOMATIC_VALIDATION_PENDING'?'Validação automática':null,myAction:actions.some(a=>['BP_CONSENT','BP_VOTE','BP_DEFEND','BP_ACK','BP_CLEARANCE','BP_ENACT','BP_OPEN'].includes(a))};
   return {...r,procedure:{...p,canonicalState:r.procedure.state,enactment},presentation,documentAvailable:['APPROVED','REJECTED','INSUFFICIENT_MANIFESTATIONS','CANCELLED','SUSPENDED_COMPOSITION','RECORDED'].includes(r.procedure.state),actions};
  }
  function candidates(get,o,auth,c){
@@ -317,7 +367,7 @@ function f4BoardProcedures_(){
     if(t==='ADVISOR_END')return Boolean(person&&!person.technicalAccount&&fns.some(f=>f.group==='ASSESSORIA'));
     if(!person||person.technicalAccount||!person.active||d.state.blocked||!eligibleState(t,d.state.state))return false;
     if(['DIRECTOR_APPOINTMENT','TEMPORARY_OFFICE','ADVISOR_APPOINTMENT'].includes(t))return activeLinks.some(l=>t==='ADVISOR_APPOINTMENT'?['MEMBRO_EFETIVO','MEMBRO_INGRESSANTE'].includes(l.type):l.type==='MEMBRO_EFETIVO');
-    if(['ORDINARY_EXTENSION','EXTRAORDINARY_EXTENSION','VOLUNTARY_EXIT','DIRECTOR_DISMISSAL'].includes(t))return fns.some(f=>f.group==='DIRETORIA');
+    if(['ORDINARY_EXTENSION','EXTRAORDINARY_EXTENSION','VOLUNTARY_EXIT','ADMINISTRATIVE_DISMISSAL','DIRECTOR_WARNING','DIRECTOR_SUSPENSION','DIRECTOR_DISMISSAL'].includes(t))return fns.some(f=>f.group==='DIRETORIA');
     return true;
    });
    return {personId:id,name:person.displayName,...(person.institutionalCode?{institutionalCode:person.institutionalCode}:{}),state:d.state.state,eligible:d.state.state==='MEMBRO_EFETIVO'&&!d.state.blocked,eligibleTypes,links:activeLinks,functions:fns};
@@ -343,10 +393,10 @@ function f4BoardProcedures_(){
  function contextual(get,o,fn){
   let c,auth;try{({c,auth}=f4InstitutionalGovernance_().control(get,o.config,o.identity,o.clock(),true,true,caps.BP_CREATE));}catch(e){if(['PILOT_DISABLED','AUTHORIZATION_DENIED','M13_AUTHZ_DENIED','ACCESS_REVOKED'].includes(e.code))return [];throw e;}
   const control=c.boardProcedures;if(!control?.enabled||!control.actions.includes('BP_CREATE')||!control.boardIds.includes(fn.idDiretoria))return [];
-  const elected=['PRESIDENTE','VICE_PRESIDENTE'].includes(fn.roleKey),self=person(auth)===fn.idPessoa,pres=president(auth,fn.idDiretoria);
-  return ['ORDINARY_EXTENSION','EXTRAORDINARY_EXTENSION','VOLUNTARY_EXIT','DIRECTOR_DISMISSAL'].filter(type=>control.types.includes(type)&&(type==='VOLUNTARY_EXIT'?self:pres&&!elected)&&targetAllowed(get,o,c,type,fn.idDiretoria,fn.idPessoa,auth)).map(type=>({type,label:types[type].label,personId:fn.idPessoa,functionId:fn.idVigencia,boardId:fn.idDiretoria}));
+  const elected=['PRESIDENTE','VICE_PRESIDENTE'].includes(fn.roleKey),self=person(auth)===fn.idPessoa,pres=president(auth,fn.idDiretoria,get,o.clock(),o.config);
+  return ['ORDINARY_EXTENSION','EXTRAORDINARY_EXTENSION','VOLUNTARY_EXIT','ADMINISTRATIVE_DISMISSAL','DIRECTOR_WARNING','DIRECTOR_SUSPENSION','DIRECTOR_DISMISSAL'].filter(type=>control.types.includes(type)&&(type==='VOLUNTARY_EXIT'?self:pres&&!elected)&&targetAllowed(get,o,c,type,fn.idDiretoria,fn.idPessoa,auth)).map(type=>({type,label:types[type].label,personId:fn.idPessoa,functionId:fn.idVigencia,boardId:fn.idDiretoria}));
  }
- return {officeSummary,noticeReady,contextual,options,types,caps,composition,target,targetAllowed,eligibleState,transition,view,outcome,effective,readiness,content,hash,candidates,votingDeadline,simplified,originalProposal,reason};
+ return {officeSummary,noticeReady,contextual,options,types,caps,composition,target,targetAllowed,eligibleState,isDisciplinary,excludesTargetFromVoting,electorateBase,transition,view,outcome,effective,readiness,content,hash,candidates,votingDeadline,simplified,originalProposal,reason};
 }
 
 // Bounded discovery of the SAME aggregates consumed below by the canonical
@@ -385,7 +435,7 @@ function f4BoardActionCatalog_(get,o,caller){
  try{permission=f4InstitutionalGovernance_().control(get,o.config,o.identity,now,true,true,B.caps.BP_CREATE);result.validUntil=Math.min(result.validUntil,permission.auth.validUntil);}catch(e){if(!known.includes(e.code))throw e;denial=e.code;}
  try{const directory=get('institutionalDirectoryControl/current');f4Core_().need(directory?.enabled===true,'PILOT_DISABLED');const auth=f4InstitutionalPolicies_(get,o.identity,now,directory.policyIds,'INSTITUTIONAL_DIRECTORY_READ','institutionalDirectory/governance');consult=auth.mask.includes('summary')&&auth.mask.includes('fields');result.validUntil=Math.min(result.validUntil,auth.validUntil);}catch(e){if(!known.includes(e.code))throw e;}
  for(const [id,t]of Object.entries(B.types)){
-  const pres=directors.find(f=>f.roleKey==='PRESIDENTE'),own=directors.find(f=>p?.boardIds?.includes(f.idDiretoria)),fn=t.president?pres:own;
+  const pres=directors.find(f=>f.roleKey==='PRESIDENTE')||directors.find(f=>p?.boardIds?.includes(f.idDiretoria)&&typeof f4PresidentialAuthority_==='function'&&f4PresidentialAuthority_().resolve(get,caller.actor.h.id,f.idDiretoria,now,{config:o.config,allowQuery:!!o.config,requireBoard:true,requireReason:true}).authorized),own=directors.find(f=>p?.boardIds?.includes(f.idDiretoria)),fn=t.president?pres:own;
   let reasonCode=null,reason='';
   if(t.president&&!pres){reasonCode='PRESIDENT_REQUIRED';reason='Exclusivo da Presidência.';}
   else if(denial){reasonCode=denial;reason=denial==='PILOT_DISABLED'?'Operação temporariamente indisponível neste ambiente.':denial==='ACCESS_REVOKED'?'A autorização precisa ser revalidada.':'Seu acesso não habilita a abertura deste procedimento.';}

@@ -13,20 +13,11 @@ function f4MemberCourseCatalogCommands_() {
   const hex = x => typeof x === 'string' && /^[a-f0-9]{64}$/.test(x);
 
   function hasActiveSubstitution(get, boardId, personId, functionId, now) {
-    const sub = get('institutionalPresidentialSubstitutions/current') || get('institutionalRegistryControl/current')?.presidentialSubstitution || null;
-    return !!(
-      sub &&
-      sub.active === true &&
-      sub.boardId === boardId &&
-      sub.personId === personId &&
-      sub.functionId === functionId &&
-      Number.isSafeInteger(sub.startsAt) &&
-      Number.isSafeInteger(sub.endsAt) &&
-      sub.startsAt <= now &&
-      now < sub.endsAt &&
-      typeof sub.reason === 'string' &&
-      sub.reason.trim().length >= 5
-    );
+    return f4PresidentialAuthority_().hasActiveSubstitution(get, boardId, personId, functionId, now, {
+      requireBoard: true,
+      requireReason: true,
+      legacyFallback: get('institutionalRegistryControl/current')?.presidentialSubstitution || null
+    });
   }
 
   function cleanText(v, max = 500, min = 0) {
