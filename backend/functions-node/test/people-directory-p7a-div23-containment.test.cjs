@@ -415,6 +415,10 @@ test('P7-A Config 1 (equivalente PROD instalado sem P7-A) e histórico básico s
   const det = await readAct({ db: ctx.db, auth: ctx.auth, appCheck: ctx.appCheck, token: 't', appCheckToken: 'ac', origin: '', body: { action: 'actRead', request: { route: '/admin/pessoas/detalhe', params: { personId: 'SYN_EG_IN' } } } });
   assert.equal(det.result.data.academicSummary, undefined);
   assert.equal(det.result.data.rgaConsultationAvailable, false);
+  assert.equal(det.result.data.rgaConsultationStatus, 'UNAVAILABLE');
+  const activeDisabled = await readAct({ db: ctx.db, auth: ctx.auth, appCheck: ctx.appCheck, token: 't', appCheckToken: 'ac', origin: '', body: { action: 'actRead', request: { route: '/admin/pessoas/detalhe', params: { personId: 'SYN_EF_IN' } } } });
+  assert.equal(activeDisabled.result.data.rgaConsultationAvailable, false);
+  assert.equal(activeDisabled.result.data.rgaConsultationStatus, 'DISABLED');
   const raw = JSON.stringify(det.result.data);
   for (const forbidden of ['2025110205', 'contactEmail', 'phone', 'cpf', 'birthDate', 'academicReference']) {
     assert.equal(raw.includes(forbidden), false, 'Basic historical detail leaked ' + forbidden);
@@ -431,6 +435,7 @@ test('P7-A fix: matriz completa das 7 políticas PROD_PEOPLE_DIRECTORY_* (com e 
     ['VICE_PRESIDENTE', 'PRESIDENCIA'],
     ['DIRETOR_ADMINISTRATIVO', 'ADMINISTRACAO'],
     ['DIRETOR_RECURSOS_HUMANOS', 'RECURSOS_HUMANOS'],
+    ['DIRETOR_FINANCEIRO', 'FINANCAS'],
     ['TESOUREIRO', 'FINANCAS'],
     ['DIRETOR_COMUNICACAO', 'COMUNICACAO'],
     ['DIRETOR_EXTENSAO', 'EXTENSAO']
@@ -443,6 +448,7 @@ test('P7-A fix: matriz completa das 7 políticas PROD_PEOPLE_DIRECTORY_* (com e 
       assert.equal(det.result.ok, true, role + ' active ' + activeId);
       assert.ok(det.result.data.academicSummary, role + ' should see academicSummary for active ' + activeId);
       assert.equal(det.result.data.rgaConsultationAvailable, true, role + ' should have RGA route for active ' + activeId);
+      assert.equal(det.result.data.rgaConsultationStatus, 'AVAILABLE', role + ' should report AVAILABLE for active ' + activeId);
       assert.equal(det.result.data.academicSummary.academicPeriodEvaluation, undefined, role + ' must NOT receive full evaluation');
       const cp = det.result.data.academicSummary.currentAcademicPeriod;
       if (cp) {
@@ -459,6 +465,7 @@ test('P7-A fix: matriz completa das 7 políticas PROD_PEOPLE_DIRECTORY_* (com e 
       const det = await readAct({ db: withStatic.db, auth: withStatic.auth, appCheck: withStatic.appCheck, token: 't', appCheckToken: 'ac', origin: '', body: { action: 'actRead', request: { route: '/admin/pessoas/detalhe', params: { personId: inactiveId } } } });
       assert.equal(det.result.data.academicSummary, undefined, role + ' must NOT leak academicSummary for ' + inactiveId);
       assert.equal(det.result.data.rgaConsultationAvailable, false, role + ' must NOT offer RGA for ' + inactiveId);
+      assert.equal(det.result.data.rgaConsultationStatus, 'UNAVAILABLE', role + ' must report UNAVAILABLE for ' + inactiveId);
       await assert.rejects(
         () => readAct({ db: withStatic.db, auth: withStatic.auth, appCheck: withStatic.appCheck, token: 't', appCheckToken: 'ac', origin: '', body: { action: 'actRead', request: { route: '/admin/pessoas/rga', params: { personId: inactiveId, purpose: 'INSTITUTIONAL_ACADEMIC_VERIFICATION', justification: 'Teste negativo 7 politicas para inativo.' } } } }),
         e => e.code === 'ACCESS_REVOKED'

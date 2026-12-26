@@ -302,7 +302,14 @@ function f4PeopleDirectory_({config,identity,clock=Date.now,auditClock=clock}) {
      // A history grant must not bypass the independent state/function masks.
      detail.presentation={...view,links:view.links.map(({state,...link})=>({...link,...(mask.includes('state')?{state}:{})})),tenures:mask.includes('functions')?view.tenures.map(t=>{const fnId=t.segments?.find(s=>responsibleByFnId[s.idVigencia])?.idVigencia;return fnId?{...t,responsibleDirectorName:responsibleByFnId[fnId]}:t;}):[]};
     }
-    detail.rgaConsultationAvailable=Boolean(x.activeMember&&mask.includes('rga')&&isBoardActor(a));
+    const srRoutes=get('projectionRecoveryControl/current')?.specializedReaders?.routes;
+    const rgaRouteEnabled=!Array.isArray(srRoutes)||srRoutes.includes('/admin/pessoas/rga');
+    const boardEligibleTarget=Boolean(x.activeMember&&isBoardActor(a));
+    const hasDynamicBoardSource=a.canReadDynamic||a.sources.some(s=>Array.isArray(s.syntheticPersonIds));
+    detail.rgaConsultationAvailable=Boolean(boardEligibleTarget&&mask.includes('rga')&&rgaRouteEnabled);
+    detail.rgaConsultationStatus=detail.rgaConsultationAvailable
+     ?'AVAILABLE'
+     :(boardEligibleTarget&&hasDynamicBoardSource&&(!mask.includes('rga')||!rgaRouteEnabled)?'DISABLED':'UNAVAILABLE');
     detail.privateFieldsAvailable=f4PeopleCadastralReader_({config,identity,clock}).probeAvailability(get,p.personId,now);
     return {ok:true,data:detail,validUntil:a.expiresAt};
    }
