@@ -48,7 +48,7 @@ function f4PeopleDirectory_({config,identity,clock=Date.now,auditClock=clock}) {
     :{id:courseId,name:null,shortName:null,institution:null,institutionId:null,academicIdLabel:acadMeta.label,campus:null,academicUnit:null})
    :null;
   const institutionEntrySemester=(priv&&typeof priv.entrySemester==='string'&&semRe.test(priv.entrySemester.trim()))?priv.entrySemester.trim():null;
-  const evaluation=typeof f4AcademicPeriod_==='function'?f4AcademicPeriod_().evaluate(get,id,{now,priv}):null;
+  const evaluation=typeof f4AcademicPeriod_==='function'?f4AcademicPeriod_().evaluate(get,id,{now,priv,includeContestationStatus:false}):null;
   const currentAcademicPeriod=evaluation&&evaluation.applicableSemester!==null
    ?{
      periodNumber:evaluation.applicableSemester,
@@ -57,15 +57,12 @@ function f4PeopleDirectory_({config,identity,clock=Date.now,auditClock=clock}) {
      referenceDate:evaluation.referenceDate,
      origin:evaluation.origin,
      originLabel:evaluation.originLabel,
-     reviewStatus:evaluation.reviewStatus,
-     hasPendingContestation:evaluation.hasPendingContestation,
-     decisionReference:evaluation.decisionReference,
      needsAdministrativeVerification:evaluation.needsAdministrativeVerification,
      isRegularEnrollmentProof:false
     }
    :null;
-  // Strictly ZERO raw RGA, ZERO documentary proofs, ZERO justifications in academicSummary.
-  return {course,institutionEntrySemester,academicIdLabel:acadMeta.label,currentAcademicPeriod,...(evaluation?{academicPeriodEvaluation:evaluation}:{})};
+  // Strictly ZERO raw RGA, ZERO documentary proofs, ZERO justifications, ZERO contestation indicators in academicSummary.
+  return {course,institutionEntrySemester,academicIdLabel:acadMeta.label,currentAcademicPeriod};
  }
  function extractGeapaEntryDate(target){
   const eventRows=target.M.rows(target.d,'memberEvents'),linkRows=target.M.rows(target.d,'memberLinks');
@@ -195,14 +192,12 @@ function f4PeopleDirectory_({config,identity,clock=Date.now,auditClock=clock}) {
   const acadSet=academicIds instanceof Set?academicIds:new Set();
   const extras=ids.flatMap(id=>['memberInstitutionalRelations/'+id,'memberPortalProfiles/'+id,...(acadSet.has(id)?['memberPrivateProfiles/'+id]:[])]);
   if(acadSet.size)extras.push('memberOperationalConfig/registration','institutionalCourseIndex/current');
-  if(acadSet.size)extras.push(...[...acadSet].map(id=>'memberProfileCorrectionIndexes/'+id));
   batch(extras);
   if(acadSet.size){
    const coursePaths=[...new Set([...acadSet].map(id=>get('memberPrivateProfiles/'+id)?.courseId).filter(C.id).map(cid=>'memberCourseCatalog/'+cid))];
    const reg=get('memberOperationalConfig/registration');
    const semPaths=[...new Set((Array.isArray(reg?.semesterIds)?reg.semesterIds:[]).filter(C.id).map(sid=>'academicSemesters/'+sid))];
-   const corrPaths=[...new Set([...acadSet].flatMap(id=>{const ix=get('memberProfileCorrectionIndexes/'+id);return Array.isArray(ix?.requestIds)?ix.requestIds.slice(-10).filter(C.op).map(cid=>'memberProfileCorrections/'+cid):[];}))];
-   const refs=[...coursePaths,...semPaths,...corrPaths];
+   const refs=[...coursePaths,...semPaths];
    if(refs.length)batch(refs);
   }
  }

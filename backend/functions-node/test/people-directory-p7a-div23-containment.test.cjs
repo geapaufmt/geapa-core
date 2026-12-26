@@ -424,3 +424,56 @@ test('P7-A Config 1 (equivalente PROD instalado sem P7-A) e histórico básico s
     e => e.code === 'PILOT_DISABLED'
   );
 });
+
+test('P7-A fix: matriz completa das 7 políticas PROD_PEOPLE_DIRECTORY_* (com e sem lista estática, zero vazamento em history/contestation)', async () => {
+  const sevenPolicies = [
+    ['PRESIDENTE', 'PRESIDENCIA'],
+    ['VICE_PRESIDENTE', 'PRESIDENCIA'],
+    ['DIRETOR_ADMINISTRATIVO', 'ADMINISTRACAO'],
+    ['DIRETOR_RECURSOS_HUMANOS', 'RECURSOS_HUMANOS'],
+    ['TESOUREIRO', 'FINANCAS'],
+    ['DIRETOR_COMUNICACAO', 'COMUNICACAO'],
+    ['DIRETOR_EXTENSAO', 'EXTENSAO']
+  ];
+  for (const [role, scope] of sevenPolicies) {
+    // 1. With static allowedPersons containing BOTH active and egress/dismissed
+    const withStatic = setupP7a({ actorRole: role, actorScope: scope, actorGroup: 'DIRETORIA', staticOnlyPolicy: false });
+    for (const activeId of ['SYN_EF_IN', 'SYN_ING_IN', 'SYN_EF_OUT', 'SYN_ING_OUT']) {
+      const det = await readAct({ db: withStatic.db, auth: withStatic.auth, appCheck: withStatic.appCheck, token: 't', appCheckToken: 'ac', origin: '', body: { action: 'actRead', request: { route: '/admin/pessoas/detalhe', params: { personId: activeId } } } });
+      assert.equal(det.result.ok, true, role + ' active ' + activeId);
+      assert.ok(det.result.data.academicSummary, role + ' should see academicSummary for active ' + activeId);
+      assert.equal(det.result.data.rgaConsultationAvailable, true, role + ' should have RGA route for active ' + activeId);
+      assert.equal(det.result.data.academicSummary.academicPeriodEvaluation, undefined, role + ' must NOT receive full evaluation');
+      const cp = det.result.data.academicSummary.currentAcademicPeriod;
+      if (cp) {
+        assert.equal(Object.hasOwn(cp, 'hasPendingContestation'), false, role + ' must NOT receive contestation flag');
+        assert.equal(Object.hasOwn(cp, 'reviewStatus'), false, role + ' must NOT receive reviewStatus');
+        assert.equal(Object.hasOwn(cp, 'decisionReference'), false, role + ' must NOT receive decisionReference');
+      }
+      const histRaw = JSON.stringify(det.result.data.history || {});
+      for (const forbidden of ['2025110205', 'contactEmail', 'phone', 'cpf', 'birthDate', 'academicReference']) {
+        assert.equal(histRaw.includes(forbidden), false, role + ' history leaked ' + forbidden);
+      }
+    }
+    for (const inactiveId of ['SYN_EG_IN', 'SYN_DE_IN']) {
+      const det = await readAct({ db: withStatic.db, auth: withStatic.auth, appCheck: withStatic.appCheck, token: 't', appCheckToken: 'ac', origin: '', body: { action: 'actRead', request: { route: '/admin/pessoas/detalhe', params: { personId: inactiveId } } } });
+      assert.equal(det.result.data.academicSummary, undefined, role + ' must NOT leak academicSummary for ' + inactiveId);
+      assert.equal(det.result.data.rgaConsultationAvailable, false, role + ' must NOT offer RGA for ' + inactiveId);
+      await assert.rejects(
+        () => readAct({ db: withStatic.db, auth: withStatic.auth, appCheck: withStatic.appCheck, token: 't', appCheckToken: 'ac', origin: '', body: { action: 'actRead', request: { route: '/admin/pessoas/rga', params: { personId: inactiveId, purpose: 'INSTITUTIONAL_ACADEMIC_VERIFICATION', justification: 'Teste negativo 7 politicas para inativo.' } } } }),
+        e => e.code === 'ACCESS_REVOKED'
+      );
+    }
+
+    // 2. Dynamic-only (without static allowedPersons)
+    const noStatic = setupP7a({ actorRole: role, actorScope: scope, actorGroup: 'DIRETORIA', staticOnlyPolicy: false });
+    noStatic.docs['memberAuthzPolicies/POL_HYBRID'].targets.allowedPersons = [];
+    noStatic.docs['memberAuthzPolicies/POL_HYBRID'].targets.allowedResources = [];
+    const activeDyn = await readAct({ db: noStatic.db, auth: noStatic.auth, appCheck: noStatic.appCheck, token: 't', appCheckToken: 'ac', origin: '', body: { action: 'actRead', request: { route: '/admin/pessoas/detalhe', params: { personId: 'SYN_EF_IN' } } } });
+    assert.ok(activeDyn.result.data.academicSummary, role + ' dynamic-only active should see academicSummary');
+    await assert.rejects(
+      () => readAct({ db: noStatic.db, auth: noStatic.auth, appCheck: noStatic.appCheck, token: 't', appCheckToken: 'ac', origin: '', body: { action: 'actRead', request: { route: '/admin/pessoas/detalhe', params: { personId: 'SYN_EG_IN' } } } }),
+      e => e.code === 'ACCESS_REVOKED'
+    );
+  }
+});

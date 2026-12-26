@@ -724,8 +724,11 @@ test('Self-decision block, concurrent CAS, unauthorized reader, P7-A/P7-B regres
   assert.ok(!dirRaw.includes('SIGA-2026-9910'), 'Directory detail MUST NOT expose evidenceReference');
   assert.ok(!dirRaw.includes('Comprovo trancamento'), 'Directory detail MUST NOT expose holder justification');
   assert.equal(dirDetail.academicSummary.academicIdLabel, 'Código de identificação acadêmica (RGA)');
-  assert.equal(dirDetail.academicSummary.academicPeriodEvaluation.hasPendingContestation, true);
-  assert.equal(dirDetail.academicSummary.academicPeriodEvaluation.isRegularEnrollmentProof, false);
+  assert.equal(dirDetail.academicSummary.academicPeriodEvaluation, undefined, 'Ordinary director MUST NOT receive full evaluation payload');
+  assert.equal(Object.hasOwn(dirDetail.academicSummary.currentAcademicPeriod, 'hasPendingContestation'), false, 'Ordinary director MUST NOT receive contestation indicator');
+  assert.equal(Object.hasOwn(dirDetail.academicSummary.currentAcademicPeriod, 'reviewStatus'), false);
+  assert.equal(Object.hasOwn(dirDetail.academicSummary.currentAcademicPeriod, 'decisionReference'), false);
+  assert.equal(dirDetail.academicSummary.currentAcademicPeriod.isRegularEnrollmentProof, false);
 
   // Explicit check: missing 'academicSemester' mask denies reading academicSemester contestation detail
   const savedCorrMask = docs['memberAuthzPolicies/POL_CORR_DA'].fieldMasks.MEMBERS_PROFILE_CORRECT.slice();
@@ -874,8 +877,10 @@ test('Self-decision block, concurrent CAS, unauthorized reader, P7-A/P7-B regres
       ordinaryDirectorNoProofAccess: {
         route: '/admin/pessoas/detalhe',
         academicIdLabel: dirDetail.academicSummary.academicIdLabel,
-        seesHasPendingContestation: dirDetail.academicSummary.academicPeriodEvaluation.hasPendingContestation,
-        isRegularEnrollmentProof: dirDetail.academicSummary.academicPeriodEvaluation.isRegularEnrollmentProof,
+        seesHasPendingContestation: Object.hasOwn(dirDetail.academicSummary.currentAcademicPeriod, 'hasPendingContestation'),
+        seesReviewStatus: Object.hasOwn(dirDetail.academicSummary.currentAcademicPeriod, 'reviewStatus'),
+        seesDecisionReference: Object.hasOwn(dirDetail.academicSummary.currentAcademicPeriod, 'decisionReference'),
+        isRegularEnrollmentProof: dirDetail.academicSummary.currentAcademicPeriod.isRegularEnrollmentProof,
         seesRawRga: dirRaw.includes('202311801999'),
         seesEvidenceReference: dirRaw.includes('SIGA-2026-9910'),
         seesJustification: dirRaw.includes('Comprovo trancamento')
@@ -889,4 +894,189 @@ test('Self-decision block, concurrent CAS, unauthorized reader, P7-A/P7-B regres
       }
     }
   }, null, 2) + '\n');
+});
+
+test('Validação final: toCamp07AcademicPosition, atestado acadêmico vs médico, caso inverso, calendário ambíguo, perda de acesso e notificações DRY_RUN', async () => {
+  const { docs, now } = buildScenarioDocs();
+  const ctx = makeDomainWithDocs(docs);
+
+  // 1. Academic declaration containing "atestado" is ACCEPTED; medical terms & public URLs are REJECTED (both evidenceReference and reason)
+  const docChecks = ctx.run(`(x, get) => {
+    const P = f4AcademicPeriod_();
+    const W = f4MemberProfileCorrections_();
+    const validAcad = P.parseContestationValue({
+      correctedSemester: 7,
+      referencePeriod: '2026/2',
+      evidenceType: 'ACADEMIC_DECLARATION',
+      evidenceReference: 'Atestado de matrícula SIGA-UFMT 2026/2 (autenticador ABC-123)'
+    });
+    let medRefErr = null, medReasonErr = null, urlReasonErr = null;
+    try {
+      P.parseContestationValue({
+        correctedSemester: 7, referencePeriod: '2026/2',
+        evidenceType: 'ACADEMIC_DECLARATION', evidenceReference: 'Atestado médico CID-10 J11'
+      });
+    } catch (e) { medRefErr = e.code || e.message; }
+    const baseCmd = {
+      schemaVersion: 'geapa-members-command-v13',
+      operationId: '11111111111111111111111111111111',
+      ownerUid: 'UID_ALVO_002',
+      commandType: 'members.self.update',
+      target: { personId: 'PES-000002' },
+      payload: { operation: 'CORRECTION_REQUEST', action: 'SUBMIT', requestId: '11111111111111111111111111111111', field: 'academicSemester', value: JSON.stringify(validAcad), reason: 'Envio atestado de matrícula emitido pelo SIGA.' },
+      evidenceRefs: [], decisionRef: null, expectedRevisions: []
+    };
+    const validReasonOk = W.validate(baseCmd);
+    try { W.validate({ ...baseCmd, payload: { ...baseCmd.payload, reason: 'Anexei atestado médico CID-10 para comprovar afastamento.' } }); }
+    catch (e) { medReasonErr = e.code || e.message; }
+    try { W.validate({ ...baseCmd, payload: { ...baseCmd.payload, reason: 'Veja o arquivo em https://drive.google.com/file/d/123' } }); }
+    catch (e) { urlReasonErr = e.code || e.message; }
+
+    // 2. toCamp07AcademicPosition conversion (exact 7-key schema, regularEnrollmentVerified defaults false)
+    const evalPending = P.evaluate(get, 'PES-000002', { now: x.now, referenceDate: '2027-01-25' });
+    const posDefault = P.toCamp07AcademicPosition(evalPending);
+    const evalMinimized = P.evaluate(get, 'PES-000002', { now: x.now, referenceDate: '2027-01-25', includeContestationStatus: false });
+    let forbiddenErr = null;
+    try { P.toCamp07AcademicPosition({ ...evalPending, rga: '202311801999' }); }
+    catch (e) { forbiddenErr = e.code || e.message; }
+
+    // 3. Inverse case: 7º -> 8º in 2026/2 progressing to 9º in 2027/1 + historical lookup before override
+    const privInv = { entrySemester: '2023/2', entrySemesterSource: 'DECLARED', academicSemesterOverride: { schemaVersion: 'academic-semester-override-v1', baseSemester: 8, referencePeriod: '2026/2', decisionRef: 'REQ_INV_001', approvedAt: x.now } };
+    const inv262 = P.evaluate(get, 'PES-000002', { priv: privInv, referenceDate: '2026-10-15' });
+    const inv271 = P.evaluate(get, 'PES-000002', { priv: privInv, referenceDate: '2027-03-15' });
+    const posInv271 = P.toCamp07AcademicPosition(inv271);
+    const histNoOv = P.evaluate(get, 'PES-000002', { priv: { entrySemester: '2023/2', entrySemesterSource: 'DECLARED' }, referenceDate: '2026-10-15' });
+
+    // 4. Ambiguous overlapping calendar -> INSUFFICIENT_BASIS / CALENDAR_UNRESOLVED
+    const ambGet = p => {
+      if (p === 'memberOperationalConfig/registration') return { semesterIds: ['SEM_A', 'SEM_B'] };
+      if (p === 'academicSemesters/SEM_A') return { id: 'SEM_A', label: '2026/2', civilStart: '2026-10-01', civilEnd: '2027-02-20' };
+      if (p === 'academicSemesters/SEM_B') return { id: 'SEM_B', label: '2027/1', civilStart: '2027-01-01', civilEnd: '2027-06-30' };
+      return get(p);
+    };
+    const ambEval = P.evaluate(ambGet, 'PES-000002', { referenceDate: '2027-01-25' });
+    const ambPos = P.toCamp07AcademicPosition(ambEval);
+
+    return {
+      validAcadRef: validAcad.evidenceReference,
+      validReasonOk,
+      medRefErr,
+      medReasonErr,
+      urlReasonErr,
+      posDefault,
+      minimizedKeys: Object.keys(evalMinimized).sort(),
+      forbiddenErr,
+      inv262: inv262.applicableSemester,
+      inv271: inv271.applicableSemester,
+      posInv271,
+      histNoOv: histNoOv.applicableSemester,
+      ambEval: { origin: ambEval.origin, applicableSemester: ambEval.applicableSemester, needsAdmin: ambEval.needsAdministrativeVerification },
+      ambPos
+    };
+  }`, { now });
+
+  assert.equal(docChecks.validReasonOk, true);
+  assert.match(docChecks.validAcadRef, /Atestado de matrícula/);
+  assert.equal(docChecks.medRefErr, 'MEDICAL_EVIDENCE_PROHIBITED');
+  assert.equal(docChecks.medReasonErr, 'MEDICAL_EVIDENCE_PROHIBITED');
+  assert.equal(docChecks.urlReasonErr, 'PUBLIC_ATTACHMENT_PROHIBITED');
+  assert.deepEqual(Object.keys(docChecks.posDefault).sort(), ['calculatedSemester', 'calculationReliable', 'deferredCorrection', 'pendingContestation', 'referencePeriod', 'regularEnrollmentVerified', 'schemaVersion']);
+  assert.equal(docChecks.posDefault.schemaVersion, 'camp07-academic-position-v1');
+  assert.equal(docChecks.posDefault.regularEnrollmentVerified, false);
+  assert.equal(docChecks.forbiddenErr, 'COMMAND_PAYLOAD_INVALID');
+  assert.equal(docChecks.minimizedKeys.includes('hasPendingContestation'), false);
+  assert.equal(docChecks.minimizedKeys.includes('reviewStatus'), false);
+  assert.equal(docChecks.minimizedKeys.includes('decisionReference'), false);
+  assert.equal(docChecks.inv262, 8);
+  assert.equal(docChecks.inv271, 9);
+  assert.equal(docChecks.histNoOv, 7);
+  assert.equal(docChecks.posInv271.calculatedSemester, 8);
+  assert.equal(docChecks.posInv271.deferredCorrection.correctedSemester, 9);
+  assert.equal(docChecks.posInv271.deferredCorrection.referencePeriod, '2027/1');
+  assert.equal(docChecks.ambEval.origin, 'INSUFFICIENT_BASIS');
+  assert.equal(docChecks.ambEval.applicableSemester, null);
+  assert.equal(docChecks.ambEval.needsAdmin, true);
+  assert.equal(docChecks.ambPos.referencePeriod, 'CALENDAR_UNRESOLVED');
+  assert.equal(docChecks.ambPos.calculationReliable, false);
+
+  // 5. Simulated DRY_RUN notifications (jobOutbox + in-app memberNotifications) on REQUEST_COMPLEMENT, APPLY, REJECT
+  const notifDocs = {
+    ...docs,
+    'memberOperationalConfig/notifications': {
+      schemaVersion: 'member-notification-policy-v1',
+      enabled: true,
+      mode: 'DRY_RUN',
+      projectId: E.PROJECT,
+      environment: 'EMULATOR',
+      revision: 1,
+      approvalRef: 'APR_SYN_NOTIF',
+      presidencyEmail: 'pres@example.invalid'
+    }
+  };
+  const notifRes = makeDomainWithDocs(notifDocs).run(`(x, get) => {
+    const N = f4MemberNotifications_();
+    const mk = (action, opId) => ({
+      operationId: opId,
+      commandType: 'members.profile.correct',
+      digest: 'a'.repeat(64),
+      target: { personId: 'PES-000002' },
+      payload: { operation: 'CORRECTION_REQUEST', action, requestId: '22222222222222222222222222222222', field: 'academicSemester', value: null, reason: 'Motivo publico de teste' }
+    });
+    const out = ['REQUEST_COMPLEMENT', 'APPLY', 'REJECT'].map((act, idx) => {
+      const opId = String(idx + 1).repeat(32);
+      const r = mk(act, opId);
+      const p = N.plan(get, r, []);
+      const d = N.delivery(get, { personId: p.personId, operationId: p.operationId, event: p.event }, x.now + idx);
+      return { action: act, event: p.event, mode: p.mode, targetRoute: d.notification.targetRoute, title: d.notification.title, writes: d.writes.length };
+    });
+    return out;
+  }`, { now });
+
+  assert.deepEqual(notifRes.map(x => x.event), [
+    'PROFILE_CORRECTION_COMPLEMENT_REQUESTED',
+    'PROFILE_CORRECTION_APPLIED',
+    'PROFILE_CORRECTION_REJECTED'
+  ]);
+  assert.ok(notifRes.every(x => x.mode === 'DRY_RUN' && x.targetRoute === 'meu-perfil' && x.writes === 2));
+
+  // 6. Authorization loss mid-consultation (policy deactivated / function ended -> ACCESS_REVOKED)
+  const realNow = Date.now();
+  const lossDocs = {
+    ...docs,
+    'memberAuthzPolicies/POL_DIR_LOSS': {
+      schemaVersion: 'member-authz-policy-v13', id: 'POL_DIR_LOSS', revision: 1, active: true,
+      origin: 'F4_M621_INSTITUTIONAL', approvalRef: 'APR-SYN',
+      issuedAt: Timestamp.fromMillis(realNow - 86400000), expiresAt: Timestamp.fromMillis(realNow + 86400000 * 90),
+      proofKind: 'ROLE', capabilities: ['PEOPLE_DIRECTORY_READ'],
+      actorSelector: { kind: 'ROLE', roleKey: 'DIRETOR_ADMINISTRATIVO', group: 'DIRETORIA', actorScope: 'ADMINISTRACAO' },
+      targets: { ownPerson: false, allowedTargetScopes: [], allowedBoards: [], allowedRoles: [], allowedPersons: ['PES-000002'], allowedResources: ['memberIdentities/PES-000002'], commandScopes: ['PEOPLE_DIRECTORY_CURRENT_MEMBERS'] },
+      fieldMasks: { PEOPLE_DIRECTORY_READ: FULL_DIR_MASK }
+    },
+    'projectionRecoveryControl/current': {
+      schemaVersion: 'activity-projection-recovery-v1', projectId: E.PROJECT, namespace: '', mode: 'DEV_READERS_OPERATIONAL',
+      revision: 29, enabled: true, operationalWrites: false, browserEnabled: true,
+      startsAt: realNow - 86400000, expiresAt: realNow + 86400000, actorUids: ['CF_ADMIN'],
+      readModelCommands: [], policyIds: ['POL_DIR_LOSS'],
+      appCheck: { mode: 'REQUIRED', appIds: ['syn-app'] },
+      specializedReaders: { enabled: true, actorUids: ['CF_ADMIN'], routes: ['/admin/pessoas', '/admin/pessoas/detalhe'] }
+    }
+  };
+  lossDocs['memberOperationalConfig/portal'].policyIds = ['POL_DIR_LOSS'];
+  lossDocs['memberCurrentStates/PES-000001'].startsAt = Timestamp.fromMillis(realNow - 86400000);
+  lossDocs['memberCurrentStates/PES-000001'].validUntil = Timestamp.fromMillis(realNow + 86400000 * 60);
+  lossDocs['memberCurrentStates/PES-000002'].startsAt = Timestamp.fromMillis(realNow - 86400000);
+  lossDocs['memberCurrentStates/PES-000002'].validUntil = Timestamp.fromMillis(realNow + 86400000 * 60);
+  lossDocs['memberGovernanceBoards/DIR-001'].endDate = '2029-12-31';
+  lossDocs['memberGovernanceTerms/TERM-001'].endDate = '2029-12-31';
+  lossDocs['memberFunctions/VIG-001'].endDatePlanned = '2029-12-31';
+  const dbLoss = makeDb(lossDocs);
+  const authLoss = { async verifyIdToken() { const sec = Math.floor(realNow / 1000); const proj = E.fence().projectId; return { uid: 'CF_ADMIN', sub: 'CF_ADMIN', aud: proj, iss: 'https://securetoken.google.com/' + proj, iat: sec - 10, auth_time: sec - 10, exp: sec + 3600, email_verified: true }; } };
+  const acLoss = { async verifyToken() { return { appId: 'syn-app' }; } };
+  const firstRead = await readAct({ db: dbLoss, auth: authLoss, appCheck: acLoss, token: 't', appCheckToken: 'a', origin: '', body: { action: 'actRead', request: { route: '/admin/pessoas/detalhe', params: { personId: 'PES-000002' } } } });
+  assert.equal(firstRead.result.ok, true);
+  lossDocs['memberAuthzPolicies/POL_DIR_LOSS'].active = false;
+  await assert.rejects(
+    () => readAct({ db: dbLoss, auth: authLoss, appCheck: acLoss, token: 't', appCheckToken: 'a', origin: '', body: { action: 'actRead', request: { route: '/admin/pessoas/detalhe', params: { personId: 'PES-000002' } } } }),
+    e => ['ACCESS_REVOKED', 'M13_AUTHZ_DENIED'].includes(e?.code)
+  );
 });

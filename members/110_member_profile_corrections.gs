@@ -12,6 +12,7 @@ function f4MemberProfileCorrections_(){
  function validate(r){
   N(is(r),'COMMAND_TYPE_INVALID');C.exact(r.target,['personId']);N(C.id(r.target.personId),'COMMAND_PAYLOAD_INVALID');
   const p=r.payload;C.exact(p,['operation','action','requestId','field','value','reason']);N(C.op(p.requestId)&&fields.includes(p.field),'COMMAND_PAYLOAD_INVALID');text(p.reason,1000,!['REVIEW','CANCEL_SELF'].includes(p.action));
+  if(p.field==='academicSemester'&&['SUBMIT','COMPLEMENT'].includes(p.action)&&p.reason.trim().length>0)f4AcademicPeriod_().checkRestrictedEvidenceText(p.reason);
   if(r.commandType==='members.self.update')N(own.includes(p.action)&&r.decisionRef===null&&r.evidenceRefs.length===0,'COMMAND_PAYLOAD_INVALID');
   else N(admin.includes(p.action)&&r.evidenceRefs.length>0,'COMMAND_PAYLOAD_INVALID');
   if(p.action==='SUBMIT'){N(p.requestId===r.operationId,'COMMAND_PAYLOAD_INVALID');value(p.field,p.value,'9999-12-31');}else N(p.value===null,'COMMAND_PAYLOAD_INVALID');return true;

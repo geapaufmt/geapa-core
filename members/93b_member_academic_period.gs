@@ -137,6 +137,7 @@ function f4AcademicPeriod_(){
 
  function evaluate(get,personId,opts={}){
   const now=Number.isSafeInteger(opts.now)?opts.now:Date.now();
+  const includeContestationStatus=opts.includeContestationStatus!==false;
   const referenceDate=(typeof opts.referenceDate==='string'&&DATE_RE.test(opts.referenceDate))
    ?opts.referenceDate
    :Utilities.formatDate(new Date(now),'America/Cuiaba','yyyy-MM-dd');
@@ -150,9 +151,19 @@ function f4AcademicPeriod_(){
    try{validOverride=validateOverride(priv.academicSemesterOverride);}catch{validOverride=null;}
   }
 
+  let calculatedSemester=null;
+  if(entrySemester&&cal){
+   const rawDiff=semesterDiff(entrySemester,cal.label);
+   if(rawDiff!==null){
+    const rawSem=rawDiff+1;
+    if(Number.isInteger(rawSem)&&rawSem>=1&&rawSem<=20)calculatedSemester=rawSem;
+   }
+  }
+
   let applicableSemester=null;
   let origin='INSUFFICIENT_BASIS';
   let overrideDecisionRef=null;
+  let deferredCorrection=null;
 
   if(validOverride&&cal){
    const diff=semesterDiff(validOverride.referencePeriod,cal.label);
@@ -162,18 +173,47 @@ function f4AcademicPeriod_(){
      applicableSemester=sem;
      origin='VERIFIED_CONTESTATION_PROGRESSION';
      overrideDecisionRef=validOverride.decisionRef;
+     deferredCorrection={
+      correctedSemester:sem,
+      referencePeriod:cal.label,
+      approvedAt:validOverride.approvedAt,
+      decisionRef:validOverride.decisionRef,
+      overrideBase:{
+       baseSemester:validOverride.baseSemester,
+       referencePeriod:validOverride.referencePeriod
+      }
+     };
     }
    }
   }
-  if(applicableSemester===null&&entrySemester&&cal){
-   const diff=semesterDiff(entrySemester,cal.label);
-   if(diff!==null){
-    const sem=diff+1;
-    if(Number.isInteger(sem)&&sem>=1&&sem<=20){
-     applicableSemester=sem;
-     origin=entrySemesterSource==='RGA_DERIVED'?'MASK_DERIVED_ENTRY_ESTIMATE':'DECLARED_ENTRY_ESTIMATE';
-    }
-   }
+  if(applicableSemester===null&&calculatedSemester!==null){
+   applicableSemester=calculatedSemester;
+   origin=entrySemesterSource==='RGA_DERIVED'?'MASK_DERIVED_ENTRY_ESTIMATE':'DECLARED_ENTRY_ESTIMATE';
+  }
+
+  const calculationReliable=applicableSemester!==null;
+  const base={
+   schemaVersion:'academic-semester-evaluation-v1',
+   personId,
+   referenceDate,
+   referencePeriod:cal?cal.label:null,
+   referenceSemesterId:cal?cal.id:null,
+   applicableSemester,
+   applicableSemesterLabel:applicableSemester!==null?applicableSemester+'º semestre':null,
+   calculatedSemester,
+   calculationReliable,
+   deferredCorrection,
+   origin,
+   originLabel:ORIGIN_LABELS[origin],
+   entrySemester,
+   entrySemesterSource,
+   needsAdministrativeVerification:origin==='INSUFFICIENT_BASIS',
+   isRegularEnrollmentProof:false,
+   electoralSufficiencyNote:ELECTORAL_SUFFICIENCY_NOTE
+  };
+
+  if(!includeContestationStatus){
+   return base;
   }
 
   const ix=typeof get==='function'?get('memberProfileCorrectionIndexes/'+personId):null;
@@ -205,24 +245,37 @@ function f4AcademicPeriod_(){
   }
 
   return {
-   schemaVersion:'academic-semester-evaluation-v1',
-   personId,
-   referenceDate,
-   referencePeriod:cal?cal.label:null,
-   referenceSemesterId:cal?cal.id:null,
-   applicableSemester,
-   applicableSemesterLabel:applicableSemester!==null?applicableSemester+'º semestre':null,
-   origin,
-   originLabel:ORIGIN_LABELS[origin],
-   entrySemester,
-   entrySemesterSource,
+   ...base,
    reviewStatus,
    hasPendingContestation,
    decisionReference,
-   electoralHoldRecommended:hasPendingContestation,
-   needsAdministrativeVerification:origin==='INSUFFICIENT_BASIS',
-   isRegularEnrollmentProof:false,
-   electoralSufficiencyNote:ELECTORAL_SUFFICIENCY_NOTE
+   electoralHoldRecommended:hasPendingContestation
+  };
+ }
+
+ function toCamp07AcademicPosition(evaluation,opts={}){
+  const forbidden=['rga','academicReference','cpf','attachments','evidenceReference','justification'];
+  N(evaluation&&typeof evaluation==='object'&&!Array.isArray(evaluation),'COMMAND_PAYLOAD_INVALID');
+  N(opts&&typeof opts==='object'&&!Array.isArray(opts),'COMMAND_PAYLOAD_INVALID');
+  N(evaluation.schemaVersion==='academic-semester-evaluation-v1','COMMAND_PAYLOAD_INVALID');
+  for(const k of forbidden){
+   N(!Object.hasOwn(evaluation,k)&&!Object.hasOwn(opts,k),'COMMAND_PAYLOAD_INVALID');
+  }
+  const hasCal=typeof evaluation.referencePeriod==='string'&&evaluation.referencePeriod.trim().length>0;
+  const dc=evaluation.deferredCorrection;
+  return {
+   schemaVersion:'camp07-academic-position-v1',
+   referencePeriod:hasCal?evaluation.referencePeriod.trim():'CALENDAR_UNRESOLVED',
+   calculatedSemester:evaluation.calculatedSemester===null||evaluation.calculatedSemester===undefined?null:evaluation.calculatedSemester,
+   calculationReliable:Boolean(evaluation.calculationReliable)&&hasCal,
+   deferredCorrection:dc&&hasCal?{
+    correctedSemester:dc.correctedSemester,
+    referencePeriod:dc.referencePeriod,
+    approvedAt:dc.approvedAt,
+    decisionRef:dc.decisionRef
+   }:null,
+   pendingContestation:evaluation.hasPendingContestation===true,
+   regularEnrollmentVerified:opts.regularEnrollmentVerified===true
   };
  }
 
@@ -234,10 +287,12 @@ function f4AcademicPeriod_(){
   semesterDiff,
   resolveCalendarPeriod,
   validateOverride,
+  checkRestrictedEvidenceText,
   parseContestationValue,
   serializeContestationValue,
   buildOverrideFromContestation,
   snapshotForCas,
-  evaluate
+  evaluate,
+  toCamp07AcademicPosition
  });
 }
