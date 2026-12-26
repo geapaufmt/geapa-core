@@ -456,9 +456,9 @@
       "owner": "Privacidade / Dados / Cadastro",
       "provenance": "Campanha ativa oficial (Etapas 1, 2A, 2B-2D, 3A-3B, P1, P2, P3, P4A, Portal #127, P5 e P6 publicadas/ativas em PROD; P4B Opção B planejado para 2027-01-04; P7 desacoplado de portal.policyIds via controle setorial; P8 em preparação)",
       "repositorio": "geapa-core + geapa-portal",
-      "branchWorktree": "main (Core PRs #90-#96, #98, #99, #101-#106, #108, #110, #113, #114, #116, #118, #121-#130, #135, #137, #138 + 3D.7; Portal PRs #92-#99, #101-#108, #110-#122, #125-#127)",
+      "branchWorktree": "main (Core PRs #90-#139 + 3D.8; Portal PRs #92-#127)",
       "shaOrigem": "66d7732e1ff0104bc9828db300df4028b4482cdd / ef68acaa63a450fcacc572ce1fc48adcb7cecde9",
-      "shaFinal": "19761b2d2e8f761e1755baf209ec60aa46349fdf (Core P4A implantado em PROD: geapacommand-00079-kev / geapacommandboardconsequences-00020-him, paridade 71/71; P3 rev. 1, P5 rev. 13 EGRESSO e P6 rev. 1 ativos em PROD) / 5fc3270bb5ed2b8db30f54a0fb826b6c30edf37f (Portal PR #127 implantado em PROD: Hosting dc356727cd8094d4 / releaseId 072948613510, 217 arquivos; rollback b55b8fc85b63b67d)",
+      "shaFinal": "702da984f1a0239d15fe872953286cb2582beb04 (Core PR #139 implantado em PROD: geapacommand-00080-xat / geapacommandboardconsequences-00021-ned, rollback 00079-kev / 00020-him; P7-B ativo com cpfRevealEnabled=false e portal.policyIds=14/16; P3 rev. 1, P5 rev. 13 e P6 rev. 1 verificados autenticamente) / 5fc3270bb5ed2b8db30f54a0fb826b6c30edf37f (Portal PR #127 Hosting dc356727cd8094d4 / releaseId 072948613510)",
       "estadoArvore": "CLEAN em main (origin/main atualizado e sincronizado)",
       "funcionalidadesDesenvolvidas": "Etapa 1 (inventário e minutas); Etapa 2A (nominal 102/102 em PROD); Etapa 2B-2D + Grupo B + Cenário B PUBLICADOS EM PROD (OpConfig 29415f0d..., Incorp 1c414ce7..., Cenário B 6805906d... 91/242 + PR #99/#101); Etapa 3A-3B PUBLICADA EM PROD (Rules 7c42811b... / d96042d0...); Etapas 3C/3C-R, 3D.2, 3D.3/3D.3-R, 3D.4, 3D.5-A/B, 3D.5-UX, 3D.5-R e 3D.5-C integradas em main e homologadas em DEV. | Etapa 3D.6 (P1, P2, P3 e P4A ENCERRADOS EM PROD em 25/12/2026): Core 19761b2d2e8f-prod (geapacommand-00079-kev / geapacommandboardconsequences-00020-him, paridade 71/71), P3 memberPrivacyControl/current rev. 1 ativo, 3 documentos publicados com approvedOn=null (INDETERMINATE) e effectiveFrom=2027-01-04 (TERMOS_USO_PORTAL v1.1 PUBLIC, POLITICA_PRIVACIDADE v1.1 PUBLIC, POLITICA_GESTAO_DADOS v2.2 BOARD_ONLY ausente de publicDocuments), transição automática verificada (GEAPA_NORM_AUTOMATION_ENABLED=true, scheduler ENABLED). | Etapa 3D.7 (26/12/2026): Portal PR #127 (5fc3270bb5ed, Hosting dc356727cd8094d4 / releaseId 072948613510) publicado em PROD corrigindo rótulo de vigência futura e seção estruturada para PDF oficial; P5 ativado em PROD (EGRESSO incluído exclusivamente em memberAuthorityControl/MEMBERS.selfReadPolicy.eligibleStates rev. 13, readAuthzEpoch=12 preservado, DESLIGADO excluído); P6 ativado em PROD (privacyGovernanceControl/current rev. 1, smallAgentFormalized=false, prazos padrão 3/20d úteis, zero registros sintéticos); P4B Opção B mantido desativado (404) até 2027-01-04; P7 desacoplado de memberOperationalConfig/portal.policyIds (14/16) via controle setorial opcional peopleCadastralControl/current com chave cpfRevealEnabled independente (DEV/main apenas, inativo em PROD); P8 revalidado em suítes sintéticas (11/11 PASS) com análise NC 01/2025 vigente e arquitetura do ledger GCS externo (zero provisionamento/descarte em PROD).",
       "dependencies": [
@@ -476,7 +476,7 @@
         "dev": "DEV_VALIDATED",
         "prod": "PROD_DEPLOYED",
         "enabledInProd": true,
-        "note": "P1, P2, P3 (memberPrivacyControl/current rev. 1), P4A (3 docs publicados com effectiveFrom 2027-01-04), Portal PR #127 (Hosting dc356727cd8094d4 / 072948613510), P5 (EGRESSO em selfReadPolicy.eligibleStates rev. 13, readAuthzEpoch=12) e P6 (privacyGovernanceControl/current rev. 1, smallAgentFormalized=false) ATIVOS EM PROD (Core geapacommand-00079-kev / geapacommandboardconsequences-00020-him). Permanecem desativados em PROD: P4B (institutionalManifestationControl/current 404, Opção B até 2027-01-04), P7 (portal.policyIds=14, PEOPLE_CADASTRAL_READ inativo) e P8 (retentionPrepControl/current 404, sem descarte real)."
+        "note": "P1, P2, P3 (rev. 1), P4A (3 docs publicados, effectiveFrom 2027-01-04), Portal PR #127 (dc356727cd8094d4), P5 (EGRESSO rev. 13), P6 (privacyGovernanceControl rev. 1, smallAgentFormalized=false) e P7 Nível B (peopleCadastralControl/current rev. 1, cpfRevealEnabled=false, 2 políticas sem cpfReveal, PRC rev. 27, portal.policyIds=14/16) ATIVOS EM PROD sobre Core PR #139 (00080-xat / 00021-ned). Permanecem inativos em PROD: P4B (404, Opção B para 2027-01-04), P7 Nível A (manifesto efc5ca35... pronto para 2027-01-04), P7 Nível C (dupla trava OFF) e P8 (404, zero provisionamento/descarte real)."
       },
       "conflitos": "Absorveu integralmente Grupos A e B de CAMP-09 (SUPERSEDED); manifesto antigo de 18 políticas (4279cee5...) invalidado em favor de 29415f0d...; Etapa 3D.7 desacoplou PEOPLE_CADASTRAL_READ de portal.policyIds via controle setorial peopleCadastralControl/current (0 slots em portal.policyIds), mitigando CONFL-04 para P7 enquanto o teto <= 16 segue aberto para CAMP-08.",
       "reuseStrategy": "PRESERVE_ACTIVE",
@@ -492,11 +492,11 @@
         },
         "artifactDeployment": {
           "state": "PROD_DEPLOYED",
-          "note": "PROD em Core 19761b2d2e8f-prod (geapacommand-00079-kev / geapacommandboardconsequences-00020-him, paridade 71/71) e Portal 5fc3270bb5ed (Hosting dc356727cd8094d4 / releaseId 072948613510; rollback b55b8fc85b63b67d); controle setorial P7 (3D.7) em main ainda não implantado em PROD."
+          "note": "PROD em Core PR #139 702da984f1a0-prod (geapacommand-00080-xat / geapacommandboardconsequences-00021-ned, manifestSha256 0d3d7c26...) e Portal 5fc3270bb5ed (Hosting dc356727cd8094d4 / releaseId 072948613510); P8 ledger imutável por lote em main/PR #140 sem deploy em PROD."
         },
         "operationalConfig": {
           "state": "OPERATIONAL",
-          "note": "PROD em 26/12/2026: portal.policyIds=14<=16, norm=7, prc=32 (55 rotas, sem /admin/pessoas/rga ou /dados-cadastrais), memberPrivacyControl/current=rev.1 ativo, memberAuthorityControl/MEMBERS=rev.13 (readAuthzEpoch=12, eligibleStates=[MEMBRO_EFETIVO,MEMBRO_INGRESSANTE,EGRESSO]), privacyGovernanceControl/current=rev.1 ativo (smallAgentFormalized=false), institutionalManifestationControl/current=404 (P4B), retentionPrepControl/current=404 (P8), notifications=DRY_RUN_OR_ABSENT."
+          "note": "PROD em 26/12/2026: portal.policyIds=14<=16, prc rev.27 (56 rotas, com /admin/pessoas/dados-cadastrais e sem /admin/pessoas/rga), peopleCadastralControl/current=rev.1 (cpfRevealEnabled=false), 2 políticas PROD_PEOPLE_CADASTRAL_* sem cpfReveal, P3=rev.1, P5=rev.13 (readAuthzEpoch=12), P6=rev.1 (smallAgentFormalized=false), P4B=404, P8=404."
         },
         "dataMigration": {
           "state": "OPERATIONAL",
@@ -504,7 +504,7 @@
         },
         "featureEnablement": {
           "state": "PARTIAL",
-          "note": "Ativos em PROD: gestão documental e rodapés dinâmicos (3A-3B), Configurações/Tema (P2), Autogestão de Privacidade (P3), documentos publicados com vigência futura 2027-01-04 (P4A), acesso próprio de EGRESSO (P5) e protocolo Art. 18/incidentes (P6). Desativados em PROD: manifestações eletrônicas (P4B), consulta cadastral especializada/revelação de CPF (P7) e descarte/retenção assistida (P8)."
+          "note": "Ativos em PROD: gestão documental/rodapés, Configurações/Tema (P2), Autogestão (P3), docs P4A (vigência 2027-01-04), acesso próprio EGRESSO (P5), protocolo Art. 18/incidentes (P6) e consulta cadastral especializada DA/RH mascarada (P7 Nível B, C bloqueada). Desativados em PROD: P4B (Opção B), P7 Nível A (manifesto para 2027-01-04), P7 Nível C (cpfRevealEnabled=false) e P8 (descarte real bloqueado)."
         },
         "homologation": {
           "state": "OPERATIONAL",
@@ -592,7 +592,9 @@
         "Core PR #138",
         "Portal PR #126",
         "Portal PR #127",
-        "Relatorio:RELATORIO-ETAPA-3D7-CONSOLIDACAO-PRE-VIGENCIA-CAMP07-GEAPA.md"
+        "Relatorio:RELATORIO-ETAPA-3D7-CONSOLIDACAO-PRE-VIGENCIA-CAMP07-GEAPA.md",
+        "Core PR #139",
+        "Relatorio:RELATORIO-ETAPA-3D8-P7-AB-E-SANEAMENTO-RETENCAO-CAMP07-GEAPA.md"
       ],
       "lastVerifiedAt": "2026-12-26",
       "verificationSource": "DIRECT_VERIFICATION"
@@ -3562,13 +3564,13 @@
         "FUNC-D02"
       ],
       "blockers": [
-        "Deliberação DEC-SIS-08 e autorização específica de PROD (Frentes B e C independentes via cpfRevealEnabled)."
+        "Nível C (cpfRevealEnabled) mantido desativado por DEC-SIS-08; Nível A (/admin/pessoas/rga) preparado para 2027-01-04 (manifesto efc5ca35...)."
       ],
       "deploymentAndEnablement": {
         "dev": "DEV_VALIDATED",
-        "prod": "DISABLED_IN_PROD",
-        "enabledInProd": false,
-        "note": "Desativada em PROD (portal.policyIds=14, cadastralRouteEnabledInPrc=false). Desacoplada do teto <= 16 via controle setorial opcional peopleCadastralControl/current na Etapa 3D.7."
+        "prod": "PROD_DEPLOYED",
+        "enabledInProd": true,
+        "note": "Nível B (DA/RH mascarado, cpfRevealEnabled=false, 2 políticas sem cpfReveal, PRC rev. 27, 0 slots em portal.policyIds=14/16) ATIVO E VERIFICADO EM PROD sobre Core PR #139 (00080-xat / 00021-ned). Nível C (revelação integral de CPF) permanece desativado."
       },
       "axes": {
         "codeMaturity": {
@@ -3579,21 +3581,21 @@
           "note": "Core #86/#91/#95 + Portal #89/#93/#96"
         },
         "artifactDeployment": {
-          "state": "DEV_DEPLOYED",
+          "state": "PROD_DEPLOYED",
           "note": "Lote C em PROD (desativado); expansão DA+RH em DEV"
         },
         "operationalConfig": {
-          "state": "DISABLED_IN_PROD",
+          "state": "PARTIAL",
           "note": "0 políticas cadastrais em PROD"
         },
         "dataMigration": {
           "state": "NOT_APPLICABLE"
         },
         "featureEnablement": {
-          "state": "DISABLED_IN_PROD"
+          "state": "PARTIAL"
         },
         "homologation": {
-          "state": "DEV_VALIDATED",
+          "state": "OPERATIONAL",
           "note": "Cenário 5 homologado em DEV em 15/12"
         }
       },
@@ -3706,14 +3708,14 @@
         "FUNC-I03"
       ],
       "blockers": [
-        "P8: decisão normativa NC 01/2025 vigente vs RET-08",
-        "P8: provisionamento autorizado do bucket GCS externo isolado do PITR e autorização específica antes de qualquer descarte real (PROD permanece bloqueado por RETENTION_BLOCKED)"
+        "RET-08: redação complementar da NC 01/2025 distinguindo histórico mínimo (RET-01) de comprovantes/textos sensíveis",
+        "Provisionamento autorizado do bucket GCS externo (lotes imutáveis, sem delete) e autorização específica antes de qualquer descarte real (RET-03/RET-05/RET-08)"
       ],
       "deploymentAndEnablement": {
         "dev": "DEV_VALIDATED",
         "prod": "PARTIAL",
         "enabledInProd": true,
-        "note": "P3 (memberPrivacyControl rev. 1), P5 (EGRESSO rev. 13) e P6 (privacyGovernanceControl/current rev. 1, smallAgentFormalized=false) ATIVOS EM PROD em 25-26/12/2026. P8 (retentionPrepControl/current) permanece 404 (RETENTION_BLOCKED) em PROD; suítes sintéticas 11/11 PASS."
+        "note": "P3, P5 e P6 ativos e verificados autenticamente em PROD (0 registros fictícios). P8 ledger GCS corrigido para armazenamento incremental imutável por lote (member-privacy-purge-batch-v1, ifGenerationMatch: 0, zero storage.objects.delete) e validado em 7 cenários isolados (PR #140); PROD permanece 404/RETENTION_BLOCKED."
       },
       "axes": {
         "codeMaturity": {
@@ -4899,9 +4901,9 @@
     {
       "id": "DEC-SIS-08",
       "tema": "Consulta cadastral privada em PROD (PEOPLE_CADASTRAL_READ / Lote C)",
-      "status": "PENDING",
+      "status": "APPROVED",
       "owner": "Diretoria / Privacidade",
-      "resumo": "Preservada desativada em PROD (cadastralRouteEnabledInPrc: false, cadastralPoliciesCount: 0, portal.policyIds=14). Etapa 3D.7 desacoplou PEOPLE_CADASTRAL_READ do teto portal.policyIds<=16 via controle setorial opcional peopleCadastralControl/current (0 slots em portal.policyIds, chave cpfRevealEnabled independente).",
+      "resumo": "DEC-SIS-08 DELIBERADA na Etapa 3D.8: Opção A + B, mantendo C (revelação integral de CPF) DESATIVADA (dupla trava: cpfRevealEnabled=false + ausência de cpfReveal nas máscaras). Nível B (DA e RH mascarado, 0 slots em portal.policyIds=14/16, PRC rev. 27) ATIVO E VERIFICADO EM PROD em 26/12/2026 sobre Core PR #139 (00080-xat / 00021-ned). Nível A (academicSummary + entryDate + /admin/pessoas/rga auditado para Diretoria) depende da vigência da Política Interna v2.2 Art. 10 §§2º-4º em 2027-01-04 — manifesto determinístico preparado (sha256 efc5ca35...).",
       "evidence": [
         "Core PR #86",
         "Relatorio:PENDENCIAS-MATERIAIS-DECISAO-ETAPA-2BCD-GEAPA.md",
@@ -4911,8 +4913,7 @@
       "verificationSource": "MIXED",
       "provenance": "CAMP-06 Lote C + CAMP-07 + Missão 02 §3.4",
       "blockers": [
-        "Deliberação formal da Diretoria quanto à ativação independente das Frentes B (consulta especializada DA/RH) e C (revelação auditada de CPF)",
-        "Implantação futura do runtime Core com peopleCadastralControl/current e inclusão controlada das rotas em projectionRecoveryControl/current"
+        "Apenas ativação agendada do Nível A em 2027-01-04 (manifesto efc5ca35...)."
       ],
       "governanceDimensions": {
         "institutionalPurpose": "Suporte ao acompanhamento cadastral administrativo e de RH sobre membros ativos, com acesso mínimo necessário e revelação de CPF restrita a finalidades específicas.",
@@ -4960,7 +4961,7 @@
       "tema": "Textos legais LGPD (Termos de Uso v1.1, Privacidade v1.1, Política Interna v2.2 e Retenção — DEC-06)",
       "status": "REQUIRES_CONFIRMATION",
       "owner": "Diretoria / Privacidade",
-      "resumo": "(1) Aprovação e publicação P4A CONCLUÍDAS EM PROD em 25/12/2026: TERMOS_USO_PORTAL v1.1 (TERMOS_USO_PORTAL_v1_1_878e766a, PUBLIC, ACCEPTANCE bloqueante, ALL_AUTHENTICATED, PDF SHA-256 23d7600a...), POLITICA_PRIVACIDADE v1.1 (POLITICA_PRIVACIDADE_v1_1_9909a400, PUBLIC, ACKNOWLEDGMENT sem bloqueio, PDF SHA-256 8d787eb7...) e POLITICA_GESTAO_DADOS v2.2 (POLITICA_GESTAO_DADOS_v2_2_4f6b7ba0, BOARD_ONLY, NONE, ausente de publicDocuments), todos com approvedOn=null (INDETERMINATE) e effectiveFrom=2027-01-04. (2) Etapa 3D.7 (26/12/2026): Portal PR #127 (072948613510), P5 (EGRESSO rev. 13) e P6 (privacyGovernanceControl rev. 1, smallAgentFormalized=false) concluídos em PROD. (3) Pendente: conferência de vigência e ativação P4B (Opção B em 2027-01-04), decisão de ativação P7 (DEC-SIS-08) e deliberações finais de retenção/descarte P8 (RET-08 vs NC 01/2025 vigente e ledger GCS externo).",
+      "resumo": "(1) P4A publicado em PROD (25/12/2026, effectiveFrom 2027-01-04, approvedOn=null INDETERMINATE). (2) Portal #127 (072948613510), P5 (rev. 13), P6 (rev. 1, smallAgentFormalized=false) e Core PR #139 + P7-B (cpfRevealEnabled=false, portal.policyIds=14/16) ativos e verificados autenticamente em PROD (26/12/2026). (3) P8: arquitetura do ledger GCS corrigida para lotes imutáveis incrementais (member-privacy-purge-batch-v1, ifGenerationMatch: 0, zero storage.objects.delete) e impedimentos individualizados para RET-03, RET-05 e RET-08 (sem provisionamento/descarte em PROD). (4) Pendentes: P4B (Opção B) e P7-A em 2027-01-04; revisão NC 01/2025 para RET-08 e provisionamento/autorização P8.",
       "evidence": [
         "Ata:GOV_77f4dfef54774e37aaa4e349efbaa3de#rev11",
         "Relatorio:MINUTA-TERMOS-DE-USO-PORTAL-GEAPA.md",
@@ -5155,10 +5156,10 @@
     {
       "id": "BASE-01",
       "componente": "Repositório geapa-core (main)",
-      "mainRepo": "main pós-3D.7 (sobre Core PR #138 89fb35e69cb3 / PR #137 19761b2d2e8f)",
-      "devLive": "30a5307e34588707ee7cdb4fb65e0fad3d5b9231 (Cloud Run DEV geapacommanddevpilot-00238-hoc / geapacommanddevpilotboardconsequences-00028-xag, paridade 70/70, envPreserved=true)",
-      "prodLive": "19761b2d2e8f-prod (geapacommand-00079-kev / geapacommandboardconsequences-00020-him, paridade 71/71)",
-      "divergencia": "PROD na baseline P4A (PR #137); main adiciona governança (PR #138 + 3D.7) e controle setorial opcional P7 (inativo em PROD).",
+      "mainRepo": "main pós-3D.8 (Core PR #139 702da984f1a0 + PR #140 P8 ledger imutável por lote)",
+      "devLive": "702da984f1a0 (geapacommanddevpilot-00249-vod / geapacommanddevpilotboardconsequences-00037-veq, manifestSha256 e4805a87...)",
+      "prodLive": "702da984f1a0-prod (geapacommand-00080-xat / geapacommandboardconsequences-00021-ned, manifestSha256 0d3d7c26...)",
+      "divergencia": "PROD e DEV no PR #139 exato; PR #140 adiciona apenas ledger P8 incremental imutável por lote e governança (sem deploy em PROD).",
       "verificationSource": "DIRECT_VERIFICATION",
       "lastVerifiedAt": "2026-12-26"
     },
@@ -5177,8 +5178,8 @@
       "componente": "Cloud Run / Functions API",
       "mainRepo": "backend/functions-node/src/index.cjs",
       "devLive": "geapacommanddevpilot-00238-hoc (sha 30a5307e3458, envPreserved=true, paridade 70/70)",
-      "prodLive": "geapacommand-00079-kev (19761b2d2e8f-prod, PR #137, zero erros nos logs pós-3D.7)",
-      "divergencia": "PROD na baseline P4A; P7 setorial em main ainda não implantado em PROD.",
+      "prodLive": "geapacommand-00080-xat (702da984f1a0-prod, PR #139, rollback 00079-kev, 0 erros)",
+      "divergencia": "Alinhado ao PR #139.",
       "verificationSource": "DIRECT_VERIFICATION",
       "lastVerifiedAt": "2026-12-26"
     },
@@ -5187,8 +5188,8 @@
       "componente": "Cloud Run / Worker Consequências",
       "mainRepo": "board/norm automation",
       "devLive": "geapacommanddevpilotboardconsequences-00028-xag (sha 30a5307e3458, envPreserved=true, paridade 70/70)",
-      "prodLive": "geapacommandboardconsequences-00020-him (19761b2d2e8f-prod, GEAPA_NORM_AUTOMATION_ENABLED=true, scheduler geapa-board-extraordinary-prod ENABLED)",
-      "divergencia": "PROD na baseline P4A com ciclo automático de vigência ativo.",
+      "prodLive": "geapacommandboardconsequences-00021-ned (702da984f1a0-prod, PR #139, GEAPA_NORM_AUTOMATION_ENABLED=true, rollback 00020-him)",
+      "divergencia": "Alinhado ao PR #139 com ciclo automático de vigência ativo.",
       "verificationSource": "DIRECT_VERIFICATION",
       "lastVerifiedAt": "2026-12-26"
     },
@@ -5217,8 +5218,8 @@
       "componente": "Capacidades Desativadas e Consulta Cadastral",
       "mainRepo": "GEAPA_* flags & Control Docs",
       "devLive": "GEAPA_ACT_WORKSPACE_ENABLED=false; consulta cadastral homologada em DEV",
-      "prodLive": "GEAPA_ACT_WORKSPACE_ENABLED=false; P3 ativo (rev. 1); P5 ativo (EGRESSO, rev. 13); P6 ativo (privacyGovernanceControl rev. 1, smallAgentFormalized=false); P4B=404 (Opção B); P7 desativado (portal.policyIds=14, PEOPLE_CADASTRAL_READ inativo); P8=404; notifications.mode=DRY_RUN",
-      "divergencia": "Restam inativos em PROD apenas P4B (aguarda 2027-01-04), P7 (DEC-SIS-08) e P8 (RET-08 / GCS ledger / autorização).",
+      "prodLive": "GEAPA_ACT_WORKSPACE_ENABLED=false; P3 ativo (rev. 1); P5 ativo (EGRESSO rev. 13); P6 ativo (rev. 1, smallAgentFormalized=false); P7-B ativo (peopleCadastralControl rev. 1, cpfRevealEnabled=false, portal.policyIds=14/16); P7-A preparado (manifesto efc5ca35... para 2027-01-04); P7-C bloqueada (dupla trava); P4B=404; P8=404; notifications.mode=DRY_RUN",
+      "divergencia": "Aguardam 2027-01-04 apenas P4B (Opção B) e P7 Nível A; P7-C permanece desativada por decisão DEC-SIS-08; P8 sem provisionamento/descarte.",
       "verificationSource": "DIRECT_VERIFICATION",
       "lastVerifiedAt": "2026-12-26"
     },
@@ -5339,8 +5340,8 @@
       "frente": "Gestão Documental Institucional, Rodapés e Bloco 3C/3D (FUNC-G05 / FUNC-B06 / FUNC-I03 / FUNC-I04)",
       "prioridade": "P2_MEDIA",
       "status": "OPEN",
-      "descricao": "P1, P2, P3 (memberPrivacyControl rev. 1), P4A (3 docs publicados, vigência 2027-01-04), Portal PR #127 (Hosting dc356727cd8094d4 / 072948613510), P5 (EGRESSO em selfReadPolicy.eligibleStates rev. 13, readAuthzEpoch=12 preservado) e P6 (privacyGovernanceControl/current rev. 1, smallAgentFormalized=false) ENCERRADOS EM PROD em 25-26/12/2026. P7 desacoplado de portal.policyIds via peopleCadastralControl/current (16/16 PASS local); P8 revalidado em suítes sintéticas (11/11 PASS) com análise NC 01/2025 vigente e arquitetura GCS externa. Restam apenas: (1) P4B Opção B em 2027-01-04; (2) deliberação DEC-SIS-08 e eventual ativação P7; (3) decisão NC 01/2025 vs RET-08, provisionamento do bucket GCS externo e autorização específica para P8.",
-      "bloqueador": "Vigência automática em 2027-01-04 + autorização P4B (Opção B); deliberação DEC-SIS-08 (P7); revisão normativa RET-08 + ledger GCS externo + autorização específica (P8).",
+      "descricao": "P1, P2, P3, P4A, Portal #127, P5 (EGRESSO rev. 13), P6 (rev. 1, smallAgentFormalized=false), Core PR #139 (00080-xat / 00021-ned) e P7 Nível B (cpfRevealEnabled=false, portal.policyIds=14/16) ATIVOS E VERIFICADOS EM PROD. P7 Nível A preparado em manifesto (efc5ca35...) para 2027-01-04; P7 Nível C bloqueada (dupla trava). P8 corrigido para lotes imutáveis incrementais no GCS sem storage.objects.delete (PR #140, 37/37 testes isolados). Restam apenas: (1) em 2027-01-04: conferir transição de vigência e ativar P4B (Opção B) + P7 Nível A (manifesto efc5ca35...); (2) P8: redação complementar da NC 01/2025 para RET-08, provisionamento do bucket GCS de lotes imutáveis e autorização específica antes de qualquer descarte real.",
+      "bloqueador": "Vigência automática em 2027-01-04 (P4B Opção B + P7-A); revisão NC 01/2025 (RET-08) + provisionamento bucket GCS imutável + autorização específica P8.",
       "lastVerifiedAt": "2026-12-26"
     },
     {

@@ -15,7 +15,9 @@ const {
   writePendingSyncReceipt,
   readPendingSyncReceipt,
   readLedgerGcs,
-  writeLedgerGcs
+  writeLedgerGcs,
+  writeLedgerBatchGcs,
+  readLedgerBatchesGcs
 } = require('../src/retention-ledger.cjs');
 
 function parseArgs(argv) {
@@ -150,8 +152,12 @@ async function reconcileExternalLedgerCli(opts = {}) {
     tombstones,
     ledgerOut: args.ledgerOut,
     gcsUri: args.gcsUri,
-    readGcsFn: args.readGcsFn || readLedgerGcs,
-    writeGcsFn: args.writeGcsFn || writeLedgerGcs,
+    gcsMode: args.gcsMode,
+    readGcsFn: args.readGcsFn,
+    writeGcsFn: args.writeGcsFn,
+    writeBatchGcsFn: args.writeBatchGcsFn || writeLedgerBatchGcs,
+    readBatchesGcsFn: args.readBatchesGcsFn || readLedgerBatchesGcs,
+    storageAdapter: args.storageAdapter || null,
     now
   });
 
@@ -259,8 +265,12 @@ async function runIdentifierPurgeCli(opts = {}) {
       tombstones: result.tombstones || [],
       ledgerOut: args.ledgerOut,
       gcsUri: args.gcsUri,
-      readGcsFn: args.readGcsFn || readLedgerGcs,
-      writeGcsFn: args.writeGcsFn || writeLedgerGcs,
+      gcsMode: args.gcsMode,
+      readGcsFn: args.readGcsFn,
+      writeGcsFn: args.writeGcsFn,
+      writeBatchGcsFn: args.writeBatchGcsFn || writeLedgerBatchGcs,
+      readBatchesGcsFn: args.readBatchesGcsFn || readLedgerBatchesGcs,
+      storageAdapter: args.storageAdapter || null,
       now
     });
   } catch (err) {
