@@ -221,3 +221,167 @@ test('2C.1-A: semester calculation stays strictly decoupled from regular enrollm
   // Semester calculation alone NEVER satisfies evaluateRegularEnrollment
   a.equal(f.evalEnroll(f.personId, f.basis).status, 'MISSING');
 });
+
+test('2C.1-A: holder binding when content omits holderId/personId, conflicting targetResourceIds person, and legacy compatibility guard', () => {
+  const now = Date.parse('2026-12-27T16:00:00Z');
+
+  // 1. Content omits holderId/personId WITH own person target -> VALID
+  const f1 = makeFixture(now);
+  f1.addAttestation('EV_NO_HOLDER_WITH_TARGET', {
+    content: { schemaVersion: 'regular-enrollment-content-v1', courseId: 'AGRONOMIA', referencePeriod: '2026/2' },
+    targetResourceIds: ['memberIdentities/' + f1.personId]
+  });
+  a.equal(f1.evalEnroll(f1.personId, f1.basis).status, 'VALID');
+  a.equal(f1.evalEnroll(f1.personId, f1.basis).evidenceRef, 'EV_NO_HOLDER_WITH_TARGET');
+
+  // 2. Content omits holderId/personId WITHOUT own person target -> NEEDS_REVIEW
+  const f2 = makeFixture(now);
+  f2.addAttestation('EV_NO_HOLDER_NO_TARGET', {
+    content: { schemaVersion: 'regular-enrollment-content-v1', courseId: 'AGRONOMIA', referencePeriod: '2026/2' },
+    targetResourceIds: ['memberCourseCatalog/AGRONOMIA']
+  });
+  a.equal(f2.evalEnroll(f2.personId, f2.basis).status, 'NEEDS_REVIEW');
+  a.equal(f2.evalEnroll(f2.personId, f2.basis).evidenceRef, null);
+
+  // 3. Conflicting person target in targetResourceIds even when content holderId matches -> NEEDS_REVIEW
+  const f3 = makeFixture(now);
+  f3.addAttestation('EV_CONFLICT_PERSON', {
+    content: { schemaVersion: 'regular-enrollment-content-v1', holderId: f3.personId, courseId: 'AGRONOMIA' },
+    targetResourceIds: ['memberIdentities/' + f3.personId, 'memberIdentities/OUTRA_PESSOA']
+  });
+  a.equal(f3.evalEnroll(f3.personId, f3.basis).status, 'NEEDS_REVIEW');
+
+  // 4. Legacy compatibility flag WITHOUT own person target -> NEEDS_REVIEW
+  const f4 = makeFixture(now);
+  f4.addAttestation('EV_LEGACY_NO_PERSON', {
+    contentHash: 'd'.repeat(64),
+    targetResourceIds: ['memberCourseCatalog/AGRONOMIA']
+  });
+  a.equal(f4.evalEnroll(f4.personId, { ...f4.basis, allowLegacyEnrollmentCourseBinding: true }).status, 'NEEDS_REVIEW');
+  // Legacy compatibility flag WITH own person target AND single course target -> VALID
+  f4.docs['memberEvidenceAttestations/EV_LEGACY_NO_PERSON'].targetResourceIds = ['memberIdentities/' + f4.personId, 'memberCourseCatalog/AGRONOMIA'];
+  a.equal(f4.evalEnroll(f4.personId, { ...f4.basis, allowLegacyEnrollmentCourseBinding: true }).status, 'VALID');
+});
+
+test('2C.1-A: nomination BP_ENACT resolve() enforces hardened holder/course/content binding', () => {
+  const { seed } = require('./fixtures.cjs');
+  const fSeed = seed();
+  const docs = Object.fromEntries(Object.entries(fSeed.docs).map(([k, v]) => [k, decode({ mapValue: v })]));
+  const now = Date.parse('2027-06-02T14:00:00Z');
+  const boardId = 'DIR_ENR_2C1A';
+  const normId = 'NORM_RI_2C1A';
+  const apvId = 'APV_RI_2C1A';
+  const io = (raw) => {
+    const x = JSON.parse(raw);
+    if (x.kind === 'guard') return 'null';
+    if (x.kind === 'pilotConfig') return JSON.stringify({ root: '', shared: true, executor: 'EMULATOR', settings: { commands: [], policyIds: [], jobs: [] } });
+    if (x.kind === 'get') return docs[x.path] === undefined ? 'null' : JSON.stringify(encode(docs[x.path]));
+    if (x.kind === 'getAll') return 'null';
+    if (x.kind === 'query') {
+      const p = x.plan, prefix = p.collection + '/';
+      const rows = Object.entries(docs)
+        .filter(([k, v]) => k.startsWith(prefix) && !k.slice(prefix.length).includes('/') && v)
+        .filter(([, v]) => (p.filters || []).every((flt) => v[flt.field] === decode(flt.value)))
+        .sort(([k1], [k2]) => k1.localeCompare(k2))
+        .slice(0, p.limit || 20)
+        .map(([k, v]) => ({ path: k, data: encode(v) }));
+      return JSON.stringify(rows);
+    }
+    return 'null';
+  };
+  const domain = createDomain(io);
+  const hashOf = (v) => JSON.parse(domain.run('(x)=>f4Core_().hash(x.v)', { v }));
+  const encodeHash = (v) => JSON.parse(domain.run('(x)=>f4Core_().hash(f4Firestore_().encode(x.v))', { v }));
+
+  docs['institutionalNormApprovals/' + apvId] = { id: apvId, active: true, normId, immutableVersionRef: 'v3' };
+  docs['institutionalNormVersions/' + normId] = { id: normId, status: 'CURRENT', approvalRef: apvId, effectiveFrom: '2026-11-26', immutableVersionRef: 'v3' };
+  const basisBody = {
+    schemaVersion: 'member-board-effect-basis-v4',
+    boardId,
+    types: ['DIRECTOR_APPOINTMENT'],
+    normativeReferences: [{ path: 'institutionalNormVersions/' + normId, sha256: encodeHash(docs['institutionalNormVersions/' + normId]), approvalHash: encodeHash(docs['institutionalNormApprovals/' + apvId]) }],
+    termUnits: [],
+    allowedRoleIds: ['ROLE_DIR_COM'],
+    advisorRoleByScope: {},
+    electronicProcedureEnabled: false,
+    exceptionProcedureHashes: [],
+    communicationProcedureHashes: [],
+    sourceHash: '1'.repeat(64),
+    procedureRequirements: {},
+    defenseProcess: { allowProceedWithoutStatement: false, minimumDays: 7, verifiedNoticeOperationIds: [] },
+    individualException: { enabled: false },
+    normativeRegime: 'REGIMENTO_2026_11_26',
+    decoupledFromTerms: true,
+    agronomyCourseIds: ['AGRONOMIA'],
+    freeDesignationRoleKeys: ['DIRETOR_COMUNICACAO'],
+    transitionalPolicy: { pauseOnSuspension: true, countTransitionalDaysInLimit: false }
+  };
+  const basisHash = hashOf(basisBody);
+  docs['memberEvidenceContents/' + basisHash] = basisBody;
+  docs['memberEvidenceAttestations/EV_BASIS_2C1A'] = {
+    schemaVersion: 'member-evidence-attestation-v13', id: 'EV_BASIS_2C1A', revision: 1, active: true,
+    kind: 'BOARD_DECISION', holderId: boardId, linkId: null, targetResourceIds: ['memberGovernanceBoards/' + boardId],
+    effect: 'BOARD_PROCEDURE_BASIS', effectiveDate: '2026-11-26', issuerRef: 'CF_ADMIN', approvalRef: apvId,
+    contentHash: basisHash, verifiedAt: Timestamp.fromMillis(now - 86400000), expiresAt: Timestamp.fromMillis(now + 86400000 * 300)
+  };
+  docs['memberGovernanceBoards/' + boardId] = { schemaVersion: 'm1-memberGovernanceBoards-v1', id: boardId, revision: 1, origin: 'FIX', name: 'Gestão 2027-2028', startDate: '2027-06-01', endDate: '2028-05-31' };
+  docs['memberBoardHeads/' + boardId] = { schemaVersion: 'm11-head-v1', id: boardId, kind: 'BOARD', revision: 1, paths: ['memberGovernanceBoards/' + boardId] };
+  docs['memberRoleCatalog/ROLE_PRES'] = { schemaVersion: 'm1-memberRoleCatalog-v1', id: 'ROLE_PRES', revision: 1, origin: 'FIX', roleKey: 'PRESIDENTE', group: 'DIRETORIA', active: true };
+  docs['memberRoleCatalog/ROLE_DIR_COM'] = { schemaVersion: 'm1-memberRoleCatalog-v1', id: 'ROLE_DIR_COM', revision: 1, origin: 'FIX', roleKey: 'DIRETOR_COMUNICACAO', group: 'DIRETORIA', active: true };
+  docs['memberIdentities/PES-000001'].active = true;
+  docs['memberIdentities/PES-000002'] = { ...docs['memberIdentities/PES-000001'], id: 'PES-000002', idPessoa: 'PES-000002', displayName: 'Candidata Sintética' };
+  docs['memberLinks/L_P1'] = { ...docs['memberLinks/VINC-001'], id: 'L_P1', idPessoa: 'PES-000001', type: 'MEMBRO_EFETIVO', startDate: '2025-01-01', endDate: null, exitDate: null };
+  docs['memberLinks/L_P2'] = { ...docs['memberLinks/VINC-001'], id: 'L_P2', idPessoa: 'PES-000002', type: 'MEMBRO_EFETIVO', startDate: '2025-01-01', endDate: null, exitDate: null };
+  docs['memberFunctions/F_PRES'] = { schemaVersion: 'm1-memberFunctions-v4', id: 'F_PRES', revision: 1, origin: 'FIX', idPessoa: 'PES-000001', idVinculo: 'L_P1', idCargo: 'ROLE_PRES', scopeKey: 'PRESIDENCIA', idDiretoria: boardId, idTermo: null, startDate: '2027-06-01', endDatePlanned: '2028-05-31', endDateReal: null, occupationId: 'F_PRES', cancelled: false };
+  docs['memberAggregateHeads/PES-000001'] = { schemaVersion: 'm11-head-v1', id: 'PES-000001', kind: 'PERSON', revision: 1, paths: ['memberIdentities/PES-000001', 'memberLinks/L_P1', 'memberFunctions/F_PRES'] };
+  docs['memberAggregateHeads/PES-000002'] = { schemaVersion: 'm11-head-v1', id: 'PES-000002', kind: 'PERSON', revision: 1, paths: ['memberIdentities/PES-000002', 'memberLinks/L_P2'] };
+  docs['memberPrivateProfiles/PES-000002'] = { schemaVersion: 'm1-memberPrivateProfiles-v2', id: 'PES-000002', idPessoa: 'PES-000002', revision: 1, origin: 'FIX', contactEmail: 'cand@example.invalid', academicReference: 'SYN', courseId: 'AGRONOMIA', entrySemester: '2024/1' };
+  docs['memberAuthorityControl/MEMBERS'] = { ...docs['memberAuthorityControl/MEMBERS'], mode: 'CANONICAL' };
+  docs['memberCurrentStates/PES-000001'] = { schemaVersion: 'member-state-v1', idPessoa: 'PES-000001', state: 'MEMBRO_EFETIVO', blocked: false, stale: false, sourceRevision: 1, accessEpoch: 1, policyVersion: 1, asOf: Timestamp.fromMillis(now), startsAt: Timestamp.fromMillis(now - 1000), validUntil: Timestamp.fromMillis(now + 86400000 * 300), egressEndsAtExclusive: null, technicalAccount: false };
+  docs['memberCurrentStates/PES-000002'] = { ...docs['memberCurrentStates/PES-000001'], idPessoa: 'PES-000002' };
+
+  docs['memberEvidenceAttestations/EV_CAND'] = {
+    schemaVersion: 'member-evidence-attestation-v13', id: 'EV_CAND', revision: 1, active: true,
+    kind: 'CADASTRAL_EVIDENCE', holderId: 'PES-000002', linkId: null, targetResourceIds: ['memberIdentities/PES-000002'],
+    effect: 'REGULAR_ENROLLMENT_VERIFIED', effectiveDate: '2027-06-01', issuerRef: 'RH_SYN', approvalRef: 'APV_C',
+    contentHash: 'e'.repeat(64), verifiedAt: Timestamp.fromMillis(now - 3600000), expiresAt: Timestamp.fromMillis(now + 86400000 * 30)
+  };
+  const cfg = {
+    boardProcedures: {
+      enabled: true, actions: ['BP_CREATE', 'BP_ENACT'], types: ['DIRECTOR_APPOINTMENT'], boardIds: [boardId],
+      targetPersonIds: ['PES-000002'], effectEvidenceByType: { DIRECTOR_APPOINTMENT: 'EV_BASIS_2C1A' }
+    }
+  };
+  const rec = {
+    id: 'GOV_' + 'f'.repeat(32), kind: 'BOARD_PROCEDURE', revision: 1, title: 'Nomeação 2C.1-A',
+    procedure: {
+      type: 'DIRECTOR_APPOINTMENT', rule: 'ADMINISTRATIVE', state: 'RECORDED', boardId,
+      title: 'Nomeação 2C.1-A', object: 'Nomeação sintética.', basis: 'Art. 20', reason: 'Validação 2C.1-A.',
+      documents: [], contentVersion: 1, createdAt: now,
+      target: { personId: 'PES-000002', linkId: 'L_P2', roleId: 'ROLE_DIR_COM', startDate: '2027-06-02', endDate: '2028-05-31' },
+      targetSnapshot: { personId: 'PES-000002', personRevision: 1, functionRevision: null, boardRevision: 1 },
+      enactment: { state: 'NOT_ENACTED' }
+    }
+  };
+  rec.procedure.contentHash = JSON.parse(domain.run('(x)=>f4BoardProcedures_().hash(f4BoardProcedures_().content(x.p))', { p: rec.procedure }));
+  const authMock = { actor: { actor: { h: { id: 'PES-000001' } }, derived: { currentDirectors: [{ idDiretoria: boardId, roleKey: 'PRESIDENTE', idVigencia: 'F_PRES' }] } }, validUntil: now + 60000 };
+
+  const runResolve = (op) => domain.run(
+    '(x)=>f4MemberBoardEffects_().resolve(p=>nodeTx.get(p).data(),{config:nodeConfig,identity:{uid:"CF_ADMIN",expiresAt:x.now+60000},clock:()=>x.now,operationId:x.op},x.rec,x.auth,x.cfg)',
+    { now, op, rec, auth: authMock, cfg }
+  );
+  // Missing content attestation -> rejects AGRONOMY_COURSE_REQUIRED
+  a.throws(() => runResolve('1'.repeat(32)), /AGRONOMY_COURSE_REQUIRED/);
+
+  // Coherent content omitting holderId (bound via targetResourceIds) -> resolves cleanly!
+  const okBody = { schemaVersion: 'regular-enrollment-content-v1', courseId: 'AGRONOMIA', referencePeriod: '2027/1' };
+  const okHash = hashOf(okBody);
+  docs['memberEvidenceContents/' + okHash] = okBody;
+  docs['memberEvidenceAttestations/EV_CAND'].contentHash = okHash;
+  const resolved = JSON.parse(runResolve('2'.repeat(32)));
+  a.equal(resolved.enrollmentEvidenceRef, 'EV_CAND');
+
+  // Change course before enactment -> rejects AGRONOMY_COURSE_REQUIRED!
+  docs['memberPrivateProfiles/PES-000002'].courseId = 'ZOOTECNIA';
+  a.throws(() => runResolve('3'.repeat(32)), /AGRONOMY_COURSE_REQUIRED/);
+});

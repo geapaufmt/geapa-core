@@ -290,21 +290,29 @@ function f4MemberBoardEffects_(){
    if(vMs>now){needsReview=true;continue;}
    if(now>=eMs){if(latestExpiredMs===null||eMs>latestExpiredMs)latestExpiredMs=eMs;continue;}
    // Strict course-binding & content-integrity verification (Onda 2C.1-A):
-   // Never auto-accept an attestation when no trustworthy source binds it to the pertinent course.
+   // Never auto-accept an attestation when no trustworthy source binds it to the holder and pertinent course.
    const contentDoc=get('memberEvidenceContents/'+att.contentHash);
    const targetCourseIds=att.targetResourceIds.filter(r=>r.startsWith('memberCourseCatalog/')).map(r=>r.slice('memberCourseCatalog/'.length));
+   const targetPersonIds=att.targetResourceIds.map(r=>/^member(Identities|PrivateProfiles|CurrentStates)\/([A-Za-z0-9_-]{1,48})$/.exec(r)?.[2]||null).filter(Boolean);
+   if(targetPersonIds.some(id=>id!==personId)){needsReview=true;continue;}
+   const hasOwnPersonTarget=targetPersonIds.includes(personId);
    let boundCourseId=null;
    if(contentDoc){
     if(f4MemberActContent_().digest(contentDoc)!==att.contentHash){needsReview=true;continue;}
     const holderInContent=contentDoc.holderId!==undefined?contentDoc.holderId:(contentDoc.personId!==undefined?contentDoc.personId:contentDoc.facts?.personId);
-    if(holderInContent!==undefined&&holderInContent!==personId){needsReview=true;continue;}
+    if(holderInContent!==undefined){
+     if(typeof holderInContent!=='string'||holderInContent!==personId){needsReview=true;continue;}
+    }else if(!hasOwnPersonTarget){
+     // When content does not state the holder explicitly, the evidence set MUST bind the holder via targetResourceIds.
+     needsReview=true;continue;
+    }
     const candidateCourse=contentDoc.courseId!==undefined?contentDoc.courseId:contentDoc.facts?.courseId;
     if(typeof candidateCourse!=='string'||!C.id(candidateCourse)){needsReview=true;continue;}
     boundCourseId=candidateCourse;
     if(targetCourseIds.length>0&&(targetCourseIds.length!==1||targetCourseIds[0]!==boundCourseId)){needsReview=true;continue;}
    }else{
     const allowLegacy=options.allowLegacyTargetCourseBinding===true||basisDoc.allowLegacyEnrollmentCourseBinding===true;
-    if(allowLegacy&&targetCourseIds.length===1&&C.id(targetCourseIds[0])){
+    if(allowLegacy&&hasOwnPersonTarget&&targetCourseIds.length===1&&C.id(targetCourseIds[0])){
      boundCourseId=targetCourseIds[0];
     }else{
      needsReview=true;continue;
