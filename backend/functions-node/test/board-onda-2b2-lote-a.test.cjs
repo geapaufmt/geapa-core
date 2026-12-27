@@ -5,6 +5,30 @@ const { fixture } = require('./institutional-fixture.cjs');
 
 function setupDismissalHarness(opts = {}) {
   const h = fixture('PRESIDENTE');
+  const { createDomain } = require('../src/domain.cjs');
+  const { encode, decode } = require('../src/firestore.cjs');
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const vm = require('node:vm');
+  const root = path.resolve(__dirname, '../../..');
+  h.domain = createDomain((raw) => {
+    const x = JSON.parse(raw);
+    if (x.kind === 'get') return JSON.stringify(h.docs[x.path] ? encode(h.docs[x.path]) : null);
+    if (x.kind === 'query') {
+      const rows = Object.entries(h.docs)
+        .filter(([p, v]) => p.split('/').length === 2 && p.startsWith(x.plan.collection + '/') && (x.plan.filters || []).every((f) => v && v[f.field] === decode(f.value)))
+        .sort(([a1], [b1]) => a1.localeCompare(b1))
+        .slice(0, x.plan.limit || 20)
+        .map(([p, d]) => ({ path: p, data: encode(d) }));
+      return JSON.stringify(rows);
+    }
+    if (['inspect', 'getAll', 'guard'].includes(x.kind)) return 'null';
+    if (x.kind === 'pilotConfig') return JSON.stringify({ root: '', executor: 'CANONICAL_READ_ONLY', settings: { commands: [], policyIds: ['PEOPLE_POLICY'] } });
+    throw Error('UNEXPECTED_IO_' + x.kind);
+  });
+  for (const file of ['members/66_member_contracts.gs', 'institutional/200_institutional_directory.gs']) {
+    vm.runInContext(fs.readFileSync(path.join(root, file), 'utf8'), h.domain.context);
+  }
   const now = opts.now || h.now;
   h.now = now;
   const today = new Date(now - 4 * 3600000).toISOString().slice(0, 10);
@@ -297,17 +321,58 @@ test('Lote A.1: ADMINISTRATIVE_DISMISSAL valid free-designation role passes read
   a.ok(evtWrite, 'must record RETIFICACAO event');
   a.equal(evtWrite.data.type, 'RETIFICACAO');
 
-  // Apply changes and verify loss of board competence + preservation of MEMBRO_EFETIVO link on next day
+  // Apply changes and verify loss of board competence + ROLE revocation + preservation of MEMBRO_EFETIVO link and SELF access on next day
   for (const w of eff.changes) s.h.docs[w.path] = w.data;
   s.h.docs['memberAggregateHeads/' + s.targetId].revision += 1;
   s.h.docs['memberAggregateHeads/' + s.targetId].paths.push(evtWrite.path);
+  const nextDayMs = s.now + 86400000;
   const afterNextDay = JSON.parse(s.h.domain.run(
     '(x)=>{const A=f4MemberAuthority_().validate(nodeTx.get("memberAuthorityControl/MEMBERS").data());const L=f4MemberAuthz_().load(p=>nodeTx.get(p).data(),x.id,A);return L.M.derive(L.d,x.id,L.h.revision,x.at);}',
-    { id: s.targetId, at: s.now + 86400000 }
+    { id: s.targetId, at: nextDayMs }
   ));
   a.equal(afterNextDay.state.state, 'MEMBRO_EFETIVO');
   a.equal(afterNextDay.state.blocked, false);
   a.equal(afterNextDay.currentDirectors.length, 0);
+
+  // Also confirm ROLE policy authorization fails after dismissal while SELF capability remains allowed
+  const Ts = s.h.docs['memberAuthzPolicies/PEOPLE_POLICY'].issuedAt.constructor;
+  s.h.docs['memberAuthzPolicies/POL_TARGET_DIR'] = {
+    schemaVersion: 'member-authz-policy-v13', id: 'POL_TARGET_DIR', revision: 1, active: true,
+    origin: 'F4_M621_INSTITUTIONAL', approvalRef: 'SYN_APV',
+    issuedAt: Ts.fromMillis(s.now - 3600000), expiresAt: Ts.fromMillis(s.now + 7 * 86400000),
+    proofKind: 'ROLE', actorSelector: { kind: 'ROLE', roleKey: 'DIRETOR_ADMINISTRATIVO', group: 'DIRETORIA', actorScope: 'ADMINISTRACAO' },
+    capabilities: ['PEOPLE_DIRECTORY_READ'],
+    targets: { ownPerson: false, allowedTargetScopes: [], allowedBoards: [], allowedRoles: [], allowedPersons: [s.targetId], allowedResources: ['memberIdentities/' + s.targetId], commandScopes: [] },
+    fieldMasks: { PEOPLE_DIRECTORY_READ: ['idPessoa', 'displayLabel'] }
+  };
+  s.h.docs['memberAuthBindings/UID_TGT'] = {
+    schemaVersion: 'binding-v1', id: 'UID_TGT', revision: 1, origin: 'FIX', uid: 'UID_TGT', idPessoa: s.targetId,
+    active: true, bindingVersion: 1, policyVersion: 1, sourceRevision: 1, createdAt: s.now - 3600000, updatedAt: s.now - 3600000, domainVersion: 'm11'
+  };
+  s.h.docs['portalUsers/UID_TGT'] = {
+    schemaVersion: 'portal-binding-v11', uid: 'UID_TGT', idPessoa: s.targetId, active: true, bindingVersion: 1, sourceRevision: 1, policyVersion: 1, technicalAccount: false
+  };
+  s.h.docs['memberCurrentStates/' + s.targetId] = {
+    ...afterNextDay.state,
+    asOf: Ts.fromMillis(nextDayMs),
+    startsAt: Ts.fromMillis(s.now - 3600000),
+    validUntil: Ts.fromMillis(nextDayMs + 86400000),
+    egressEndsAtExclusive: null,
+    technicalAccount: false
+  };
+  // Role access denied on next day
+  a.throws(() => s.h.domain.run(
+    '(x)=>{const A=f4MemberAuthz_(),get=p=>nodeTx.get(p).data();const actor=A.identify(get,"UID_TGT",x.at);return f4InstitutionalRolePolicies_(get,actor,x.at,["POL_TARGET_DIR"],"PEOPLE_DIRECTORY_READ","memberIdentities/"+x.id);}',
+    { id: s.targetId, at: nextDayMs }
+  ), /AUTHORIZATION_DENIED/);
+  // SELF link still active and permitted
+  const selfState = JSON.parse(s.h.domain.run(
+    '(x)=>{const A=f4MemberAuthz_(),get=p=>nodeTx.get(p).data();const actor=A.identify(get,"UID_TGT",x.at);return {state:actor.state.state,blocked:actor.state.blocked,caps:actor.actor.M.capabilities(actor.actor.d,actor.derived,"SELF")};}',
+    { at: nextDayMs }
+  ));
+  a.equal(selfState.state, 'MEMBRO_EFETIVO');
+  a.equal(selfState.blocked, false);
+  a.ok(selfState.caps.includes('SELF_PROFILE_READ'));
 });
 
 test('Lote A.1: ADMINISTRATIVE_DISMISSAL denies role outside list, temporary with/without freeDismissalAllowed, elective roles, old basis, missing evidence, non-president with zero mutation', () => {
