@@ -22,7 +22,7 @@ Este documento descreve o contrato técnico vigente no Core do GEAPA para denomi
 3. **Encaminhamento manual em contestação pendente (`PENDING_CONTESTATION`):**
    - Quando `memberProfileCorrectionIndexes/{idPessoa}.activeByField.academicSemester` indicar solicitação aberta, `hasPendingContestation` é `true`, `reviewStatus` é `'PENDING_CONTESTATION'` e `electoralHoldRecommended` é `true`.
    - No adaptador `toCamp07AcademicPosition`, `pendingContestation: true` sinaliza retenção automática de aprovação ou indeferimento eleitoral, exigindo conferência administrativa humana.
-   - Indicadores de contestação (`hasPendingContestation`, `reviewStatus`, `decisionReference`) **não** são incluídos no `academicSummary` do Diretório Interno (`includeContestationStatus: false`).
+   - Indicadores de contestação (`hasPendingContestation`, `reviewStatus`, `decisionReference`) **e** indicadores de origem (`origin`, `originLabel`, incluindo `VERIFIED_CONTESTATION_PROGRESSION`) **não** são incluídos no `academicSummary` do Diretório Interno (`includeContestationStatus: false`). O produtor interno `f4AcademicPeriod_().evaluate` preserva esses campos exclusivamente para a análise autorizada e para a própria pessoa.
 
 ## Separação entre matrícula regular, semestre e faixa eleitoral
 
@@ -55,3 +55,4 @@ Este documento descreve o contrato técnico vigente no Core do GEAPA para denomi
 - O código acadêmico bruto (`rga`) nunca integra listagem, resumo (`academicSummary`), ficha cadastral genérica (18 campos) nem o adaptador de elegibilidade.
 - A consulta ao código acadêmico ocorre exclusivamente pela rota auditada `/admin/pessoas/rga`, com finalidade institucional, justificativa objetiva (10 a 240 caracteres, sem CPF), controle de frequência e validação de ator/alvo no servidor.
 - Quando `/admin/pessoas/detalhe` é consultado, `rgaConsultationStatus` informa de modo fechado `'AVAILABLE'`, `'DISABLED'` (recurso/máscara ou rota desabilitada para diretor ativo consultando membro ativo) ou `'UNAVAILABLE'` (demais casos, sem deduzir ou expor motivo interno).
+- A disponibilidade da rota `/admin/pessoas/rga` adota semântica *fail-closed* alinhada a `backend/functions-node/src/act-readers.cjs`: `rgaRouteEnabled` só é `true` quando `projectionRecoveryControl/current` existe com `enabled === true`, `specializedReaders.enabled === true` e `specializedReaders.routes` é um array contendo `'/admin/pessoas/rga'`. Em configuração **ausente**, **incompleta** (ex.: `specializedReaders` ou `routes` ausente/inválido) ou **desligada** (`enabled: false`, `specializedReaders.enabled: false` ou rota ausente), `rgaConsultationAvailable` retorna `false` (e `rgaConsultationStatus: 'DISABLED'` para diretor ativo consultando membro ativo).
