@@ -260,8 +260,8 @@ function f4MemberBoardEffects_(){
   if(collective(p)){N(p.state==='APPROVED'&&B.hash(B.composition(get,o,p.boardId))===B.hash(B.electorateBase?B.electorateBase(p.electorate):p.electorate),'COMPOSITION_CHANGED');N(B.outcome({...p,state:'OPEN'},now)==='APPROVED','PROCEDURE_NOT_APPROVED');}
   if(p.type.includes('EXTENSION'))N(p.consent?.accepted===true&&p.consent.personId===p.target.personId&&p.consent.contentHash===p.contentHash,'DEFENSE_OR_CONSENT_PENDING');
   if(['DIRECTOR_DISMISSAL','DIRECTOR_WARNING','DIRECTOR_SUSPENSION'].includes(p.type)){N(B.noticeReady(p,now),'DEFENSE_OR_CONSENT_PENDING');if(!p.defense)defenseBasis(get,c,p,now);}
-  if(p.type==='ADMINISTRATIVE_DISMISSAL')N(basis.schemaVersion==='member-board-effect-basis-v4','ADMINISTRATIVE_DISMISSAL_NOT_ALLOWED');
   const {basis,ref,contentHash}=evidence(get,c,p,now),authority=f4MemberAuthority_().validate(get('memberAuthorityControl/MEMBERS')),loaded=f4MemberAuthz_().load(get,p.target.personId,authority),M=loaded.M,d=loaded.d,t=p.target,board=get('memberGovernanceBoards/'+p.boardId),today=new Date(now-4*3600000).toISOString().slice(0,10);
+  if(p.type==='ADMINISTRATIVE_DISMISSAL')N(basis.schemaVersion==='member-board-effect-basis-v4','ADMINISTRATIVE_DISMISSAL_NOT_ALLOWED');
   N(board&&board.startDate<=today&&today<=board.endDate,'BOARD_NOT_CURRENT');N(loaded.h.revision===p.targetSnapshot.personRevision&&board.revision===p.targetSnapshot.boardRevision,'REVISION_CONFLICT');
   const state=M.derive(d,t.personId,loaded.h.revision,now);if(p.type==='ADVISOR_END')N(!d['memberIdentities/'+t.personId]?.technicalAccount,'MEMBER_NOT_ELIGIBLE');else N(!state.state.blocked&&B.eligibleState(p.type,state.state.state),'MEMBER_NOT_ELIGIBLE');
   const O=f4MemberOccupations_(),originals=M.rows(d,'memberFunctions'),old=t.functionId?d['memberFunctions/'+t.functionId]:null;let fn,role,roleChange=null,segments=null;
