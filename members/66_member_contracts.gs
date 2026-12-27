@@ -54,11 +54,11 @@ function f4MemberContracts_() {
     need(control && Object.prototype.hasOwnProperty.call(control.nullableFunctionApprovals,functionId));
     return control.nullableFunctionApprovals[functionId];
   }
-  function functionScope(source, role, control) {
+  function functionScope(source, role, control, opts) {
     f4MemberAuthority_().validate(control);
     need(role.id===source.idCargo);
     if (source.scopeKey===null) { council(role.roleKey,role.group); approval(control,source.id); }
-    else if(role.schemaVersion==='m1-memberRoleCatalog-v2'){need(role.roleKey==='DIRETOR_TEMPORARIO'&&role.group==='DIRETORIA'&&role.boardId===source.idDiretoria&&role.scopeKey===source.scopeKey&&source.startDate>=role.startDate&&(source.endDateReal||source.endDatePlanned)<=role.endDate);}else functional(role.roleKey,role.group,source.scopeKey);
+    else if(role.schemaVersion==='m1-memberRoleCatalog-v2'){const allowReverted=opts?.isPrior===true&&source.schemaVersion==='m1-memberFunctions-v4'||source.schemaVersion==='m1-memberFunctions-v4'&&source.cancelled===true;need(role.roleKey==='DIRETOR_TEMPORARIO'&&role.group==='DIRETORIA'&&role.boardId===source.idDiretoria&&role.scopeKey===source.scopeKey&&source.startDate>=role.startDate&&(allowReverted||(source.endDateReal||source.endDatePlanned)<=role.endDate));}else functional(role.roleKey,role.group,source.scopeKey);
     return source;
   }
   function dto(v) {

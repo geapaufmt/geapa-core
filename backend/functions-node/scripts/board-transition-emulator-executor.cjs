@@ -14,6 +14,10 @@ function assertEmulatorOnly() {
 }
 
 class EmulatorTransitionStore extends Store {
+  guard() {
+    assertEmulatorOnly();
+    return { emulatorOnly: true };
+  }
   io(raw) {
     const x = JSON.parse(raw);
     if (x.kind === 'pilotConfig') {

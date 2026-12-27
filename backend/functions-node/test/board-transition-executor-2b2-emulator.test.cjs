@@ -1,23 +1,31 @@
 'use strict';
+Object.assign(process.env, {
+  GEAPA_RUNTIME: 'EMULATOR',
+  GEAPA_PILOT_MODE: 'SHARED_DEV',
+  GCLOUD_PROJECT: 'demo-geapa-functions-local',
+  FUNCTIONS_EMULATOR: 'true',
+  FIRESTORE_EMULATOR_HOST: process.env.FIRESTORE_EMULATOR_HOST || '127.0.0.1:8187',
+  FIREBASE_AUTH_EMULATOR_HOST: process.env.FIREBASE_AUTH_EMULATOR_HOST || '127.0.0.1:9197'
+});
 const { test } = require('node:test');
 const a = require('node:assert/strict');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
-const admin = require('firebase-admin');
+const { Firestore, Timestamp } = require('@google-cloud/firestore');
 const { createDomain } = require('../src/domain.cjs');
 const { applyTransition, revertTransition, validateTransition, encode } = require('../scripts/board-transition-emulator-executor.cjs');
 
 const EMULATOR = process.env.GEAPA_TRANSITION_EMULATOR_TEST === '1' && !!process.env.FIRESTORE_EMULATOR_HOST;
 
-function makeDb(prefix) {
-  const app = admin.initializeApp({ projectId: 'demo-geapa-functions-local' }, prefix);
-  return { app, db: app.firestore() };
+function makeDb() {
+  const db = new Firestore({ projectId: 'demo-geapa-functions-local' });
+  return { app: { delete: () => db.terminate() }, db };
 }
 
 function hashOf(domain, obj) {
-  return JSON.parse(domain.run('(x)=>f4Core_().hash(f4Firestore_().encode(x.v))', { v: obj }));
+  return JSON.parse(domain.run('(x)=>f4Core_().hash(x.v)', { v: encode(obj) }));
 }
 
 function snapshotAll(db, collections) {
@@ -54,8 +62,8 @@ function domainOverSnapshot(snap, extraConfig = {}) {
 
 test('B.4 emulator: PEND-08, multi-office accumulation (temp + dual permanent with 1 vote/single count), ended-since-sim, rollover 18/05->19/05->31/05->01/06, CAS, replay, error recovery, revert preserving subsequent acts, and B.3 roundtrip', { skip: !EMULATOR }, async () => {
   const uidTag = crypto.randomBytes(4).toString('hex');
-  const { app, db } = makeDb('tr2b2_' + uidTag);
-  const Ts = admin.firestore.Timestamp;
+  const { app, db } = makeDb();
+  const Ts = Timestamp;
   const domain = createDomain((raw) => {
     const x = JSON.parse(raw);
     if (x.kind === 'pilotConfig') return JSON.stringify({ root: '', shared: true, executor: 'EMULATOR', settings: { commands: [], policyIds: [], jobs: [] } });
@@ -105,13 +113,14 @@ test('B.4 emulator: PEND-08, multi-office accumulation (temp + dual permanent wi
     epoch: 1,
     policyEpoch: 1,
     readAuthzEpoch: 1,
-    activeWriterVersion: 'm13',
+    activeWriterVersion: 'M13',
     approvalRef: 'SYN_APV',
     updatedAt: Ts.fromMillis(cutoffMs),
     nullableFunctionApprovals: {},
     selfReadPolicy: {
       policyId: 'POL_SELF',
       policyRevision: 1,
+      capability: 'MEMBERS_SELF_READ',
       eligibleStates: ['MEMBRO_EFETIVO', 'MEMBRO_INGRESSANTE', 'EGRESSO'],
       fieldMasks: { MEMBERS_SELF_READ: ['idPessoa', 'state', 'displayLabel', 'profileDetails', 'contactEmail'] },
       issuedAt: Ts.fromMillis(cutoffMs - 365 * 86400000),
@@ -306,7 +315,8 @@ test('B.4 emulator: PEND-08, multi-office accumulation (temp + dual permanent wi
       'memberAuthorityControl', 'memberGovernanceBoards', 'memberGovernanceTerms', 'memberGovernanceBoardTerms',
       'memberBoardHeads', 'memberRoleCatalog', 'memberIdentities', 'memberLinks', 'memberPrivateProfiles',
       'memberEvents', 'memberFunctions', 'memberAggregateHeads', 'memberAuthzPolicies', 'memberAuthBindings',
-      'portalUsers', 'memberCurrentStates', 'memberAuthzSubjects', 'institutionalDirectoryControl'
+      'portalUsers', 'memberCurrentStates', 'memberAuthzSubjects', 'institutionalDirectoryControl',
+      'institutionalNormVersions', 'institutionalNormApprovals'
     ]);
     const dSnap = domainOverSnapshot(snap);
     const compMay25 = JSON.parse(dSnap.run('(x)=>f4InstitutionalMinutes_().composition(p=>nodeTx.get(p).data(),nodeConfig,x.bid,"2027-05-25")', { bid: boardId }));
