@@ -85,13 +85,17 @@ function f4MemberGrantDelegationInterface_() {
    return {authorized:false,reason:'ADVISORY_DELEGATION_NOT_RESTORED',restoredPermissions:[],origin:'ADVISOR_DELEGATION'};
   }
   // Verify grantor still holds active, uncancelled, unexpired authority on the same board.
+  // A future scheduled endDateReal preserves validity through end of that civil day in America/Cuiaba (-04:00),
+  // distinct from immediate revocation (active=false, revokedAt!==null, or cancelled=true).
   const grantorFn=get('memberFunctions/'+g.grantorFunctionId);
   const grantorState=get('memberCurrentStates/'+g.grantorPersonId);
-  if(!grantorFn||grantorFn.cancelled===true||grantorFn.endDateReal!==null||grantorFn.idPessoa!==g.grantorPersonId||grantorFn.idDiretoria!==g.boardId){
+  if(!grantorFn||grantorFn.cancelled===true||grantorFn.idPessoa!==g.grantorPersonId||grantorFn.idDiretoria!==g.boardId){
    return {authorized:false,reason:'GRANTOR_AUTHORITY_LOST',effectiveImmediately:true,origin:'ADVISOR_DELEGATION'};
   }
-  const today=new Date(now-4*3600000).toISOString().slice(0,10);
-  if(today<grantorFn.startDate||(grantorFn.endDatePlanned&&today>grantorFn.endDatePlanned)){
+  const grantorEnd=grantorFn.endDateReal||grantorFn.endDatePlanned;
+  if(!grantorEnd)return {authorized:false,reason:'GRANTOR_AUTHORITY_LOST',effectiveImmediately:true,origin:'ADVISOR_DELEGATION'};
+  const grantorStartMs=C.civilStart(grantorFn.startDate),grantorEndExcl=C.civilStart(C.nextDay(grantorEnd));
+  if(!(grantorStartMs<=now&&now<grantorEndExcl)){
    return {authorized:false,reason:'GRANTOR_AUTHORITY_LOST',effectiveImmediately:true,origin:'ADVISOR_DELEGATION'};
   }
   if(!grantorState||grantorState.blocked===true||grantorState.state!=='MEMBRO_EFETIVO'){
@@ -101,13 +105,16 @@ function f4MemberGrantDelegationInterface_() {
   if(!g.scopeKeys.includes(grantorFn.scopeKey)){
    return {authorized:false,reason:'SCOPE_EXCEEDS_GRANTOR',origin:'ADVISOR_DELEGATION'};
   }
-  // Verify grantee still holds active function and eligible member state.
+  // Verify grantee still holds active function and eligible member state (preserving future scheduled endDateReal).
   const granteeFn=get('memberFunctions/'+g.granteeFunctionId);
   const granteeState=get('memberCurrentStates/'+g.granteePersonId);
-  if(!granteeFn||granteeFn.cancelled===true||granteeFn.endDateReal!==null||granteeFn.idPessoa!==g.granteePersonId||granteeFn.idDiretoria!==g.boardId){
+  if(!granteeFn||granteeFn.cancelled===true||granteeFn.idPessoa!==g.granteePersonId||granteeFn.idDiretoria!==g.boardId){
    return {authorized:false,reason:'GRANTEE_FUNCTION_INACTIVE',origin:'ADVISOR_DELEGATION'};
   }
-  if(today<granteeFn.startDate||(granteeFn.endDatePlanned&&today>granteeFn.endDatePlanned)){
+  const granteeEnd=granteeFn.endDateReal||granteeFn.endDatePlanned;
+  if(!granteeEnd)return {authorized:false,reason:'GRANTEE_FUNCTION_INACTIVE',origin:'ADVISOR_DELEGATION'};
+  const granteeStartMs=C.civilStart(granteeFn.startDate),granteeEndExcl=C.civilStart(C.nextDay(granteeEnd));
+  if(!(granteeStartMs<=now&&now<granteeEndExcl)){
    return {authorized:false,reason:'GRANTEE_FUNCTION_INACTIVE',origin:'ADVISOR_DELEGATION'};
   }
   if(!granteeState||granteeState.blocked===true||!g.eligibleMemberStates.includes(granteeState.state)){
@@ -130,7 +137,7 @@ function f4MemberGrantDelegationInterface_() {
    origin:g.grantKind==='ADVISOR_DELEGATION'?'ADVISOR_DELEGATION':'EXPLICIT_INDIVIDUAL_GRANT',
    effectiveCapabilities:g.capabilities.slice(),
    effectiveScopes:[grantorFn.scopeKey],
-   expiresAt:Math.min(expiresMs,C.civilStart(C.nextDay(grantorFn.endDatePlanned)),C.civilStart(C.nextDay(granteeFn.endDatePlanned)))
+   expiresAt:Math.min(expiresMs,grantorEndExcl,granteeEndExcl)
   };
  }
 

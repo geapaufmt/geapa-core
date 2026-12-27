@@ -1,6 +1,6 @@
 // Administrative directory. This is not the public members directory or a grant
 // of MEMBERS_CASE_READ. All classification and field selection stay in Core.
-function f4PeopleDirectory_({config,identity,clock=Date.now,auditClock=clock}) {
+function f4PeopleDirectory_({config,identity,clock=Date.now,auditClock=clock,compareSink=null}) {
  const C=f4Core_(),K=f4MemberAuthzContracts_(),N=K.need,A=f4MemberAuthz_(),F=f4Firestore_(),db=F.connect(config);
  const routes=['/admin/pessoas','/admin/pessoas/detalhe','/admin/pessoas/rga','/admin/pessoas/historico-minimo'],cap='PEOPLE_DIRECTORY_READ';
  const fields=['idPessoa','displayLabel','state','categories','functions','relations','academicSummary','rga'];
@@ -11,6 +11,10 @@ function f4PeopleDirectory_({config,identity,clock=Date.now,auditClock=clock}) {
  const norm=s=>String(s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim();
  const semRe=/^(19\d{2}|20\d{2}|2100)\/([12])$/;
  const todayCuiaba=now=>Utilities.formatDate(new Date(now),'America/Cuiaba','yyyy-MM-dd');
+ function emitCompare(entry){
+  if(typeof compareSink!=='function'||!entry||typeof f4PeopleDirectoryControl_!=='function')return;
+  try{compareSink(f4PeopleDirectoryControl_().sanitizeComparison(entry));}catch{}
+ }
  function isBoardActor(a){
   if(a.actor?.source?.id&&a.actor?.source?.syntheticPersonIds)return true;
   if(a.sources?.some(s=>s.syntheticPersonIds))return true;
@@ -118,14 +122,7 @@ function f4PeopleDirectory_({config,identity,clock=Date.now,auditClock=clock}) {
    .filter(f=>sources.some(p=>p.actorSelector.roleKey===f.roleKey&&p.actorSelector.group===f.group&&p.actorSelector.actorScope===f.scopeKey))
    .map(f=>actor.actor.M.interval(f.startDate,f.endDateReal||f.endDatePlanned).z)
    .filter(z=>z>now);
-  const legacyRes={actor,sources,ids:visible,masks,canReadDynamic,canReadP7aDynamic,dynamicMask,canReadHistoricalMinimum:false,historicalMinimumMask:[],historicalMinimumOrigin:null,sourceMode:'LEGACY',expiresAt:Math.min(identity.expiresAt,C.ms(actor.state.validUntil),C.ms(actor.derived.state.validUntil),...sources.map(p=>C.ms(p.expiresAt)),...fnEnds)};
-  if(rawCtrl&&rawCtrl.mode==='COMPARE'&&typeof f4PeopleDirectoryControl_==='function'){
-   try{
-    legacyRes.shadowComparison=f4PeopleDirectoryControl_().compareAccess(get,config,identity,now,legacyRes,rawCtrl,{route:'/admin/pessoas',targetState:'MEMBRO_EFETIVO'});
-   }catch(e){
-    legacyRes.shadowComparison={status:'EVALUATION_ERROR',errorCode:e?.code||'ACCESS_REVOKED',realAccessUnaffected:true};
-   }
-  }
+  const legacyRes={actor,sources,ids:visible,masks,canReadDynamic,canReadP7aDynamic,dynamicMask,canReadHistoricalMinimum:false,historicalMinimumMask:[],historicalMinimumOrigin:null,sourceMode:'LEGACY',rawDirectoryControl:rawCtrl||null,expiresAt:Math.min(identity.expiresAt,C.ms(actor.state.validUntil),C.ms(actor.derived.state.validUntil),...sources.map(p=>C.ms(p.expiresAt)),...fnEnds)};
   return legacyRes;
  }
  function discoverByStates(states){
@@ -224,13 +221,33 @@ function f4PeopleDirectory_({config,identity,clock=Date.now,auditClock=clock}) {
   N(justification.length>=10&&justification.length<=240,'COMMAND_PAYLOAD_INVALID');
   N(!/\b\d{3}\.\d{3}\.\d{3}-\d{2}\b/.test(justification),'PRIVACY_PII_PROHIBITED');
   return db.transaction(tx=>{
-   const now=clock(),get=q=>tx.get(q).data(),a=access(get,now);
-   N(isBoardActor(a),'ACCESS_REVOKED');
-   const isDevSynthetic=a.sources.some(s=>s.syntheticPersonIds?.includes(p.personId));
-   N(isDevSynthetic||a.canReadP7aDynamic,'ACCESS_REVOKED');
+   const now=clock(),get=q=>tx.get(q).data();
+   let a;
+   try{
+    a=access(get,now);
+    N(isBoardActor(a),'ACCESS_REVOKED');
+    const isDevSynthetic=a.sources.some(s=>s.syntheticPersonIds?.includes(p.personId));
+    N(isDevSynthetic||a.canReadP7aDynamic,'ACCESS_REVOKED');
+   }catch(err){
+    const rc=get('peopleDirectoryControl/current');
+    if(rc&&rc.mode==='COMPARE'&&typeof f4PeopleDirectoryControl_==='function'){
+     emitCompare(f4PeopleDirectoryControl_().compareAccess(get,config,identity,now,null,rc,{route:routes[2],actorOnly:true,coverageLimit:'TARGET_RGA_NOT_READ_ON_LEGACY_DENIAL'}));
+    }
+    throw err;
+   }
    // Static allowedPersons NEVER grant /admin/pessoas/rga; target MUST be an active, unblocked member.
    const x=general(get,p.personId,a,now,true);
-   N(x&&x.activeMember===true&&x.mask.includes('rga'),'ACCESS_REVOKED');
+   if(!x||x.activeMember!==true||!x.mask.includes('rga')){
+    if(a.rawDirectoryControl?.mode==='COMPARE'&&typeof f4PeopleDirectoryControl_==='function'){
+     emitCompare(f4PeopleDirectoryControl_().compareAccess(get,config,identity,now,a,a.rawDirectoryControl,{route:routes[2],actorOnly:true,coverageLimit:'TARGET_RGA_NOT_READ_ON_LEGACY_DENIAL'}));
+    }
+    N(false,'ACCESS_REVOKED');
+   }
+   if(a.rawDirectoryControl?.mode==='COMPARE'&&typeof f4PeopleDirectoryControl_==='function'){
+    try{
+     emitCompare(f4PeopleDirectoryControl_().compareAccess(get,config,identity,now,a,a.rawDirectoryControl,{route:routes[2],targetState:x.derived.state.state,targetBlocked:x.derived.state.blocked===true,targetInStaticList:false,targetOrigin:'DYNAMIC'}));
+    }catch{}
+   }
    const counterId='PCR_'+C.hash({uid:identity.uid,env:config.environment}).slice(0,32);
    const counterPath='memberCadastralReadCounters/'+counterId;
    const prevCounter=get(counterPath);
@@ -261,7 +278,7 @@ function f4PeopleDirectory_({config,identity,clock=Date.now,auditClock=clock}) {
     return s.targets?.commandScopes?.includes('PEOPLE_DIRECTORY_CURRENT_MEMBERS')===true;
    });
    N(source,'ACCESS_REVOKED');
-   const actorRoleKey=source.syntheticPersonIds?'DEV_SYNTHETIC_GRANT':((source.kind==='ROLE_CATALOG'||source.kind==='SECTORAL_POLICY')?(a.matchedRoles?.[0]?.roleKey||source.actorSelector?.roleKey||'DIRETORIA'):(source.actorSelector?.roleKey||'DIRETORIA'));
+   const actorRoleKey=source.syntheticPersonIds?'DEV_SYNTHETIC_GRANT':((source.kind==='ROLE_CATALOG'||source.kind==='SECTORAL_POLICY')?(a.p7aAuthorizingRoleKey||a.matchedRoles?.[0]?.roleKey||source.actorSelector?.roleKey||'DIRETORIA'):(source.actorSelector?.roleKey||'DIRETORIA'));
    tx.set(counterPath,{schemaVersion:'member-cadastral-read-counter-v1',id:counterId,uid:identity.uid,revision:nextCounterRevision,windowStart,readCount:nextReads,cpfRevealCount:prevReveals,updatedAt:F.Timestamp.fromMillis(auditAt)});
    tx.set(auditPath,{schemaVersion:'member-rga-read-v1',actorUid:identity.uid,actorPersonId:a.actor.binding.idPessoa,actorRoleKey,targetPersonId:p.personId,purpose:p.purpose,justification,authorizationSource:source.id,authorizationRevision:source.revision,result:'ALLOWED',createdAt:F.Timestamp.fromMillis(auditAt)});
    return {ok:true,data:{schemaVersion:'people-rga-detail-v1',idPessoa:p.personId,...(person?.institutionalCode?{institutionalCode:person.institutionalCode}:{}),rga:rawRga,rgaPurged,academicIdLabel:acadMeta.label,academicIdMeta:acadMeta,purpose:p.purpose,allowedPurposes:RGA_PURPOSES,legalBasis:'POLITICA_INTERNA_V2_2_ART_10_PAR_3',notice:'Consulta pontual de '+acadMeta.label+' autorizada para finalidade institucional específica e registrada em auditoria.'},validUntil:a.expiresAt};
@@ -282,6 +299,11 @@ function f4PeopleDirectory_({config,identity,clock=Date.now,auditClock=clock}) {
   else{N(typeof p.query==='string'&&p.query.length<=80&&['','EGRESSO','DESLIGADO'].includes(p.state)&&Number.isInteger(p.page)&&p.page>=1&&p.page<=250&&[10,25,50].includes(p.pageSize),'COMMAND_PAYLOAD_INVALID');}
   return db.transaction(tx=>{
    const now=clock(),get=q=>tx.get(q).data(),rawCtrl=get('peopleDirectoryControl/current');
+   if(rawCtrl&&rawCtrl.mode==='COMPARE'&&typeof f4PeopleDirectoryControl_==='function'){
+    try{
+     emitCompare(f4PeopleDirectoryControl_().compareAccess(get,config,identity,now,null,rawCtrl,{route:routes[3],actorOnly:true,coverageLimit:'HISTORICAL_TARGETS_NOT_READ_IN_COMPARE'}));
+    }catch{}
+   }
    N(rawCtrl&&rawCtrl.mode==='SECTORAL'&&rawCtrl.historicalMinimumEnabled===true,'ACCESS_REVOKED');
    const a=access(get,now);
    N(a.sourceMode==='SECTORAL'&&a.canReadHistoricalMinimum===true,'ACCESS_REVOKED');
@@ -313,8 +335,10 @@ function f4PeopleDirectory_({config,identity,clock=Date.now,auditClock=clock}) {
     const rawPortal=get('memberPortalProfiles/'+id);
     const social=typeof rawPortal?.socialName==='string'?rawPortal.socialName.trim():'';
     const linkRows=M.rows(docs,'memberLinks');
-    const fnRows=M.rows(docs,'memberFunctions');
     const categories=d.state.state==='EGRESSO'?['EGRESS']:['FORMER_MEMBER'];
+    // Consolidate exercised functions via canonical occupation/tenure presentation:
+    // excludes cancelled v3/v4 segments from effective exercise without deleting/rewriting Firestore rows.
+    const histTenures=histMask.includes('functions')?f4MemberTenurePresentation_(docs,id,d,now).tenures:[];
     // Strictly minimum historical DTO (Decision 15):
     // ZERO contactEmail, ZERO phone, ZERO CPF/cpfMasked, ZERO RGA, ZERO academicSummary, ZERO exit/dismissal reason.
     const item={
@@ -324,7 +348,7 @@ function f4PeopleDirectory_({config,identity,clock=Date.now,auditClock=clock}) {
      state:d.state.state,
      ...(histMask.includes('categories')?{categories}:{}),
      ...(histMask.includes('periods')?{periods:linkRows.map(v=>({type:v.type,startDate:v.startDate,endDate:v.endDate})).sort((x,y)=>y.startDate.localeCompare(x.startDate))}:{}),
-     ...(histMask.includes('functions')?{functions:fnRows.map(v=>{const role=docs['memberRoleCatalog/'+v.idCargo];return {roleKey:role?.roleKey||v.idCargo,group:role?.group||null,boardId:v.idDiretoria,startDate:v.startDate,endDate:v.endDateReal||v.endDatePlanned};}).sort((x,y)=>y.startDate.localeCompare(x.startDate))}:{})
+     ...(histMask.includes('functions')?{functions:histTenures.map(t=>({roleKey:t.roleKey,group:t.group,boardId:t.idDiretoria,startDate:t.startDate,endDate:t.endDate})).sort((x,y)=>y.startDate.localeCompare(x.startDate))}:{})
     };
     rows.push(item);
    }
@@ -383,10 +407,38 @@ function f4PeopleDirectory_({config,identity,clock=Date.now,auditClock=clock}) {
    N(p.snapshot===undefined||typeof p.snapshot==='string'&&/^[a-f0-9]{64}$/.test(p.snapshot),'COMMAND_PAYLOAD_INVALID');
   }else N(C.id(p.personId),'COMMAND_PAYLOAD_INVALID');
   return db.transaction(tx=>{
-   const now=clock(),get=q=>tx.get(q).data(),a=access(get,now),fence=get('portalReaderResourceFences/members_operations')?.revision||0;
+   const now=clock(),get=q=>tx.get(q).data(),fence=get('portalReaderResourceFences/members_operations')?.revision||0;
+   let a;
+   try{
+    a=access(get,now);
+   }catch(err){
+    const rc=get('peopleDirectoryControl/current');
+    if(rc&&rc.mode==='COMPARE'&&typeof f4PeopleDirectoryControl_==='function'){
+     emitCompare(f4PeopleDirectoryControl_().compareAccess(get,config,identity,now,null,rc,{route:input.route,actorOnly:true,coverageLimit:'TARGET_COHORT_NOT_READ_ON_LEGACY_DENIAL'}));
+    }
+    throw err;
+   }
    if(input.route===routes[1]){
     const isStatic=a.ids.includes(p.personId);
-    N(isStatic||a.canReadDynamic,'ACCESS_REVOKED');const x=general(get,p.personId,a,now,!isStatic);N(x,isStatic?'RESOURCE_NOT_FOUND':'ACCESS_REVOKED');
+    if(!isStatic&&!a.canReadDynamic){
+     if(a.rawDirectoryControl?.mode==='COMPARE'&&typeof f4PeopleDirectoryControl_==='function'){
+      emitCompare(f4PeopleDirectoryControl_().compareAccess(get,config,identity,now,a,a.rawDirectoryControl,{route:routes[1],actorOnly:true,coverageLimit:'TARGET_DETAIL_NOT_READ_ON_LEGACY_DENIAL'}));
+     }
+     N(false,'ACCESS_REVOKED');
+    }
+    const x=general(get,p.personId,a,now,!isStatic);
+    if(!x){
+     if(a.rawDirectoryControl?.mode==='COMPARE'&&typeof f4PeopleDirectoryControl_==='function'){
+      emitCompare(f4PeopleDirectoryControl_().compareAccess(get,config,identity,now,a,a.rawDirectoryControl,{route:routes[1],actorOnly:true,coverageLimit:'TARGET_DETAIL_NOT_READ_ON_LEGACY_DENIAL'}));
+     }
+     N(false,isStatic?'RESOURCE_NOT_FOUND':'ACCESS_REVOKED');
+    }
+    if(a.rawDirectoryControl?.mode==='COMPARE'&&typeof f4PeopleDirectoryControl_==='function'){
+     try{
+      const origin=isStatic?(x.activeMember&&a.canReadDynamic?'DYNAMIC_AND_STATIC':'STATIC_ONLY'):'DYNAMIC';
+      emitCompare(f4PeopleDirectoryControl_().compareAccess(get,config,identity,now,a,a.rawDirectoryControl,{route:routes[1],targetState:x.derived.state.state,targetBlocked:x.derived.state.blocked===true,targetInStaticList:origin==='STATIC_ONLY',targetOrigin:origin,legacyFields:x.mask}));
+     }catch{}
+    }
     // History is institutional data too; it needs its own explicit field mask.
     const mask=x.mask,detail={...x.dto};
     const responsibleByFnId={};
@@ -413,7 +465,7 @@ function f4PeopleDirectory_({config,identity,clock=Date.now,auditClock=clock}) {
      detail.entryDate=ingressDates[0]||linkStartDates[0]||null;
      detail.history={
       links:linkRows.map(v=>({id:v.id,type:v.type,startDate:v.startDate,endDate:v.endDate})).sort((a,b)=>b.startDate.localeCompare(a.startDate)||a.id.localeCompare(b.id)),
-      functions:x.target.M.rows(x.target.d,'memberFunctions').map(v=>{
+      functions:x.target.M.rows(x.target.d,'memberFunctions').filter(f4MemberOccupations_().active).map(v=>{
        const role=x.target.d['memberRoleCatalog/'+v.idCargo],board=x.target.d['memberGovernanceBoards/'+v.idDiretoria];
        return {id:v.id,roleKey:role.roleKey,group:role.group,boardId:v.idDiretoria,boardName:board?.name||v.idDiretoria,startDate:v.startDate,endDate:v.endDateReal||v.endDatePlanned,...(responsibleByFnId[v.id]?{responsibleDirectorName:responsibleByFnId[v.id]}:{})};
       }).sort((a,b)=>b.startDate.localeCompare(a.startDate)||a.id.localeCompare(b.id)),
@@ -444,6 +496,26 @@ function f4PeopleDirectory_({config,identity,clock=Date.now,auditClock=clock}) {
    const academicIds=includeAcademic?new Set(isDevSynthetic?allIds:discoveredIds):null;
    if(allIds.length)prefetch(tx,allIds,staticSet,academicIds);
    const resolved=allIds.map(id=>general(get,id,a,now,!staticSet.has(id))).filter(Boolean),all=resolved.map(x=>x.dto);
+   if(a.rawDirectoryControl?.mode==='COMPARE'&&typeof f4PeopleDirectoryControl_==='function'){
+    try{
+     const bucketMap=new Map();
+     for(const x of resolved){
+      const id=x.dto.idPessoa,inStatic=staticSet.has(id),origin=inStatic?(x.activeMember&&a.canReadDynamic?'DYNAMIC_AND_STATIC':'STATIC_ONLY'):'DYNAMIC';
+      const st=x.derived.state.state,blk=x.derived.state.blocked===true;
+      const key=st+'|'+blk+'|'+origin+'|'+x.mask.slice().sort().join(',');
+      const b=bucketMap.get(key)||{targetState:st,targetBlocked:blk,origin,legacyFields:x.mask.slice(),count:0};
+      b.count+=1;
+      bucketMap.set(key,b);
+     }
+     const buckets=[...bucketMap.values()];
+     if(buckets.length){
+      const batch=f4PeopleDirectoryControl_().compareBatch(get,config,identity,now,a,a.rawDirectoryControl,routes[0],buckets);
+      for(const r of batch.results)emitCompare(r);
+     }else{
+      emitCompare(f4PeopleDirectoryControl_().compareAccess(get,config,identity,now,a,a.rawDirectoryControl,{route:routes[0],actorOnly:true,coverageLimit:'EMPTY_COHORT'}));
+     }
+    }catch{}
+   }
    const maskEvery=field=>resolved.length?resolved.every(x=>x.mask.includes(field)):a.dynamicMask.includes(field);
    N((!p.category||maskEvery('categories'))&&(!p.state||maskEvery('state'))&&(!p.role||maskEvery('functions')),'ACCESS_REVOKED');
    const snapshot=K.digest({uid:identity.uid,sources:a.sources,actorRevision:a.actor.actor.h.revision,subject:a.actor.subject.authzEpoch,authority:a.actor.control,rows:all,fence});

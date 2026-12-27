@@ -156,6 +156,8 @@ function f4PeopleDirectoryControl_() {
    historicalMinimumMask,
    historicalMinimumOrigin,
    historicalRoleKey,
+   activeAuthorizingRoleKey:matchedRoles[0]?.roleKey||null,
+   p7aAuthorizingRoleKey:canReadP7aDynamic?(matchedRoles[0]?.roleKey||null):null,
    viceSubstituted,
    matchedRoles,
    expiresAt:Math.min(deadline,...fnEnds),
@@ -166,59 +168,234 @@ function f4PeopleDirectoryControl_() {
   };
  }
 
- // Compare legacy and proposed decisions strictly independently (no permission union, no private values logged).
+ // Independent expected-outcome matrix decoupled from the Firestore catalog document being evaluated.
+ // Prevents a misconfigured or tampered catalog from self-validating improper gains/losses as "intended".
+ const EXPECTED_DIRECTIVE_ROLES_9=Object.freeze([
+  'PRESIDENTE','VICE_PRESIDENTE','DIRETOR_ADMINISTRATIVO','DIRETOR_RECURSOS_HUMANOS',
+  'DIRETOR_FINANCEIRO','TESOUREIRO','DIRETOR_COMUNICACAO','DIRETOR_EXTENSAO','DIRETOR_TEMPORARIO'
+ ]);
+ const EXPECTED_BASE_7=Object.freeze(['idPessoa','displayLabel','state','categories','functions','relations','history']);
+ const EXPECTED_P7A_2=Object.freeze(['academicSummary','rga']);
+ const EXPECTED_HIST_7=Object.freeze(['idPessoa','displayLabel','institutionalCode','state','categories','functions','periods']);
+ const EXPECTED_HIST_ROLES=Object.freeze(['PRESIDENTE','DIRETOR_ADMINISTRATIVO']);
+
+ function expectedOutcome(ctx){
+  const route=ctx.route;
+  const roleKeys=Array.isArray(ctx.actorRoleKeys)?ctx.actorRoleKeys:(ctx.actorRoleKey?[ctx.actorRoleKey]:[]);
+  const actorActive=ctx.actorActive!==false;
+  const p7aEnabled=ctx.p7aEnabled===true;
+  const historicalMinimumEnabled=ctx.historicalMinimumEnabled===true;
+  const viceSubstituted=ctx.viceSubstituted===true;
+  const targetState=ctx.targetState;
+  const targetBlocked=ctx.targetBlocked===true;
+  const tempScopeValid=ctx.tempScopeValid!==false;
+  const activeTarget=(targetState==='MEMBRO_EFETIVO'||targetState==='MEMBRO_INGRESSANTE')&&!targetBlocked;
+  const historicalTarget=targetState==='EGRESSO'||targetState==='DESLIGADO';
+  const eligibleRole=actorActive&&roleKeys.some(rk=>EXPECTED_DIRECTIVE_ROLES_9.includes(rk)&&(rk!=='DIRETOR_TEMPORARIO'||tempScopeValid));
+  if(route==='/admin/pessoas/historico-minimo'){
+   if(!historicalTarget)return {allowed:false,fields:[],validTarget:false};
+   const histRole=actorActive&&roleKeys.some(rk=>EXPECTED_HIST_ROLES.includes(rk)||(rk==='VICE_PRESIDENTE'&&viceSubstituted));
+   return {allowed:Boolean(historicalMinimumEnabled&&histRole),fields:historicalMinimumEnabled&&histRole?EXPECTED_HIST_7.slice():[],validTarget:true};
+  }
+  if(route==='/admin/pessoas/rga'){
+   const ok=Boolean(eligibleRole&&activeTarget&&p7aEnabled);
+   return {allowed:ok,fields:ok?['idPessoa','rga']:[],validTarget:activeTarget};
+  }
+  const ok=Boolean(eligibleRole&&activeTarget);
+  const fields=ok?(p7aEnabled?[...EXPECTED_BASE_7,...EXPECTED_P7A_2]:EXPECTED_BASE_7.slice()):[];
+  return {allowed:ok,fields,validTarget:activeTarget};
+ }
+
+ function classifyDivergence({route,targetState,targetBlocked,targetInStaticList,legacyAllowed,legacyFields,proposedAllowed,proposedFields,expected}){
+  const legSet=new Set(legacyFields||[]),propSet=new Set(proposedFields||[]),expSet=new Set(expected.fields||[]);
+  const addedFields=[...propSet].filter(f=>!legSet.has(f)).sort();
+  const removedFields=[...legSet].filter(f=>!propSet.has(f)).sort();
+  const unexpectedAddedFields=[...propSet].filter(f=>!expSet.has(f)).sort();
+  const unexpectedRemovedFields=[...expSet].filter(f=>!propSet.has(f)).sort();
+  const activeTarget=(targetState==='MEMBRO_EFETIVO'||targetState==='MEMBRO_INGRESSANTE')&&!targetBlocked;
+  const isHistoricalRoute=route==='/admin/pessoas/historico-minimo';
+
+  // Priority 1: compare proposed against the INDEPENDENT expected-outcome matrix first.
+  if(proposedAllowed&&!expected.allowed){
+   return {divergenceClass:'UNEXPECTED_GAIN',reason:'Ganho indevido em relação à matriz esperada independente.',addedFields,removedFields,unexpectedAddedFields,unexpectedRemovedFields};
+  }
+  if(!proposedAllowed&&expected.allowed){
+   return {divergenceClass:'UNEXPECTED_LOSS',reason:'Perda indevida em relação à matriz esperada independente.',addedFields,removedFields,unexpectedAddedFields,unexpectedRemovedFields};
+  }
+  if(unexpectedAddedFields.length>0){
+   return {divergenceClass:'UNEXPECTED_FIELD_GAIN',reason:'Campo excedente fora da máscara esperada independente.',addedFields,removedFields,unexpectedAddedFields,unexpectedRemovedFields};
+  }
+  if(unexpectedRemovedFields.length>0){
+   return {divergenceClass:'UNEXPECTED_FIELD_LOSS',reason:'Campo esperado ausente na máscara proposta.',addedFields,removedFields,unexpectedAddedFields,unexpectedRemovedFields};
+  }
+
+  // Priority 2: proposed matches expected matrix; now explain differences vs LEGACY.
+  if(isHistoricalRoute){
+   if(!legacyAllowed&&proposedAllowed){
+    return {divergenceClass:'INTENDED_DECISION_15',reason:'Decisão 15: histórico mínimo auditado habilitado exclusivamente para Administração/Presidência (ou substituição formal do Vice).',addedFields,removedFields,unexpectedAddedFields,unexpectedRemovedFields};
+   }
+   return {divergenceClass:legacyAllowed===proposedAllowed&&!addedFields.length&&!removedFields.length?'MATCH':'INTENDED_RESTRICTION',reason:'Decisão 15 consistente com a matriz esperada.',addedFields,removedFields,unexpectedAddedFields,unexpectedRemovedFields};
+  }
+  if(!activeTarget&&legacyAllowed&&!proposedAllowed&&targetInStaticList){
+   return {divergenceClass:'INTENDED_DECISION_15',reason:'Decisão 15 / DIV-23: remoção de acesso legado via lista estática allowedPersons para alvo não ativo.',addedFields,removedFields,unexpectedAddedFields,unexpectedRemovedFields};
+  }
+  if(!legacyAllowed&&proposedAllowed){
+   return {divergenceClass:'INTENDED_ROLE_COVERAGE',reason:'Cobertura explícita do cargo conforme matriz esperada independente.',addedFields,removedFields,unexpectedAddedFields,unexpectedRemovedFields};
+  }
+  if(legacyAllowed&&!proposedAllowed){
+   return {divergenceClass:'INTENDED_RESTRICTION',reason:'Restrição prevista pela matriz esperada independente.',addedFields,removedFields,unexpectedAddedFields,unexpectedRemovedFields};
+  }
+  if(addedFields.length||removedFields.length){
+   return {divergenceClass:'INTENDED_MASK_CHANGE',reason:'Ajuste de máscara aderente à matriz esperada independente.',addedFields,removedFields,unexpectedAddedFields,unexpectedRemovedFields};
+  }
+  return {divergenceClass:'MATCH',reason:'Acesso e campos equivalentes entre modelo legado, controle setorial e matriz esperada.',addedFields,removedFields,unexpectedAddedFields,unexpectedRemovedFields};
+ }
+
+ function isNormalDenialCode(code){
+  return ['ACCESS_REVOKED','M13_AUTHZ_DENIED','PILOT_DISABLED','SCOPE_INVALID','RESOURCE_NOT_FOUND'].includes(code);
+ }
+
+ // Strict sanitizer: strips personal IDs, target IDs, field values, attachments, and free-text justifications.
+ function sanitizeComparison(entry){
+  if(!entry||typeof entry!=='object')return null;
+  return {
+   route:typeof entry.route==='string'?entry.route:null,
+   actorRoleKey:typeof entry.actorRoleKey==='string'?entry.actorRoleKey:null,
+   targetCategory:typeof entry.targetCategory==='string'?entry.targetCategory:(typeof entry.targetState==='string'?entry.targetState:'UNSPECIFIED'),
+   targetOrigin:typeof entry.targetOrigin==='string'?entry.targetOrigin:null,
+   targetCount:Number.isInteger(entry.targetCount)&&entry.targetCount>=0?entry.targetCount:1,
+   outcomeKind:entry.outcomeKind||'COMPARED',
+   legacyAllowed:typeof entry.legacyAllowed==='boolean'?entry.legacyAllowed:null,
+   proposedAllowed:typeof entry.proposedAllowed==='boolean'?entry.proposedAllowed:null,
+   addedFields:Array.isArray(entry.addedFields)?entry.addedFields.slice():[],
+   removedFields:Array.isArray(entry.removedFields)?entry.removedFields.slice():[],
+   divergenceClass:entry.divergenceClass||'MATCH',
+   errorCode:typeof entry.errorCode==='string'?entry.errorCode:null,
+   coverageLimit:typeof entry.coverageLimit==='string'?entry.coverageLimit:null,
+   realAccessUnaffected:true
+  };
+ }
+
+ function summarizeComparisons(entries){
+  const map=new Map();
+  for(const raw of entries||[]){
+   const s=sanitizeComparison(raw);
+   if(!s)continue;
+   const key=JSON.stringify([s.route,s.actorRoleKey,s.targetCategory,s.outcomeKind,s.divergenceClass]);
+   const prev=map.get(key)||{route:s.route,actorRoleKey:s.actorRoleKey,targetCategory:s.targetCategory,outcomeKind:s.outcomeKind,divergenceClass:s.divergenceClass,operations:0,targetItems:0};
+   prev.operations+=1;
+   prev.targetItems+=s.targetCount;
+   map.set(key,prev);
+  }
+  return [...map.values()].sort((a,b)=>String(a.route).localeCompare(String(b.route))||String(a.actorRoleKey).localeCompare(String(b.actorRoleKey))||String(a.divergenceClass).localeCompare(String(b.divergenceClass)));
+ }
+
+ // Evaluate proposed decision against legacy + independent expected-outcome matrix.
+ // Supports optional precomputed `proposedResult` (used by compareBatch to avoid extra Firestore reads).
  function compareAccess(get,config,identity,now,legacyAccess,rawCtrl,opts={}){
-  const route=opts.route||'/admin/pessoas';
-  const targetState=opts.targetState||'MEMBRO_EFETIVO';
+  const route=opts.route;
+  N(typeof route==='string'&&route.length>0,'COMMAND_PAYLOAD_INVALID');
+  const actorOnly=opts.actorOnly===true;
+  const targetState=actorOnly?null:opts.targetState;
+  const targetBlocked=opts.targetBlocked===true;
   const targetInStaticList=opts.targetInStaticList===true;
   const legacyOk=Boolean(legacyAccess&&!legacyAccess.error);
   const legacyRole=legacyAccess?.sources?.[0]?.actorSelector?.roleKey||legacyAccess?.matchedRoles?.[0]?.roleKey||null;
-  const activeTarget=targetState==='MEMBRO_EFETIVO'||targetState==='MEMBRO_INGRESSANTE';
   const isHistoricalRoute=route==='/admin/pessoas/historico-minimo';
   const isRgaRoute=route==='/admin/pessoas/rga';
+  const targetOrigin=opts.targetOrigin||(targetInStaticList?'STATIC_ONLY':'DYNAMIC');
 
+  if(!actorOnly&&typeof targetState!=='string'){
+   return sanitizeComparison({
+    route,actorRoleKey:legacyRole,targetCategory:'NOT_EVALUATED',targetOrigin,targetCount:0,
+    outcomeKind:'NOT_EVALUATED_SAFE_LIMIT',legacyAllowed:legacyOk,proposedAllowed:null,
+    divergenceClass:'NOT_EVALUATED_SAFE_LIMIT',coverageLimit:opts.coverageLimit||'MISSING_TARGET_STATE',realAccessUnaffected:true
+   });
+  }
+  if(isHistoricalRoute&&!actorOnly&&targetState!=='EGRESSO'&&targetState!=='DESLIGADO'){
+   return {
+    status:'NOT_EVALUATED_SAFE_LIMIT',outcomeKind:'NOT_EVALUATED_SAFE_LIMIT',
+    route,actorRoleKey:legacyRole,targetState,targetCategory:targetState,targetOrigin,targetInStaticList,
+    legacyAllowed:false,proposedAllowed:null,addedFields:[],removedFields:[],
+    divergenceClass:'NOT_EVALUATED_SAFE_LIMIT',coverageLimit:'HISTORICAL_ROUTE_EGRESSO_DESLIGADO_ONLY',
+    realAccessUnaffected:true,reason:'Rota de histórico mínimo aplica-se exclusivamente a EGRESSO e DESLIGADO.'
+   };
+  }
+
+  const activeTarget=Boolean(!actorOnly&&(targetState==='MEMBRO_EFETIVO'||targetState==='MEMBRO_INGRESSANTE')&&!targetBlocked);
   let legacyAllowed=false,legacyFields=[];
-  if(legacyOk){
+  if(legacyOk&&!actorOnly){
    if(isHistoricalRoute){
-    legacyAllowed=false;
-    legacyFields=[];
+    legacyAllowed=false;legacyFields=[];
    }else if(isRgaRoute){
     legacyAllowed=Boolean(activeTarget&&legacyAccess.canReadP7aDynamic&&legacyAccess.dynamicMask?.includes('rga'));
     legacyFields=legacyAllowed?['idPessoa','rga']:[];
+   }else if(Array.isArray(opts.legacyFields)){
+    legacyFields=opts.legacyFields.slice();
+    legacyAllowed=legacyFields.includes('idPessoa')&&legacyFields.includes('displayLabel');
    }else{
     legacyFields=activeTarget?(legacyAccess.dynamicMask||[]):((targetInStaticList&&typeof legacyAccess.masks==='function')?legacyAccess.masks(opts.targetId||'__PROBE__',false):[]);
     legacyAllowed=legacyFields.includes('idPessoa')&&legacyFields.includes('displayLabel');
    }
   }
 
-  let proposed=null;
-  try{
-   const actor=legacyAccess?.actor||f4MemberAuthz_().identify(get,identity.uid,now);
-   proposed=evaluateProposedAccess(get,config,actor,rawCtrl,now,{identityExpiresAt:identity.expiresAt});
-  }catch(e){
+  let proposed=opts.proposedResult||null;
+  if(!proposed){
+   try{
+    const actor=legacyAccess?.actor||f4MemberAuthz_().identify(get,identity.uid,now);
+    proposed=evaluateProposedAccess(get,config,actor,rawCtrl,now,{identityExpiresAt:identity.expiresAt});
+   }catch(e){
+    const code=e?.code||'ACCESS_REVOKED';
+    const isDenial=isNormalDenialCode(code);
+    if(isDenial){
+     // Normal authorization denial on proposed side (e.g., non-director or ended role) — NOT a config error!
+     const expDenied=actorOnly?{allowed:false,fields:[]}:expectedOutcome({
+      route,actorRoleKey:legacyRole,actorRoleKeys:legacyRole?[legacyRole]:[],actorActive:false,
+      targetState,targetBlocked,p7aEnabled:rawCtrl?.p7aEnabled===true,historicalMinimumEnabled:rawCtrl?.historicalMinimumEnabled===true
+     });
+     const div=actorOnly
+      ?{divergenceClass:'NOT_EVALUATED_SAFE_LIMIT',reason:'Recusa normal sem alvo seguro para leitura.',addedFields:[],removedFields:[],unexpectedAddedFields:[],unexpectedRemovedFields:[]}
+      :classifyDivergence({route,targetState,targetBlocked,targetInStaticList,legacyAllowed,legacyFields,proposedAllowed:false,proposedFields:[],expected:expDenied});
+     return {
+      status:'NORMAL_DENIAL',outcomeKind:'NORMAL_DENIAL',errorCode:code,
+      route,actorRoleKey:legacyRole,targetState,targetCategory:targetState||'ACTOR_ONLY',targetOrigin,targetInStaticList,
+      legacyAllowed:actorOnly?false:legacyAllowed,proposedAllowed:false,proposedDecision:'DENIED',
+      addedFields:div.addedFields,removedFields:div.removedFields,
+      unexpectedAddedFields:div.unexpectedAddedFields,unexpectedRemovedFields:div.unexpectedRemovedFields,
+      divergenceClass:div.divergenceClass,coverageLimit:actorOnly?(opts.coverageLimit||'TARGET_COHORT_NOT_READ_ON_LEGACY_DENIAL'):null,
+      realAccessUnaffected:true,foundation:'SHADOW_COMPARE_ISOLATED',reason:div.reason
+     };
+    }
+    return {
+     status:'EVALUATION_ERROR',outcomeKind:'CONFIG_OR_EXECUTION_ERROR',errorCode:code,
+     route,actorRoleKey:legacyRole,targetState,targetCategory:targetState||'ACTOR_ONLY',targetOrigin,targetInStaticList,
+     legacyAllowed:actorOnly?false:legacyAllowed,proposedAllowed:null,proposedDecision:'EVALUATION_ERROR',
+     addedFields:[],removedFields:[],divergenceClass:'EVALUATION_ERROR',
+     realAccessUnaffected:true,foundation:'SHADOW_COMPARE_ISOLATED',
+     reason:'Falha de configuração/execução ao avaliar peopleDirectoryControl/current; acesso real preservado no modelo legado.'
+    };
+   }
+  }
+
+  // Handle actor-only mode (legacy denied; zero restricted target reads performed).
+  if(actorOnly){
    return {
-    status:'EVALUATION_ERROR',
-    errorCode:e?.code||'ACCESS_REVOKED',
-    route,
-    actorRoleKey:legacyRole,
-    targetState,
-    targetInStaticList,
-    legacyAllowed,
-    proposedAllowed:null,
-    proposedDecision:'EVALUATION_ERROR',
-    addedFields:[],
-    removedFields:[],
-    divergenceClass:'EVALUATION_ERROR',
-    realAccessUnaffected:true,
-    foundation:'SHADOW_COMPARE_ISOLATED',
-    reason:'Falha ao avaliar peopleDirectoryControl/current; acesso real preservado no modelo legado.'
+    status:'NOT_EVALUATED_SAFE_LIMIT',outcomeKind:'NOT_EVALUATED_SAFE_LIMIT',
+    route,actorRoleKey:proposed.matchedRoles?.[0]?.roleKey||legacyRole,
+    targetState:null,targetCategory:'ACTOR_ONLY',targetOrigin:'NONE',targetInStaticList:false,
+    legacyAllowed:false,proposedAllowed:null,addedFields:[],removedFields:[],
+    divergenceClass:'NOT_EVALUATED_SAFE_LIMIT',
+    coverageLimit:opts.coverageLimit||'TARGET_COHORT_NOT_READ_ON_LEGACY_DENIAL',
+    realAccessUnaffected:true,foundation:proposed.sources.map(s=>s.kind+':'+s.id).join(','),
+    reason:'Recusa legada preservada; alvo restrito não foi lido para comparação em sombra.'
    };
   }
 
-  const proposedRole=proposed.matchedRoles?.[0]?.roleKey||legacyRole;
+  const proposedRoleKeys=(proposed.matchedRoles||[]).map(r=>r.roleKey);
+  const proposedRole=isHistoricalRoute?(proposed.historicalRoleKey||proposedRoleKeys[0]||legacyRole):(isRgaRoute?(proposed.p7aAuthorizingRoleKey||proposedRoleKeys[0]||legacyRole):(proposed.activeAuthorizingRoleKey||proposedRoleKeys[0]||legacyRole));
   let proposedAllowed=false,proposedFields=[];
   if(isHistoricalRoute){
-   proposedAllowed=Boolean(!activeTarget&&proposed.canReadHistoricalMinimum);
+   proposedAllowed=Boolean(proposed.canReadHistoricalMinimum);
    proposedFields=proposedAllowed?proposed.historicalMinimumMask.slice():[];
   }else if(isRgaRoute){
    proposedAllowed=Boolean(activeTarget&&proposed.canReadP7aDynamic&&proposed.dynamicMask.includes('rga'));
@@ -228,64 +405,78 @@ function f4PeopleDirectoryControl_() {
    proposedAllowed=activeTarget&&proposedFields.includes('idPessoa')&&proposedFields.includes('displayLabel');
   }
 
-  const legSet=new Set(legacyFields),propSet=new Set(proposedFields);
-  const addedFields=[...propSet].filter(f=>!legSet.has(f)).sort();
-  const removedFields=[...legSet].filter(f=>!propSet.has(f)).sort();
-
-  let divergenceClass='MATCH',reason='Acesso e campos equivalentes entre modelo legado e controle setorial.';
-  if(!activeTarget&&isHistoricalRoute){
-   if(!legacyAllowed&&proposedAllowed){
-    divergenceClass='INTENDED_DECISION_15';
-    reason='Decisão 15: histórico mínimo auditado habilitado exclusivamente para Administração/Presidência (ou substituição formal do Vice).';
-   }else if(legacyAllowed!==proposedAllowed||addedFields.length||removedFields.length){
-    divergenceClass='REGRESSION';
-    reason='Divergência inesperada na rota de histórico mínimo.';
-   }
-  }else if(!activeTarget&&!isHistoricalRoute){
-   if(legacyAllowed&&!proposedAllowed&&targetInStaticList){
-    divergenceClass='INTENDED_DECISION_15';
-    reason='Decisão 15 / DIV-23: remoção de acesso legado via lista estática allowedPersons para egressos/desligados na listagem comum.';
-   }else if(legacyAllowed!==proposedAllowed){
-    divergenceClass='REGRESSION';
-    reason='Divergência inesperada para alvo não ativo em rota comum.';
-   }
-  }else if(legacyAllowed!==proposedAllowed){
-   if(!legacyAllowed&&proposedAllowed){
-    divergenceClass='INTENDED_ROLE_COVERAGE';
-    reason='Cobertura explícita do cargo no catálogo versionado (evita ausência de slot em portal.policyIds).';
-   }else{
-    divergenceClass='REGRESSION';
-    reason='Perda de acesso ativo entre modelo legado e modelo proposto.';
-   }
-  }else if(addedFields.length||removedFields.length){
-   divergenceClass='REGRESSION';
-   reason='Diferença de máscara de campos em alvo ativo.';
+  // Optional test override hook for proving UNEXPECTED_GAIN / UNEXPECTED_FIELD_GAIN / UNEXPECTED_LOSS detection.
+  if(opts.proposedOverride){
+   if(typeof opts.proposedOverride.allowed==='boolean')proposedAllowed=opts.proposedOverride.allowed;
+   if(Array.isArray(opts.proposedOverride.fields))proposedFields=opts.proposedOverride.fields.slice();
   }
 
+  const actorRoleKeysForExp=proposedRoleKeys.length?proposedRoleKeys:(legacyRole?[legacyRole]:[]);
+  const exp=expectedOutcome({
+   route,actorRoleKey:proposedRole,actorRoleKeys:actorRoleKeysForExp,actorActive:true,
+   targetState,targetBlocked,
+   p7aEnabled:rawCtrl?.p7aEnabled===true,
+   historicalMinimumEnabled:rawCtrl?.historicalMinimumEnabled===true,
+   viceSubstituted:proposed.viceSubstituted===true,
+   tempScopeValid:opts.tempScopeValid!==false
+  });
+  const div=classifyDivergence({
+   route,targetState,targetBlocked,targetInStaticList,
+   legacyAllowed,legacyFields,proposedAllowed,proposedFields,expected:exp
+  });
+
   return {
-   status:'COMPARED',
-   route,
-   actorRoleKey:proposedRole,
-   targetState,
-   targetInStaticList,
-   legacyAllowed,
-   proposedAllowed,
-   addedFields,
-   removedFields,
-   divergenceClass,
+   status:'COMPARED',outcomeKind:'COMPARED',
+   route,actorRoleKey:proposedRole,targetState,targetCategory:targetState,targetOrigin,targetInStaticList,
+   targetCount:Number.isInteger(opts.targetCount)?opts.targetCount:1,
+   legacyAllowed,proposedAllowed,
+   addedFields:div.addedFields,removedFields:div.removedFields,
+   unexpectedAddedFields:div.unexpectedAddedFields,unexpectedRemovedFields:div.unexpectedRemovedFields,
+   divergenceClass:div.divergenceClass,
    foundation:proposed.sources.map(s=>s.kind+':'+s.id).join(','),
-   reason,
+   reason:div.reason,
    expiresAt:proposed.expiresAt,
    realAccessUnaffected:true,
    dependencies:{
-    controlPath:CONTROL_PATH,
-    controlRevision:proposed.controlRevision,
-    catalogVersionId:rawCtrl?.catalogVersionId||null,
-    route,
-    p7aEnabled:proposed.p7aEnabled,
-    historicalMinimumEnabled:proposed.historicalMinimumEnabled
+    controlPath:CONTROL_PATH,controlRevision:proposed.controlRevision,
+    catalogVersionId:rawCtrl?.catalogVersionId||null,route,
+    p7aEnabled:proposed.p7aEnabled,historicalMinimumEnabled:proposed.historicalMinimumEnabled
    }
   };
+ }
+
+ // Batch shadow comparison for mixed list results: evaluates proposed access ONCE (1 catalog read total,
+ // 0 extra reads per person) and compares inclusion/exclusion & masks per category bucket.
+ function compareBatch(get,config,identity,now,legacyAccess,rawCtrl,route,buckets){
+  let proposed=null,evalErr=null;
+  try{
+   const actor=legacyAccess?.actor||f4MemberAuthz_().identify(get,identity.uid,now);
+   proposed=evaluateProposedAccess(get,config,actor,rawCtrl,now,{identityExpiresAt:identity.expiresAt});
+  }catch(e){
+   evalErr=e;
+  }
+  const results=[];
+  for(const b of buckets||[]){
+   if(evalErr){
+    const code=evalErr?.code||'ACCESS_REVOKED';
+    const isDenial=isNormalDenialCode(code);
+    results.push(sanitizeComparison({
+     route,actorRoleKey:legacyAccess?.sources?.[0]?.actorSelector?.roleKey||null,
+     targetCategory:b.targetState,targetOrigin:b.origin,targetCount:b.count,
+     outcomeKind:isDenial?'NORMAL_DENIAL':'CONFIG_OR_EXECUTION_ERROR',
+     legacyAllowed:true,proposedAllowed:isDenial?false:null,
+     divergenceClass:isDenial?'UNEXPECTED_LOSS':'EVALUATION_ERROR',errorCode:code,realAccessUnaffected:true
+    }));
+   }else{
+    const r=compareAccess(get,config,identity,now,legacyAccess,rawCtrl,{
+     route,targetState:b.targetState,targetBlocked:b.targetBlocked===true,
+     targetInStaticList:b.origin==='STATIC_ONLY',targetOrigin:b.origin,
+     targetCount:b.count,legacyFields:b.legacyFields,proposedResult:proposed
+    });
+    results.push(sanitizeComparison(r));
+   }
+  }
+  return {results,summary:summarizeComparisons(results)};
  }
 
  // Read-only auditor for memberOperationalConfig/portal.policyIds (cap <= 16).
@@ -384,7 +575,11 @@ function f4PeopleDirectoryControl_() {
   VALID_MODES,
   validateControl,
   evaluateProposedAccess,
+  expectedOutcome,
   compareAccess,
+  compareBatch,
+  sanitizeComparison,
+  summarizeComparisons,
   auditPortalPoliciesInventory
  };
 }

@@ -271,6 +271,8 @@ function f4RoleCompetencyCatalog_() {
   let canReadHistoricalMinimum=false;
   let historicalMinimumOrigin=null;
   let historicalRoleKey=null;
+  let activeAuthorizingRoleKey=null;
+  let p7aAuthorizingRoleKey=null;
   let histMaskSet=new Set();
   let viceSubstituted=false;
   const fnEnds=[];
@@ -291,6 +293,8 @@ function f4RoleCompetencyCatalog_() {
     const allowedFields=entry.directoryActiveMask.filter(f=>!P7A_DIRECTORY_FIELDS.includes(f)||(p7aEnabled&&entry.p7aAllowed));
     if(['idPessoa','displayLabel'].every(f=>allowedFields.includes(f))){
      for(const f of allowedFields)activeMaskSet.add(f);
+     if(activeAuthorizingRoleKey===null)activeAuthorizingRoleKey=fn.roleKey;
+     if(p7aAuthorizingRoleKey===null&&p7aEnabled&&entry.p7aAllowed&&allowedFields.includes('rga'))p7aAuthorizingRoleKey=fn.roleKey;
      matchedFunctions.push(fn);
      matchedRoles.push({roleKey:fn.roleKey,group:fn.group,scopeKey:fn.scopeKey,functionId:fn.idVigencia,roleId:fn.idCargo,origin:'ACTIVE_ROLE_FUNCTION'});
      fnEnds.push(ivEnd);
@@ -298,9 +302,11 @@ function f4RoleCompetencyCatalog_() {
    }
 
    if(historicalMinimumEnabled&&entry.historicalMinimumEnabled&&HISTORICAL_MINIMUM_ALLOWED_ROLES.includes(fn.roleKey)){
-    canReadHistoricalMinimum=true;
-    historicalMinimumOrigin='ACTIVE_ROLE_FUNCTION';
-    historicalRoleKey=fn.roleKey;
+    if(!canReadHistoricalMinimum){
+     canReadHistoricalMinimum=true;
+     historicalMinimumOrigin='ACTIVE_ROLE_FUNCTION';
+     historicalRoleKey=fn.roleKey;
+    }
     for(const f of entry.historicalMinimumMask)histMaskSet.add(f);
    }
 
@@ -323,6 +329,8 @@ function f4RoleCompetencyCatalog_() {
    catalogRevision:validCat.revision,
    matchedFunctions,
    matchedRoles,
+   activeAuthorizingRoleKey,
+   p7aAuthorizingRoleKey,
    dynamicMask:[...activeMaskSet],
    canReadDynamic:matchedFunctions.length>0&&activeMaskSet.has('idPessoa')&&activeMaskSet.has('displayLabel'),
    canReadP7aDynamic:activeMaskSet.has('academicSummary')||activeMaskSet.has('rga'),

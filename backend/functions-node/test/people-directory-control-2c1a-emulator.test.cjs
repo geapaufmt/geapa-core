@@ -103,6 +103,10 @@ test('2C.1-A emulator: LEGACY/COMPARE/SECTORAL, Decision 15, P7-A/B/C, 9 profile
       docs['memberLinks/L_' + id] = { ...docs['memberLinks/VINC-001'], id: 'L_' + id, revision: 1, idPessoa: id, type: 'MEMBRO_EFETIVO', startDate: '2025-01-01', endDate: null, exitDate: null };
       paths.push('memberLinks/L_' + id);
       docs['memberCurrentStates/' + id] = { ...docs['memberCurrentStates/PES-000001'], idPessoa: id, state: 'MEMBRO_EFETIVO', blocked: false };
+    } else if (kind === 'INGRESSANTE') {
+      docs['memberLinks/L_' + id] = { ...docs['memberLinks/VINC-001'], id: 'L_' + id, revision: 1, idPessoa: id, type: 'MEMBRO_INGRESSANTE', startDate: '2026-01-01', endDate: null, exitDate: null };
+      paths.push('memberLinks/L_' + id);
+      docs['memberCurrentStates/' + id] = { ...docs['memberCurrentStates/PES-000001'], idPessoa: id, state: 'MEMBRO_INGRESSANTE', blocked: false };
     } else if (kind === 'EGRESSO') {
       docs['memberLinks/L_' + id] = { ...docs['memberLinks/VINC-001'], id: 'L_' + id, revision: 1, idPessoa: id, type: 'EGRESSO', startDate: '2026-06-01', endDate: null, exitDate: '2026-05-31' };
       docs['memberEvents/E_' + id] = { schemaVersion: 'm1-memberEvents-v1', id: 'E_' + id, revision: 1, origin: 'SYNTHETIC_M1', idPessoa: id, idVinculo: 'L_' + id, type: 'EGRESSO', effect: 'EGRESSO', effectiveDate: '2026-06-01', endDate: null, supersedes: null, correctionPath: null, prior: null };
@@ -122,6 +126,7 @@ test('2C.1-A emulator: LEGACY/COMPARE/SECTORAL, Decision 15, P7-A/B/C, 9 profile
   };
 
   addTarget('T_EF_IN', 'EFETIVO', 'GEAPA-201001', SYNTHETIC_RGA, 'ef.in@example.invalid');
+  addTarget('T_ING_IN', 'INGRESSANTE', 'GEAPA-201006', '2025887706', 'ing.in@example.invalid');
   addTarget('T_EG_IN', 'EGRESSO', 'GEAPA-201002', '2025887702', SYNTHETIC_EMAIL);
   addTarget('T_EG_OUT', 'EGRESSO', 'GEAPA-201003', '2025887703', 'eg.out@example.invalid');
   addTarget('T_DE_IN', 'DESLIGADO', 'GEAPA-201004', '2025887704', 'de.in@example.invalid');
@@ -308,6 +313,21 @@ test('2C.1-A emulator: LEGACY/COMPARE/SECTORAL, Decision 15, P7-A/B/C, 9 profile
     a.equal(efDet.rgaConsultationAvailable, true);
     const rgaRes = (await call('/admin/pessoas/rga', { personId: 'T_EF_IN', purpose: 'INSTITUTIONAL_ACADEMIC_VERIFICATION', justification: 'Teste P7-A ligada no emulador.' })).result.data;
     a.equal(rgaRes.rga, SYNTHETIC_RGA);
+    const rgaIngRes = (await call('/admin/pessoas/rga', { personId: 'T_ING_IN', purpose: 'INSTITUTIONAL_ACADEMIC_VERIFICATION', justification: 'Teste RGA ingressante ativo.' })).result.data;
+    a.equal(rgaIngRes.rga, '2025887706');
+    // RGA denials on EGRESSO, DESLIGADO, and blocked active member
+    await a.rejects(() => call('/admin/pessoas/rga', { personId: 'T_EG_IN', purpose: 'INSTITUTIONAL_ACADEMIC_VERIFICATION', justification: 'Teste RGA egresso negado.' }), /ACCESS_REVOKED/);
+    await a.rejects(() => call('/admin/pessoas/rga', { personId: 'T_DE_IN', purpose: 'INSTITUTIONAL_ACADEMIC_VERIFICATION', justification: 'Teste RGA desligado negado.' }), /ACCESS_REVOKED/);
+    const origTargetState = (await ref('memberCurrentStates/T_EF_IN').get()).data();
+    await ref('memberCurrentStates/T_EF_IN').update({ blocked: true });
+    // Also add suspension event so derived state is blocked (canonical invariant)
+    const origEfHead = (await ref('memberAggregateHeads/T_EF_IN').get()).data();
+    await ref('memberEvents/E_SUSP_EF').set({ schemaVersion: 'm1-memberEvents-v1', id: 'E_SUSP_EF', revision: 1, origin: 'SYNTHETIC_M1', idPessoa: 'T_EF_IN', idVinculo: 'L_T_EF_IN', type: 'SUSPENSAO', effect: 'SUSPENSAO', effectiveDate: boardStart, endDate: boardEnd, supersedes: null, correctionPath: null, prior: null });
+    await ref('memberAggregateHeads/T_EF_IN').update({ paths: [...new Set([...origEfHead.paths, 'memberEvents/E_SUSP_EF'])] });
+    await a.rejects(() => call('/admin/pessoas/rga', { personId: 'T_EF_IN', purpose: 'INSTITUTIONAL_ACADEMIC_VERIFICATION', justification: 'Teste RGA bloqueado negado.' }), /ACCESS_REVOKED/);
+    await ref('memberEvents/E_SUSP_EF').delete();
+    await ref('memberAggregateHeads/T_EF_IN').set(origEfHead);
+    await ref('memberCurrentStates/T_EF_IN').set(origTargetState);
     const cadRes = (await call('/admin/pessoas/dados-cadastrais', { personId: 'T_EF_IN' })).result.data;
     a.equal(cadRes.authorizedFields.length, 18);
     a.equal(cadRes.canRevealCpf, false);
@@ -442,6 +462,33 @@ test('2C.1-A emulator: LEGACY/COMPARE/SECTORAL, Decision 15, P7-A/B/C, 9 profile
     const rbRes = await call('/admin/pessoas', listParams());
     a.ok(rbRes.result.data.items.some((x) => x.idPessoa === 'T_EF_IN'));
 
+    // 7. Reproducible cold + warm benchmarks: Series A (uniform active-only via state filter) & Series B (mixed cohort)
+    const measurePair = async (params) => {
+      const cold = await call('/admin/pessoas', params);
+      const warm = await call('/admin/pessoas', params);
+      return {
+        returnedItems: cold.result.data.total,
+        params: { state: params.state, pageSize: params.pageSize },
+        cold: { reads: cold.metrics.reads, controlReads: cold.metrics.controlReads, totalMs: cold.metrics.totalMs },
+        warm: { reads: warm.metrics.reads, controlReads: warm.metrics.controlReads, totalMs: warm.metrics.totalMs }
+      };
+    };
+    const uniformParams = listParams({ state: 'MEMBRO_EFETIVO', pageSize: 25 });
+    const mixedParams = listParams({ state: '', pageSize: 25 });
+    await ref('peopleDirectoryControl/current').set(dirCtrl('LEGACY', { revision: 11 }));
+    const benchLegacyUniform = await measurePair(uniformParams);
+    const benchLegacyMixed = await measurePair(mixedParams);
+    await ref('peopleDirectoryControl/current').set(dirCtrl('COMPARE', { revision: 12, catalogVersionId: 'CAT_OFF', p7aEnabled: false }));
+    const benchCompareUniform = await measurePair(uniformParams);
+    const benchCompareMixed = await measurePair(mixedParams);
+    await ref('peopleDirectoryControl/current').set(dirCtrl('SECTORAL', { revision: 13, catalogVersionId: 'CAT_OFF', p7aEnabled: false }));
+    const benchSecOffUniform = await measurePair(uniformParams);
+    const benchSecOffMixed = await measurePair(mixedParams);
+    await ref('peopleDirectoryControl/current').set(dirCtrl('SECTORAL', { revision: 14, catalogVersionId: 'CAT_P7A', p7aEnabled: true }));
+    const benchSecOnMixed = await measurePair(mixedParams);
+    await ref('peopleDirectoryControl/current').set(dirCtrl('LEGACY', { revision: 15 }));
+    const benchRollbackMixed = await measurePair(mixedParams);
+
     console.info('2C1A_EMU_METRICS', JSON.stringify({
       legacy: { reads: legRes.metrics.reads, controlReads: legRes.metrics.controlReads, totalMs: legRes.metrics.totalMs },
       compareErrorIsolated: { reads: cmpRes.metrics.reads, controlReads: cmpRes.metrics.controlReads, totalMs: cmpRes.metrics.totalMs },
@@ -449,7 +496,17 @@ test('2C.1-A emulator: LEGACY/COMPARE/SECTORAL, Decision 15, P7-A/B/C, 9 profile
       sectoralP7aOff: { reads: secOff.metrics.reads, controlReads: secOff.metrics.controlReads, totalMs: secOff.metrics.totalMs },
       sectoralP7aOn: { reads: secOn.metrics.reads, controlReads: secOn.metrics.controlReads, totalMs: secOn.metrics.totalMs },
       historicalMinimum: { reads: histRes.metrics.reads, controlReads: histRes.metrics.controlReads, totalMs: histRes.metrics.totalMs },
-      rollbackLegacy: { reads: rbRes.metrics.reads, controlReads: rbRes.metrics.controlReads, totalMs: rbRes.metrics.totalMs }
+      rollbackLegacy: { reads: rbRes.metrics.reads, controlReads: rbRes.metrics.controlReads, totalMs: rbRes.metrics.totalMs },
+      series: {
+        legacyUniform: benchLegacyUniform,
+        legacyMixed: benchLegacyMixed,
+        compareUniform: benchCompareUniform,
+        compareMixed: benchCompareMixed,
+        sectoralP7aOffUniform: benchSecOffUniform,
+        sectoralP7aOffMixed: benchSecOffMixed,
+        sectoralP7aOnMixed: benchSecOnMixed,
+        rollbackMixed: benchRollbackMixed
+      }
     }));
   } finally {
     await db.terminate();

@@ -228,12 +228,19 @@ test('2C.1-A: COMPARE mode keeps legacy as sole decision maker and isolates prop
     }
   });
   // Intentionally point COMPARE mode to a MISSING catalog -> must NOT break legacy access!
+  // Note: access() no longer runs the old hardcoded (/admin/pessoas, MEMBRO_EFETIVO) probe;
+  // COMPARE now runs strictly on the real operation path via compareSink (never returned to caller DTO).
   h.docs['peopleDirectoryControl/current'] = makeControl(h, { mode: 'COMPARE', catalogVersionId: 'MISSING_CATALOG' });
   const acc = h.run('(x)=>f4PeopleDirectory_({config:nodeConfig,identity:{uid:"CF_ADMIN",expiresAt:x.now+60000},clock:()=>x.now}).access(p=>nodeTx.get(p).data(),x.now)', { now: h.now });
   a.equal(acc.sourceMode, 'LEGACY');
   a.equal(acc.canReadDynamic, true);
-  a.equal(acc.shadowComparison.status, 'EVALUATION_ERROR');
-  a.equal(acc.shadowComparison.realAccessUnaffected, true);
+  a.equal(Object.hasOwn(acc, 'shadowComparison'), false);
+  const cmpErr = h.run('(x)=>f4PeopleDirectory_({config:nodeConfig,identity:{uid:"CF_ADMIN",expiresAt:x.now+60000},clock:()=>x.now}).compare(x.inp)', {
+    now: h.now, inp: { route: '/admin/pessoas', targetState: 'MEMBRO_EFETIVO', targetInStaticList: false }
+  });
+  // Missing catalog triggers normal fail-closed ACCESS_REVOKED -> classified NORMAL_DENIAL, never breaks LEGACY
+  a.equal(cmpErr.outcomeKind, 'NORMAL_DENIAL');
+  a.equal(cmpErr.realAccessUnaffected, true);
 
   // Also test COMPARE with valid catalog on static EGRESSO target (Decision 15 diff) and active target (MATCH)
   const cat = h.run('(x)=>f4RoleCompetencyCatalog_().proposedReferenceCatalog(x)', {
@@ -379,12 +386,16 @@ test('2C.1-A: DEV 13/16 policy inventory audit classifies exact buckets without 
     OTHER: 0
   });
 
-  // Compare policy/catalog read counts across LEGACY, COMPARE (temporary), and SECTORAL (normal predicted)
+  // Compare policy/catalog read counts across LEGACY, COMPARE (real-path batch), and SECTORAL (normal predicted)
   const countReads = (mode) => {
     h.reads.length = 0;
     if (mode === 'LEGACY') delete h.docs['peopleDirectoryControl/current'];
     else h.docs['peopleDirectoryControl/current'] = makeControl(h, { mode });
-    h.run('(x)=>f4PeopleDirectory_({config:nodeConfig,identity:{uid:"CF_ADMIN",expiresAt:x.now+60000},clock:()=>x.now}).access(p=>nodeTx.get(p).data(),x.now)', { now: h.now });
+    if (mode === 'COMPARE') {
+      h.run('(x)=>{const sink=[];f4PeopleDirectory_({config:nodeConfig,identity:{uid:"CF_ADMIN",expiresAt:x.now+60000},clock:()=>x.now,compareSink:e=>sink.push(e)}).read({route:"/admin/pessoas",params:{query:"",category:"",state:"",role:"",order:"name-asc",page:1,pageSize:25}});return sink;}', { now: h.now });
+    } else {
+      h.run('(x)=>f4PeopleDirectory_({config:nodeConfig,identity:{uid:"CF_ADMIN",expiresAt:x.now+60000},clock:()=>x.now}).access(p=>nodeTx.get(p).data(),x.now)', { now: h.now });
+    }
     return {
       policyReads: h.reads.filter((p) => p.startsWith('memberAuthzPolicies/')).length,
       catalogReads: h.reads.filter((p) => p.startsWith('institutionalRoleCompetencyCatalogs/')).length,
@@ -480,7 +491,185 @@ test('2C.1-A: memberExplicitGrants v14 interface enforces assessor rules, no sub
   a.equal(lost.reason, 'GRANTOR_AUTHORITY_LOST');
   a.equal(lost.effectiveImmediately, true);
 
+  // Future scheduled endDateReal preserves validity until end of civil day in America/Cuiaba (-04:00),
+  // distinct from immediate revocation (revokedAt !== null).
+  h.docs['memberFunctions/FN_DIR'].endDateReal = '2026-12-28';
+  const beforeEnd = Date.parse('2026-12-29T03:59:59Z'); // 2026-12-28 23:59:59 -04:00
+  const atEndExcl = Date.parse('2026-12-29T04:00:00Z'); // 2026-12-29 00:00:00 -04:00
+  const schedActive = h.run('(x)=>f4MemberGrantDelegationInterface_().evaluateEffectiveDelegation(p=>nodeTx.get(p).data(),x.g,x.now)', { g: baseGrant, now: beforeEnd });
+  a.equal(schedActive.authorized, true);
+  a.equal(schedActive.expiresAt, atEndExcl);
+  const schedExpired = h.run('(x)=>f4MemberGrantDelegationInterface_().evaluateEffectiveDelegation(p=>nodeTx.get(p).data(),x.g,x.now)', { g: baseGrant, now: atEndExcl });
+  a.equal(schedExpired.authorized, false);
+  a.equal(schedExpired.reason, 'GRANTOR_AUTHORITY_LOST');
+  // Immediate revocation takes effect BEFORE scheduled endDateReal
+  const immRevoked = h.run('(x)=>f4MemberGrantDelegationInterface_().evaluateEffectiveDelegation(p=>nodeTx.get(p).data(),x.g,x.now)', { g: { ...baseGrant, revokedAt: beforeEnd - 1000, revokedReason: 'REVOGACAO_IMEDIATA' }, now: beforeEnd });
+  a.equal(immRevoked.authorized, false);
+  a.equal(immRevoked.reason, 'GRANT_REVOKED');
+
   // Advisor's independent SELF state remains intact
   a.equal(h.docs['memberCurrentStates/PES_ADV'].state, 'MEMBRO_INGRESSANTE');
   a.equal(h.docs['memberCurrentStates/PES_ADV'].blocked, false);
+});
+
+test('2C.1-A: real-path COMPARE, independent expected matrix (UNEXPECTED_GAIN / FIELD_GAIN / LOSS), and sanitized counts', () => {
+  const h = makeUnitHarness({
+    docsMutator(docs, now, issuedAt, expiresAt) {
+      setupActor(docs, now, issuedAt, expiresAt, 'DIRETOR_ADMINISTRATIVO');
+      docs['memberAuthzPolicies/DIR_ADMIN_LEG'] = {
+        schemaVersion: 'member-authz-policy-v13', id: 'DIR_ADMIN_LEG', revision: 1, active: true,
+        origin: 'F4_M621_INSTITUTIONAL', approvalRef: 'SYN', issuedAt, expiresAt, proofKind: 'ROLE',
+        capabilities: ['PEOPLE_DIRECTORY_READ'],
+        actorSelector: { kind: 'ROLE', roleKey: 'DIRETOR_ADMINISTRATIVO', group: 'DIRETORIA', actorScope: 'ADMINISTRACAO' },
+        targets: { ownPerson: false, allowedTargetScopes: [], allowedBoards: [], allowedRoles: [], allowedPersons: [], allowedResources: [], commandScopes: ['PEOPLE_DIRECTORY_CURRENT_MEMBERS'] },
+        fieldMasks: { PEOPLE_DIRECTORY_READ: ['idPessoa', 'displayLabel', 'state', 'categories', 'functions', 'relations', 'history'] }
+      };
+      docs['memberOperationalConfig/portal'].policyIds = ['DIR_ADMIN_LEG'];
+    }
+  });
+  h.docs['institutionalRoleCompetencyCatalogs/ROLE_CATALOG_2C1A_V1'] = h.run('(x)=>f4RoleCompetencyCatalog_().proposedReferenceCatalog(x)', {
+    includeP7a: false, issuedAt: h.now - 86400000, expiresAt: h.now + 86400000 * 90
+  });
+  h.docs['peopleDirectoryControl/current'] = makeControl(h, { mode: 'COMPARE' });
+
+  // 1. Artificial improper gain on historical route for active target -> NOT_EVALUATED_SAFE_LIMIT
+  const histActive = h.run('(x)=>f4PeopleDirectoryControl_().compareAccess(p=>nodeTx.get(p).data(),nodeConfig,{uid:"CF_ADMIN",expiresAt:x.now+60000},x.now,null,nodeTx.get("peopleDirectoryControl/current").data(),{route:"/admin/pessoas/historico-minimo",targetState:"MEMBRO_EFETIVO"})', {
+    now: h.now
+  });
+  a.equal(histActive.outcomeKind, 'NOT_EVALUATED_SAFE_LIMIT');
+  a.equal(histActive.coverageLimit, 'HISTORICAL_ROUTE_EGRESSO_DESLIGADO_ONLY');
+
+  // 2. Artificial improper gain (non-active EGRESSO exposed on /admin/pessoas without static list) -> UNEXPECTED_GAIN
+  const impGain = h.run('(x)=>f4PeopleDirectoryControl_().compareAccess(p=>nodeTx.get(p).data(),nodeConfig,{uid:"CF_ADMIN",expiresAt:x.now+60000},x.now,null,nodeTx.get("peopleDirectoryControl/current").data(),{route:"/admin/pessoas",targetState:"EGRESSO",targetInStaticList:false,proposedOverride:{allowed:true,fields:["idPessoa","displayLabel"]}})', {
+    now: h.now
+  });
+  a.equal(impGain.outcomeKind, 'COMPARED');
+  a.equal(impGain.divergenceClass, 'UNEXPECTED_GAIN');
+
+  // 3. Artificial extra field (cpf leaked in directory mask) -> UNEXPECTED_FIELD_GAIN
+  const impField = h.run('(x)=>f4PeopleDirectoryControl_().compareAccess(p=>nodeTx.get(p).data(),nodeConfig,{uid:"CF_ADMIN",expiresAt:x.now+60000},x.now,null,nodeTx.get("peopleDirectoryControl/current").data(),{route:"/admin/pessoas",targetState:"MEMBRO_EFETIVO",proposedOverride:{allowed:true,fields:["idPessoa","displayLabel","state","categories","functions","relations","history","cpf"]}})', {
+    now: h.now
+  });
+  a.equal(impField.outcomeKind, 'COMPARED');
+  a.equal(impField.divergenceClass, 'UNEXPECTED_FIELD_GAIN');
+  a.ok(impField.unexpectedAddedFields.includes('cpf'));
+
+  // 4. Artificial improper loss (active member denied) -> UNEXPECTED_LOSS
+  const impLoss = h.run('(x)=>f4PeopleDirectoryControl_().compareAccess(p=>nodeTx.get(p).data(),nodeConfig,{uid:"CF_ADMIN",expiresAt:x.now+60000},x.now,null,nodeTx.get("peopleDirectoryControl/current").data(),{route:"/admin/pessoas",targetState:"MEMBRO_EFETIVO",proposedOverride:{allowed:false,fields:[]}})', {
+    now: h.now
+  });
+  a.equal(impLoss.outcomeKind, 'COMPARED');
+  a.equal(impLoss.divergenceClass, 'UNEXPECTED_LOSS');
+
+  // 5. Legacy denial on historico-minimo in COMPARE emits actorOnly via compareSink, zero target reads, zero audits, and still throws ACCESS_REVOKED
+  h.reads.length = 0;
+  const histOut = h.run('(x)=>{const sink=[];let err=null;try{f4PeopleDirectory_({config:nodeConfig,identity:{uid:"CF_ADMIN",expiresAt:x.now+60000},clock:()=>x.now,compareSink:e=>sink.push(e)}).read({route:"/admin/pessoas/historico-minimo",params:{purpose:"HISTORICAL_VERIFICATION",justification:"Conferência sintética COMPARE.",query:"",state:"",page:1,pageSize:25}});}catch(e){err=e.code||e.message;}return {err,sink};}', { now: h.now });
+  a.equal(histOut.err, 'ACCESS_REVOKED');
+  a.equal(histOut.sink.length, 1);
+  a.equal(histOut.sink[0].outcomeKind, 'NOT_EVALUATED_SAFE_LIMIT');
+  a.equal(histOut.sink[0].targetCategory, 'ACTOR_ONLY');
+  a.equal(Object.hasOwn(histOut.sink[0], 'targetId'), false);
+  a.equal(Object.hasOwn(histOut.sink[0], 'justification'), false);
+  // Actor's own aggregate head loads memberPrivateProfiles/PES-000001 during identify();
+  // verify ZERO non-actor (target) private profile reads occurred!
+  a.equal(h.reads.filter((p) => p.startsWith('memberPrivateProfiles/') && p !== 'memberPrivateProfiles/PES-000001').length, 0);
+
+  // 6. Sanitized counts summary groups by route/role/category/outcome/divergence with zero PII
+  const summary = h.run('(x)=>f4PeopleDirectoryControl_().summarizeComparisons(x.list)', { list: [impGain, impField, impLoss, histOut.sink[0]] });
+  a.ok(summary.length >= 3);
+  const summaryJson = JSON.stringify(summary);
+  a.equal(summaryJson.includes('PES-000001'), false);
+  a.equal(summaryJson.includes('justification'), false);
+});
+
+test('2C.1-A: multi-role accumulation records exact authorizing competency for active, P7-A RGA, and Decision 15', () => {
+  const h = makeUnitHarness({
+    docsMutator(docs, now, issuedAt, expiresAt) {
+      setupActor(docs, now, issuedAt, expiresAt, 'DIRETOR_RECURSOS_HUMANOS');
+      const boardId = docs['memberFunctions/VIG-001'].idDiretoria;
+      docs['memberRoleCatalog/CARGO_DA_ACC'] = { schemaVersion: 'm1-memberRoleCatalog-v1', id: 'CARGO_DA_ACC', revision: 1, origin: 'FIX', roleKey: 'DIRETOR_ADMINISTRATIVO', group: 'DIRETORIA', active: true };
+      docs['memberFunctions/VIG_DA_ACC'] = {
+        ...docs['memberFunctions/VIG-001'], schemaVersion: 'm1-memberFunctions-v3', id: 'VIG_DA_ACC', idCargo: 'CARGO_DA_ACC', scopeKey: 'ADMINISTRACAO',
+        occupationId: 'VIG_DA_ACC', cancelled: false, endDateReal: null
+      };
+      docs['memberAggregateHeads/PES-000001'].paths = [...new Set([...docs['memberAggregateHeads/PES-000001'].paths, 'memberFunctions/VIG_DA_ACC'])];
+      docs['memberOperationalConfig/portal'].policyIds = [];
+    }
+  });
+  h.docs['institutionalRoleCompetencyCatalogs/ROLE_CATALOG_2C1A_V1'] = h.run('(x)=>f4RoleCompetencyCatalog_().proposedReferenceCatalog(x)', {
+    includeP7a: true, issuedAt: h.now - 86400000, expiresAt: h.now + 86400000 * 90
+  });
+  h.docs['peopleDirectoryControl/current'] = makeControl(h, { mode: 'SECTORAL', p7aEnabled: true, historicalMinimumEnabled: true });
+  const acc = h.run('(x)=>f4PeopleDirectory_({config:nodeConfig,identity:{uid:"CF_ADMIN",expiresAt:x.now+60000},clock:()=>x.now}).access(p=>nodeTx.get(p).data(),x.now)', { now: h.now });
+  a.equal(acc.canReadDynamic, true);
+  a.equal(acc.canReadP7aDynamic, true);
+  a.equal(acc.canReadHistoricalMinimum, true);
+  a.equal(acc.activeAuthorizingRoleKey, 'DIRETOR_ADMINISTRATIVO');
+  a.equal(acc.p7aAuthorizingRoleKey, 'DIRETOR_ADMINISTRATIVO');
+  a.equal(acc.historicalRoleKey, 'DIRETOR_ADMINISTRATIVO');
+  // Flip roles so RH is on VIG_DA_ACC (sorts first in localeCompare) and DA is on VIG-001 (sorts second):
+  // proves historicalRoleKey records DIRETOR_ADMINISTRATIVO, NOT matchedRoles[0]!
+  h.docs['memberRoleCatalog/CARGO_DA_ACC'].roleKey = 'DIRETOR_RECURSOS_HUMANOS';
+  h.docs['memberFunctions/VIG_DA_ACC'].scopeKey = 'RECURSOS_HUMANOS';
+  h.docs['memberRoleCatalog/CARGO-001'].roleKey = 'DIRETOR_ADMINISTRATIVO';
+  h.docs['memberFunctions/VIG-001'].scopeKey = 'ADMINISTRACAO';
+  const accFlipped = h.run('(x)=>f4PeopleDirectory_({config:nodeConfig,identity:{uid:"CF_ADMIN",expiresAt:x.now+60000},clock:()=>x.now}).access(p=>nodeTx.get(p).data(),x.now)', { now: h.now });
+  a.equal(accFlipped.activeAuthorizingRoleKey, 'DIRETOR_RECURSOS_HUMANOS');
+  a.equal(accFlipped.p7aAuthorizingRoleKey, 'DIRETOR_RECURSOS_HUMANOS');
+  a.equal(accFlipped.historicalRoleKey, 'DIRETOR_ADMINISTRATIVO');
+});
+
+test('2C.1-A: history & 2B.2 transition reversion exclude cancelled v4 functions from exercised mandates without deleting rows', () => {
+  const h = makeUnitHarness({
+    docsMutator(docs, now, issuedAt, expiresAt) {
+      setupActor(docs, now, issuedAt, expiresAt, 'DIRETOR_ADMINISTRATIVO');
+      const boardId = docs['memberFunctions/VIG-001'].idDiretoria;
+      const termId = docs['memberFunctions/VIG-001'].idTermo;
+      const egId = 'PES_HIST_REV';
+      docs['memberIdentities/' + egId] = { ...docs['memberIdentities/PES-000001'], id: egId, idPessoa: egId, displayName: 'Ex Diretor Reversão', active: true, technicalAccount: false };
+      docs['memberLinks/L_HR_1'] = { ...docs['memberLinks/VINC-001'], id: 'L_HR_1', revision: 1, idPessoa: egId, type: 'MEMBRO_EFETIVO', startDate: '2026-01-01', endDate: '2027-05-31', exitDate: null };
+      docs['memberLinks/L_HR_EG'] = { ...docs['memberLinks/VINC-001'], id: 'L_HR_EG', revision: 1, idPessoa: egId, type: 'EGRESSO', startDate: '2027-06-01', endDate: null, exitDate: '2027-05-31' };
+      docs['memberEvents/E_HR_EG'] = { schemaVersion: 'm1-memberEvents-v1', id: 'E_HR_EG', revision: 1, origin: 'SYNTHETIC_M1', idPessoa: egId, idVinculo: 'L_HR_EG', type: 'EGRESSO', effect: 'EGRESSO', effectiveDate: '2027-06-01', endDate: null, supersedes: null, correctionPath: null, prior: null };
+      docs['memberRoleCatalog/CARGO_DIR_COM'] = { schemaVersion: 'm1-memberRoleCatalog-v1', id: 'CARGO_DIR_COM', revision: 1, origin: 'FIX', roleKey: 'DIRETOR_COMUNICACAO', group: 'DIRETORIA', active: true };
+      // Exercised v3 anchor + cancelled v4 transition segment (simulating 2B.2 transition + reversion!)
+      docs['memberFunctions/VIG_HR_A'] = {
+        schemaVersion: 'm1-memberFunctions-v3', id: 'VIG_HR_A', revision: 2, origin: 'FIX',
+        idPessoa: egId, idVinculo: 'L_HR_1', idCargo: 'CARGO_DIR_COM', scopeKey: 'COMUNICACAO',
+        idDiretoria: boardId, idTermo: termId, startDate: '2026-06-01', endDatePlanned: '2027-05-18', endDateReal: '2027-05-18',
+        occupationId: 'VIG_HR_A', cancelled: false
+      };
+      docs['memberFunctions/VIG_HR_CANC'] = {
+        schemaVersion: 'm1-memberFunctions-v4', id: 'VIG_HR_CANC', revision: 2, origin: 'REGIMENTO_TRANSICAO_2026_2027',
+        idPessoa: egId, idVinculo: 'L_HR_1', idCargo: 'CARGO_DIR_COM', scopeKey: 'COMUNICACAO',
+        idDiretoria: boardId, idTermo: null, startDate: '2027-05-19', endDatePlanned: '2027-05-31', endDateReal: null,
+        occupationId: 'VIG_HR_A', cancelled: true
+      };
+      docs['memberAggregateHeads/' + egId] = {
+        schemaVersion: 'm11-head-v1', id: egId, kind: 'PERSON', revision: 1,
+        paths: ['memberIdentities/' + egId, 'memberLinks/L_HR_1', 'memberLinks/L_HR_EG', 'memberEvents/E_HR_EG', 'memberFunctions/VIG_HR_A', 'memberFunctions/VIG_HR_CANC']
+      };
+      docs['memberCurrentStates/' + egId] = { ...docs['memberCurrentStates/PES-000001'], idPessoa: egId, state: 'EGRESSO', blocked: false };
+      docs['memberOperationalConfig/portal'].policyIds = [];
+    }
+  });
+  const later = Date.parse('2027-06-02T16:00:00Z');
+  h.docs['memberFunctions/VIG-001'].endDatePlanned = '2027-06-30';
+  h.docs['memberGovernanceBoards/' + h.docs['memberFunctions/VIG-001'].idDiretoria].endDate = '2027-06-30';
+  h.docs['memberGovernanceTerms/' + h.docs['memberFunctions/VIG-001'].idTermo].endDate = '2027-06-30';
+  for (const k of Object.keys(h.docs)) if (k.startsWith('memberGovernanceBoardTerms/')) h.docs[k].endDate = '2027-06-30';
+  h.docs['memberCurrentStates/PES-000001'].validUntil = Timestamp.fromMillis(later + 86400000 * 30);
+  h.docs['institutionalRoleCompetencyCatalogs/ROLE_CATALOG_2C1A_V1'] = h.run('(x)=>f4RoleCompetencyCatalog_().proposedReferenceCatalog(x)', {
+    includeP7a: false, issuedAt: h.now - 86400000, expiresAt: later + 86400000 * 90
+  });
+  h.docs['peopleDirectoryControl/current'] = makeControl(h, { mode: 'SECTORAL', issuedAt: h.now - 86400000, expiresAt: later + 86400000 * 90, historicalMinimumEnabled: true });
+
+  const res = h.run('(x)=>f4PeopleDirectory_({config:nodeConfig,identity:{uid:"CF_ADMIN",expiresAt:x.now+60000},clock:()=>x.now}).read({route:"/admin/pessoas/historico-minimo",params:{personId:"PES_HIST_REV",purpose:"HISTORICAL_VERIFICATION",justification:"Conferência pós-reversão sintética."}})', { now: later });
+  a.equal(res.ok, true);
+  // Cancelled v4 segment MUST NOT appear as exercised mandate; exercised anchor ends at 2027-05-18!
+  a.equal(res.data.item.functions.length, 1);
+  a.equal(res.data.item.functions[0].roleKey, 'DIRETOR_COMUNICACAO');
+  a.equal(res.data.item.functions[0].startDate, '2026-06-01');
+  a.equal(res.data.item.functions[0].endDate, '2027-05-18');
+  // Technical cancelled record stays preserved in Firestore!
+  a.equal(h.docs['memberFunctions/VIG_HR_CANC'].cancelled, true);
 });
