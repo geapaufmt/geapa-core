@@ -673,3 +673,227 @@ test('2C.1-A: history & 2B.2 transition reversion exclude cancelled v4 functions
   // Technical cancelled record stays preserved in Firestore!
   a.equal(h.docs['memberFunctions/VIG_HR_CANC'].cancelled, true);
 });
+
+test('2C.1-A Fix 2 (P1 #5068503876): catalog + policyIdsByRole clamp intersects masks and fails closed when revoked/expired/deleted', () => {
+  const makeClampHarness = (policyMutator) => {
+    const h = makeUnitHarness({
+      docsMutator(docs, now, issuedAt, expiresAt) {
+        setupActor(docs, now, issuedAt, expiresAt, 'DIRETOR_ADMINISTRATIVO');
+        docs['memberAuthzPolicies/POL_DA_CLAMP'] = {
+          schemaVersion: 'member-authz-policy-v13', id: 'POL_DA_CLAMP', revision: 1, active: true,
+          origin: 'F4_M621_INSTITUTIONAL', approvalRef: 'SYN_CLAMP', issuedAt, expiresAt,
+          proofKind: 'ROLE', capabilities: ['PEOPLE_DIRECTORY_READ'],
+          actorSelector: { kind: 'ROLE', roleKey: 'DIRETOR_ADMINISTRATIVO', group: 'DIRETORIA', actorScope: 'ADMINISTRACAO' },
+          targets: { ownPerson: false, allowedTargetScopes: [], allowedBoards: [], allowedRoles: [], allowedPersons: [], allowedResources: [], commandScopes: ['PEOPLE_DIRECTORY_CURRENT_MEMBERS'] },
+          fieldMasks: { PEOPLE_DIRECTORY_READ: ['idPessoa', 'displayLabel', 'state'] }
+        };
+        docs['memberOperationalConfig/portal'].policyIds = [];
+        if (policyMutator) policyMutator(docs, now);
+      }
+    });
+    h.docs['institutionalRoleCompetencyCatalogs/ROLE_CATALOG_2C1A_V1'] = h.run('(x)=>f4RoleCompetencyCatalog_().proposedReferenceCatalog(x)', {
+      includeP7a: false, issuedAt: h.now - 86400000, expiresAt: h.now + 86400000 * 90
+    });
+    h.docs['peopleDirectoryControl/current'] = makeControl(h, {
+      mode: 'SECTORAL',
+      policyIdsByRole: { DIRETOR_ADMINISTRATIVO: 'POL_DA_CLAMP' }
+    });
+    return h;
+  };
+
+  // Active clamp policy restricts catalog mask to intersection (no union/escalation)
+  const hActive = makeClampHarness();
+  const accActive = hActive.run('(x)=>f4PeopleDirectory_({config:nodeConfig,identity:{uid:"CF_ADMIN",expiresAt:x.now+60000},clock:()=>x.now}).access(p=>nodeTx.get(p).data(),x.now)', { now: hActive.now });
+  a.equal(accActive.sourceMode, 'SECTORAL');
+  a.deepEqual([...accActive.dynamicMask].sort(), ['displayLabel', 'idPessoa', 'state']);
+  a.ok(accActive.sources.some(s => s.id === 'POL_DA_CLAMP' && s.kind === 'SECTORAL_POLICY'));
+
+  // Revoked policy -> fails closed (ACCESS_REVOKED), NEVER restores full catalog mask
+  const hRevoked = makeClampHarness((docs) => { docs['memberAuthzPolicies/POL_DA_CLAMP'].active = false; });
+  a.throws(() => hRevoked.run('(x)=>f4PeopleDirectory_({config:nodeConfig,identity:{uid:"CF_ADMIN",expiresAt:x.now+60000},clock:()=>x.now}).access(p=>nodeTx.get(p).data(),x.now)', { now: hRevoked.now }), /ACCESS_REVOKED/);
+
+  // Expired policy -> fails closed (ACCESS_REVOKED)
+  const hExpired = makeClampHarness((docs, now) => {
+    docs['memberAuthzPolicies/POL_DA_CLAMP'].expiresAt = Timestamp.fromMillis(now - 1000);
+  });
+  a.throws(() => hExpired.run('(x)=>f4PeopleDirectory_({config:nodeConfig,identity:{uid:"CF_ADMIN",expiresAt:x.now+60000},clock:()=>x.now}).access(p=>nodeTx.get(p).data(),x.now)', { now: hExpired.now }), /ACCESS_REVOKED/);
+
+  // Deleted policy -> fails closed (ACCESS_REVOKED)
+  const hDeleted = makeClampHarness((docs) => { delete docs['memberAuthzPolicies/POL_DA_CLAMP']; });
+  a.throws(() => hDeleted.run('(x)=>f4PeopleDirectory_({config:nodeConfig,identity:{uid:"CF_ADMIN",expiresAt:x.now+60000},clock:()=>x.now}).access(p=>nodeTx.get(p).data(),x.now)', { now: hDeleted.now }), /ACCESS_REVOKED/);
+});
+
+test('2C.1-A Fix 1 (P1 #5068503868): readAct fails closed when peopleDirectoryControl/current flips from absent or LEGACY to SECTORAL between probe and transaction', async () => {
+  const prevEnv = {
+    GEAPA_RUNTIME: process.env.GEAPA_RUNTIME,
+    GEAPA_PILOT_MODE: process.env.GEAPA_PILOT_MODE,
+    GCLOUD_PROJECT: process.env.GCLOUD_PROJECT,
+    FUNCTIONS_EMULATOR: process.env.FUNCTIONS_EMULATOR,
+    FIRESTORE_EMULATOR_HOST: process.env.FIRESTORE_EMULATOR_HOST,
+    FIREBASE_AUTH_EMULATOR_HOST: process.env.FIREBASE_AUTH_EMULATOR_HOST
+  };
+  Object.assign(process.env, {
+    GEAPA_RUNTIME: 'EMULATOR',
+    GEAPA_PILOT_MODE: 'SHARED_DEV',
+    GCLOUD_PROJECT: 'demo-geapa-functions-local',
+    FUNCTIONS_EMULATOR: 'true',
+    FIRESTORE_EMULATOR_HOST: '127.0.0.1:8187',
+    FIREBASE_AUTH_EMULATOR_HOST: '127.0.0.1:9197'
+  });
+  try {
+    const { readAct } = require('../src/act-readers.cjs');
+    const { CONTROL: PRC_CONTROL } = require('../src/projection-recovery.cjs');
+    const { PROJECT, ROOT, fence } = require('../src/environment.cjs');
+
+    for (const initialMode of ['ABSENT', 'LEGACY']) {
+      const f = seed();
+      const docs = Object.fromEntries(Object.entries(f.docs).map(([k, v]) => [k, decode({ mapValue: v })]));
+      for (const k of Object.keys(docs)) if (k.startsWith('coreDevAdmins/')) delete docs[k];
+      const nowMs = Date.now();
+      const nowSec = Math.floor(nowMs / 1000);
+      const issuedAt = Timestamp.fromMillis(nowMs - 86400000);
+      const expiresAt = Timestamp.fromMillis(nowMs + 86400000 * 90);
+      setupActor(docs, nowMs, issuedAt, expiresAt, 'DIRETOR_ADMINISTRATIVO');
+      docs['memberAuthzPolicies/DIR_ADMIN_LEG'] = {
+        schemaVersion: 'member-authz-policy-v13', id: 'DIR_ADMIN_LEG', revision: 1, active: true,
+        origin: 'F4_M621_INSTITUTIONAL', approvalRef: 'SYN', issuedAt, expiresAt,
+        proofKind: 'ROLE', capabilities: ['PEOPLE_DIRECTORY_READ'],
+        actorSelector: { kind: 'ROLE', roleKey: 'DIRETOR_ADMINISTRATIVO', group: 'DIRETORIA', actorScope: 'ADMINISTRACAO' },
+        targets: { ownPerson: false, allowedTargetScopes: [], allowedBoards: [], allowedRoles: [], allowedPersons: [], allowedResources: [], commandScopes: ['PEOPLE_DIRECTORY_CURRENT_MEMBERS'] },
+        fieldMasks: { PEOPLE_DIRECTORY_READ: ['idPessoa', 'displayLabel', 'state', 'categories', 'functions', 'relations', 'history'] }
+      };
+      docs['memberOperationalConfig/portal'].policyIds = ['DIR_ADMIN_LEG'];
+      docs[PRC_CONTROL] = {
+        schemaVersion: 'activity-projection-recovery-v1',
+        projectId: PROJECT,
+        namespace: ROOT,
+        mode: 'DEV_READERS_OPERATIONAL',
+        revision: 1,
+        enabled: true,
+        browserEnabled: true,
+        startsAt: nowMs - 60000,
+        expiresAt: nowMs + 3600000,
+        actorUids: ['CF_ADMIN'],
+        appCheck: { mode: 'REQUIRED', appIds: ['GENERAL_APP'] },
+        readModelCommands: [],
+        policyIds: ['DIR_ADMIN_LEG'],
+        specializedReaders: { enabled: true, actorUids: ['CF_ADMIN'], routes: ['/admin/pessoas'] }
+      };
+      if (initialMode === 'LEGACY') {
+        docs['peopleDirectoryControl/current'] = {
+          schemaVersion: 'people-directory-control-v1',
+          projectId: PROJECT,
+          revision: 1,
+          enabled: true,
+          browserEnabled: true,
+          mode: 'LEGACY',
+          approvalRef: 'SYN_LEGACY',
+          appCheck: { mode: 'REQUIRED', appIds: ['GENERAL_APP'] },
+          issuedAt,
+          expiresAt,
+          catalogVersionId: null,
+          policyIdsByRole: null,
+          p7aEnabled: false,
+          historicalMinimumEnabled: false,
+          updatedAt: Timestamp.fromMillis(nowMs)
+        };
+      }
+
+      const cloneDoc = v => (v === undefined ? undefined : decode(encode(v)));
+      const stamp = new Map();
+      let seq = 1;
+      const getStamp = p => {
+        if (!stamp.has(p)) stamp.set(p, Timestamp.fromMillis(1700000000000 + seq++));
+        return stamp.get(p);
+      };
+      const stripRoot = p => (ROOT && p.startsWith(ROOT + '/') ? p.slice(ROOT.length + 1) : p);
+      const snap = p => {
+        const k = stripRoot(p);
+        const v = docs[k];
+        return { id: k.split('/').pop(), exists: v !== undefined, ref: { path: p }, updateTime: getStamp(k), data: () => (v === undefined ? undefined : cloneDoc(v)) };
+      };
+      const makeQuery = (collection, wheres = [], limitVal = 500) => ({
+        where(field, op, value) { return makeQuery(collection, [...wheres, { field, op, value }], limitVal); },
+        orderBy() { return makeQuery(collection, wheres, limitVal); },
+        startAfter() { return makeQuery(collection, wheres, limitVal); },
+        limit(n) { return makeQuery(collection, wheres, n); },
+        async get() {
+          const prefix = stripRoot(collection) + '/';
+          const rows = Object.entries(docs)
+            .filter(([k, v]) => k.startsWith(prefix) && !k.slice(prefix.length).includes('/') && v && wheres.every(w => (w.op === '==' || w.op === 'EQUAL') ? v[w.field] === w.value : true))
+            .slice(0, limitVal)
+            .map(([k]) => snap((ROOT ? ROOT + '/' : '') + k));
+          return { docs: rows, empty: rows.length === 0, size: rows.length };
+        }
+      });
+      const catHarness = makeUnitHarness();
+      docs['institutionalRoleCompetencyCatalogs/ROLE_CATALOG_2C1A_V1'] = catHarness.run(
+        '(x)=>f4RoleCompetencyCatalog_().proposedReferenceCatalog(x)',
+        { includeP7a: false, issuedAt: nowMs - 86400000, expiresAt: nowMs + 86400000 * 90 }
+      );
+
+      let flipped = false;
+      const db = {
+        projectId: fence().projectId,
+        collection: name => makeQuery(name),
+        doc: p => ({ path: p, async get() { return snap(p); } }),
+        async getAll(...refs) { return refs.map(r => snap(r.path)); },
+        async runTransaction(fn) {
+          if (!flipped) {
+            flipped = true;
+            docs['peopleDirectoryControl/current'] = {
+              schemaVersion: 'people-directory-control-v1',
+              projectId: PROJECT,
+              revision: 2,
+              enabled: true,
+              browserEnabled: true,
+              mode: 'SECTORAL',
+              approvalRef: 'SYN_TOCTOU',
+              appCheck: { mode: 'REQUIRED', appIds: ['OTHER_APP'] },
+              issuedAt,
+              expiresAt,
+              catalogVersionId: 'ROLE_CATALOG_2C1A_V1',
+              policyIdsByRole: null,
+              p7aEnabled: false,
+              historicalMinimumEnabled: true,
+              updatedAt: Timestamp.fromMillis(nowMs + 1000)
+            };
+            stamp.set('peopleDirectoryControl/current', Timestamp.fromMillis(1700000000000 + (++seq)));
+          }
+          const tx = {
+            async get(target) { return target && typeof target.get === 'function' && !target.path ? target.get() : snap(target.path); },
+            async getAll(...refs) { return refs.map(r => snap(r.path)); },
+            set() { throw new Error('READ_ONLY'); },
+            delete() { throw new Error('READ_ONLY'); }
+          };
+          return fn(tx);
+        }
+      };
+      const auth = {
+        async verifyIdToken() {
+          return { uid: 'CF_ADMIN', sub: 'CF_ADMIN', aud: fence().projectId, iss: 'https://securetoken.google.com/' + fence().projectId, exp: nowSec + 3600, iat: nowSec - 10, auth_time: nowSec - 10 };
+        }
+      };
+      const appCheck = {
+        async verifyToken(tok) {
+          if (tok === 'tok-general') return { appId: 'GENERAL_APP' };
+          throw new Error('INVALID_APP_CHECK_TOKEN');
+        }
+      };
+      await a.rejects(
+        () => readAct({
+          db, auth, appCheck, token: 'id-tok', appCheckToken: 'tok-general', origin: 'https://example.invalid',
+          body: { action: 'actRead', request: { route: '/admin/pessoas', params: { query: '', category: '', state: 'MEMBRO_EFETIVO', role: '', order: 'name-asc', page: 1, pageSize: 25 } } }
+        }),
+        err => (err.code || err.message) === 'ACCESS_REVOKED',
+        `Expected ACCESS_REVOKED when flipping ${initialMode} -> SECTORAL`
+      );
+      a.equal(flipped, true);
+    }
+  } finally {
+    for (const [k, v] of Object.entries(prevEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+});

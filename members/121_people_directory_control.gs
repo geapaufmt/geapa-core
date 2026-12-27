@@ -112,9 +112,9 @@ function f4PeopleDirectoryControl_() {
     if(!role||!actor.actor.M.functionEligible(actor.derived.state.state,role))continue;
     activeRolePolicies.push({p,f});
    }
+   N(activeRolePolicies.length>0,'ACCESS_REVOKED');
    if(ctrl.catalogVersionId===null){
     // Policy-map-only mode: access comes strictly from matched per-role policy pointers.
-    N(activeRolePolicies.length>0,'ACCESS_REVOKED');
     for(const {p,f} of activeRolePolicies){
      const mask=p.fieldMasks.PEOPLE_DIRECTORY_READ.filter(field=>!Cat.FORBIDDEN_DIRECTORY_FIELDS.includes(field)&&(!Cat.P7A_DIRECTORY_FIELDS.includes(field)||ctrl.p7aEnabled));
      if(['idPessoa','displayLabel'].every(req=>mask.includes(req))){
@@ -126,7 +126,7 @@ function f4PeopleDirectoryControl_() {
       sources.push({id:p.id,revision:p.revision,kind:'SECTORAL_POLICY',approvalRef:p.approvalRef,actorSelector:p.actorSelector});
      }
     }
-   }else if(activeRolePolicies.length>0){
+   }else{
     // Both catalog and policy map present: intersect masks (never union/escalate!).
     const policyMaskSet=new Set(activeRolePolicies.flatMap(({p})=>p.fieldMasks.PEOPLE_DIRECTORY_READ));
     for(const field of [...dynamicMaskSet]){
@@ -134,6 +134,7 @@ function f4PeopleDirectoryControl_() {
     }
     for(const {p} of activeRolePolicies){
      deadline=Math.min(deadline,C.ms(p.expiresAt));
+     sources.push({id:p.id,revision:p.revision,kind:'SECTORAL_POLICY',approvalRef:p.approvalRef,actorSelector:p.actorSelector});
     }
    }
   }

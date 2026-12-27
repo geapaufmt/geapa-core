@@ -99,7 +99,7 @@ async function readAct({db,auth,appCheck,token,appCheckToken,origin,body,hooks={
    const currentSectoral=store.hostRead('peopleCadastralControl/current')??null;
    if(JSON.stringify(currentSectoral)!==JSON.stringify(sectoralCadastral))fail('ACCESS_REVOKED');
   }
-  if(enforceSectoralDirectory){
+  if(DIRECTORY_ROUTES.has(request.route)){
    const currentDir=store.hostRead('peopleDirectoryControl/current')??null;
    if(JSON.stringify(currentDir)!==JSON.stringify(sectoralDirectory))fail('ACCESS_REVOKED');
   }
