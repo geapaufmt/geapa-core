@@ -404,11 +404,12 @@ function f4BoardTransition2026_(){
    const policyRenewalRequired=expPolicies.length>0||(role&&policies.length>0&&!policies.some(p=>p.active&&p.proofKind==='ROLE'&&p.actorSelector?.roleKey===role.roleKey&&polExpMs(p)>=cutoffMs));
    const temporaryOfficeFlag=role?.roleKey==='DIRETOR_TEMPORARIO';
    const requiresRoleCatalogExtension=Boolean(temporaryOfficeFlag&&role?.schemaVersion==='m1-memberRoleCatalog-v2'&&role.endDate<TRANSITION_END);
-   const exceeds18m=Boolean(extendedCounting&&extendedCounting.historical.exactMonths>18+1e-9);
-   const exceeds24m=Boolean(extendedCounting&&extendedCounting.historical.exactMonths>24+1e-9);
+   const exceeds18mHistorical=Boolean(extendedCounting&&extendedCounting.historical.exactMonths>18+1e-9);
+   const exceeds24mHistorical=Boolean(extendedCounting&&extendedCounting.historical.exactMonths>24+1e-9);
+   const effectiveBlocked=Boolean(extendedNotCounting&&extendedNotCounting.ordinaryRemaining.exactMonths<=1e-9&&extendedNotCounting.extraordinaryRemaining.exactMonths<=1e-9);
    const divergenceFromLegacy=Boolean(legacyBalance&&(legacyBalance.committed.semesterEquivalents*6).toFixed(2)!==currentCalendar.exactMonths.toFixed(2));
 
-   if(canContinueToMay31){summary.eligibleForExtensionCount++;if(exceeds18m||exceeds24m)summary.exceedsLimitsButProtectedByArt43Count++;}
+   if(canContinueToMay31){summary.eligibleForExtensionCount++;if(exceeds18mHistorical||exceeds24mHistorical)summary.exceedsLimitsButProtectedByArt43Count++;}
    else summary.blocksCount++;
    if(policyRenewalRequired)summary.policyRenewalNeededCount++;
    if(divergenceFromLegacy)summary.divergencesCount++;
@@ -425,9 +426,12 @@ function f4BoardTransition2026_(){
      authorized:canContinueToMay31,
      legalBasis:'ART_43_TRANSITORIA',
      countsAsExtraordinaryExtension:false,
-     exceeds18mDuringTransition:exceeds18m,
-     exceeds24mDuringTransition:exceeds24m,
-     blockedAfterTransitionEnd:Boolean(extendedCounting&&extendedCounting.exactMonths>=24-1e-9)
+     exceeds18mDuringTransition:exceeds18mHistorical,
+     exceeds24mDuringTransition:exceeds24mHistorical,
+     historicalCrossingProtectedByArt43:exceeds18mHistorical||exceeds24mHistorical,
+     blockedAfterTransitionEnd:effectiveBlocked,
+     hasRemainingBalanceAfterTransition:Boolean(extendedNotCounting&&!effectiveBlocked),
+     balanceDoesNotAuthorizeInvestiture:true
     },
     historicalAccounting:{
      beforeTransitionMonths:currentCalendar.historical.exactMonths,
