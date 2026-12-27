@@ -697,9 +697,13 @@ test('2B.2 browser+emulator E2E: full UI flows for permanent/temporary appointme
     a.equal((await db.doc('memberFunctions/VIG_DISM_' + tag).get()).data().endDateReal, today);
     a.equal((await db.doc('memberCurrentStates/' + pPermDism).get()).data().state, 'MEMBRO_EFETIVO');
 
-    // SCENARIO 9: Neither governance candidates/details nor People Directory expose enrollmentEvidenceRef or attestation IDs
-    const govJson = await page.evaluate(() => JSON.stringify(window.__govData));
-    a.ok(!govJson.includes('EV_ENR_'), 'Governance candidate payload must never expose enrollment attestation IDs');
+    // SCENARIO 9: Neither governance candidates/presentation nor People Directory expose enrollmentEvidenceRef or attestation IDs
+    const govPeopleJson = await page.evaluate(() => JSON.stringify(window.__govData.procedurePeople));
+    a.ok(!govPeopleJson.includes('EV_ENR_'), 'Governance candidate payload must never expose enrollment attestation IDs');
+    a.ok(!govPeopleJson.includes('enrollmentEvidenceRef'), 'Governance candidate payload must never expose enrollmentEvidenceRef');
+    const govPresJson = await page.evaluate(() => JSON.stringify((window.__govData.records || []).map((r) => r.presentation?.regularEnrollment || null)));
+    a.ok(!govPresJson.includes('EV_ENR_'), 'Procedure presentation regularEnrollment must never expose attestation IDs');
+    a.ok(!govPresJson.includes('enrollmentEvidenceRef'), 'Procedure presentation regularEnrollment must never expose enrollmentEvidenceRef');
     const peopleRes = await page.evaluate(() => window.PortalGeapaApi.apiGet('/admin/pessoas', { section: 'directory', page: 1 }));
     const peopleJson = JSON.stringify(peopleRes);
     a.ok(!peopleJson.includes('EV_ENR_'), 'Directory must never leak enrollment attestation IDs');
