@@ -400,13 +400,16 @@ test('B.4 emulator: PEND-08, multi-office accumulation (temp + dual permanent wi
       transitionalPolicy: { pauseOnSuspension: true, countTransitionalDaysInLimit: false }
     };
     const bHash = JSON.parse(dSnap.run('(x)=>f4Core_().hash(x.b)', { b: basisBody }));
+    const enrSBody = { schemaVersion: 'regular-enrollment-content-v1', holderId: 'PES_SINGLE', courseId: 'AGRONOMIA', referencePeriod: '2027/1' };
+    const enrSHash = JSON.parse(dSnap.run('(x)=>f4Core_().hash(x.b)', { b: enrSBody }));
     const snap27 = {
       ...snap,
       'memberGovernanceBoards/DIR_2027_2028': { schemaVersion: 'm1-memberGovernanceBoards-v1', id: 'DIR_2027_2028', revision: 1, origin: 'REGIMENTO_TRANSICAO_2026_2027', name: 'Diretoria 2027-2028', startDate: '2027-06-01', endDate: '2028-05-31' },
       'memberBoardHeads/DIR_2027_2028': { schemaVersion: 'm11-head-v1', id: 'DIR_2027_2028', kind: 'BOARD', revision: 1, paths: ['memberGovernanceBoards/DIR_2027_2028'] },
       ['memberEvidenceContents/' + bHash]: basisBody,
       'memberEvidenceAttestations/EV_B27': { schemaVersion: 'member-evidence-attestation-v13', id: 'EV_B27', revision: 1, active: true, kind: 'BOARD_DECISION', holderId: 'DIR_2027_2028', linkId: null, targetResourceIds: ['memberGovernanceBoards/DIR_2027_2028'], effect: 'BOARD_PROCEDURE_BASIS', effectiveDate: '2026-11-26', issuerRef: 'EMU_OP', approvalRef: approvalId, contentHash: bHash, verifiedAt: Ts.fromMillis(cutoffMs), expiresAt: Ts.fromMillis(jun01Start + 400 * 86400000) },
-      'memberEvidenceAttestations/EV_ENR_S': { schemaVersion: 'member-evidence-attestation-v13', id: 'EV_ENR_S', revision: 1, active: true, kind: 'CADASTRAL_EVIDENCE', holderId: 'PES_SINGLE', linkId: null, targetResourceIds: ['memberIdentities/PES_SINGLE'], effect: 'REGULAR_ENROLLMENT_VERIFIED', effectiveDate: '2027-06-01', issuerRef: 'EMU_OP', approvalRef: 'ENR', contentHash: 'e'.repeat(64), verifiedAt: Ts.fromMillis(cutoffMs), expiresAt: Ts.fromMillis(jun01Start + 86400000) },
+      ['memberEvidenceContents/' + enrSHash]: enrSBody,
+      'memberEvidenceAttestations/EV_ENR_S': { schemaVersion: 'member-evidence-attestation-v13', id: 'EV_ENR_S', revision: 1, active: true, kind: 'CADASTRAL_EVIDENCE', holderId: 'PES_SINGLE', linkId: null, targetResourceIds: ['memberIdentities/PES_SINGLE'], effect: 'REGULAR_ENROLLMENT_VERIFIED', effectiveDate: '2027-06-01', issuerRef: 'EMU_OP', approvalRef: 'ENR', contentHash: enrSHash, verifiedAt: Ts.fromMillis(cutoffMs), expiresAt: Ts.fromMillis(jun01Start + 86400000) },
       'institutionalGovernanceControl/current': {
         schemaVersion: 'institutional-governance-control-v1', id: 'current', revision: 1, enabled: true,
         projectId: 'demo-geapa-functions-local', executor: 'CF_GEN2_DEV_EDIT_V1', resource: 'institutionalGovernanceDrafts/current',

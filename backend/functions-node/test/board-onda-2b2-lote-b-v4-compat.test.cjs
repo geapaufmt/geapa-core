@@ -274,11 +274,14 @@ test('Lote B.3: resolve() under basis-v4 enforces calendar months, regular enrol
   h.docs['memberCurrentStates/PES-000002'] = { schemaVersion: 'member-state-v1', idPessoa: 'PES-000002', state: 'MEMBRO_EFETIVO', blocked: false, stale: false, sourceRevision: 1, accessEpoch: 1, policyVersion: 1, asOf: Ts.fromMillis(now), startsAt: Ts.fromMillis(now - 1000), validUntil: Ts.fromMillis(now + 86400000), egressEndsAtExclusive: null, technicalAccount: false };
 
   seedV4Basis(h, boardId, ['CARGO_DIR_ADM'], now);
+  const enrP2Body = { schemaVersion: 'regular-enrollment-content-v1', holderId: 'PES-000002', courseId: 'AGRONOMIA', referencePeriod: '2027/1' };
+  const enrP2Hash = JSON.parse(h.domain.run('(x)=>f4Core_().hash(x.b)', { b: enrP2Body }));
+  h.docs['memberEvidenceContents/' + enrP2Hash] = enrP2Body;
   h.docs['memberEvidenceAttestations/EV_ENROLL_P2'] = {
     schemaVersion: 'member-evidence-attestation-v13', id: 'EV_ENROLL_P2', revision: 1, active: true,
     kind: 'CADASTRAL_EVIDENCE', holderId: 'PES-000002', linkId: null, targetResourceIds: ['memberIdentities/PES-000002'],
     effect: 'REGULAR_ENROLLMENT_VERIFIED', effectiveDate: '2027-06-01', issuerRef: 'CF_ADMIN', approvalRef: 'ENR_APV',
-    contentHash: 'e'.repeat(64), verifiedAt: Ts.fromMillis(now - 3600000), expiresAt: Ts.fromMillis(now + 86400000)
+    contentHash: enrP2Hash, verifiedAt: Ts.fromMillis(now - 3600000), expiresAt: Ts.fromMillis(now + 86400000)
   };
   h.docs['institutionalGovernanceControl/current'] = {
     schemaVersion: 'institutional-governance-control-v1', id: 'current', revision: 1, enabled: true,
@@ -434,12 +437,15 @@ test('Lote B.2: evaluateRegularEnrollment auto-resolves valid attestation, rejec
   };
   a.equal(evalEnroll().status, 'EXPIRED');
 
-  // 4. Valid attestation auto-resolved (no explicitRef needed!)
+  // 4. Valid attestation with coherent content auto-resolved (no explicitRef needed!)
+  const okBody = { schemaVersion: 'regular-enrollment-content-v1', holderId: 'PES-000002', courseId: 'AGRONOMIA', referencePeriod: '2027/1' };
+  const okHash = JSON.parse(h.domain.run('(x)=>f4Core_().hash(x.b)', { b: okBody }));
+  h.docs['memberEvidenceContents/' + okHash] = okBody;
   h.docs['memberEvidenceAttestations/EV_OK'] = {
     schemaVersion: 'member-evidence-attestation-v13', id: 'EV_OK', revision: 1, active: true,
     kind: 'CADASTRAL_EVIDENCE', holderId: 'PES-000002', linkId: null, targetResourceIds: ['memberIdentities/PES-000002'],
     effect: 'REGULAR_ENROLLMENT_VERIFIED', effectiveDate: '2027-06-01', issuerRef: 'CF_ADMIN', approvalRef: 'APV',
-    contentHash: 'f'.repeat(64), verifiedAt: Ts.fromMillis(now - 3600000), expiresAt: Ts.fromMillis(now + 86400000)
+    contentHash: okHash, verifiedAt: Ts.fromMillis(now - 3600000), expiresAt: Ts.fromMillis(now + 86400000)
   };
   const ok = evalEnroll();
   a.equal(ok.status, 'VALID');
@@ -449,16 +455,24 @@ test('Lote B.2: evaluateRegularEnrollment auto-resolves valid attestation, rejec
   a.equal(evalEnroll({ explicitRef: 'EV_EXP' }).status, 'EXPIRED');
   a.equal(evalEnroll({ explicitRef: 'EV_OTHER' }).status, 'MISSING');
 
-  // 6. Content course mismatch -> NEEDS_REVIEW
-  h.docs['memberEvidenceContents/' + 'f'.repeat(64)] = { courseId: 'ZOOTECNIA' };
+  // 6. Content course mismatch (with matching digest) -> NEEDS_REVIEW
+  const mismatchBody = { schemaVersion: 'regular-enrollment-content-v1', holderId: 'PES-000002', courseId: 'ZOOTECNIA', referencePeriod: '2027/1' };
+  const mismatchHash = JSON.parse(h.domain.run('(x)=>f4Core_().hash(x.b)', { b: mismatchBody }));
+  h.docs['memberEvidenceContents/' + mismatchHash] = mismatchBody;
+  h.docs['memberEvidenceAttestations/EV_OK'].contentHash = mismatchHash;
   a.equal(evalEnroll().status, 'NEEDS_REVIEW');
-  delete h.docs['memberEvidenceContents/' + 'f'.repeat(64)];
+  h.docs['memberEvidenceAttestations/EV_OK'].contentHash = okHash;
 
-  // 7. Inactive -> NEEDS_REVIEW
+  // 7. Missing content without explicit legacy rule -> NEEDS_REVIEW (never silently accepted!)
+  delete h.docs['memberEvidenceContents/' + okHash];
+  a.equal(evalEnroll().status, 'NEEDS_REVIEW');
+  h.docs['memberEvidenceContents/' + okHash] = okBody;
+
+  // 8. Inactive -> NEEDS_REVIEW
   h.docs['memberEvidenceAttestations/EV_OK'].active = false;
   a.equal(evalEnroll().status, 'NEEDS_REVIEW');
 
-  // 8. Legacy non-v4 basis -> NOT_REQUIRED
+  // 9. Legacy non-v4 basis -> NOT_REQUIRED
   a.equal(JSON.parse(h.domain.run(
     '(x)=>f4MemberBoardEffects_().evaluateRegularEnrollment(p=>nodeTx.get(p).data(),nodeConfig,"PES-000002",{schemaVersion:"member-board-effect-basis-v3"},x.now,{})',
     { now }

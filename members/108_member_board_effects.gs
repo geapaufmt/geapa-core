@@ -9,9 +9,9 @@ function f4MemberBoardEffects_(){
   N(a.active&&a.kind==='BOARD_DECISION'&&a.holderId===p.boardId&&a.effect==='BOARD_PROCEDURE_BASIS'&&a.targetResourceIds.includes('memberGovernanceBoards/'+p.boardId)&&C.ms(a.verifiedAt)<=now&&now<C.ms(a.expiresAt),'M13_ACT_INVALID');
   const b=f4MemberActContent_().read(get,a.contentHash);
   const v4=b.schemaVersion==='member-board-effect-basis-v4',v3=v4||b.schemaVersion==='member-board-effect-basis-v3',v2=v3||b.schemaVersion==='member-board-effect-basis-v2';
-  C.exact(b,['schemaVersion','boardId','types','normativeReferences','termUnits','allowedRoleIds','advisorRoleByScope','electronicProcedureEnabled','exceptionProcedureHashes','communicationProcedureHashes','sourceHash',...(v2?['procedureRequirements','defenseProcess']:[]),...(v3?['individualException']:[]),...(v4?['normativeRegime','decoupledFromTerms','agronomyCourseIds','freeDesignationRoleKeys','transitionalPolicy']:[])]);
+  C.exact(b,['schemaVersion','boardId','types','normativeReferences','termUnits','allowedRoleIds','advisorRoleByScope','electronicProcedureEnabled','exceptionProcedureHashes','communicationProcedureHashes','sourceHash',...(v2?['procedureRequirements','defenseProcess']:[]),...(v3?['individualException']:[]),...(v4?['normativeRegime','decoupledFromTerms','agronomyCourseIds','freeDesignationRoleKeys','transitionalPolicy',...(Object.hasOwn(b,'allowLegacyEnrollmentCourseBinding')?['allowLegacyEnrollmentCourseBinding']:[])]:[])]);
   N(['member-board-effect-basis-v1','member-board-effect-basis-v2','member-board-effect-basis-v3','member-board-effect-basis-v4'].includes(b.schemaVersion)&&b.boardId===p.boardId&&Array.isArray(b.types)&&b.types.includes(p.type)&&/^[a-f0-9]{64}$/.test(b.sourceHash),'M13_ACT_INVALID');
-  if(v4)N(b.normativeRegime==='REGIMENTO_2026_11_26'&&typeof b.decoupledFromTerms==='boolean'&&Array.isArray(b.agronomyCourseIds)&&Array.isArray(b.freeDesignationRoleKeys)&&typeof b.transitionalPolicy?.pauseOnSuspension==='boolean'&&typeof b.transitionalPolicy?.countTransitionalDaysInLimit==='boolean','M13_ACT_INVALID');
+  if(v4)N(b.normativeRegime==='REGIMENTO_2026_11_26'&&typeof b.decoupledFromTerms==='boolean'&&Array.isArray(b.agronomyCourseIds)&&Array.isArray(b.freeDesignationRoleKeys)&&typeof b.transitionalPolicy?.pauseOnSuspension==='boolean'&&typeof b.transitionalPolicy?.countTransitionalDaysInLimit==='boolean'&&(!Object.hasOwn(b,'allowLegacyEnrollmentCourseBinding')||typeof b.allowLegacyEnrollmentCourseBinding==='boolean'),'M13_ACT_INVALID');
   N(Array.isArray(b.normativeReferences)&&b.normativeReferences.length>0,'M13_ACT_INVALID');
   for(const ref of b.normativeReferences){
    C.exact(ref,['path','sha256','approvalHash']);N(/^institutionalNormVersions\/[A-Za-z0-9_-]+$/.test(ref.path),'M13_ACT_INVALID');
@@ -287,10 +287,38 @@ function f4MemberBoardEffects_(){
    try{att=f4MemberEvidence_().validate(raw);}catch{needsReview=true;continue;}
    if(att.active!==true){needsReview=true;continue;}
    const vMs=C.ms(att.verifiedAt),eMs=C.ms(att.expiresAt);
-   const contentDoc=get('memberEvidenceContents/'+att.contentHash);
-   if(contentDoc&&typeof contentDoc.courseId==='string'&&(contentDoc.courseId!==priv?.courseId||!courseIds.includes(contentDoc.courseId))){needsReview=true;continue;}
    if(vMs>now){needsReview=true;continue;}
    if(now>=eMs){if(latestExpiredMs===null||eMs>latestExpiredMs)latestExpiredMs=eMs;continue;}
+   // Strict course-binding & content-integrity verification (Onda 2C.1-A):
+   // Never auto-accept an attestation when no trustworthy source binds it to the holder and pertinent course.
+   const contentDoc=get('memberEvidenceContents/'+att.contentHash);
+   const targetCourseIds=att.targetResourceIds.filter(r=>r.startsWith('memberCourseCatalog/')).map(r=>r.slice('memberCourseCatalog/'.length));
+   const targetPersonIds=att.targetResourceIds.map(r=>/^member(Identities|PrivateProfiles|CurrentStates)\/([A-Za-z0-9_-]{1,48})$/.exec(r)?.[2]||null).filter(Boolean);
+   if(targetPersonIds.some(id=>id!==personId)){needsReview=true;continue;}
+   const hasOwnPersonTarget=targetPersonIds.includes(personId);
+   let boundCourseId=null;
+   if(contentDoc){
+    if(f4MemberActContent_().digest(contentDoc)!==att.contentHash){needsReview=true;continue;}
+    const holderInContent=contentDoc.holderId!==undefined?contentDoc.holderId:(contentDoc.personId!==undefined?contentDoc.personId:contentDoc.facts?.personId);
+    if(holderInContent!==undefined){
+     if(typeof holderInContent!=='string'||holderInContent!==personId){needsReview=true;continue;}
+    }else if(!hasOwnPersonTarget){
+     // When content does not state the holder explicitly, the evidence set MUST bind the holder via targetResourceIds.
+     needsReview=true;continue;
+    }
+    const candidateCourse=contentDoc.courseId!==undefined?contentDoc.courseId:contentDoc.facts?.courseId;
+    if(typeof candidateCourse!=='string'||!C.id(candidateCourse)){needsReview=true;continue;}
+    boundCourseId=candidateCourse;
+    if(targetCourseIds.length>0&&(targetCourseIds.length!==1||targetCourseIds[0]!==boundCourseId)){needsReview=true;continue;}
+   }else{
+    const allowLegacy=options.allowLegacyTargetCourseBinding===true||basisDoc.allowLegacyEnrollmentCourseBinding===true;
+    if(allowLegacy&&hasOwnPersonTarget&&targetCourseIds.length===1&&C.id(targetCourseIds[0])){
+     boundCourseId=targetCourseIds[0];
+    }else{
+     needsReview=true;continue;
+    }
+   }
+   if(boundCourseId!==priv?.courseId||!courseIds.includes(boundCourseId)){needsReview=true;continue;}
    if(!bestValid||vMs>bestValidVerifiedAt||(vMs===bestValidVerifiedAt&&att.id.localeCompare(bestValid.id)>0)){bestValid=att;bestValidVerifiedAt=vMs;bestValidExpiresAt=eMs;}
   }
   if(bestValid&&courseEligible)return {required:true,status:'VALID',courseEligible:true,evidenceRef:bestValid.id,validUntil:bestValidExpiresAt,guidance:''};

@@ -152,6 +152,11 @@ test('2B.2 browser+emulator E2E: full UI flows for permanent/temporary appointme
     transitionalPolicy: { pauseOnSuspension: true, countTransitionalDaysInLimit: false }
   };
   const basisHash = JSON.parse(dHelper.run('(x)=>f4Core_().hash(x.b)', { b: basisBody }));
+  const enrollContent = (holderId, courseId = 'AGRONOMIA') => {
+    const body = { schemaVersion: 'regular-enrollment-content-v1', holderId, courseId, referencePeriod: '2026/2', verifiedBy: 'SYNTHETIC_RH' };
+    const contentHash = JSON.parse(dHelper.run('(x)=>f4Core_().hash(x.b)', { b: body }));
+    return { body, contentHash };
+  };
 
   const seedPerson = (pid, name, uid, fns = [], extraPriv = {}, links = null) => {
     const lk = links || [{ schemaVersion: 'm1-memberLinks-v1', id: 'L_' + pid, revision: 1, origin: 'FIX', idPessoa: pid, type: 'MEMBRO_EFETIVO', startDate: '2025-01-01', endDate: null, exitDate: null }];
@@ -181,6 +186,12 @@ test('2B.2 browser+emulator E2E: full UI flows for permanent/temporary appointme
   const pTmpNo = 'PES_TMPN_' + tag;
   const pTmpYes = 'PES_TMPY_' + tag;
   const pPermDism = 'PES_DISM_' + tag;
+  const ec8Sem = enrollContent(p8Ok);
+  const ecExp = enrollContent(pExp);
+  const ecOther = enrollContent('OTHER_PERSON_X');
+  const ecExLat = enrollContent(pExpireLater);
+  const ecTmpN = enrollContent(pTmpNo);
+  const ecTmpY = enrollContent(pTmpYes);
 
   const docs = {
     ['institutionalNormVersions/' + normId]: normDoc,
@@ -209,46 +220,52 @@ test('2B.2 browser+emulator E2E: full UI flows for permanent/temporary appointme
       effect: 'BOARD_PROCEDURE_BASIS', effectiveDate: '2026-11-26', issuerRef: presUid, approvalRef: approvalId,
       contentHash: basisHash, verifiedAt: Ts.fromMillis(now - 86400000), expiresAt: Ts.fromMillis(now + 400 * 86400000)
     },
-    // Valid 8th-semester enrollment attestation
+    // Valid 8th-semester enrollment attestation (coherent synthetic content)
+    ['memberEvidenceContents/' + ec8Sem.contentHash]: ec8Sem.body,
     ['memberEvidenceAttestations/EV_ENR_8SEM_' + tag]: {
       schemaVersion: 'member-evidence-attestation-v13', id: 'EV_ENR_8SEM_' + tag, revision: 1, active: true,
       kind: 'CADASTRAL_EVIDENCE', holderId: p8Ok, linkId: null, targetResourceIds: ['memberIdentities/' + p8Ok],
       effect: 'REGULAR_ENROLLMENT_VERIFIED', effectiveDate: today, issuerRef: presUid, approvalRef: 'ENR',
-      contentHash: 'd'.repeat(64), verifiedAt: Ts.fromMillis(now - 3600000), expiresAt: Ts.fromMillis(now + 86400000 * 30)
+      contentHash: ec8Sem.contentHash, verifiedAt: Ts.fromMillis(now - 3600000), expiresAt: Ts.fromMillis(now + 86400000 * 30)
     },
-    // Expired enrollment attestation
+    // Expired enrollment attestation (coherent synthetic content)
+    ['memberEvidenceContents/' + ecExp.contentHash]: ecExp.body,
     ['memberEvidenceAttestations/EV_ENR_EXP_' + tag]: {
       schemaVersion: 'member-evidence-attestation-v13', id: 'EV_ENR_EXP_' + tag, revision: 1, active: true,
       kind: 'CADASTRAL_EVIDENCE', holderId: pExp, linkId: null, targetResourceIds: ['memberIdentities/' + pExp],
       effect: 'REGULAR_ENROLLMENT_VERIFIED', effectiveDate: cuiabaDate(-60), issuerRef: presUid, approvalRef: 'ENR',
-      contentHash: 'd'.repeat(64), verifiedAt: Ts.fromMillis(now - 86400000 * 60), expiresAt: Ts.fromMillis(now - 60000)
+      contentHash: ecExp.contentHash, verifiedAt: Ts.fromMillis(now - 86400000 * 60), expiresAt: Ts.fromMillis(now - 60000)
     },
-    // Wrong-holder attestation (belongs to p8Ok, NOT pOther!)
+    // Wrong-holder attestation (belongs to OTHER_PERSON_X, NOT pOther!)
+    ['memberEvidenceContents/' + ecOther.contentHash]: ecOther.body,
     ['memberEvidenceAttestations/EV_ENR_WRONG_' + tag]: {
       schemaVersion: 'member-evidence-attestation-v13', id: 'EV_ENR_WRONG_' + tag, revision: 1, active: true,
       kind: 'CADASTRAL_EVIDENCE', holderId: 'OTHER_PERSON_X', linkId: null, targetResourceIds: ['memberIdentities/OTHER_PERSON_X'],
       effect: 'REGULAR_ENROLLMENT_VERIFIED', effectiveDate: today, issuerRef: presUid, approvalRef: 'ENR',
-      contentHash: 'd'.repeat(64), verifiedAt: Ts.fromMillis(now - 3600000), expiresAt: Ts.fromMillis(now + 86400000 * 30)
+      contentHash: ecOther.contentHash, verifiedAt: Ts.fromMillis(now - 3600000), expiresAt: Ts.fromMillis(now + 86400000 * 30)
     },
     // Valid initially, will expire between BP_CREATE and BP_ENACT
+    ['memberEvidenceContents/' + ecExLat.contentHash]: ecExLat.body,
     ['memberEvidenceAttestations/EV_ENR_EXLAT_' + tag]: {
       schemaVersion: 'member-evidence-attestation-v13', id: 'EV_ENR_EXLAT_' + tag, revision: 1, active: true,
       kind: 'CADASTRAL_EVIDENCE', holderId: pExpireLater, linkId: null, targetResourceIds: ['memberIdentities/' + pExpireLater],
       effect: 'REGULAR_ENROLLMENT_VERIFIED', effectiveDate: today, issuerRef: presUid, approvalRef: 'ENR',
-      contentHash: 'd'.repeat(64), verifiedAt: Ts.fromMillis(now - 3600000), expiresAt: Ts.fromMillis(now + 86400000 * 30)
+      contentHash: ecExLat.contentHash, verifiedAt: Ts.fromMillis(now - 3600000), expiresAt: Ts.fromMillis(now + 86400000 * 30)
     },
     // Temporary office candidates enrollment attestations
+    ['memberEvidenceContents/' + ecTmpN.contentHash]: ecTmpN.body,
     ['memberEvidenceAttestations/EV_ENR_TMPN_' + tag]: {
       schemaVersion: 'member-evidence-attestation-v13', id: 'EV_ENR_TMPN_' + tag, revision: 1, active: true,
       kind: 'CADASTRAL_EVIDENCE', holderId: pTmpNo, linkId: null, targetResourceIds: ['memberIdentities/' + pTmpNo],
       effect: 'REGULAR_ENROLLMENT_VERIFIED', effectiveDate: today, issuerRef: presUid, approvalRef: 'ENR',
-      contentHash: 'd'.repeat(64), verifiedAt: Ts.fromMillis(now - 3600000), expiresAt: Ts.fromMillis(now + 86400000 * 30)
+      contentHash: ecTmpN.contentHash, verifiedAt: Ts.fromMillis(now - 3600000), expiresAt: Ts.fromMillis(now + 86400000 * 30)
     },
+    ['memberEvidenceContents/' + ecTmpY.contentHash]: ecTmpY.body,
     ['memberEvidenceAttestations/EV_ENR_TMPY_' + tag]: {
       schemaVersion: 'member-evidence-attestation-v13', id: 'EV_ENR_TMPY_' + tag, revision: 1, active: true,
       kind: 'CADASTRAL_EVIDENCE', holderId: pTmpYes, linkId: null, targetResourceIds: ['memberIdentities/' + pTmpYes],
       effect: 'REGULAR_ENROLLMENT_VERIFIED', effectiveDate: today, issuerRef: presUid, approvalRef: 'ENR',
-      contentHash: 'd'.repeat(64), verifiedAt: Ts.fromMillis(now - 3600000), expiresAt: Ts.fromMillis(now + 86400000 * 30)
+      contentHash: ecTmpY.contentHash, verifiedAt: Ts.fromMillis(now - 3600000), expiresAt: Ts.fromMillis(now + 86400000 * 30)
     },
     'memberAuthzPolicies/POL_DIR_READ': {
       schemaVersion: 'member-authz-policy-v13', id: 'POL_DIR_READ', revision: 1, active: true, origin: 'F4_M621_INSTITUTIONAL',
