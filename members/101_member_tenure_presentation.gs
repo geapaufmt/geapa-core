@@ -9,6 +9,7 @@ function f4MemberTenurePresentation_(d,id,derived,now){
  // source.ID_VIGENCIA + '_' + term.ID_SEMESTRE_DIRETORIA. Accept that lineage
  // only with exact canonical references and a unique documented term relation.
  function lineage(f){
+  if(!f.idTermo)return null;
   const suffix='_'+f.idTermo,t=d['memberGovernanceTerms/'+f.idTermo],b=d['memberGovernanceBoards/'+f.idDiretoria],l=d['memberLinks/'+f.idVinculo];
   const r=relations.filter(r=>r.idDiretoria===f.idDiretoria&&r.idTermo===f.idTermo);
   const end=f.endDateReal||f.endDatePlanned;
@@ -29,7 +30,8 @@ function f4MemberTenurePresentation_(d,id,derived,now){
  for(const group of buckets.values()){
   group.sort((a,b)=>a.startDate.localeCompare(b.startDate)||a.id.localeCompare(b.id));let run=[];
   for(const f of group){const prev=run[run.length-1];
-   const consecutive=prev&&!prev.endDateReal&&prev.idTermo!==f.idTermo&&prev.endDatePlanned===d['memberGovernanceTerms/'+prev.idTermo]?.endDate&&f.startDate===d['memberGovernanceTerms/'+f.idTermo]?.startDate&&C.nextDay(prev.endDatePlanned)===f.startDate;
+   const O=f4MemberOccupations_();
+   const consecutive=prev&&!prev.endDateReal&&((O.modern(prev)&&O.modern(f)&&prev.occupationId===f.occupationId&&C.nextDay(prev.endDatePlanned)===f.startDate)||(prev.idTermo&&f.idTermo&&prev.idTermo!==f.idTermo&&prev.endDatePlanned===d['memberGovernanceTerms/'+prev.idTermo]?.endDate&&f.startDate===d['memberGovernanceTerms/'+f.idTermo]?.startDate&&C.nextDay(prev.endDatePlanned)===f.startDate));
    if(prev&&!consecutive){emit(run);run=[];}run.push(f);
   }if(run.length)emit(run);
  }

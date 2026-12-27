@@ -143,7 +143,7 @@ function f4MemberPrefetchCommand_(tx,uid,key){
   batch(['memberAggregateHeads/'+b.idPessoa,'memberCurrentStates/'+b.idPessoa,'memberAuthzSubjects/'+b.idPessoa]);
   const h=get('memberAggregateHeads/'+b.idPessoa);if(Array.isArray(h?.paths)){
    batch(h.paths);const functions=h.paths.filter(p=>p.startsWith('memberFunctions/')).map(get).filter(Boolean);
-   batch(functions.flatMap(f=>['memberBoardHeads/'+f.idDiretoria,'memberRoleCatalog/'+f.idCargo,'memberGovernanceTerms/'+f.idTermo]));
+   batch(functions.flatMap(f=>['memberBoardHeads/'+f.idDiretoria,'memberRoleCatalog/'+f.idCargo,...(f.idTermo?['memberGovernanceTerms/'+f.idTermo]:[])]));
    const boardPaths=functions.flatMap(f=>get('memberBoardHeads/'+f.idDiretoria)?.paths||[]);batch(boardPaths);
    batch(boardPaths.filter(p=>p.startsWith('memberGovernanceBoardTerms/')).map(get).filter(Boolean).map(t=>'memberGovernanceTerms/'+t.idTermo));
   }

@@ -35,8 +35,10 @@ function f4MemberContracts_() {
   const proofFields = ['personRevision','functionRevision','boardId','boardEpoch','termId','termRevision','roleId','roleRevision','startsAt','endsAtExclusive','dto'];
   const controlFields = ['id','revision','mode','epoch','policyEpoch','readAuthzEpoch','activeWriterVersion','approvalRef','updatedAt','nullableFunctionApprovals','selfReadPolicy'];
   const versions = {
+    'm1-memberFunctions-v4':['id','revision','origin','idPessoa','idVinculo','idCargo','scopeKey','idDiretoria','idTermo','startDate','endDatePlanned','endDateReal','occupationId','cancelled'],
     'm1-memberFunctions-v3':['id','revision','origin','idPessoa','idVinculo','idCargo','scopeKey','idDiretoria','idTermo','startDate','endDatePlanned','endDateReal','occupationId','cancelled'],
     'm1-memberFunctions-v2':['id','revision','origin','idPessoa','idVinculo','idCargo','scopeKey','idDiretoria','idTermo','startDate','endDatePlanned','endDateReal'],
+    'safe-member-function-v14':dtoFields,
     'safe-member-function-v13':dtoFields,
     'member-function-index-v13':indexFields.concat('authorityEpoch'),
     'member-function-proof-v13':proofFields.concat('authorityEpoch','nullableApprovalRef'),
@@ -52,21 +54,23 @@ function f4MemberContracts_() {
     need(control && Object.prototype.hasOwnProperty.call(control.nullableFunctionApprovals,functionId));
     return control.nullableFunctionApprovals[functionId];
   }
-  function functionScope(source, role, control) {
+  function functionScope(source, role, control, opts) {
     f4MemberAuthority_().validate(control);
     need(role.id===source.idCargo);
     if (source.scopeKey===null) { council(role.roleKey,role.group); approval(control,source.id); }
-    else if(role.schemaVersion==='m1-memberRoleCatalog-v2'){need(role.roleKey==='DIRETOR_TEMPORARIO'&&role.group==='DIRETORIA'&&role.boardId===source.idDiretoria&&role.scopeKey===source.scopeKey&&source.startDate>=role.startDate&&(source.endDateReal||source.endDatePlanned)<=role.endDate);}else functional(role.roleKey,role.group,source.scopeKey);
+    else if(role.schemaVersion==='m1-memberRoleCatalog-v2'){const allowReverted=opts?.isPrior===true&&source.schemaVersion==='m1-memberFunctions-v4'||source.schemaVersion==='m1-memberFunctions-v4'&&source.cancelled===true;need(role.roleKey==='DIRETOR_TEMPORARIO'&&role.group==='DIRETORIA'&&role.boardId===source.idDiretoria&&role.scopeKey===source.scopeKey&&source.startDate>=role.startDate&&(allowReverted||(source.endDateReal||source.endDatePlanned)<=role.endDate));}else functional(role.roleKey,role.group,source.scopeKey);
     return source;
   }
   function dto(v) {
-    need(v && ['safe-member-function-v12','safe-member-function-v13'].includes(v.schemaVersion));
+    need(v && ['safe-member-function-v12','safe-member-function-v13','safe-member-function-v14'].includes(v.schemaVersion));
     exact(v,['schemaVersion'].concat(dtoFields));
     if(v.schemaVersion==='safe-member-function-v12') {
       // Preserve the original decoder's string contract, including historical scopes.
       for(const k of dtoFields) need(k==='endDatePlanned'||k==='endDateReal' ? v[k]===null||typeof v[k]==='string' : typeof v[k]==='string');
     } else {
-      for(const k of ['idPessoa','idVigencia','idDiretoria','idTermo']) need(id(v[k]));
+      for(const k of ['idPessoa','idVigencia','idDiretoria']) need(id(v[k]));
+      if(v.schemaVersion==='safe-member-function-v14') need(v.idTermo===null||id(v.idTermo));
+      else need(id(v.idTermo));
       if(v.scopeKey===null) council(v.roleKey,v.group);
       // A v1 source may legitimately be reprojected with a historical non-M611 role/area.
       else need(id(v.scopeKey) && !['null','NO_FUNCTIONAL_SCOPE','CONSELHO'].includes(v.scopeKey) && id(v.roleKey) && ['DIRETORIA','ASSESSORIA','CONSELHO'].includes(v.group));
@@ -88,10 +92,14 @@ function f4MemberContracts_() {
     const newer=v?.schemaVersion==='member-function-proof-v13';
     need(newer||v?.schemaVersion==='member-function-proof-v12');
     exact(v,['schemaVersion'].concat(proofFields,newer?['authorityEpoch','nullableApprovalRef']:[]));
-    for(const k of ['personRevision','functionRevision','boardEpoch','termRevision','roleRevision']) need(positive(v[k]));
-    for(const k of ['boardId','termId','roleId']) need(id(v[k]));
-    need(timestamp(v.startsAt)<timestamp(v.endsAtExclusive)); dto(v.dto);
-    need(v.dto.schemaVersion===(newer?'safe-member-function-v13':'safe-member-function-v12')&&v.boardId===v.dto.idDiretoria&&v.termId===v.dto.idTermo);
+    dto(v.dto);
+    const decoupled=v.dto.schemaVersion==='safe-member-function-v14'&&v.dto.idTermo===null;
+    for(const k of ['personRevision','functionRevision','boardEpoch','roleRevision']) need(positive(v[k]));
+    if(decoupled) need(v.termId===null&&v.termRevision===null);
+    else need(id(v.termId)&&positive(v.termRevision));
+    for(const k of ['boardId','roleId']) need(id(v[k]));
+    need(timestamp(v.startsAt)<timestamp(v.endsAtExclusive));
+    need((newer?['safe-member-function-v13','safe-member-function-v14'].includes(v.dto.schemaVersion):v.dto.schemaVersion==='safe-member-function-v12')&&v.boardId===v.dto.idDiretoria&&v.termId===v.dto.idTermo);
     if(newer){f4MemberAuthority_().validate(control);need(v.authorityEpoch===control.epoch);
       need(v.nullableApprovalRef===(v.dto.scopeKey===null?approval(control,v.dto.idVigencia).approvalRef:null));}
     return v;

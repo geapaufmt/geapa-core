@@ -338,7 +338,7 @@ test('2B.0: simulateTransition and planTransition2026_2027 stay read-only and is
     }
   ));
   a.equal(planNoTmp.planningOnly, true);
-  a.equal(planNoTmp.v4ActivationDeferredTo2B1, true);
+  a.equal(planNoTmp.v4ActivationDeferredTo2B1, false);
   a.equal(planNoTmp.requiresEligibilityRecheckOn, '2027-05-18');
   a.equal(planNoTmp.memberPlans.length, 1);
   a.equal(planNoTmp.memberPlans[0].personId, 'PES-000001');
@@ -430,10 +430,16 @@ test('2B.0: invariance proof — zero authz/command/role/v4/PDF changes and Port
   const memberCmds = Object.keys(JSON.parse(h.domain.run('()=>f4MemberCommandCatalog_().types')));
   a(!memberCmds.some((c) => /transition|regimento|substitut/i.test(c)));
 
-  // Active Core validator STILL rejects m1-memberFunctions-v4 (deferred to 2B.1)
+  // Onda 2B.2: m1-memberFunctions-v4 is now active strictly with idTermo === null
+  a.doesNotThrow(() => h.domain.run(`()=>{
+    const M=f4MemberModel_(true,nodeTx.get('memberAuthorityControl/MEMBERS').data());
+    const v4={...nodeTx.get('memberFunctions/VIG-001').data(),schemaVersion:'m1-memberFunctions-v4',idTermo:null,occupationId:'VIG-001',cancelled:false};
+    M.validate('memberFunctions',v4,{'memberRoleCatalog/CARGO-001':nodeTx.get('memberRoleCatalog/CARGO-001').data()});
+  }`));
+  // Non-null idTermo is rejected on m1-memberFunctions-v4
   a.throws(() => h.domain.run(`()=>{
     const M=f4MemberModel_(true,nodeTx.get('memberAuthorityControl/MEMBERS').data());
-    const bad={...nodeTx.get('memberFunctions/VIG-001').data(),schemaVersion:'m1-memberFunctions-v4',idTermo:null,occupationId:'VIG-001',cancelled:false};
+    const bad={...nodeTx.get('memberFunctions/VIG-001').data(),schemaVersion:'m1-memberFunctions-v4',idTermo:'TERM-001',occupationId:'VIG-001',cancelled:false};
     M.validate('memberFunctions',bad,{'memberRoleCatalog/CARGO-001':nodeTx.get('memberRoleCatalog/CARGO-001').data()});
   }`));
 
