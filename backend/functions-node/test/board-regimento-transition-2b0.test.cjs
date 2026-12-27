@@ -338,7 +338,7 @@ test('2B.0: simulateTransition and planTransition2026_2027 stay read-only and is
     }
   ));
   a.equal(planNoTmp.planningOnly, true);
-  a.equal(planNoTmp.v4ActivationDeferredTo2B1, true);
+  a.equal(planNoTmp.v4ActivationDeferredTo2B1, false);
   a.equal(planNoTmp.requiresEligibilityRecheckOn, '2027-05-18');
   a.equal(planNoTmp.memberPlans.length, 1);
   a.equal(planNoTmp.memberPlans[0].personId, 'PES-000001');

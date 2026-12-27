@@ -250,8 +250,11 @@ test('Lote B.3: resolve() under basis-v4 enforces calendar months, regular enrol
   h.docs['memberLinks/VINC-002'].endDate = null;
   h.docs['memberLinks/VINC-002'].exitDate = null;
   h.docs['memberLinks/VINC-002'].type = 'MEMBRO_EFETIVO';
-  h.docs['memberPrivateProfiles/PES-000002'].courseId = 'AGRONOMIA';
-  h.docs['memberPrivateProfiles/PES-000002'].academicSemester = 8; // 8th semester MUST remain eligible for director office!
+  h.docs['memberPrivateProfiles/PES-000002'] = {
+    schemaVersion: 'm1-memberPrivateProfiles-v2', id: 'PES-000002', revision: 1, origin: 'FIX',
+    idPessoa: 'PES-000002', contactEmail: 'p2@example.invalid', academicReference: 'SYN',
+    courseId: 'AGRONOMIA', entrySemester: '2023/1'
+  };
   // Prior historical segment: 6m used (2026-11-19..2027-05-18) + 13 transitional days (2027-05-19..2027-05-31)
   h.docs['memberFunctions/VIG_P2_HIST'] = {
     schemaVersion: 'm1-memberFunctions-v3', id: 'VIG_P2_HIST', revision: 1, origin: 'FIX',
@@ -336,14 +339,17 @@ test('Lote B.3: resolve() under basis-v4 enforces calendar months, regular enrol
   ), /TENURE_LIMIT_EXCEEDED/);
 
   // officeSummary() returns unit: 'MONTHS' matching calendarBalance (coherence with resolve()!)
+  h.docs['memberAuthzPolicies/PEOPLE_POLICY'].issuedAt = Ts.fromMillis(now - 3600000);
+  h.docs['memberAuthzPolicies/PEOPLE_POLICY'].expiresAt = Ts.fromMillis(now + 86400000);
   h.docs['memberAuthzPolicies/PEOPLE_POLICY'].capabilities = ['INSTITUTIONAL_DIRECTORY_READ'];
   h.docs['memberAuthzPolicies/PEOPLE_POLICY'].fieldMasks = { INSTITUTIONAL_DIRECTORY_READ: ['summary', 'fields', 'provenance', 'issues', 'canonical'] };
   h.docs['memberAuthzPolicies/PEOPLE_POLICY'].targets.allowedResources = ['institutionalDirectory/governance'];
+  h.docs['memberAuthzPolicies/PEOPLE_POLICY'].targets.allowedPersons = ['PES-000001'];
   h.docs['memberGovernanceBoards/' + boardId].endDate = '2028-05-31';
   h.docs['memberFunctions/VIG_P2_HIST'].idDiretoria = 'DIR-001';
   h.docs['memberFunctions/VIG_P2_TR'].idDiretoria = 'DIR-001';
   // Check officeSummary on DIR_2027_2028
-  h.docs['memberFunctions/VIG_SUMMARY_CUR'] = createdFn;
+  h.docs['memberFunctions/' + createdFn.id] = createdFn;
   h.docs['memberAggregateHeads/PES-000002'].paths.push('memberFunctions/' + createdFn.id);
   const summaryOut = JSON.parse(h.domain.run(
     '(x)=>{const B=f4BoardProcedures_(),get=p=>nodeTx.get(p).data();const fns=[get("memberFunctions/VIG_P2_HIST"),get("memberFunctions/VIG_P2_TR"),get("memberFunctions/"+x.fid)];return B.officeSummary(get,{config:nodeConfig,identity:{uid:"CF_ADMIN",expiresAt:x.now+60000},clock:()=>x.now},{idPessoa:"PES-000002",idDiretoria:x.boardId,idVigencia:x.fid},fns);}',
