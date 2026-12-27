@@ -245,6 +245,14 @@ function setupScenario({
   if (sectoralControl !== undefined) {
     docs['peopleCadastralControl/current'] = sectoralControl;
   }
+  docs['projectionRecoveryControl/current'] = {
+    schemaVersion: 'activity-projection-recovery-v1',
+    enabled: true,
+    specializedReaders: {
+      enabled: true,
+      routes: ['/admin/pessoas', '/admin/pessoas/detalhe', '/admin/pessoas/rga']
+    }
+  };
 
   const sp = docs['memberAuthorityControl/MEMBERS'].selfReadPolicy;
   if (sp) {

@@ -484,3 +484,116 @@ test('P7-A fix: matriz completa das 7 políticas PROD_PEOPLE_DIRECTORY_* (com e 
     );
   }
 });
+
+test('Lote 2 privacidade: resumo do Diretório omite origin/originLabel/contestação nos 4 cenários de semestre (incluindo deferido com progressão posterior)', async () => {
+  const ctx = setupP7a();
+  const basePriv = ctx.docs['memberPrivateProfiles/SYN_EF_IN'];
+  const today = new Date(Date.now() - 4 * 3600000).toISOString().slice(0, 10);
+  const year = Number(today.slice(0, 4));
+  const half = Number(today.slice(5, 7)) <= 6 ? 1 : 2;
+  const curLabel = year + '/' + half;
+  const prevLabel = half === 1 ? (year - 1) + '/2' : year + '/1';
+  const scenarios = [
+    { name: 'regular', priv: { ...basePriv, academicSemesterOverride: null }, ix: null, corr: null },
+    {
+      name: 'pendente',
+      priv: { ...basePriv, academicSemesterOverride: null },
+      ix: { schemaVersion: 'member-profile-corrections-index-v1', id: 'SYN_EF_IN', revision: 1, requestIds: ['11111111111111111111111111111111'], activeByField: { academicSemester: '11111111111111111111111111111111' } },
+      corr: { schemaVersion: 'member-profile-correction-v1', id: '11111111111111111111111111111111', personId: 'SYN_EF_IN', field: 'academicSemester', status: 'PENDENTE', justificativa: 'Motivo confidencial pendente', newValue: JSON.stringify({ correctedSemester: 4, referencePeriod: curLabel, evidenceType: 'ACADEMIC_DECLARATION', evidenceReference: 'SIGA-PEND-001' }) }
+    },
+    {
+      name: 'indeferido',
+      priv: { ...basePriv, academicSemesterOverride: null },
+      ix: { schemaVersion: 'member-profile-corrections-index-v1', id: 'SYN_EF_IN', revision: 2, requestIds: ['22222222222222222222222222222222'], activeByField: {} },
+      corr: { schemaVersion: 'member-profile-correction-v1', id: '22222222222222222222222222222222', personId: 'SYN_EF_IN', field: 'academicSemester', status: 'INDEFERIDA', justificativa: 'Motivo confidencial indeferido', decisionReason: 'Indeferido por falta de prova', newValue: JSON.stringify({ correctedSemester: 4, referencePeriod: curLabel, evidenceType: 'ACADEMIC_DECLARATION', evidenceReference: 'SIGA-REJ-002' }) }
+    },
+    {
+      name: 'deferido_com_progressao_posterior',
+      priv: { ...basePriv, academicSemesterOverride: { schemaVersion: 'academic-semester-override-v1', baseSemester: 6, referencePeriod: prevLabel, decisionRef: 'DEC_SYN_OV_003', approvedAt: Date.now() - 86400000 } },
+      ix: { schemaVersion: 'member-profile-corrections-index-v1', id: 'SYN_EF_IN', revision: 3, requestIds: ['33333333333333333333333333333333'], activeByField: {} },
+      corr: { schemaVersion: 'member-profile-correction-v1', id: '33333333333333333333333333333333', personId: 'SYN_EF_IN', field: 'academicSemester', status: 'DEFERIDA', justificativa: 'Motivo confidencial deferido', newValue: JSON.stringify({ correctedSemester: 6, referencePeriod: prevLabel, evidenceType: 'ACADEMIC_DECLARATION', evidenceReference: 'SIGA-APR-003' }) }
+    }
+  ];
+  const forbiddenTokens = [
+    'VERIFIED_CONTESTATION_PROGRESSION', 'MASK_DERIVED_ENTRY_ESTIMATE', 'DECLARED_ENTRY_ESTIMATE',
+    'originLabel', 'contestação', 'contestacao', 'deferida', 'indeferida',
+    'hasPendingContestation', 'reviewStatus', 'decisionReference', 'DEC_SYN_OV_003',
+    'SIGA-PEND-001', 'SIGA-REJ-002', 'SIGA-APR-003', 'Motivo confidencial', '2025110205'
+  ];
+  for (const s of scenarios) {
+    ctx.docs['memberPrivateProfiles/SYN_EF_IN'] = s.priv;
+    for (const k of Object.keys(ctx.docs)) {
+      if (k.startsWith('memberProfileCorrectionIndexes/SYN_EF_IN') || k.startsWith('memberProfileCorrections/')) delete ctx.docs[k];
+    }
+    if (s.ix) ctx.docs['memberProfileCorrectionIndexes/SYN_EF_IN'] = s.ix;
+    if (s.corr) ctx.docs['memberProfileCorrections/' + s.corr.id] = s.corr;
+
+    const list = await readAct({ db: ctx.db, auth: ctx.auth, appCheck: ctx.appCheck, token: 't', appCheckToken: 'ac', origin: '', body: { action: 'actRead', request: { route: '/admin/pessoas', params: { query: '', category: '', state: '', role: '', order: 'name-asc', page: 1, pageSize: 25 } } } });
+    const item = list.result.data.items.find(i => i.idPessoa === 'SYN_EF_IN');
+    assert.ok(item && item.academicSummary?.currentAcademicPeriod, s.name + ' list item');
+    assert.equal(Object.hasOwn(item.academicSummary.currentAcademicPeriod, 'origin'), false, s.name + ' list must omit origin');
+    assert.equal(Object.hasOwn(item.academicSummary.currentAcademicPeriod, 'originLabel'), false, s.name + ' list must omit originLabel');
+    const det = await readAct({ db: ctx.db, auth: ctx.auth, appCheck: ctx.appCheck, token: 't', appCheckToken: 'ac', origin: '', body: { action: 'actRead', request: { route: '/admin/pessoas/detalhe', params: { personId: 'SYN_EF_IN' } } } });
+    const cp = det.result.data.academicSummary?.currentAcademicPeriod;
+    assert.ok(cp && cp.referenceSemester === curLabel, s.name + ' detail period');
+    assert.equal(Object.hasOwn(cp, 'origin'), false, s.name + ' detail must omit origin');
+    assert.equal(Object.hasOwn(cp, 'originLabel'), false, s.name + ' detail must omit originLabel');
+    if (s.name === 'deferido_com_progressao_posterior') {
+      assert.equal(cp.periodNumber, 7, 'progressed override 6 (prev) -> 7 (cur)');
+      assert.equal(cp.label, '7º semestre');
+    }
+    const rawBoth = JSON.stringify({ item, det: det.result.data });
+    for (const tok of forbiddenTokens) {
+      assert.equal(rawBoth.toLowerCase().includes(tok.toLowerCase()), false, `${s.name} leaked ${tok}`);
+    }
+  }
+  // Audited RGA endpoint remains preserved
+  const rga = await readAct({ db: ctx.db, auth: ctx.auth, appCheck: ctx.appCheck, token: 't', appCheckToken: 'ac', origin: '', body: { action: 'actRead', request: { route: '/admin/pessoas/rga', params: { personId: 'SYN_EF_IN', purpose: 'INSTITUTIONAL_ACADEMIC_VERIFICATION', justification: 'Preservacao da consulta individual auditada.' } } } });
+  assert.equal(rga.result.ok, true);
+});
+
+test('Lote 2 disponibilidade fail-closed: projectionRecoveryControl ausente, incompleto, desligado e ativo', async () => {
+  const ctx = setupP7a();
+  const baseControl = JSON.parse(JSON.stringify(ctx.docs['projectionRecoveryControl/current']));
+  const withoutSr = { ...baseControl };
+  delete withoutSr.specializedReaders;
+  const cases = [
+    { name: 'ausente', doc: null, expectAvail: false, expectStatus: 'DISABLED', expectRouteErr: true },
+    { name: 'incompleto_sem_sr', doc: withoutSr, expectAvail: false, expectStatus: 'DISABLED', expectRouteErr: true },
+    { name: 'incompleto_routes_invalido', doc: { ...baseControl, specializedReaders: { ...baseControl.specializedReaders, routes: null } }, expectAvail: false, expectStatus: 'DISABLED', expectRouteErr: true },
+    { name: 'desligado_global', doc: { ...baseControl, enabled: false }, expectAvail: false, expectStatus: 'DISABLED', expectRouteErr: true },
+    { name: 'desligado_sr', doc: { ...baseControl, specializedReaders: { ...baseControl.specializedReaders, enabled: false } }, expectAvail: false, expectStatus: 'DISABLED', expectRouteErr: true },
+    { name: 'desligado_rota_omitida', doc: { ...baseControl, specializedReaders: { ...baseControl.specializedReaders, routes: ['/admin/pessoas', '/admin/pessoas/detalhe'] } }, expectAvail: false, expectStatus: 'DISABLED', expectRouteErr: true },
+    { name: 'ativo', doc: baseControl, expectAvail: true, expectStatus: 'AVAILABLE', expectRouteErr: false }
+  ];
+  for (const c of cases) {
+    // Domain-level direct probe matches fail-closed semantics for all 7 states
+    const docs = { ...ctx.docs };
+    if (c.doc === null) delete docs['projectionRecoveryControl/current'];
+    else docs['projectionRecoveryControl/current'] = c.doc;
+    const domain = createDomain(raw => {
+      const x = JSON.parse(raw);
+      if (x.kind === 'guard' || x.kind === 'inspect') return 'null';
+      if (x.kind === 'pilotConfig') return JSON.stringify({ root: '', executor: 'CANONICAL_READ_ONLY', settings: { enabled: true, commands: [], policyIds: ['POL_HYBRID'] } });
+      if (x.kind === 'get') return JSON.stringify(docs[x.path] ? encode(docs[x.path]) : null);
+      if (x.kind === 'getAll') return JSON.stringify(x.paths.map(p => (docs[p] ? encode(docs[p]) : null)));
+      return 'null';
+    });
+    const out = JSON.parse(domain.run('(x)=>{nodeIdentity({uid:"CF_ADMIN",expiresAt:x.exp});return f4PeopleDirectory_({config:{projectId:"geapa-convergencia-dev",environment:"DEV",database:"(default)",host:"firestore.googleapis.com",port:443},identity:{uid:"CF_ADMIN",expiresAt:x.exp},clock:()=>x.now}).read({route:"/admin/pessoas/detalhe",params:{personId:"SYN_EF_IN"}});}', { now: Date.now(), exp: Date.now() + 60000 }));
+    assert.equal(out.data.rgaConsultationAvailable, c.expectAvail, c.name + ' available');
+    assert.equal(out.data.rgaConsultationStatus, c.expectStatus, c.name + ' status');
+
+    // Cross-check real act-readers.cjs behavior on /admin/pessoas/rga
+    const db = makeDb(docs);
+    if (c.expectRouteErr) {
+      await assert.rejects(
+        () => readAct({ db, auth: ctx.auth, appCheck: ctx.appCheck, token: 't', appCheckToken: 'ac', origin: '', body: { action: 'actRead', request: { route: '/admin/pessoas/rga', params: { personId: 'SYN_EF_IN', purpose: 'INSTITUTIONAL_ACADEMIC_VERIFICATION', justification: 'Teste fail-closed disponibilidade rota.' } } } }),
+        e => ['PILOT_DISABLED', 'ACCESS_REVOKED'].includes(e.code),
+        c.name + ' route must fail closed'
+      );
+    } else {
+      const ok = await readAct({ db, auth: ctx.auth, appCheck: ctx.appCheck, token: 't', appCheckToken: 'ac', origin: '', body: { action: 'actRead', request: { route: '/admin/pessoas/rga', params: { personId: 'SYN_EF_IN', purpose: 'INSTITUTIONAL_ACADEMIC_VERIFICATION', justification: 'Teste rota ativa disponibilidade.' } } } });
+      assert.equal(ok.result.ok, true);
+    }
+  }
+});
