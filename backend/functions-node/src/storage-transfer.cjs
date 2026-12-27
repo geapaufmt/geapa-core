@@ -63,7 +63,7 @@ class StorageStore extends ActivityStore{
    for(const hp of head.paths){
     if(!hp.startsWith('memberFunctions/'))continue;
     const f=peekCache(s,hp);if(!f)continue;
-    for(const p of ['memberBoardHeads/'+f.idDiretoria,'memberGovernanceBoards/'+f.idDiretoria,'memberRoleCatalog/'+f.idCargo,'memberGovernanceTerms/'+f.idTermo])this.touchHint(p);
+    for(const p of ['memberBoardHeads/'+f.idDiretoria,'memberGovernanceBoards/'+f.idDiretoria,'memberRoleCatalog/'+f.idCargo,...(f.idTermo?['memberGovernanceTerms/'+f.idTermo]:[])])this.touchHint(p);
     const bh=peekCache(s,'memberBoardHeads/'+f.idDiretoria);
     if(Array.isArray(bh?.paths))for(const bp of bh.paths.slice(0,16)){
      this.touchHint(bp);

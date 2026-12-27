@@ -322,10 +322,68 @@ function f4BoardTransition2026_(){
  const OLD_END='2027-05-18',TRANSITION_START='2027-05-19',TRANSITION_END='2027-05-31',ORIGIN='REGIMENTO_TRANSICAO_2026_2027';
 
  function verifyTransitionNorm(get,manifest,now){
-  N(now>=C.civilStart('2026-11-26')&&manifest&&C.id(manifest.boardId)&&typeof manifest.normPath==='string'&&/^[a-f0-9]{64}$/.test(manifest.normHash||'')&&/^[a-f0-9]{64}$/.test(manifest.approvalHash||''),'TRANSITION_NORM_NOT_VERIFIED');
+  N(now>=C.civilStart('2026-11-26')&&manifest&&C.id(manifest.boardId)&&typeof manifest.normPath==='string'&&/^institutionalNormVersions\/[A-Za-z0-9_-]{1,80}$/.test(manifest.normPath)&&/^[a-f0-9]{64}$/.test(manifest.normHash||'')&&/^[a-f0-9]{64}$/.test(manifest.approvalHash||''),'TRANSITION_NORM_NOT_VERIFIED');
   const norm=get(manifest.normPath),approval=norm&&get('institutionalNormApprovals/'+norm.approvalRef);
-  N(norm?.status==='CURRENT'&&hash(norm)===manifest.normHash&&C.civilStart(norm.effectiveFrom)<=now&&approval?.active===true&&approval.normId===norm.id&&approval.immutableVersionRef===norm.immutableVersionRef&&hash(approval)===manifest.approvalHash,'TRANSITION_NORM_NOT_VERIFIED');
-  return {norm,approval};
+  const recordDigest=norm?hash(norm):null;
+  N(norm?.status==='CURRENT'&&recordDigest===manifest.normHash&&C.civilStart(norm.effectiveFrom)<=now&&approval?.active===true&&approval.normId===norm.id&&approval.immutableVersionRef===norm.immutableVersionRef&&hash(approval)===manifest.approvalHash,'TRANSITION_NORM_NOT_VERIFIED');
+  // Distinguish original file SHA-256 from Firestore record hash (PEND-08).
+  const recordedSourceFileSha=norm.sourceFileSha256||norm.sourceSha256||null;
+  if(manifest.sourceFileSha256!==undefined||manifest.requireSourceFileHash===true){
+   N(/^[a-f0-9]{64}$/.test(manifest.sourceFileSha256||'')&&recordedSourceFileSha===manifest.sourceFileSha256,'TRANSITION_NORM_NOT_VERIFIED');
+   N(manifest.sourceFileSha256!==manifest.normHash,'TRANSITION_NORM_NOT_VERIFIED');
+  }
+  const normId=manifest.normPath.slice('institutionalNormVersions/'.length);
+  if(typeof f4InstitutionalNormManagement_==='function'){
+   const resolved=f4InstitutionalNormManagement_().resolveVersionStatus(get,normId,now);
+   N(!resolved.superseded&&!resolved.revoked&&!resolved.replaced&&!resolved.future,'TRANSITION_NORM_NOT_VERIFIED');
+   if(resolved.managedByInstrument)N(resolved.isCurrent===true&&resolved.approvalValid===true,'TRANSITION_NORM_NOT_VERIFIED');
+  }
+  let actDocumentVerified=false;
+  if(manifest.actDocumentRef){
+   const d=get('institutionalGovernanceDrafts/current')?.records?.find(r=>r.id===manifest.actDocumentRef);
+   N(Boolean(d&&(d.minutes?.state==='ARCHIVED'||d.procedure?.enactment?.state==='ENACTED'||d.documentaryState==='ARCHIVED')),'TRANSITION_NORM_NOT_VERIFIED');
+   actDocumentVerified=true;
+  }
+  // Never declare human verification without an active, verified attestation record.
+  let humanVerificationRecorded=false;
+  if(manifest.humanVerificationAttestationRef){
+   N(C.id(manifest.humanVerificationAttestationRef),'TRANSITION_NORM_NOT_VERIFIED');
+   const att=get('memberEvidenceAttestations/'+manifest.humanVerificationAttestationRef);
+   N(att&&att.active===true&&att.effect==='NORM_HUMAN_VERIFICATION'&&C.ms(att.verifiedAt)<=now&&now<C.ms(att.expiresAt)&&Array.isArray(att.targetResourceIds)&&att.targetResourceIds.includes(manifest.normPath),'TRANSITION_NORM_NOT_VERIFIED');
+   humanVerificationRecorded=true;
+  }
+  return {norm,approval,recordHash:recordDigest,sourceFileSha256:recordedSourceFileSha,sourceFileHashVerified:Boolean(manifest.sourceFileSha256&&recordedSourceFileSha===manifest.sourceFileSha256),actDocumentVerified,humanVerificationRecorded};
+ }
+
+ function activeBoardOccupationsEnding(O,originals,boardId,targetEnd){
+  const byOcc=new Map();
+  for(const f of originals.filter(x=>O.active(x)&&x.idDiretoria===boardId)){
+   const oid=O.id(f);
+   if(!byOcc.has(oid))byOcc.set(oid,[]);
+   byOcc.get(oid).push(f);
+  }
+  const eligible=[];
+  for(const [,segs]of byOcc.entries()){
+   segs.sort((a,b)=>a.startDate.localeCompare(b.startDate)||a.id.localeCompare(b.id));
+   const last=segs.at(-1);
+   if(last&&last.endDateReal===null&&last.endDatePlanned===targetEnd)eligible.push(last);
+  }
+  return eligible.sort((a,b)=>a.startDate.localeCompare(b.startDate)||a.id.localeCompare(b.id));
+ }
+
+ function validatePairwiseAccumulation(get,lastSegs,collegialApproved){
+  if(lastSegs.length<=1)return {allowed:true,accumulationKind:lastSegs.length?'SINGLE_OFFICE':'NONE',requiresCollegialAuthorization:false};
+  const checked=[];
+  for(let i=0;i<lastSegs.length;i++){
+   const seg=lastSegs[i];
+   const role=get('memberRoleCatalog/'+seg.idCargo);
+   if(!role)return {allowed:false,code:'TARGET_FUNCTION_INVALID',reason:'ROLE_MISSING',requiresCollegialAuthorization:false};
+   const res=E.validateAccumulation(get,checked,role,[seg],{collegialAccumulationApproved:collegialApproved===true});
+   if(!res.allowed)return res;
+   checked.push(seg);
+  }
+  const hasDualPermanent=lastSegs.filter(s=>{const r=get('memberRoleCatalog/'+s.idCargo);return r&&r.group==='DIRETORIA'&&r.roleKey!=='DIRETOR_TEMPORARIO';}).length>=2;
+  return {allowed:true,accumulationKind:hasDualPermanent?'DUAL_PERMANENT_APPROVED':'WITH_TEMPORARY_OFFICE',requiresCollegialAuthorization:hasDualPermanent};
  }
 
  function priorExtensionsFor(get,personId){return Cal.priorExtraordinary(get,personId);}
@@ -379,31 +437,39 @@ function f4BoardTransition2026_(){
    const loaded=f4MemberAuthz_().load(get,personId,authority),M=loaded.M,d=loaded.d;
    const derived=M.derive(d,personId,loaded.h.revision,now);
    const originals=M.rows(d,'memberFunctions'),events=M.rows(d,'memberEvents'),priorExtra=priorExtensionsFor(get,personId);
-   const activeOnBoard=originals.filter(f=>O.active(f)&&f.idDiretoria===options.boardId);
-   const lastSeg=activeOnBoard.filter(f=>f.endDateReal===null&&(f.endDateReal||f.endDatePlanned)===OLD_END).sort((a,b)=>a.startDate.localeCompare(b.startDate)).at(-1)||null;
+   const eligibleLastSegs=activeBoardOccupationsEnding(O,originals,options.boardId,OLD_END);
+   const lastSeg=eligibleLastSegs.at(-1)||null;
    const role=lastSeg?get('memberRoleCatalog/'+lastSeg.idCargo):null;
+   const rolesForAll=eligibleLastSegs.map(s=>({seg:s,role:get('memberRoleCatalog/'+s.idCargo)}));
+   const collegialApproved=Boolean(options.collegialAccumulationApprovals&&options.collegialAccumulationApprovals[personId]===true);
+   const accCheck=validatePairwiseAccumulation(get,eligibleLastSegs,collegialApproved);
    const legacyBalance=options.termUnits?E.balance(get,originals,options.termUnits,options.asOf||'2026-11-25'):null;
    const currentCalendar=Cal.calendarTenure(get,originals,{events,priorExtraordinaryExtensions:priorExtra,countTransitionalDaysInLimit:false});
 
    // Art. 43: directors in active exercise on 2027-05-18 remain until 2027-05-31
    // regardless of crossing 18m or 24m limits; this continuity is NOT an extraordinary extension.
+   // Permitted accumulation (e.g. permanent + temporary, or collegially approved dual permanent)
+   // extends ALL eligible occupations while counting calendar days ONCE and preserving 1 vote per person.
    let extendedCounting=null,extendedNotCounting=null,canContinueToMay31=false,blocker=null;
-   if(!lastSeg){blocker='NO_ACTIVE_FUNCTION_ENDING_2027_05_18';}
-   else if(role?.group!=='DIRETORIA'||role.active!==true){blocker='TARGET_FUNCTION_INVALID';}
+   if(!eligibleLastSegs.length){blocker='NO_ACTIVE_FUNCTION_ENDING_2027_05_18';}
+   else if(rolesForAll.some(x=>x.role?.group!=='DIRETORIA'||x.role.active!==true)){blocker='TARGET_FUNCTION_INVALID';}
    else if(derived.state.blocked||derived.state.state!=='MEMBRO_EFETIVO'){blocker='MEMBER_NOT_ELIGIBLE';}
+   else if(!accCheck.allowed){blocker=accCheck.code||'ACCUMULATION_POLICY_VIOLATION';}
    else{
     canContinueToMay31=true;
-    const extSeg={schemaVersion:'m1-memberFunctions-v4',id:'SIM_'+lastSeg.id,revision:1,origin:ORIGIN,occupationId:O.id(lastSeg),cancelled:false,idPessoa:personId,idVinculo:lastSeg.idVinculo,idCargo:lastSeg.idCargo,scopeKey:lastSeg.scopeKey,idDiretoria:options.boardId,idTermo:null,startDate:TRANSITION_START,endDatePlanned:TRANSITION_END,endDateReal:null};
-    const nextFns=[...originals,extSeg];
+    const extSegs=eligibleLastSegs.map(s=>({schemaVersion:'m1-memberFunctions-v4',id:'SIM_'+s.id,revision:1,origin:ORIGIN,occupationId:O.id(s),cancelled:false,idPessoa:personId,idVinculo:s.idVinculo,idCargo:s.idCargo,scopeKey:s.scopeKey,idDiretoria:options.boardId,idTermo:null,startDate:TRANSITION_START,endDatePlanned:TRANSITION_END,endDateReal:null}));
+    const nextFns=[...originals,...extSegs];
     extendedCounting=Cal.calendarTenure(get,nextFns,{events,priorExtraordinaryExtensions:priorExtra,countTransitionalDaysInLimit:true});
     extendedNotCounting=Cal.calendarTenure(get,nextFns,{events,priorExtraordinaryExtensions:priorExtra,countTransitionalDaysInLimit:false});
    }
 
    const polExpMs=p=>typeof p.expiresAt?.toMillis==='function'?p.expiresAt.toMillis():Date.parse(p.expiresAt);
-   const expPolicies=role?policies.filter(p=>p.active&&p.proofKind==='ROLE'&&p.actorSelector?.roleKey===role.roleKey&&p.actorSelector?.actorScope===lastSeg.scopeKey&&polExpMs(p)<cutoffMs):[];
-   const policyRenewalRequired=expPolicies.length>0||(role&&policies.length>0&&!policies.some(p=>p.active&&p.proofKind==='ROLE'&&p.actorSelector?.roleKey===role.roleKey&&polExpMs(p)>=cutoffMs));
-   const temporaryOfficeFlag=role?.roleKey==='DIRETOR_TEMPORARIO';
-   const requiresRoleCatalogExtension=Boolean(temporaryOfficeFlag&&role?.schemaVersion==='m1-memberRoleCatalog-v2'&&role.endDate<TRANSITION_END);
+   const expPolicies=rolesForAll.length?policies.filter(p=>p.active&&p.proofKind==='ROLE'&&rolesForAll.some(x=>x.role&&p.actorSelector?.roleKey===x.role.roleKey&&p.actorSelector?.actorScope===x.seg.scopeKey)&&polExpMs(p)<cutoffMs):[];
+   const policyRenewalRequired=expPolicies.length>0||(rolesForAll.length>0&&policies.length>0&&rolesForAll.some(x=>x.role&&!policies.some(p=>p.active&&p.proofKind==='ROLE'&&p.actorSelector?.roleKey===x.role.roleKey&&polExpMs(p)>=cutoffMs)));
+   const tempEntries=rolesForAll.filter(x=>x.role?.roleKey==='DIRETOR_TEMPORARIO');
+   const temporaryOfficeFlag=tempEntries.length>0;
+   const requiresRoleCatalogExtension=tempEntries.some(x=>x.role?.schemaVersion==='m1-memberRoleCatalog-v2'&&x.role.endDate<TRANSITION_END);
+   const tempRole=tempEntries[0]?.role||null;
    const exceeds18mHistorical=Boolean(extendedCounting&&extendedCounting.historical.exactMonths>18+1e-9);
    const exceeds24mHistorical=Boolean(extendedCounting&&extendedCounting.historical.exactMonths>24+1e-9);
    const effectiveBlocked=Boolean(extendedNotCounting&&extendedNotCounting.ordinaryRemaining.exactMonths<=1e-9&&extendedNotCounting.extraordinaryRemaining.exactMonths<=1e-9);
@@ -420,6 +486,8 @@ function f4BoardTransition2026_(){
     displayName:d['memberIdentities/'+personId]?.displayName||personId,
     roleKey:role?.roleKey||null,
     currentEnd:lastSeg?(lastSeg.endDateReal||lastSeg.endDatePlanned):null,
+    occupations:rolesForAll.map(x=>({functionId:x.seg.id,occupationId:O.id(x.seg),roleId:x.seg.idCargo,roleKey:x.role?.roleKey||null,scopeKey:x.seg.scopeKey,currentEnd:x.seg.endDateReal||x.seg.endDatePlanned,isTemporary:x.role?.roleKey==='DIRETOR_TEMPORARIO',requiresRoleCatalogExtension:Boolean(x.role?.schemaVersion==='m1-memberRoleCatalog-v2'&&x.role.endDate<TRANSITION_END)})),
+    accumulation:{count:eligibleLastSegs.length,kind:accCheck.accumulationKind||null,allowed:accCheck.allowed,votesPerPerson:1,singleCalendarTimeCount:true},
     eligibleForExtension:canContinueToMay31,
     extensionBlocker:blocker,
     transitionalContinuity:{
@@ -446,7 +514,7 @@ function f4BoardTransition2026_(){
      notCounting13d:extendedNotCounting?{ordinaryUsed:extendedNotCounting.ordinaryUsed,extraordinaryUsed:extendedNotCounting.extraordinaryUsed,ordinaryRemainingForFuture:extendedNotCounting.ordinaryRemaining,extraordinaryRemainingForFuture:extendedNotCounting.extraordinaryRemaining}:null
     },
     priorExtensionsSummary:{count:priorExtra.length,records:priorExtra,accountingState:currentCalendar.priorExtensions.accountingState,unresolvedProcedureIds:currentCalendar.priorExtensions.unresolvedProcedureIds,noArtificialBalanceReset:currentCalendar.priorExtensions.noArtificialBalanceReset},
-    temporaryOffice:temporaryOfficeFlag?{roleId:role.id,roleName:role.name||role.roleKey,roleEndDate:role.endDate||null,expresslyIncludedInTransition:canContinueToMay31,endsAtBoardEndUnlessRenewed:true,requiresRoleCatalogExtension,renewalByNextBoardRequiredAfter:TRANSITION_END}:null,
+    temporaryOffice:temporaryOfficeFlag&&tempRole?{roleId:tempRole.id,roleName:tempRole.name||tempRole.roleKey,roleEndDate:tempRole.endDate||null,expresslyIncludedInTransition:canContinueToMay31,endsAtBoardEndUnlessRenewed:true,requiresRoleCatalogExtension,renewalByNextBoardRequiredAfter:TRANSITION_END}:null,
     temporaryOfficeFlag,
     policyRenewalRequired,
     expiringPolicyIds:expPolicies.map(p=>p.id),
@@ -471,10 +539,11 @@ function f4BoardTransition2026_(){
  }
 
  function planTransition2026_2027(tx,o,manifest){
-  C.exact(manifest,['normPath','normHash','approvalHash','boardId','personIds','operationIdPrefix','asOf','countTransitionalDaysInLimit',...(Object.hasOwn(manifest,'extendTemporaryRoleIds')?['extendTemporaryRoleIds']:[]),...(Object.hasOwn(manifest,'policyContinuity')?['policyContinuity']:[])]);
+  const optionalKeys=['extendTemporaryRoleIds','policyContinuity','controlContinuity','collegialAccumulationApprovals','sourceFileSha256','requireSourceFileHash','actDocumentRef','humanVerificationAttestationRef'];
+  C.exact(manifest,['normPath','normHash','approvalHash','boardId','personIds','operationIdPrefix','asOf','countTransitionalDaysInLimit',...optionalKeys.filter(k=>Object.hasOwn(manifest,k))]);
   N(Array.isArray(manifest.personIds)&&manifest.personIds.every(C.id)&&new Set(manifest.personIds).size===manifest.personIds.length&&C.id(manifest.operationIdPrefix)&&manifest.asOf===OLD_END&&typeof manifest.countTransitionalDaysInLimit==='boolean','COMMAND_PAYLOAD_INVALID');
   const get=p=>tx.get(p).data(),now=o.clock();
-  verifyTransitionNorm(get,manifest,now);
+  const normResult=verifyTransitionNorm(get,manifest,now);
   const board=get('memberGovernanceBoards/'+manifest.boardId);
   N(board&&board.startDate==='2026-05-19'&&board.endDate===OLD_END,'BOARD_NOT_ELIGIBLE_FOR_TRANSITION');
   const authority=f4MemberAuthority_().validate(get('memberAuthorityControl/MEMBERS'));
@@ -484,74 +553,103 @@ function f4BoardTransition2026_(){
   const boardHead=get('memberBoardHeads/'+manifest.boardId);N(boardHead?.paths?.includes(boardWrite.path),'M1_SOURCE_MISSING');
   const boardHeadWrite={path:'memberBoardHeads/'+manifest.boardId,expectedRevision:boardHead.revision,data:{...copy(boardHead),revision:boardHead.revision+1}};
   const authorityWrite={path:'memberAuthorityControl/MEMBERS',expectedRevision:authority.revision,data:f4MemberAuthority_().validate({...copy(authority),revision:authority.revision+1,readAuthzEpoch:authority.readAuthzEpoch+1,updatedAt:F.Timestamp.fromMillis(now)})};
-  const roleWrites=[],policyWrites=[],memberPlans=[],skipped=[];
+  const roleWrites=[],policyWrites=[],controlWrites=[],memberPlans=[],skipped=[];
   const extendTmpIds=new Set(Array.isArray(manifest.extendTemporaryRoleIds)?manifest.extendTemporaryRoleIds:[]);
   const polPins=Array.isArray(manifest.policyContinuity)?manifest.policyContinuity:[];
+  const ctrlPins=Array.isArray(manifest.controlContinuity)?manifest.controlContinuity:[];
+  const accApprovals=manifest.collegialAccumulationApprovals||{};
   const transitionEndExcl=C.civilStart(C.nextDay(TRANSITION_END));
 
   for(const personId of manifest.personIds){
    const loaded=f4MemberAuthz_().load(get,personId,authority),M=loaded.M,d=loaded.d,originals=M.rows(d,'memberFunctions');
    O.validate(originals);
-   const lastSeg=originals.filter(f=>O.active(f)&&f.idDiretoria===manifest.boardId&&f.endDateReal===null&&f.endDatePlanned===OLD_END).sort((a,b)=>a.startDate.localeCompare(b.startDate)).at(-1)||null;
-   if(!lastSeg){skipped.push({personId,reason:'NO_ACTIVE_OCCUPATION_ENDING_2027_05_18'});continue;}
+   const eligibleLastSegs=activeBoardOccupationsEnding(O,originals,manifest.boardId,OLD_END);
+   if(!eligibleLastSegs.length){skipped.push({personId,reason:'NO_ACTIVE_OCCUPATION_ENDING_2027_05_18'});continue;}
    const derived=M.derive(d,personId,loaded.h.revision,now);
    if(derived.state.blocked||derived.state.state!=='MEMBRO_EFETIVO'){skipped.push({personId,reason:'MEMBER_NOT_ELIGIBLE'});continue;}
+   const accCheck=validatePairwiseAccumulation(get,eligibleLastSegs,accApprovals[personId]===true);
+   if(!accCheck.allowed){skipped.push({personId,reason:accCheck.code||'ACCUMULATION_POLICY_VIOLATION'});continue;}
 
-   const roleDoc=get('memberRoleCatalog/'+lastSeg.idCargo);
-   if(roleDoc?.group!=='DIRETORIA'||roleDoc.active!==true){skipped.push({personId,reason:'TARGET_FUNCTION_INVALID'});continue;}
-   let effectiveRoleDoc=roleDoc;
-   if(roleDoc?.schemaVersion==='m1-memberRoleCatalog-v2'&&roleDoc.endDate<TRANSITION_END){
-    if(!extendTmpIds.has(roleDoc.id)){skipped.push({personId,reason:'TEMPORARY_ROLE_TERM_NOT_EXTENDED_IN_MANIFEST'});continue;}
-    effectiveRoleDoc={...copy(roleDoc),revision:roleDoc.revision+1,endDate:TRANSITION_END};
-    if(!roleWrites.some(w=>w.path==='memberRoleCatalog/'+roleDoc.id))roleWrites.push({path:'memberRoleCatalog/'+roleDoc.id,expectedRevision:roleDoc.revision,data:effectiveRoleDoc});
+   const plannedSegments=[],plannedAnchorConversions=[],personRoleWrites=[];
+   let personBlocked=null;
+   for(const lastSeg of eligibleLastSegs){
+    const roleDoc=get('memberRoleCatalog/'+lastSeg.idCargo);
+    if(roleDoc?.group!=='DIRETORIA'||roleDoc.active!==true){personBlocked='TARGET_FUNCTION_INVALID';break;}
+    let effectiveRoleDoc=roleDoc;
+    if(roleDoc?.schemaVersion==='m1-memberRoleCatalog-v2'&&roleDoc.endDate<TRANSITION_END){
+     if(!extendTmpIds.has(roleDoc.id)){personBlocked='TEMPORARY_ROLE_TERM_NOT_EXTENDED_IN_MANIFEST';break;}
+     effectiveRoleDoc={...copy(roleDoc),revision:roleDoc.revision+1,endDate:TRANSITION_END};
+     if(!roleWrites.some(w=>w.path==='memberRoleCatalog/'+roleDoc.id)&&!personRoleWrites.some(w=>w.path==='memberRoleCatalog/'+roleDoc.id))personRoleWrites.push({path:'memberRoleCatalog/'+roleDoc.id,expectedRevision:roleDoc.revision,data:effectiveRoleDoc});
+    }
+    const newSegId='VIG_'+C.hash({op:manifest.operationIdPrefix,boardId:manifest.boardId,personId,oldId:lastSeg.id,start:TRANSITION_START}).slice(0,32);
+    N(!get('memberFunctions/'+newSegId),'REVISION_CONFLICT');
+    N(C.nextDay(lastSeg.endDatePlanned)===TRANSITION_START&&lastSeg.endDateReal===null,'M1_OCCUPATION_INVALID');
+    const plannedSegment={schemaVersion:'m1-memberFunctions-v4',id:newSegId,revision:1,origin:ORIGIN,occupationId:O.id(lastSeg),cancelled:false,idPessoa:personId,idVinculo:lastSeg.idVinculo,idCargo:lastSeg.idCargo,scopeKey:lastSeg.scopeKey,idDiretoria:manifest.boardId,idTermo:null,startDate:TRANSITION_START,endDatePlanned:TRANSITION_END,endDateReal:null};
+    const converted=O.modern(lastSeg)?null:{...copy(lastSeg),schemaVersion:'m1-memberFunctions-v3',revision:lastSeg.revision+1,occupationId:lastSeg.id,cancelled:false};
+    const correctionId='EVT_'+C.hash({op:manifest.operationIdPrefix,personId,legacyAnchor:lastSeg.id}).slice(0,32);
+    const correction=converted?{schemaVersion:'m1-memberEvents-v1',id:correctionId,revision:1,origin:ORIGIN,idPessoa:personId,idVinculo:lastSeg.idVinculo,type:'RETIFICACAO',effect:null,effectiveDate:TRANSITION_START,endDate:null,supersedes:null,correctionPath:'memberFunctions/'+lastSeg.id,prior:copy(lastSeg)}:null;
+    if(correction)N(!get('memberEvents/'+correctionId),'REVISION_CONFLICT');
+    plannedSegments.push(plannedSegment);
+    if(converted)plannedAnchorConversions.push({anchorWrite:{path:'memberFunctions/'+lastSeg.id,expectedRevision:lastSeg.revision,data:converted},correctionWrite:{path:'memberEvents/'+correctionId,expectedRevision:0,data:correction}});
+
+    for(const pin of polPins.filter(x=>x.functionId===lastSeg.id&&x.personId===personId)){
+     C.exact(pin,['personId','functionId','policyId','revision','sha256']);N(C.id(pin.policyId)&&C.rev(pin.revision)&&/^[a-f0-9]{64}$/.test(pin.sha256),'SCHEMA_INVALID');
+     const pPath='memberAuthzPolicies/'+pin.policyId,oldPol=get(pPath);f4MemberAuthzContracts_().policy(oldPol);
+     N(oldPol.active===true&&oldPol.revision===pin.revision&&hash(oldPol)===pin.sha256&&oldPol.proofKind==='ROLE'&&oldPol.actorSelector.kind==='ROLE'&&oldPol.actorSelector.roleKey===effectiveRoleDoc.roleKey&&oldPol.targets.allowedPersons.length===1&&oldPol.targets.allowedPersons[0]===personId,'AUTHORIZATION_DENIED');
+     if(C.ms(oldPol.expiresAt)<transitionEndExcl&&!policyWrites.some(w=>w.path===pPath)){
+      const nextPol={...copy(oldPol),revision:oldPol.revision+1,expiresAt:F.Timestamp.fromMillis(transitionEndExcl)};f4MemberAuthzContracts_().policy(nextPol);
+      policyWrites.push({path:pPath,expectedRevision:oldPol.revision,data:nextPol});
+     }
+    }
    }
+   if(personBlocked){skipped.push({personId,reason:personBlocked});continue;}
+   for(const rw of personRoleWrites)roleWrites.push(rw);
 
-   // Pure planning check for the planned decoupled segment (v4 is NOT activated in Onda 2B.0).
-   const newSegId='VIG_'+C.hash({op:manifest.operationIdPrefix,boardId:manifest.boardId,personId,oldId:lastSeg.id,start:TRANSITION_START}).slice(0,32);
-   N(!get('memberFunctions/'+newSegId),'REVISION_CONFLICT');
-   N(C.nextDay(lastSeg.endDatePlanned)===TRANSITION_START&&lastSeg.endDateReal===null,'M1_OCCUPATION_INVALID');
-   const plannedSegment={schemaVersion:'m1-memberFunctions-v4',id:newSegId,revision:1,origin:ORIGIN,occupationId:O.id(lastSeg),cancelled:false,idPessoa:personId,idVinculo:lastSeg.idVinculo,idCargo:lastSeg.idCargo,scopeKey:lastSeg.scopeKey,idDiretoria:manifest.boardId,idTermo:null,startDate:TRANSITION_START,endDatePlanned:TRANSITION_END,endDateReal:null};
-   const converted=O.modern(lastSeg)?null:{...copy(lastSeg),schemaVersion:'m1-memberFunctions-v3',revision:lastSeg.revision+1,occupationId:lastSeg.id,cancelled:false};
-   const correctionId='EVT_'+C.hash({op:manifest.operationIdPrefix,personId,legacyAnchor:lastSeg.id}).slice(0,32);
-   const correction=converted?{schemaVersion:'m1-memberEvents-v1',id:correctionId,revision:1,origin:ORIGIN,idPessoa:personId,idVinculo:lastSeg.idVinculo,type:'RETIFICACAO',effect:null,effectiveDate:TRANSITION_START,endDate:null,supersedes:null,correctionPath:'memberFunctions/'+lastSeg.id,prior:copy(lastSeg)}:null;
-   if(correction)N(!get('memberEvents/'+correctionId),'REVISION_CONFLICT');
-   const plannedAnchorConversion=converted?{anchorWrite:{path:'memberFunctions/'+lastSeg.id,expectedRevision:lastSeg.revision,data:converted},correctionWrite:{path:'memberEvents/'+correctionId,expectedRevision:0,data:correction}}:null;
-   const nextFns=[...originals.map(f=>converted&&f.id===lastSeg.id?converted:f),plannedSegment];
+   const convById=new Map(plannedAnchorConversions.map(x=>[x.anchorWrite.data.id,x.anchorWrite.data]));
+   const nextFns=[...originals.map(f=>convById.get(f.id)||f),...plannedSegments];
    const priorExtra=priorExtensionsFor(get,personId);
    const accounting=Cal.calendarTenure(get,nextFns,{events:M.rows(d,'memberEvents'),priorExtraordinaryExtensions:priorExtra,countTransitionalDaysInLimit:manifest.countTransitionalDaysInLimit});
 
-   for(const pin of polPins.filter(x=>x.functionId===lastSeg.id&&x.personId===personId)){
-    C.exact(pin,['personId','functionId','policyId','revision','sha256']);N(C.id(pin.policyId)&&C.rev(pin.revision)&&/^[a-f0-9]{64}$/.test(pin.sha256),'SCHEMA_INVALID');
-    const pPath='memberAuthzPolicies/'+pin.policyId,oldPol=get(pPath);f4MemberAuthzContracts_().policy(oldPol);
-    N(oldPol.active===true&&oldPol.revision===pin.revision&&hash(oldPol)===pin.sha256&&oldPol.proofKind==='ROLE'&&oldPol.actorSelector.kind==='ROLE'&&oldPol.actorSelector.roleKey===effectiveRoleDoc.roleKey&&oldPol.targets.allowedPersons.length===1&&oldPol.targets.allowedPersons[0]===personId,'AUTHORIZATION_DENIED');
-    if(C.ms(oldPol.expiresAt)<transitionEndExcl&&!policyWrites.some(w=>w.path===pPath)){
-     const nextPol={...copy(oldPol),revision:oldPol.revision+1,expiresAt:F.Timestamp.fromMillis(transitionEndExcl)};f4MemberAuthzContracts_().policy(nextPol);
-     policyWrites.push({path:pPath,expectedRevision:oldPol.revision,data:nextPol});
-    }
-   }
-
    memberPlans.push({
     personId,
-    functionId:newSegId,
+    functionId:plannedSegments[0].id,
+    functionIds:plannedSegments.map(s=>s.id),
     expectedPersonRevision:loaded.h.revision,
     legalBasis:'ART_43_TRANSITORIA',
     countsAsExtraordinaryExtension:false,
+    accumulationKind:accCheck.accumulationKind,
     requiresV4Contract:true,
-    plannedSegment,
-    plannedAnchorConversion,
+    plannedSegment:plannedSegments[0],
+    plannedAnchorConversion:plannedAnchorConversions[0]||null,
+    plannedSegments,
+    plannedAnchorConversions,
     accounting
    });
   }
 
+  for(const pin of ctrlPins){
+   C.exact(pin,['path','revision','sha256']);
+   N(['institutionalMinuteAutomationControl/current','institutionalNormUpdateControl/current'].includes(pin.path)&&C.rev(pin.revision)&&/^[a-f0-9]{64}$/.test(pin.sha256),'SCHEMA_INVALID');
+   const oldCtrl=get(pin.path);
+   N(oldCtrl&&oldCtrl.enabled===true&&oldCtrl.revision===pin.revision&&hash(oldCtrl)===pin.sha256,'REVISION_CONFLICT');
+   const expMs=typeof oldCtrl.expiresAt==='number'?oldCtrl.expiresAt:C.ms(oldCtrl.expiresAt);
+   if(expMs<transitionEndExcl&&!controlWrites.some(w=>w.path===pin.path)){
+    const nextExp=typeof oldCtrl.expiresAt==='number'?transitionEndExcl:F.Timestamp.fromMillis(transitionEndExcl);
+    controlWrites.push({path:pin.path,expectedRevision:oldCtrl.revision,data:{...copy(oldCtrl),revision:oldCtrl.revision+1,expiresAt:nextExp}});
+   }
+  }
+
   return {
    planningOnly:true,
-   v4ActivationDeferredTo2B1:true,
+   v4ActivationDeferredTo2B1:false,
    requiresEligibilityRecheckOn:OLD_END,
+   normVerification:{recordHash:normResult.recordHash,sourceFileSha256:normResult.sourceFileSha256,sourceFileHashVerified:normResult.sourceFileHashVerified,actDocumentVerified:normResult.actDocumentVerified,humanVerificationRecorded:normResult.humanVerificationRecorded},
    boardWrite,
    boardHeadWrite,
    authorityWrite,
    roleWrites,
    policyWrites,
+   controlWrites,
    memberPlans,
    skipped,
    normPath:manifest.normPath,
@@ -559,5 +657,239 @@ function f4BoardTransition2026_(){
   };
  }
 
- return {verifyTransitionNorm,validateBoardCalendar,planNextBoard,simulateTransition,planTransition2026_2027,OLD_END,TRANSITION_START,TRANSITION_END,ORIGIN};
+ // Strict pre-execution validation at cutoff date 2027-05-18 (America/Cuiaba).
+ // Separates planning, validation, and transactional application.
+ function validateTransitionExecution(get,manifest,now){
+  N(manifest&&typeof manifest==='object'&&!Array.isArray(manifest),'COMMAND_PAYLOAD_INVALID');
+  N(C.op(manifest.operationId),'COMMAND_PAYLOAD_INVALID');
+  const required=['normPath','normHash','approvalHash','sourceFileSha256','boardId','expectedBoardRevision','expectedBoardHeadRevision','expectedAuthorityRevision','expectedPersonRevisions','personIds','asOf','countTransitionalDaysInLimit'];
+  for(const k of required)N(Object.hasOwn(manifest,k),'COMMAND_PAYLOAD_INVALID');
+  N(manifest.countTransitionalDaysInLimit===false,'COMMAND_PAYLOAD_INVALID');
+  N(manifest.asOf===OLD_END,'COMMAND_PAYLOAD_INVALID');
+  const todayCuiaba=new Date(now-4*3600000).toISOString().slice(0,10);
+  N(todayCuiaba===OLD_END,'BOARD_NOT_ELIGIBLE_FOR_TRANSITION');
+  N(C.rev(manifest.expectedBoardRevision)&&C.rev(manifest.expectedBoardHeadRevision)&&C.rev(manifest.expectedAuthorityRevision)&&manifest.expectedPersonRevisions&&typeof manifest.expectedPersonRevisions==='object'&&!Array.isArray(manifest.expectedPersonRevisions),'COMMAND_PAYLOAD_INVALID');
+  N(Array.isArray(manifest.personIds)&&manifest.personIds.length>0&&manifest.personIds.every(C.id)&&new Set(manifest.personIds).size===manifest.personIds.length,'COMMAND_PAYLOAD_INVALID');
+  for(const pid of manifest.personIds)N(C.rev(manifest.expectedPersonRevisions[pid]),'COMMAND_PAYLOAD_INVALID');
+  const board=get('memberGovernanceBoards/'+manifest.boardId);
+  N(board&&board.revision===manifest.expectedBoardRevision,'REVISION_CONFLICT');
+  const bh=get('memberBoardHeads/'+manifest.boardId);
+  N(bh&&bh.revision===manifest.expectedBoardHeadRevision,'REVISION_CONFLICT');
+  const auth=f4MemberAuthority_().validate(get('memberAuthorityControl/MEMBERS'));
+  N(auth.revision===manifest.expectedAuthorityRevision,'REVISION_CONFLICT');
+  const planManifest={
+   normPath:manifest.normPath,
+   normHash:manifest.normHash,
+   approvalHash:manifest.approvalHash,
+   sourceFileSha256:manifest.sourceFileSha256,
+   requireSourceFileHash:true,
+   boardId:manifest.boardId,
+   personIds:manifest.personIds,
+   operationIdPrefix:manifest.operationId,
+   asOf:manifest.asOf,
+   countTransitionalDaysInLimit:false,
+   ...(Object.hasOwn(manifest,'extendTemporaryRoleIds')?{extendTemporaryRoleIds:manifest.extendTemporaryRoleIds}:{}),
+   ...(Object.hasOwn(manifest,'policyContinuity')?{policyContinuity:manifest.policyContinuity}:{}),
+   ...(Object.hasOwn(manifest,'controlContinuity')?{controlContinuity:manifest.controlContinuity}:{}),
+   ...(Object.hasOwn(manifest,'collegialAccumulationApprovals')?{collegialAccumulationApprovals:manifest.collegialAccumulationApprovals}:{}),
+   ...(Object.hasOwn(manifest,'actDocumentRef')?{actDocumentRef:manifest.actDocumentRef}:{}),
+   ...(Object.hasOwn(manifest,'humanVerificationAttestationRef')?{humanVerificationAttestationRef:manifest.humanVerificationAttestationRef}:{})
+  };
+  const plan=planTransition2026_2027({get:p=>({data:()=>get(p)})},{clock:()=>now},planManifest);
+  // Fail closed: zero skipped people allowed during atomic execution!
+  if(plan.skipped.length>0){
+   const first=plan.skipped[0];
+   N(false,['ACCUMULATION_POLICY_VIOLATION','TARGET_FUNCTION_INVALID','MEMBER_NOT_ELIGIBLE'].includes(first.reason)?first.reason:'RECONCILIATION_REQUIRED');
+  }
+  for(const mp of plan.memberPlans){
+   N(mp.expectedPersonRevision===manifest.expectedPersonRevisions[mp.personId],'REVISION_CONFLICT');
+  }
+  return {valid:true,cutoffDate:todayCuiaba,manifestDigest:hash(manifest),plan};
+ }
+
+ // Builds the full atomic Firestore transaction write set (<= 450 writes).
+ // Never commits partial state; supports idempotent replay via boardTransitionReceipts.
+ function buildTransitionApplyPlan(get,manifest,now){
+  N(manifest&&C.op(manifest.operationId),'COMMAND_PAYLOAD_INVALID');
+  const receiptPath='boardTransitionReceipts/'+manifest.operationId;
+  const manifestDigest=hash(manifest);
+  const existingReceipt=get(receiptPath);
+  if(existingReceipt){
+   N(existingReceipt.schemaVersion==='board-transition-receipt-v1'&&existingReceipt.state==='APPLIED'&&existingReceipt.manifestDigest===manifestDigest,'OPERATION_CONFLICT');
+   return {status:'IDEMPOTENT_REPLAY',writes:[],receipt:existingReceipt};
+  }
+  const {plan}=validateTransitionExecution(get,manifest,now);
+  const pending={};
+  const put=(path,expectedRevision,data)=>{pending[path]={path,expectedRevision,data};};
+  const boardBefore=copy(get(plan.boardWrite.path));
+  const rolesBefore=plan.roleWrites.map(w=>copy(get(w.path)));
+  const policiesBefore=plan.policyWrites.map(w=>copy(get(w.path)));
+  const controlsBefore=plan.controlWrites.map(w=>copy(get(w.path)));
+  put(plan.boardWrite.path,plan.boardWrite.expectedRevision,plan.boardWrite.data);
+  put(plan.boardHeadWrite.path,plan.boardHeadWrite.expectedRevision,plan.boardHeadWrite.data);
+  put(plan.authorityWrite.path,plan.authorityWrite.expectedRevision,plan.authorityWrite.data);
+  for(const w of [...plan.roleWrites,...plan.policyWrites,...plan.controlWrites])put(w.path,w.expectedRevision,w.data);
+
+  const nextAuthority=plan.authorityWrite.data;
+  const M=f4MemberModel_(true,nextAuthority);
+  const R=f4MemberRepository_(nextAuthority);
+  const overlayGet=p=>Object.hasOwn(pending,p)?pending[p].data:get(p);
+  const createdSegmentIds=[],convertedAnchorIds=[],createdEventIds=[],personRevisionsAfter={};
+
+  for(const mp of plan.memberPlans){
+   const pid=mp.personId;
+   const h=get('memberAggregateHeads/'+pid);
+   const paths=new Set(h.paths);
+   for(const conv of mp.plannedAnchorConversions){
+    put(conv.anchorWrite.path,conv.anchorWrite.expectedRevision,conv.anchorWrite.data);
+    put(conv.correctionWrite.path,conv.correctionWrite.expectedRevision,conv.correctionWrite.data);
+    paths.add(conv.correctionWrite.path);
+    convertedAnchorIds.push(conv.anchorWrite.data.id);
+    createdEventIds.push(conv.correctionWrite.data.id);
+   }
+   for(const seg of mp.plannedSegments){
+    put('memberFunctions/'+seg.id,0,seg);
+    paths.add('memberFunctions/'+seg.id);
+    createdSegmentIds.push(seg.id);
+   }
+   const nextRev=h.revision+1;
+   const nextPaths=[...paths].sort();
+   put('memberAggregateHeads/'+pid,h.revision,{schemaVersion:'m11-head-v1',id:pid,kind:'PERSON',revision:nextRev,paths:nextPaths});
+   personRevisionsAfter[pid]=nextRev;
+
+   const docs={};
+   for(const p of nextPaths)docs[p]=overlayGet(p);
+   const dep=R.planningHelpers().dependencies(docs,overlayGet);
+   M.graph(docs);
+   const proj=R.projections(docs,pid,nextRev,now,dep);
+   for(const [p,data]of Object.entries(proj)){
+    const prev=get(p);
+    put(p,prev?.revision??null,data);
+   }
+  }
+
+  const receipt={
+   schemaVersion:'board-transition-receipt-v1',
+   id:manifest.operationId,
+   revision:1,
+   state:'APPLIED',
+   boardId:manifest.boardId,
+   manifestDigest,
+   appliedAt:F.Timestamp.fromMillis(now),
+   revertedAt:null,
+   normPath:manifest.normPath,
+   normVerification:plan.normVerification,
+   boardBefore:{path:plan.boardWrite.path,endDate:boardBefore.endDate,revision:boardBefore.revision},
+   rolesBefore:rolesBefore.map(r=>({path:'memberRoleCatalog/'+r.id,endDate:r.endDate,revision:r.revision})),
+   policiesBefore:policiesBefore.map(p=>({path:'memberAuthzPolicies/'+p.id,expiresAt:p.expiresAt,revision:p.revision})),
+   controlsBefore:plan.controlWrites.map(w=>{const old=get(w.path);return {path:w.path,expiresAt:old.expiresAt,revision:old.revision};}),
+   personIds:[...manifest.personIds],
+   createdSegmentIds,
+   convertedAnchorIds,
+   createdEventIds,
+   personRevisionsAfter,
+   writeCount:Object.keys(pending).length+1
+  };
+  put(receiptPath,0,receipt);
+  const writes=Object.values(pending);
+  N(writes.length<=450,'SCOPE_TOO_LARGE');
+  return {status:'APPLY',writes,receipt};
+ }
+
+ // Safe reversal preserving ALL subsequent institutional acts created after the transition.
+ function buildTransitionRevertPlan(get,operationId,now){
+  N(C.op(operationId),'COMMAND_PAYLOAD_INVALID');
+  const receiptPath='boardTransitionReceipts/'+operationId;
+  const receipt=get(receiptPath);
+  N(receipt&&receipt.schemaVersion==='board-transition-receipt-v1','RESOURCE_NOT_FOUND');
+  if(receipt.state==='REVERTED')return {status:'IDEMPOTENT_REVERT_REPLAY',writes:[],receipt};
+  N(receipt.state==='APPLIED','OPERATION_CONFLICT');
+
+  const pending={};
+  const put=(path,expectedRevision,data)=>{pending[path]={path,expectedRevision,data};};
+  const createdSet=new Set(receipt.createdSegmentIds||[]);
+  const overlayGet=p=>Object.hasOwn(pending,p)?pending[p].data:get(p);
+
+  // Restore authority first (bump readAuthzEpoch so cached views invalidate immediately)
+  const auth=f4MemberAuthority_().validate(get('memberAuthorityControl/MEMBERS'));
+  const nextAuthority=f4MemberAuthority_().validate({...copy(auth),revision:auth.revision+1,readAuthzEpoch:auth.readAuthzEpoch+1,updatedAt:F.Timestamp.fromMillis(now)});
+  put('memberAuthorityControl/MEMBERS',auth.revision,nextAuthority);
+
+  // Check board endDate revert does NOT orphan any non-transitional active function covering 19-31/05
+  const curBoard=get(receipt.boardBefore.path);
+  N(curBoard&&curBoard.endDate===TRANSITION_END,'REVISION_CONFLICT');
+  for(const pid of receipt.personIds){
+   const h=get('memberAggregateHeads/'+pid);
+   for(const p of h.paths.filter(x=>x.startsWith('memberFunctions/'))){
+    const f=get(p);
+    if(!f||createdSet.has(f.id)||f.cancelled===true)continue;
+    const fEnd=f.endDateReal||f.endDatePlanned;
+    if(f.idDiretoria===receipt.boardId&&fEnd>receipt.boardBefore.endDate){
+     N(false,'RECONCILIATION_REQUIRED');
+    }
+   }
+  }
+  put(receipt.boardBefore.path,curBoard.revision,{...copy(curBoard),revision:curBoard.revision+1,endDate:receipt.boardBefore.endDate});
+  const bh=get('memberBoardHeads/'+receipt.boardId);
+  put('memberBoardHeads/'+receipt.boardId,bh.revision,{...copy(bh),revision:bh.revision+1});
+
+  // Restore temporary roles, policies, and controls ONLY if not superseded by later revision
+  for(const rb of receipt.rolesBefore||[]){
+   const cur=get(rb.path);
+   N(cur&&cur.revision===rb.revision+1,'REVISION_CONFLICT');
+   put(rb.path,cur.revision,{...copy(cur),revision:cur.revision+1,endDate:rb.endDate});
+  }
+  for(const pb of receipt.policiesBefore||[]){
+   const cur=get(pb.path);
+   N(cur&&cur.revision===pb.revision+1,'REVISION_CONFLICT');
+   put(pb.path,cur.revision,{...copy(cur),revision:cur.revision+1,expiresAt:pb.expiresAt});
+  }
+  for(const cb of receipt.controlsBefore||[]){
+   const cur=get(cb.path);
+   N(cur&&cur.revision===cb.revision+1,'REVISION_CONFLICT');
+   put(cb.path,cur.revision,{...copy(cur),revision:cur.revision+1,expiresAt:cb.expiresAt});
+  }
+
+  // Cancel ONLY transitional v4 segments per person; preserve all subsequent acts intact!
+  const M=f4MemberModel_(true,nextAuthority);
+  const R=f4MemberRepository_(nextAuthority);
+  for(const pid of receipt.personIds){
+   const h=get('memberAggregateHeads/'+pid);
+   const paths=new Set(h.paths);
+   let touched=false;
+   for(const p of h.paths.filter(x=>x.startsWith('memberFunctions/'))){
+    const f=get(p);
+    if(!f||!createdSet.has(f.id)||f.cancelled===true)continue;
+    const cancelled={...copy(f),revision:f.revision+1,cancelled:true};
+    const revEvtId='EVT_'+C.hash({op:operationId,revert:true,segId:f.id}).slice(0,32);
+    N(!get('memberEvents/'+revEvtId),'OPERATION_CONFLICT');
+    const revEvt={schemaVersion:'m1-memberEvents-v1',id:revEvtId,revision:1,origin:ORIGIN,idPessoa:pid,idVinculo:f.idVinculo,type:'RETIFICACAO',effect:null,effectiveDate:TRANSITION_START,endDate:null,supersedes:null,correctionPath:p,prior:copy(f)};
+    put(p,f.revision,cancelled);
+    put('memberEvents/'+revEvtId,0,revEvt);
+    paths.add('memberEvents/'+revEvtId);
+    touched=true;
+   }
+   if(!touched)continue;
+   const nextRev=h.revision+1;
+   const nextPaths=[...paths].sort();
+   put('memberAggregateHeads/'+pid,h.revision,{schemaVersion:'m11-head-v1',id:pid,kind:'PERSON',revision:nextRev,paths:nextPaths});
+   const docs={};
+   for(const p of nextPaths)docs[p]=overlayGet(p);
+   const dep=R.planningHelpers().dependencies(docs,overlayGet);
+   M.graph(docs);
+   const proj=R.projections(docs,pid,nextRev,now,dep);
+   for(const [p,data]of Object.entries(proj)){
+    const prev=get(p);
+    put(p,prev?.revision??null,data);
+   }
+  }
+
+  const nextReceipt={...copy(receipt),revision:receipt.revision+1,state:'REVERTED',revertedAt:F.Timestamp.fromMillis(now)};
+  put(receiptPath,receipt.revision,nextReceipt);
+  const writes=Object.values(pending);
+  N(writes.length<=450,'SCOPE_TOO_LARGE');
+  return {status:'REVERT',writes,receipt:nextReceipt};
+ }
+
+ return {verifyTransitionNorm,validateBoardCalendar,planNextBoard,simulateTransition,planTransition2026_2027,validateTransitionExecution,buildTransitionApplyPlan,buildTransitionRevertPlan,OLD_END,TRANSITION_START,TRANSITION_END,ORIGIN};
 }

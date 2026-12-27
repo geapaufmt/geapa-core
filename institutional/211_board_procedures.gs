@@ -104,7 +104,7 @@ function f4BoardProcedures_(){
  }
  function target(get,o,type,boardId,value){
   const fields={TEMPORARY_OFFICE:['personId','linkId','roleName','purpose','duties','startDate','endDate','advisoryAllowed'],DIRECTOR_APPOINTMENT:['personId','linkId','roleId','startDate','endDate'],ADVISOR_APPOINTMENT:['personId','linkId','responsibleFunctionId','purpose','duties','startDate','endDate'],ORDINARY_EXTENSION:['personId','functionId','endDate'],EXTRAORDINARY_EXTENSION:['personId','functionId','endDate'],VOLUNTARY_EXIT:['personId','functionId','endDate'],ADMINISTRATIVE_DISMISSAL:['personId','functionId','endDate','reason'],DIRECTOR_WARNING:['personId','functionId','grounds','defenseDeadline'],DIRECTOR_SUSPENSION:['personId','functionId','grounds','defenseDeadline','suspensionStartDate','suspensionEndDate'],DIRECTOR_DISMISSAL:['personId','functionId','grounds','defenseDeadline'],ADVISOR_END:['personId','functionId','endDate','reason']};
-  const optionalFields={TEMPORARY_OFFICE:['freeDismissalAllowed'],ADMINISTRATIVE_DISMISSAL:['communicationRef']};
+  const optionalFields={TEMPORARY_OFFICE:['freeDismissalAllowed','enrollmentEvidenceRef'],DIRECTOR_APPOINTMENT:['enrollmentEvidenceRef'],ADMINISTRATIVE_DISMISSAL:['communicationRef']};
   const allowed=[...fields[type],...((optionalFields[type]||[]).filter(k=>Object.hasOwn(value||{},k)))];
   C.exact(value,allowed);N(C.id(value.personId),'COMMAND_PAYLOAD_INVALID');
   const authority=f4MemberAuthority_().validate(get('memberAuthorityControl/MEMBERS')),loaded=f4MemberAuthz_().load(get,value.personId,authority),d=loaded.M.derive(loaded.d,value.personId,loaded.h.revision,o.clock()),board=get('memberGovernanceBoards/'+boardId);
@@ -163,7 +163,7 @@ function f4BoardProcedures_(){
   const fn=get('memberFunctions/'+input.target?.functionId);N(fn&&fn.idPessoa===input.target.personId,'TARGET_FUNCTION_INVALID');
   target(get,o,input.type,fn.idDiretoria,input.target);
   const p={type:input.type,boardId:fn.idDiretoria,rule:types[input.type].rule},b=f4MemberBoardEffects_().basis(get,c,p,o.clock());
-  N(b.basis.schemaVersion==='member-board-effect-basis-v3'&&b.basis.individualException?.mode==='EXPRESS_SEALED_DELIBERATION','ART33_SPECIFIC_EXCEPTION_REQUIRED');
+  N(['member-board-effect-basis-v3','member-board-effect-basis-v4'].includes(b.basis.schemaVersion)&&b.basis.individualException?.mode==='EXPRESS_SEALED_DELIBERATION','ART33_SPECIFIC_EXCEPTION_REQUIRED');
   const q=b.basis.procedureRequirements[p.type],minute=get('institutionalGovernanceDrafts/current').records.find(r=>r.id===q.conventionalMinuteId),identity=get('memberIdentities/'+fn.idPessoa),role=get('memberRoleCatalog/'+fn.idCargo);
   N(text(identity?.displayName,1,180)&&role,'RESOURCE_NOT_FOUND');
   const exception={kind:'INDIVIDUAL_TENURE_EXCEPTION',articles:['ART_33_PAR_5','ART_47'],individualGrounds:input.individualGrounds};f4BoardExtraordinary_().declaration(exception);
@@ -386,7 +386,16 @@ function f4BoardProcedures_(){
   const v=f4InstitutionalGovernance_().state(get),rows=v.records.filter(r=>r.kind==='BOARD_PROCEDURE'&&r.procedure.boardId===fn.idDiretoria&&r.procedure.target.personId===fn.idPessoa&&(!r.procedure.target.functionId||segmentIds.includes(r.procedure.target.functionId))&&f4InstitutionalDocumentManagement_().readable(get,o,r,auth));
   const summaries=rows.map(r=>({id:r.id,title:r.title,state:outcome(r.procedure,o.clock()),effect:r.procedure.enactment?.state||'NOT_ENACTED',at:r.procedure.enactment?.at||r.procedure.closedAt||r.procedure.createdAt})).sort((a,b)=>b.at-a.at||a.id.localeCompare(b.id));
   let balance={state:'PENDING_EVIDENCE',reason:'Base documental de permanência ainda não validada nesta consulta.'};
-  try{const E=f4MemberBoardEffects_(),c=get('institutionalGovernanceControl/current'),p={boardId:fn.idDiretoria,type:'ORDINARY_EXTENSION',rule:'ADMINISTRATIVE'},b=E.evidence(get,c,p,o.clock()).basis;balance=E.balance(get,functions,b.termUnits,new Date(o.clock()-4*3600000).toISOString().slice(0,10));}
+  try{
+   const E=f4MemberBoardEffects_(),c=get('institutionalGovernanceControl/current'),p={boardId:fn.idDiretoria,type:'ORDINARY_EXTENSION',rule:'ADMINISTRATIVE'},b=E.evidence(get,c,p,o.clock()).basis,today=new Date(o.clock()-4*3600000).toISOString().slice(0,10);
+   if(b.schemaVersion==='member-board-effect-basis-v4'&&b.normativeRegime==='REGIMENTO_2026_11_26'){
+    const board=get('memberGovernanceBoards/'+fn.idDiretoria),head=get('memberAggregateHeads/'+fn.idPessoa),events=Array.isArray(head?.paths)?head.paths.filter(x=>x.startsWith('memberEvents/')).map(get).filter(Boolean):[];
+    const cal=E.calendarBalance(get,functions,today,{events,priorExtraordinaryExtensions:E.priorExtraordinary(get,fn.idPessoa),pauseOnSuspension:b.transitionalPolicy.pauseOnSuspension,countTransitionalDaysInLimit:b.transitionalPolicy.countTransitionalDaysInLimit,boardEndDate:board?.endDate,currentEndDate:fn.endDateReal||fn.endDatePlanned});
+    balance={state:cal.state,unit:'MONTHS',regime:cal.regime,reason:cal.reason,asOf:cal.asOf,ordinaryLimitMonths:cal.ordinaryLimitMonths,extraordinaryLimitMonths:cal.extraordinaryLimitMonths,ordinaryRemaining:cal.remainingOrdinaryCommitted,extraordinaryRemaining:cal.remainingExtraordinaryCommitted,accrued:cal.accrued,committed:cal.committed,ordinaryCeilingDate:cal.ordinaryCeilingDate,extraordinaryCeilingDate:cal.extraordinaryCeilingDate,alerts:cal.alerts,notice:cal.notice};
+   }else{
+    balance=E.balance(get,functions,b.termUnits,today);
+   }
+  }
   catch(e){if(!['M13_ACT_INVALID','TENURE_EVIDENCE_REQUIRED'].includes(e.code))throw e;}
   return {balance,pending:summaries.filter(s=>!['APPROVED','REJECTED','INSUFFICIENT_MANIFESTATIONS','CANCELLED'].includes(s.state)&&s.effect!=='ENACTED'),latest:summaries[0]||null};
  }
@@ -414,10 +423,10 @@ function f4GovernancePrefetchPeople_(get,config,ids,opts={}){
  const fetchPaths=generalOnly?paths.filter(p=>/^member(Identities|Links|Events|Functions)\/[A-Za-z0-9_-]{1,48}$/.test(p)):paths;
  many(fetchPaths);
  const functions=fetchPaths.filter(p=>p.startsWith('memberFunctions/')).map(get).filter(Boolean);
- N(functions.every(f=>C.id(f.idDiretoria)&&C.id(f.idCargo)&&C.id(f.idTermo)),'M11_HEAD_INVALID');
+ N(functions.every(f=>C.id(f.idDiretoria)&&C.id(f.idCargo)&&((f.schemaVersion==='m1-memberFunctions-v4'&&f.idTermo===null)||C.id(f.idTermo))),'M11_HEAD_INVALID');
  const boards=[...new Set(functions.map(f=>f.idDiretoria))];many(boards.map(id=>'memberBoardHeads/'+id));
  const boardPaths=boards.flatMap(id=>{const h=H.head(get('memberBoardHeads/'+id),id,'BOARD');N(h.paths.every(p=>p==='memberGovernanceBoards/'+id||/^memberGovernanceBoardTerms\/[A-Za-z0-9_-]{1,48}$/.test(p)),'M11_HEAD_INVALID');return h.paths;});
- many([...boardPaths,...functions.flatMap(f=>['memberGovernanceTerms/'+f.idTermo,'memberRoleCatalog/'+f.idCargo])]);
+ many([...boardPaths,...functions.flatMap(f=>f.idTermo===null?['memberRoleCatalog/'+f.idCargo]:['memberGovernanceTerms/'+f.idTermo,'memberRoleCatalog/'+f.idCargo])]);
  const relations=boardPaths.filter(p=>p.startsWith('memberGovernanceBoardTerms/')).map(get).filter(Boolean);
  N(relations.every(r=>C.id(r.idTermo)),'M11_HEAD_INVALID');many(relations.map(r=>'memberGovernanceTerms/'+r.idTermo));
  // All schema, ownership, history and eligibility checks still run in load/derive.

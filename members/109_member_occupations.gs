@@ -2,7 +2,8 @@
 // Legacy segments remain independent unless a canonical procedure links them.
 function f4MemberOccupations_(){
  const C=f4Core_(),N=C.need,clone=v=>f4Firestore_().decode(f4Firestore_().encode(v));
- const modern=f=>f?.schemaVersion==='m1-memberFunctions-v3';
+ const modern=f=>['m1-memberFunctions-v3','m1-memberFunctions-v4'].includes(f?.schemaVersion);
+ const decoupled=f=>f?.schemaVersion==='m1-memberFunctions-v4';
  const id=f=>modern(f)?f.occupationId:f.id;
  const active=f=>!modern(f)||!f.cancelled;
  const end=f=>f.endDateReal||f.endDatePlanned;
@@ -26,12 +27,25 @@ function f4MemberOccupations_(){
   for(const r of rels){const term=get('memberGovernanceTerms/'+r.idTermo);N(term&&r.startDate>=term.startDate&&r.endDate<=term.endDate,'M1_GOVERNANCE_INTERVAL');const a=r.startDate<start?start:r.startDate,z=r.endDate>finish?finish:r.endDate;N(a===cursor,'M1_GOVERNANCE_AMBIGUOUS');out.push({termId:r.idTermo,startDate:a,endDate:z});cursor=C.nextDay(z);}
   N(cursor===C.nextDay(finish),'M1_GOVERNANCE_AMBIGUOUS');return out;
  }
- function extend(get,functions,source,finish){
+ function extend(get,functions,source,finish,options={}){
   validate(functions);const group=members(functions,source),live=group.filter(active),tail=live.at(-1);
   N(live.every(f=>f.endDateReal===null)&&finish>end(tail),'EXTENSION_INVALID');
   const occupationId=id(source),changed=[];
   // The existing anchor is preserved, including its ID and historical interval.
   for(const f of live)if(!modern(f))changed.push({...clone(f),schemaVersion:'m1-memberFunctions-v3',occupationId,cancelled:false,revision:f.revision+1});
+  if(options.decoupledFromTerms===true||decoupled(tail)){
+   const board=get('memberGovernanceBoards/'+source.idDiretoria);
+   N(board&&C.nextDay(end(tail))>=board.startDate&&finish<=board.endDate,'TERM_OUTSIDE_BOARD');
+   if(decoupled(tail)){
+    const value={...clone(tail),revision:tail.revision+1,occupationId,cancelled:false,idTermo:null,endDatePlanned:finish};
+    const index=changed.findIndex(f=>f.id===tail.id);if(index<0)changed.push(value);else changed[index]=value;
+   }else{
+    const startDate=C.nextDay(end(tail)),nextId='VIG_'+C.hash({occupationId,termId:null,startDate}).slice(0,32);
+    N(!get('memberFunctions/'+nextId),'REVISION_CONFLICT');
+    changed.push({...clone(source),schemaVersion:'m1-memberFunctions-v4',id:nextId,origin:'BOARD_PROCEDURE',revision:1,occupationId,cancelled:false,idTermo:null,startDate,endDatePlanned:finish,endDateReal:null});
+   }
+   return changed;
+  }
   for(const p of periods(get,source.idDiretoria,C.nextDay(end(tail)),finish)){
    const prior=live.find(f=>f.idTermo===p.termId);
    if(prior){N(prior.id===tail.id,'M1_OCCUPATION_INVALID');const value={...clone(prior),schemaVersion:'m1-memberFunctions-v3',occupationId,cancelled:false,revision:prior.revision+1,endDatePlanned:p.endDate};const index=changed.findIndex(f=>f.id===prior.id);if(index<0)changed.push(value);else changed[index]=value;}

@@ -2,12 +2,12 @@
 function f4MemberPortalViews_(){const M=f4MemberModel_(true),C=f4Core_();
  function build(d,id,rev,now,dep,derived){const out={},state=derived['memberCurrentStates/'+id],functions=derived['memberCurrentFunctions/'+id];out['portalAccessStatus/'+id+'/state/current']={schemaVersion:'portal-access-status-v1',status:state.blocked?'REVOKED':state.state==='EGRESSO'?'EGRESS':'ACTIVE',updatedAt:state.asOf,validUntil:state.validUntil};
  for(const kind of ['memberCurrentFunctions','memberCurrentDirectors'])out[kind+'/'+id+'/index/current']={schemaVersion:'member-function-index-v12',idPessoa:id,kind,ids:derived[kind+'/'+id].records.map(f=>f.idVigencia),sourceRevision:rev,asOf:functions.asOf,validUntil:functions.validUntil};
- for(const f of functions.records){const source=d['memberFunctions/'+f.idVigencia],board=d['memberGovernanceBoards/'+f.idDiretoria],term=d['memberGovernanceTerms/'+f.idTermo],role=d['memberRoleCatalog/'+f.idCargo],relation=M.rows(d,'memberGovernanceBoardTerms').find(r=>r.idDiretoria===f.idDiretoria&&r.idTermo===f.idTermo&&M.interval(r.startDate,r.endDate).a<=now&&now<M.interval(r.startDate,r.endDate).z);const dto={schemaVersion:'safe-member-function-v12',idPessoa:id,idVigencia:f.idVigencia,roleKey:f.roleKey,group:f.group,scopeKey:f.scopeKey,idDiretoria:f.idDiretoria,idTermo:f.idTermo,startDate:f.startDate,endDatePlanned:f.endDatePlanned,endDateReal:f.endDateReal};
- const end=Math.min(C.ms(state.validUntil),M.interval(source.startDate,source.endDateReal||source.endDatePlanned).z,M.interval(board.startDate,board.endDate).z,M.interval(term.startDate,term.endDate).z,M.interval(relation.startDate,relation.endDate).z);
- out['memberFunctionProofs/'+id+'/items/'+f.idVigencia]={schemaVersion:'member-function-proof-v12',personRevision:rev,functionRevision:source.revision,boardId:f.idDiretoria,boardEpoch:dep.boards[f.idDiretoria].revision,termId:f.idTermo,termRevision:term.revision,roleId:f.idCargo,roleRevision:role.revision,startsAt:M.stamp(now),endsAtExclusive:M.stamp(end),dto};out['memberCurrentFunctions/'+id+'/items/'+f.idVigencia]=dto;if(f.group==='DIRETORIA')out['memberCurrentDirectors/'+id+'/items/'+f.idVigencia]=dto;}
+ for(const f of functions.records){const source=d['memberFunctions/'+f.idVigencia],isV4=source.schemaVersion==='m1-memberFunctions-v4'&&f.idTermo===null,board=d['memberGovernanceBoards/'+f.idDiretoria],term=isV4?null:d['memberGovernanceTerms/'+f.idTermo],role=d['memberRoleCatalog/'+f.idCargo],relation=isV4?null:M.rows(d,'memberGovernanceBoardTerms').find(r=>r.idDiretoria===f.idDiretoria&&r.idTermo===f.idTermo&&M.interval(r.startDate,r.endDate).a<=now&&now<M.interval(r.startDate,r.endDate).z);const dto={schemaVersion:isV4?'safe-member-function-v14':'safe-member-function-v12',idPessoa:id,idVigencia:f.idVigencia,roleKey:f.roleKey,group:f.group,scopeKey:f.scopeKey,idDiretoria:f.idDiretoria,idTermo:f.idTermo,startDate:f.startDate,endDatePlanned:f.endDatePlanned,endDateReal:f.endDateReal};
+ const end=Math.min(C.ms(state.validUntil),M.interval(source.startDate,source.endDateReal||source.endDatePlanned).z,M.interval(board.startDate,board.endDate).z,...(isV4?[]:[M.interval(term.startDate,term.endDate).z,M.interval(relation.startDate,relation.endDate).z]));
+ out['memberFunctionProofs/'+id+'/items/'+f.idVigencia]={schemaVersion:'member-function-proof-v12',personRevision:rev,functionRevision:source.revision,boardId:f.idDiretoria,boardEpoch:dep.boards[f.idDiretoria].revision,termId:isV4?null:f.idTermo,termRevision:isV4?null:term.revision,roleId:f.idCargo,roleRevision:role.revision,startsAt:M.stamp(now),endsAtExclusive:M.stamp(end),dto};out['memberCurrentFunctions/'+id+'/items/'+f.idVigencia]=dto;if(f.group==='DIRETORIA')out['memberCurrentDirectors/'+id+'/items/'+f.idVigencia]=dto;}
  return out;}
  function project(d,id,rev,now,dep,derived){
-   M.need(!M.rows(d,'memberFunctions').some(f=>['m1-memberFunctions-v2','m1-memberFunctions-v3'].includes(f.schemaVersion)),'M13_EXPLICIT_VIEW_REQUIRED');
+   M.need(!M.rows(d,'memberFunctions').some(f=>['m1-memberFunctions-v2','m1-memberFunctions-v3','m1-memberFunctions-v4'].includes(f.schemaVersion)),'M13_EXPLICIT_VIEW_REQUIRED');
    return build(d,id,rev,now,dep,derived);
  }
  // Pure successor; computes its own derivation and never calls repository/policyPath/grantPath.
@@ -24,7 +24,7 @@ function f4MemberPortalViews_(){const M=f4MemberModel_(true),C=f4Core_();
      if(v.schemaVersion==='safe-member-function-v12')v.schemaVersion='safe-member-function-v13';
      if(v.schemaVersion==='member-function-proof-v12'){
        v.schemaVersion='member-function-proof-v13';v.authorityEpoch=A.epoch;
-       v.dto.schemaVersion='safe-member-function-v13';
+       if(v.dto.schemaVersion==='safe-member-function-v12')v.dto.schemaVersion='safe-member-function-v13';
        v.nullableApprovalRef=v.dto.scopeKey===null?A.nullableFunctionApprovals[v.dto.idVigencia].approvalRef:null;
        K.proof(v,A);
      }

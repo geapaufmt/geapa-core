@@ -906,7 +906,7 @@ function f4MemberPrivacySelf_(){
   const functions=Object.entries(d)
    .filter(([p,v])=>p.startsWith('memberFunctions/')&&v?.idPessoa===id)
    .map(([,v])=>{
-    const role=d['memberRoleCatalog/'+v.idCargo],board=d['memberGovernanceBoards/'+v.idDiretoria],term=d['memberGovernanceTerms/'+v.idTermo];
+    const role=d['memberRoleCatalog/'+v.idCargo],board=d['memberGovernanceBoards/'+v.idDiretoria],term=v.idTermo?d['memberGovernanceTerms/'+v.idTermo]:null;
     return exportPick({...v,roleName:role?.name||role?.roleKey||null,boardName:board?.name||null,termLabel:term?.label||null},['id','idPessoa','idVinculo','idCargo','scopeKey','idDiretoria','idTermo','startDate','endDatePlanned','endDateReal','cancelled','roleName','boardName','termLabel']);
    });
   const relRaw=get('memberInstitutionalRelations/'+id);
