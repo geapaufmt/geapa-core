@@ -381,7 +381,7 @@ test('memberQuery enforces strict bounded contract for memberCurrentStates disco
   assert.deepEqual(calls[0].startAfter, { __docPath: (E.ROOT ? E.ROOT + '/' : '') + 'memberCurrentStates/PES-000100' });
 
   for (const bad of [
-    { collection: 'memberCurrentStates', filters: [{ field: 'state', op: 'EQUAL', value: encode('EGRESSO') }], order: [{ field: '__name__', direction: 'ASCENDING' }], limit: 20 },
+    { collection: 'memberCurrentStates', filters: [{ field: 'state', op: 'EQUAL', value: encode('MEMBRO_EM_ESPERA') }], order: [{ field: '__name__', direction: 'ASCENDING' }], limit: 20 },
     { collection: 'memberCurrentStates', filters: [{ field: 'state', op: 'EQUAL', value: encode('SEM_VINCULO') }], order: [{ field: '__name__', direction: 'ASCENDING' }], limit: 20 },
     { collection: 'memberCurrentStates', filters: [{ field: 'state', op: 'EQUAL', value: encode('MEMBRO_EFETIVO') }], order: [{ field: '__name__', direction: 'ASCENDING' }], limit: 21 },
     { collection: 'memberCurrentStates', filters: [], order: [{ field: '__name__', direction: 'ASCENDING' }], limit: 20 },

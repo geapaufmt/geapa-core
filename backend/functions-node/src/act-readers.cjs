@@ -21,8 +21,9 @@ function control(c,uid,route,linkedSynthetic=false,selfMemberActive=false){
  !Array.isArray(r.routes)||!r.routes.length||r.routes.length>MAX_SPECIALIZED_ROUTES||r.routes.some(x=>typeof x!=='string'||!READER_ROUTES.has(x))||new Set(r.routes).size!==r.routes.length||!r.routes.includes(route))fail('PILOT_DISABLED');
  return c;
 }
+const DIRECTORY_ROUTES=new Set(['/admin/pessoas','/admin/pessoas/detalhe','/admin/pessoas/rga','/admin/pessoas/historico-minimo']);
 class ReaderStore extends Store{
- constructor(db,identity,request,pinned){super(db,identity);this.request=request;this.pinned=pinned;this.specializedReaders=true;this.queryConcurrency=4;this.discoveryDiagnostics=request.route==='/admin/gestao-institucional'&&request.params?.section==='governance';if(request.route==='/admin/pessoas'||this.discoveryDiagnostics)this.maxCacheDocs=3300;}
+ constructor(db,identity,request,pinned){super(db,identity);this.request=request;this.pinned=pinned;this.specializedReaders=true;this.queryConcurrency=4;this.discoveryDiagnostics=request.route==='/admin/gestao-institucional'&&request.params?.section==='governance';if(request.route==='/admin/pessoas'||request.route==='/admin/pessoas/historico-minimo'||this.discoveryDiagnostics)this.maxCacheDocs=3300;}
  guard(){
   fence();const raw=this.hostRead(CONTROL);
   const linked=require('./dev-linked-reader-scope.cjs').admitted(p=>this.hostRead(p),this.identity.uid,this.request.route,Date.now(),require('./environment.cjs').PRODUCTION);
@@ -30,6 +31,7 @@ class ReaderStore extends Store{
   const c=control(raw,this.identity.uid,this.request.route,linked,selfMemberActive);
   if(this.pinned&&JSON.stringify(c)!==JSON.stringify(this.pinned))fail('ACCESS_REVOKED');
   if(this.request.route==='/admin/pessoas/dados-cadastrais')this.hostRead('peopleCadastralControl/current');
+  if(DIRECTORY_ROUTES.has(this.request.route))this.hostRead('peopleDirectoryControl/current');
   this.control=c;return c;
  }
  io(raw){
@@ -39,7 +41,7 @@ class ReaderStore extends Store{
   if(x.kind==='pilotConfig')return JSON.stringify({root:ROOT,shared:false,executor:'CANONICAL_READ_ONLY',epoch:this.control.revision,settings:{commands:this.control.readModelCommands,policyIds:this.control.policyIds,admissionsPerHour:0,jobs:[],activityAgendaDirect:false}});
   // Resolve the directory's prefetched states before deciding which aggregates
   // need derivation. Unknown discovery placeholders are not missing projections.
-  if(x.kind==='getAll'&&['/admin/membros','/admin/pessoas','/admin/pessoas/detalhe'].includes(this.request.route)){
+  if(x.kind==='getAll'&&['/admin/membros','/admin/pessoas','/admin/pessoas/detalhe','/admin/pessoas/historico-minimo'].includes(this.request.route)){
    const result=super.io(raw);
    if(x.paths.some(p=>!this.active.cache.has(p)))fail('DISCOVERY_READ_PENDING');
    return result;
@@ -70,12 +72,16 @@ async function readAct({db,auth,appCheck,token,appCheckToken,origin,body,hooks={
  const verify=async()=>{const t=performance.now();timing.authCalls++;try{return await authenticate(auth,token);}finally{timing.authMs+=performance.now()-t;}};
  let probe=null,store=null;
  try{
-  const identity=await verify();probe=new ReaderStore(db,identity,request);let sectoralCadastral=null;
-  const pinned=await probe.read(()=>{const c=probe.guard();if(request.route==='/admin/pessoas/dados-cadastrais')sectoralCadastral=probe.hostRead('peopleCadastralControl/current')??null;return c;});
+  const identity=await verify();probe=new ReaderStore(db,identity,request);let sectoralCadastral=null,sectoralDirectory=null;
+  const pinned=await probe.read(()=>{const c=probe.guard();if(request.route==='/admin/pessoas/dados-cadastrais')sectoralCadastral=probe.hostRead('peopleCadastralControl/current')??null;if(DIRECTORY_ROUTES.has(request.route))sectoralDirectory=probe.hostRead('peopleDirectoryControl/current')??null;return c;});
   if(sectoralCadastral!==null){
    if(sectoralCadastral.schemaVersion!=='people-cadastral-control-v1'||sectoralCadastral.enabled!==true||sectoralCadastral.browserEnabled!==true||(sectoralCadastral.projectId!==undefined&&sectoralCadastral.projectId!==PROJECT)||sectoralCadastral.appCheck?.mode!=='REQUIRED'||!Array.isArray(sectoralCadastral.appCheck.appIds)||!sectoralCadastral.appCheck.appIds.length)fail('ACCESS_REVOKED');
   }
-  const at=performance.now();try{await appCheckGate(appCheck,appCheckToken,pinned,origin);if(sectoralCadastral!==null)await appCheckGate(appCheck,appCheckToken,sectoralCadastral,origin);}finally{timing.appCheckMs=performance.now()-at;}
+  const enforceSectoralDirectory=Boolean(sectoralDirectory!==null&&sectoralDirectory.mode==='SECTORAL');
+  if(enforceSectoralDirectory){
+   if(sectoralDirectory.schemaVersion!=='people-directory-control-v1'||sectoralDirectory.enabled!==true||sectoralDirectory.browserEnabled!==true||(sectoralDirectory.projectId!==undefined&&sectoralDirectory.projectId!==PROJECT)||sectoralDirectory.appCheck?.mode!=='REQUIRED'||!Array.isArray(sectoralDirectory.appCheck.appIds)||!sectoralDirectory.appCheck.appIds.length)fail('ACCESS_REVOKED');
+  }
+  const at=performance.now();try{await appCheckGate(appCheck,appCheckToken,pinned,origin);if(sectoralCadastral!==null)await appCheckGate(appCheck,appCheckToken,sectoralCadastral,origin);if(enforceSectoralDirectory)await appCheckGate(appCheck,appCheckToken,sectoralDirectory,origin);}finally{timing.appCheckMs=performance.now()-at;}
   if(telemetry&&typeof telemetry==='object'&&READER_ROUTES.has(request.route))telemetry.route=request.route;
   store=new ReaderStore(db,identity,request,pinned);const domain=createDomain(x=>store.io(x));
  if(hooks.queryConcurrency===1)store.queryConcurrency=1;
@@ -93,11 +99,15 @@ async function readAct({db,auth,appCheck,token,appCheckToken,origin,body,hooks={
    const currentSectoral=store.hostRead('peopleCadastralControl/current')??null;
    if(JSON.stringify(currentSectoral)!==JSON.stringify(sectoralCadastral))fail('ACCESS_REVOKED');
   }
+  if(enforceSectoralDirectory){
+   const currentDir=store.hostRead('peopleDirectoryControl/current')??null;
+   if(JSON.stringify(currentDir)!==JSON.stringify(sectoralDirectory))fail('ACCESS_REVOKED');
+  }
   const linked=require('./dev-linked-reader-scope.cjs').admitted(p=>store.hostRead(p),identity.uid,request.route,Date.now(),require('./environment.cjs').PRODUCTION);const selfMemberActive=Boolean(pinned?.selfMembersEnabled===true&&!pinned.actorUids?.includes(identity.uid)&&!linked&&isActiveSelfMember(p=>store.hostRead(p),identity.uid,Date.now(),{allowEgresso:true}));control(pinned,identity.uid,request.route,linked,selfMemberActive);
   if(gateRecheck)await gateRecheck();
   // A read-only SDK transaction need not issue a commit. Explicitly recheck the
   // observed authorization/epoch versions after producing the DTO.
-  const paths=[...store.active.touched].filter(p=>/^(editorialControl|canonicalEditorial|canonicalEditorialHistory|institutionalGovernance|institutionalOperationalParameters|institutionalParameter|institutionalDirectory|institutionalEditControl|institutionalIdentity|institutionalRegistry|institutionalNorm|institutionalCourseIndex\/|institutionalPresentation|institutionalVisibilityControl|institutionalPresidentialSubstitutions\/|activityPolicies\/|presentationCycles\/|commandExecutorRoutes\/|actFlowExecutorScopes\/|member|peopleCadastralControl\/|coreDevAdmins\/|coreDevAdministrativeGrants\/|coreDevLinkedReaderGrants\/|projectionRecoveryControl\/|actStorageControl\/|actHistoricalFile|presentationArtifacts\/|canonicalPresentations\/|canonicalActivities\/|activityRectificationProposals\/|activityExecutorControl\/|portalReaderControl\/|portalReaderResourceFences\/|activityAttendanceRegistry\/|presentationCapacityHeads\/registry$)/.test(p));
+  const paths=[...store.active.touched].filter(p=>/^(editorialControl|canonicalEditorial|canonicalEditorialHistory|institutionalGovernance|institutionalOperationalParameters|institutionalParameter|institutionalDirectory|institutionalEditControl|institutionalIdentity|institutionalRegistry|institutionalNorm|institutionalCourseIndex\/|institutionalPresentation|institutionalVisibilityControl|institutionalPresidentialSubstitutions\/|institutionalRoleCompetencyCatalogs\/|activityPolicies\/|presentationCycles\/|commandExecutorRoutes\/|actFlowExecutorScopes\/|member|peopleCadastralControl\/|peopleDirectoryControl\/|coreDevAdmins\/|coreDevAdministrativeGrants\/|coreDevLinkedReaderGrants\/|projectionRecoveryControl\/|actStorageControl\/|actHistoricalFile|presentationArtifacts\/|canonicalPresentations\/|canonicalActivities\/|activityRectificationProposals\/|activityExecutorControl\/|portalReaderControl\/|portalReaderResourceFences\/|activityAttendanceRegistry\/|presentationCapacityHeads\/registry$)/.test(p));
   for(let i=0;i<paths.length;i+=180){
    const part=paths.slice(i,i+180),docs=await store.measure(()=>db.getAll(...part.map(p=>store.ref(p))));store.metrics.reads+=part.length;
    docs.forEach((d,j)=>{const old=store.active.cache.get(part[j]);if(d.exists!==old.exists||d.exists&&require('./firestore.cjs').encode(d.updateTime).timestampValue!==old.stamp)fail('ACCESS_REVOKED');});

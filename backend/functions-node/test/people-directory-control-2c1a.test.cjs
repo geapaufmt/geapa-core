@@ -1,0 +1,486 @@
+'use strict';
+// CAMP-08 · Onda 2C.1-A — Unit test suite for:
+//  - members/120_member_role_competency_catalog.gs (Layer 1 invariants + Layer 2 versioned catalog)
+//  - members/121_people_directory_control.gs (COMPARE/SECTORAL, O(1) lookup, DEV 13/16 policy audit)
+//  - members/122_member_grant_delegation_interface.gs (v14 grant/delegation interface for 2C.1-B)
+//  - 9 directive profiles x 7 expected policies diff matrix + Vice independence + Finance/Tesoureiro
+const { test } = require('node:test');
+const a = require('node:assert/strict');
+const { Timestamp } = require('firebase-admin/firestore');
+const { seed } = require('./fixtures.cjs');
+const { encode, decode } = require('../src/firestore.cjs');
+const { createDomain } = require('../src/domain.cjs');
+
+function makeUnitHarness({ docsMutator } = {}) {
+  const f = seed();
+  const docs = Object.fromEntries(Object.entries(f.docs).map(([k, v]) => [k, decode({ mapValue: v })]));
+  for (const k of Object.keys(docs)) if (k.startsWith('coreDevAdmins/')) delete docs[k];
+  const now = Date.parse('2026-12-27T18:00:00Z');
+  const issuedAt = Timestamp.fromMillis(now - 86400000 * 30);
+  const expiresAt = Timestamp.fromMillis(now + 86400000 * 180);
+
+  if (docsMutator) docsMutator(docs, now, issuedAt, expiresAt);
+
+  const reads = [];
+  const io = (raw) => {
+    const x = JSON.parse(raw);
+    if (x.kind === 'guard') return 'null';
+    if (x.kind === 'pilotConfig') return JSON.stringify({ root: '', shared: true, executor: 'EMULATOR', settings: { commands: [], policyIds: [], jobs: [] } });
+    if (x.kind === 'auditClock') return JSON.stringify(now);
+    if (x.kind === 'get') {
+      reads.push(x.path);
+      const v = docs[x.path];
+      return v === undefined ? 'null' : JSON.stringify(encode(v));
+    }
+    if (x.kind === 'getAll') {
+      for (const p of x.paths) reads.push(p);
+      return 'null';
+    }
+    if (x.kind === 'query') {
+      const p = x.plan;
+      const prefix = p.collection + '/';
+      const rows = Object.entries(docs)
+        .filter(([k, v]) => k.startsWith(prefix) && !k.slice(prefix.length).includes('/') && v)
+        .filter(([, v]) => (p.filters || []).every((flt) => v[flt.field] === decode(flt.value)))
+        .sort(([k1], [k2]) => k1.localeCompare(k2))
+        .slice(0, p.limit || 20)
+        .map(([k, v]) => ({ path: k, data: encode(v) }));
+      return JSON.stringify(rows);
+    }
+    if (x.kind === 'write') {
+      if (x.mode === 'delete') delete docs[x.path];
+      else docs[x.path] = decode(x.data);
+      return 'null';
+    }
+    if (x.kind === 'inspect') return JSON.stringify({ reads: reads.length });
+    return 'null';
+  };
+  const domain = createDomain(io);
+  const run = (code, input) => JSON.parse(domain.run(code, input) ?? 'null');
+  return { docs, reads, domain, run, now, issuedAt, expiresAt };
+}
+
+const ROLE_SCOPE = {
+  PRESIDENTE: 'PRESIDENCIA',
+  VICE_PRESIDENTE: 'PRESIDENCIA',
+  DIRETOR_ADMINISTRATIVO: 'ADMINISTRACAO',
+  DIRETOR_RECURSOS_HUMANOS: 'RECURSOS_HUMANOS',
+  DIRETOR_FINANCEIRO: 'FINANCAS',
+  TESOUREIRO: 'FINANCAS',
+  DIRETOR_COMUNICACAO: 'COMUNICACAO',
+  DIRETOR_EXTENSAO: 'EXTENSAO',
+  DIRETOR_TEMPORARIO: 'EVENTOS'
+};
+
+function setupActor(docs, now, issuedAt, expiresAt, roleKey, { group = 'DIRETORIA', scopeKey, includeTempRoleMeta = false } = {}) {
+  const sc = scopeKey || ROLE_SCOPE[roleKey] || 'ADMINISTRACAO';
+  const roleDoc = {
+    schemaVersion: includeTempRoleMeta ? 'm1-memberRoleCatalog-v2' : 'm1-memberRoleCatalog-v1',
+    id: 'CARGO-001',
+    revision: 1,
+    origin: includeTempRoleMeta ? 'BOARD_PROCEDURE' : 'FIX',
+    roleKey,
+    group,
+    active: true,
+    ...(includeTempRoleMeta ? {
+      boardId: docs['memberFunctions/VIG-001'].idDiretoria,
+      scopeKey: sc,
+      procedureId: 'GOV_' + 'a'.repeat(32),
+      name: 'Diretor Temporário Eventos',
+      startDate: '2026-06-01',
+      endDate: '2027-05-31',
+      advisoryAllowed: false
+    } : {})
+  };
+  docs['memberRoleCatalog/CARGO-001'] = roleDoc;
+  docs['memberFunctions/VIG-001'].scopeKey = sc;
+  docs['memberFunctions/VIG-001'].startDate = '2026-06-01';
+  docs['memberFunctions/VIG-001'].endDatePlanned = '2027-05-31';
+  docs['memberFunctions/VIG-001'].endDateReal = null;
+  if (docs['memberGovernanceBoards/' + docs['memberFunctions/VIG-001'].idDiretoria]) {
+    docs['memberGovernanceBoards/' + docs['memberFunctions/VIG-001'].idDiretoria].startDate = '2026-06-01';
+    docs['memberGovernanceBoards/' + docs['memberFunctions/VIG-001'].idDiretoria].endDate = '2027-05-31';
+  }
+  const termId = docs['memberFunctions/VIG-001'].idTermo;
+  if (termId && docs['memberGovernanceTerms/' + termId]) {
+    docs['memberGovernanceTerms/' + termId].startDate = '2026-06-01';
+    docs['memberGovernanceTerms/' + termId].endDate = '2027-05-31';
+  }
+  const btPath = Object.keys(docs).find((k) => k.startsWith('memberGovernanceBoardTerms/'));
+  if (btPath) {
+    docs[btPath].startDate = '2026-06-01';
+    docs[btPath].endDate = '2027-05-31';
+  }
+  docs['memberLinks/VINC-001'].startDate = '2025-01-01';
+  docs['memberLinks/VINC-001'].endDate = null;
+  docs['memberCurrentStates/PES-000001'].state = 'MEMBRO_EFETIVO';
+  docs['memberCurrentStates/PES-000001'].blocked = false;
+  docs['memberCurrentStates/PES-000001'].startsAt = Timestamp.fromMillis(now - 86400000 * 30);
+  docs['memberCurrentStates/PES-000001'].validUntil = Timestamp.fromMillis(now + 86400000 * 180);
+}
+
+function makeControl(h, overrides = {}) {
+  return {
+    schemaVersion: 'people-directory-control-v1',
+    projectId: h.run('()=>nodeConfig.projectId'),
+    revision: 1,
+    enabled: true,
+    browserEnabled: true,
+    mode: 'COMPARE',
+    approvalRef: 'CAMP08_2C1A',
+    appCheck: { mode: 'REQUIRED', appIds: ['SYN_APP'] },
+    issuedAt: Timestamp.fromMillis(h.now - 86400000),
+    expiresAt: Timestamp.fromMillis(h.now + 86400000 * 150),
+    catalogVersionId: 'ROLE_CATALOG_2C1A_V1',
+    policyIdsByRole: null,
+    p7aEnabled: false,
+    historicalMinimumEnabled: true,
+    updatedAt: Timestamp.fromMillis(h.now),
+    ...overrides
+  };
+}
+
+test('2C.1-A Layer 1 catalog invariants block forbidden fields, Decision 15 expansion, tamper, and un-scoped roles', () => {
+  const h = makeUnitHarness();
+  const cat = h.run('(x)=>f4RoleCompetencyCatalog_().proposedReferenceCatalog(x)', {
+    includeP7a: true,
+    issuedAt: h.now - 86400000,
+    expiresAt: h.now + 86400000 * 90
+  });
+  // Valid reference catalog passes
+  a.doesNotThrow(() => h.run('(x)=>f4RoleCompetencyCatalog_().validateCatalog(x.c,x.now)', { c: cat, now: h.now }));
+
+  const rehash = (c) => {
+    const copy = structuredClone(c);
+    copy.contentHash = h.run('(x)=>f4RoleCompetencyCatalog_().computeContentHash(x.c)', { c: copy });
+    return copy;
+  };
+
+  // Tampered contentHash rejected
+  const tampered = structuredClone(cat);
+  tampered.roles.DIRETOR_FINANCEIRO.directoryActiveMask = ['idPessoa', 'displayLabel'];
+  a.throws(() => h.run('(x)=>f4RoleCompetencyCatalog_().validateCatalog(x.c,x.now)', { c: tampered, now: h.now }), /ACCESS_REVOKED/);
+
+  // Forbidden field (cpf, contactEmail, exitReason) rejected even with valid hash
+  for (const badField of ['cpf', 'cpfMasked', 'contactEmail', 'phone', 'exitReason', 'dismissalReason', 'contestationHistory']) {
+    const bad = structuredClone(cat);
+    bad.roles.DIRETOR_ADMINISTRATIVO.directoryActiveMask.push(badField);
+    a.throws(() => h.run('(x)=>f4RoleCompetencyCatalog_().validateCatalog(x.c,x.now)', { c: rehash(bad), now: h.now }), /ACCESS_REVOKED/, 'Forbidden field must fail: ' + badField);
+  }
+
+  // Decision 15 expansion to RH, Finance, Tesoureiro, Comunicação, Extensão, Temporário, or bare Vice rejected
+  for (const badRole of ['DIRETOR_RECURSOS_HUMANOS', 'DIRETOR_FINANCEIRO', 'TESOUREIRO', 'DIRETOR_COMUNICACAO', 'DIRETOR_EXTENSAO', 'DIRETOR_TEMPORARIO', 'VICE_PRESIDENTE']) {
+    const bad = structuredClone(cat);
+    bad.roles[badRole].historicalMinimumEnabled = true;
+    bad.roles[badRole].historicalMinimumMask = ['idPessoa', 'displayLabel', 'state'];
+    a.throws(() => h.run('(x)=>f4RoleCompetencyCatalog_().validateCatalog(x.c,x.now)', { c: rehash(bad), now: h.now }), /ACCESS_REVOKED/, 'Decision 15 must reject: ' + badRole);
+  }
+
+  // rga or academicSummary in historicalMinimumMask rejected
+  for (const badHistField of ['rga', 'academicSummary', 'contactEmail', 'cpf']) {
+    const bad = structuredClone(cat);
+    bad.roles.PRESIDENTE.historicalMinimumMask.push(badHistField);
+    a.throws(() => h.run('(x)=>f4RoleCompetencyCatalog_().validateCatalog(x.c,x.now)', { c: rehash(bad), now: h.now }), /ACCESS_REVOKED/);
+  }
+
+  // DIRETOR_TEMPORARIO with empty scopes rejected
+  const badTemp = structuredClone(cat);
+  badTemp.roles.DIRETOR_TEMPORARIO.scopes = [];
+  a.throws(() => h.run('(x)=>f4RoleCompetencyCatalog_().validateCatalog(x.c,x.now)', { c: rehash(badTemp), now: h.now }), /ACCESS_REVOKED/);
+
+  // Non-board group (ASSESSORIA) cannot receive directory access via catalog
+  const badAdv = structuredClone(cat);
+  badAdv.roles.ASSESSOR_ADMINISTRATIVO.directoryActiveEnabled = true;
+  badAdv.roles.ASSESSOR_ADMINISTRATIVO.directoryActiveMask = ['idPessoa', 'displayLabel'];
+  a.throws(() => h.run('(x)=>f4RoleCompetencyCatalog_().validateCatalog(x.c,x.now)', { c: rehash(badAdv), now: h.now }), /ACCESS_REVOKED/);
+
+  // Exclusive presidential acts restricted to PRESIDENTE
+  const badPresAct = structuredClone(cat);
+  badPresAct.roles.VICE_PRESIDENTE.exclusivePresidentialActsAllowed = true;
+  a.throws(() => h.run('(x)=>f4RoleCompetencyCatalog_().validateCatalog(x.c,x.now)', { c: rehash(badPresAct), now: h.now }), /ACCESS_REVOKED/);
+
+  // Catalog cannot remap TESOUREIRO outside FINANCAS
+  const badTes = structuredClone(cat);
+  badTes.roles.TESOUREIRO.scopes = ['ADMINISTRACAO'];
+  a.throws(() => h.run('(x)=>f4RoleCompetencyCatalog_().validateCatalog(x.c,x.now)', { c: rehash(badTes), now: h.now }), /ACCESS_REVOKED/);
+
+  // Expired catalog rejected
+  const expCat = h.run('(x)=>f4RoleCompetencyCatalog_().proposedReferenceCatalog(x)', {
+    issuedAt: h.now - 86400000 * 60,
+    expiresAt: h.now - 1000
+  });
+  a.throws(() => h.run('(x)=>f4RoleCompetencyCatalog_().validateCatalog(x.c,x.now)', { c: expCat, now: h.now }), /ACCESS_REVOKED/);
+});
+
+test('2C.1-A: COMPARE mode keeps legacy as sole decision maker and isolates proposed EVALUATION_ERROR', () => {
+  const h = makeUnitHarness({
+    docsMutator(docs, now, issuedAt, expiresAt) {
+      setupActor(docs, now, issuedAt, expiresAt, 'DIRETOR_ADMINISTRATIVO');
+      docs['memberAuthzPolicies/DIR_ADMIN_LEG'] = {
+        schemaVersion: 'member-authz-policy-v13', id: 'DIR_ADMIN_LEG', revision: 1, active: true,
+        origin: 'F4_M621_INSTITUTIONAL', approvalRef: 'SYN', issuedAt, expiresAt,
+        proofKind: 'ROLE', capabilities: ['PEOPLE_DIRECTORY_READ'],
+        actorSelector: { kind: 'ROLE', roleKey: 'DIRETOR_ADMINISTRATIVO', group: 'DIRETORIA', actorScope: 'ADMINISTRACAO' },
+        targets: { ownPerson: false, allowedTargetScopes: [], allowedBoards: [], allowedRoles: [], allowedPersons: ['PES_EG_STAT'], allowedResources: ['memberIdentities/PES_EG_STAT'], commandScopes: ['PEOPLE_DIRECTORY_CURRENT_MEMBERS'] },
+        fieldMasks: { PEOPLE_DIRECTORY_READ: ['idPessoa', 'displayLabel', 'state', 'categories', 'functions', 'relations', 'history'] }
+      };
+      docs['memberOperationalConfig/portal'].policyIds = ['DIR_ADMIN_LEG'];
+    }
+  });
+  // Intentionally point COMPARE mode to a MISSING catalog -> must NOT break legacy access!
+  h.docs['peopleDirectoryControl/current'] = makeControl(h, { mode: 'COMPARE', catalogVersionId: 'MISSING_CATALOG' });
+  const acc = h.run('(x)=>f4PeopleDirectory_({config:nodeConfig,identity:{uid:"CF_ADMIN",expiresAt:x.now+60000},clock:()=>x.now}).access(p=>nodeTx.get(p).data(),x.now)', { now: h.now });
+  a.equal(acc.sourceMode, 'LEGACY');
+  a.equal(acc.canReadDynamic, true);
+  a.equal(acc.shadowComparison.status, 'EVALUATION_ERROR');
+  a.equal(acc.shadowComparison.realAccessUnaffected, true);
+
+  // Also test COMPARE with valid catalog on static EGRESSO target (Decision 15 diff) and active target (MATCH)
+  const cat = h.run('(x)=>f4RoleCompetencyCatalog_().proposedReferenceCatalog(x)', {
+    includeP7a: false,
+    issuedAt: h.now - 86400000,
+    expiresAt: h.now + 86400000 * 90
+  });
+  h.docs['institutionalRoleCompetencyCatalogs/ROLE_CATALOG_2C1A_V1'] = cat;
+  h.docs['peopleDirectoryControl/current'] = makeControl(h, { mode: 'COMPARE' });
+
+  const cmpActive = h.run('(x)=>f4PeopleDirectory_({config:nodeConfig,identity:{uid:"CF_ADMIN",expiresAt:x.now+60000},clock:()=>x.now}).compare(x.inp)', {
+    now: h.now, inp: { route: '/admin/pessoas', targetState: 'MEMBRO_EFETIVO', targetInStaticList: false }
+  });
+  a.equal(cmpActive.divergenceClass, 'MATCH');
+  a.equal(cmpActive.legacyAllowed, true);
+  a.equal(cmpActive.proposedAllowed, true);
+  a.deepEqual(cmpActive.addedFields, []);
+  a.deepEqual(cmpActive.removedFields, []);
+
+  const cmpStaticEgress = h.run('(x)=>f4PeopleDirectory_({config:nodeConfig,identity:{uid:"CF_ADMIN",expiresAt:x.now+60000},clock:()=>x.now}).compare(x.inp)', {
+    now: h.now, inp: { route: '/admin/pessoas', targetState: 'EGRESSO', targetInStaticList: true, targetId: 'PES_EG_STAT' }
+  });
+  a.equal(cmpStaticEgress.divergenceClass, 'INTENDED_DECISION_15');
+  a.equal(cmpStaticEgress.legacyAllowed, true);
+  a.equal(cmpStaticEgress.proposedAllowed, false);
+
+  const cmpHist = h.run('(x)=>f4PeopleDirectory_({config:nodeConfig,identity:{uid:"CF_ADMIN",expiresAt:x.now+60000},clock:()=>x.now}).compare(x.inp)', {
+    now: h.now, inp: { route: '/admin/pessoas/historico-minimo', targetState: 'EGRESSO', targetInStaticList: false }
+  });
+  a.equal(cmpHist.divergenceClass, 'INTENDED_DECISION_15');
+  a.equal(cmpHist.legacyAllowed, false);
+  a.equal(cmpHist.proposedAllowed, true);
+  a.ok(!cmpHist.addedFields.includes('contactEmail'));
+  a.ok(!cmpHist.addedFields.includes('cpf'));
+  a.ok(!cmpHist.addedFields.includes('rga'));
+});
+
+test('2C.1-A: 9 directive profiles vs 7 policies matrix, Vice independence, Finance/Tesoureiro, and non-board denial', () => {
+  const profiles9 = [
+    ['PRESIDENTE', true, true],
+    ['VICE_PRESIDENTE', true, false], // active dir works WITHOUT presidential substitution; hist denied without substitution!
+    ['DIRETOR_ADMINISTRATIVO', true, true],
+    ['DIRETOR_RECURSOS_HUMANOS', true, false],
+    ['DIRETOR_FINANCEIRO', true, false],
+    ['TESOUREIRO', true, false],
+    ['DIRETOR_COMUNICACAO', true, false],
+    ['DIRETOR_EXTENSAO', true, false],
+    ['DIRETOR_TEMPORARIO', true, false]
+  ];
+  for (const [roleKey, expectActive, expectHist] of profiles9) {
+    const h = makeUnitHarness({
+      docsMutator(docs, now, issuedAt, expiresAt) {
+        setupActor(docs, now, issuedAt, expiresAt, roleKey, { includeTempRoleMeta: roleKey === 'DIRETOR_TEMPORARIO' });
+        // Seed an active PRESIDENTE on the board when testing VICE_PRESIDENTE so vacancy is FALSE
+        // and we test bare Vice (no substitution) accurately.
+        if (roleKey === 'VICE_PRESIDENTE') {
+          const boardId = docs['memberFunctions/VIG-001'].idDiretoria;
+          docs['memberRoleCatalog/CARGO_PRES_OTHER'] = { schemaVersion: 'm1-memberRoleCatalog-v1', id: 'CARGO_PRES_OTHER', revision: 1, origin: 'FIX', roleKey: 'PRESIDENTE', group: 'DIRETORIA', active: true };
+          docs['memberFunctions/FN_PRES_OTHER'] = { schemaVersion: 'm1-memberFunctions-v4', id: 'FN_PRES_OTHER', revision: 1, origin: 'FIX', idPessoa: 'PES_PRES_OTHER', idVinculo: 'L_PO', idCargo: 'CARGO_PRES_OTHER', scopeKey: 'PRESIDENCIA', idDiretoria: boardId, idTermo: null, startDate: '2026-06-01', endDatePlanned: '2027-05-31', endDateReal: null, occupationId: 'FN_PRES_OTHER', cancelled: false };
+        }
+        // Intentionally leave portal.policyIds EMPTY to prove SECTORAL evaluates catalog cleanly without portal slots
+        docs['memberOperationalConfig/portal'].policyIds = [];
+      }
+    });
+    const cat = h.run('(x)=>f4RoleCompetencyCatalog_().proposedReferenceCatalog(x)', {
+      includeP7a: false,
+      allowedTemporaryScopes: ['EVENTOS'],
+      issuedAt: h.now - 86400000,
+      expiresAt: h.now + 86400000 * 90
+    });
+    h.docs['institutionalRoleCompetencyCatalogs/ROLE_CATALOG_2C1A_V1'] = cat;
+    h.docs['peopleDirectoryControl/current'] = makeControl(h, { mode: 'SECTORAL' });
+
+    const acc = h.run('(x)=>f4PeopleDirectory_({config:nodeConfig,identity:{uid:"CF_ADMIN",expiresAt:x.now+60000},clock:()=>x.now}).access(p=>nodeTx.get(p).data(),x.now)', { now: h.now });
+    a.equal(acc.sourceMode, 'SECTORAL', roleKey);
+    a.equal(acc.canReadDynamic, expectActive, roleKey);
+    a.equal(acc.canReadHistoricalMinimum, expectHist, 'Historical minimum mismatch for ' + roleKey);
+    a.deepEqual(acc.ids, [], 'SECTORAL must never trust static allowedPersons for ' + roleKey);
+  }
+
+  // Non-board ASSESSOR denied in SECTORAL
+  const ha = makeUnitHarness({
+    docsMutator(docs, now, issuedAt, expiresAt) {
+      setupActor(docs, now, issuedAt, expiresAt, 'ASSESSOR_ADMINISTRATIVO', { group: 'ASSESSORIA', scopeKey: 'ADMINISTRACAO' });
+      docs['memberOperationalConfig/portal'].policyIds = [];
+    }
+  });
+  ha.docs['institutionalRoleCompetencyCatalogs/ROLE_CATALOG_2C1A_V1'] = ha.run('(x)=>f4RoleCompetencyCatalog_().proposedReferenceCatalog(x)', {
+    issuedAt: ha.now - 86400000, expiresAt: ha.now + 86400000 * 90
+  });
+  ha.docs['peopleDirectoryControl/current'] = makeControl(ha, { mode: 'SECTORAL' });
+  a.throws(() => ha.run('(x)=>f4PeopleDirectory_({config:nodeConfig,identity:{uid:"CF_ADMIN",expiresAt:x.now+60000},clock:()=>x.now}).access(p=>nodeTx.get(p).data(),x.now)', { now: ha.now }), /ACCESS_REVOKED/);
+});
+
+test('2C.1-A: DEV 13/16 policy inventory audit classifies exact buckets without mutating anything, and compares read counts', () => {
+  const h = makeUnitHarness({
+    docsMutator(docs, now, issuedAt, expiresAt) {
+      setupActor(docs, now, issuedAt, expiresAt, 'DIRETOR_ADMINISTRATIVO');
+      const expTs = Timestamp.fromMillis(now - 86400000 * 5);
+      const mkPol = (id, roleKey, scope, cap, fields, exp, proofKind = 'ROLE') => ({
+        schemaVersion: 'member-authz-policy-v13', id, revision: 1, active: true, origin: 'F4_M621_INSTITUTIONAL',
+        approvalRef: 'SYN', issuedAt: Timestamp.fromMillis(now - 86400000 * 60), expiresAt: exp, proofKind,
+        capabilities: [cap],
+        actorSelector: proofKind === 'SELF' ? { kind: 'SELF' } : { kind: 'ROLE', roleKey, group: 'DIRETORIA', actorScope: scope },
+        targets: { ownPerson: proofKind === 'SELF', allowedTargetScopes: [], allowedBoards: [], allowedRoles: [], allowedPersons: [], allowedResources: [], commandScopes: cap === 'PEOPLE_DIRECTORY_READ' ? ['PEOPLE_DIRECTORY_CURRENT_MEMBERS'] : cap === 'PEOPLE_CADASTRAL_READ' ? ['PEOPLE_CADASTRAL_CURRENT_MEMBERS'] : [] },
+        fieldMasks: { [cap]: fields }
+      });
+      const dev13 = [
+        // 6 expired
+        mkPol('SYN_PORTAOB2_PREREG_ADMIN', 'DIRETOR_ADMINISTRATIVO', 'ADMINISTRACAO', 'MEMBERS_INGRESS_EXECUTE', [], expTs),
+        mkPol('MEMBERS_VOLUNTARY_SELF_DEV', null, null, 'MEMBERS_VOLUNTARY_REQUEST', [], expTs, 'SELF'),
+        mkPol('MEMBERS_REGISTRATION_ADMIN_DEV', 'DIRETOR_ADMINISTRATIVO', 'ADMINISTRACAO', 'MEMBERS_INGRESS_EXECUTE', [], expTs),
+        mkPol('MEMBERS_VOLUNTARY_RH_DEV', 'DIRETOR_RECURSOS_HUMANOS', 'RECURSOS_HUMANOS', 'MEMBERS_VOLUNTARY_EXIT_EXECUTE', [], expTs),
+        mkPol('MEMBERS_PROFILE_SELF_DEV', null, null, 'MEMBERS_SELF_UPDATE', ['phone'], expTs, 'SELF'),
+        mkPol('SYN_ADMISSION_RH_20261121', 'DIRETOR_RECURSOS_HUMANOS', 'RECURSOS_HUMANOS', 'MEMBERS_INGRESS_EXECUTE', [], expTs),
+        // 1 legacy overlap (6 fields < 7 fields)
+        mkPol('BIND_DEV_DIRECTORY_20261112', 'DIRETOR_ADMINISTRATIVO', 'ADMINISTRACAO', 'PEOPLE_DIRECTORY_READ', ['idPessoa', 'displayLabel', 'state', 'categories', 'functions', 'relations'], expiresAt),
+        // 2 cadastral pre-P7B
+        mkPol('PEOPLE_CADASTRAL_ADMIN_DEV_20261211', 'DIRETOR_ADMINISTRATIVO', 'ADMINISTRACAO', 'PEOPLE_CADASTRAL_READ', ['displayName', 'contactEmail'], expiresAt),
+        mkPol('PEOPLE_CADASTRAL_RH_DEV_20261211', 'DIRETOR_RECURSOS_HUMANOS', 'RECURSOS_HUMANOS', 'PEOPLE_CADASTRAL_READ', ['displayName', 'contactEmail'], expiresAt),
+        // 3 directive directory (7 fields)
+        mkPol('PEOPLE_DIRECTORY_RH_DEV_20261211', 'DIRETOR_RECURSOS_HUMANOS', 'RECURSOS_HUMANOS', 'PEOPLE_DIRECTORY_READ', ['idPessoa', 'displayLabel', 'state', 'categories', 'functions', 'relations', 'history'], expiresAt),
+        mkPol('PEOPLE_DIRECTORY_PRES_DEV_20261211', 'PRESIDENTE', 'PRESIDENCIA', 'PEOPLE_DIRECTORY_READ', ['idPessoa', 'displayLabel', 'state', 'categories', 'functions', 'relations', 'history'], expiresAt),
+        mkPol('PEOPLE_DIRECTORY_ADMIN_DEV_20261211', 'DIRETOR_ADMINISTRATIVO', 'ADMINISTRACAO', 'PEOPLE_DIRECTORY_READ', ['idPessoa', 'displayLabel', 'state', 'categories', 'functions', 'relations', 'history'], expiresAt),
+        // 1 permanent SELF
+        mkPol('ACT_REAL_MEMBERS_SELF', null, null, 'MEMBERS_SELF_READ', ['idPessoa', 'state', 'displayLabel'], Timestamp.fromMillis(Date.UTC(9999, 11, 31)), 'SELF')
+      ];
+      for (const p of dev13) docs['memberAuthzPolicies/' + p.id] = p;
+      docs['memberOperationalConfig/portal'].policyIds = dev13.map((p) => p.id);
+    }
+  });
+  const audit = h.run('(x)=>f4PeopleDirectoryControl_().auditPortalPoliciesInventory(p=>nodeTx.get(p).data(),x.now)', { now: h.now });
+  a.equal(audit.slotCount, 13);
+  a.equal(audit.slotCap, 16);
+  a.equal(audit.remainingSlots, 3);
+  a.equal(audit.mutated, false);
+  a.deepEqual(audit.counts, {
+    EXPIRED: 6,
+    LEGACY_OVERLAP: 1,
+    CADASTRAL_PRE_P7B: 2,
+    DIRECTORY_DIRECTIVE: 3,
+    SELF_PERMANENT: 1,
+    OTHER: 0
+  });
+
+  // Compare policy/catalog read counts across LEGACY, COMPARE (temporary), and SECTORAL (normal predicted)
+  const countReads = (mode) => {
+    h.reads.length = 0;
+    if (mode === 'LEGACY') delete h.docs['peopleDirectoryControl/current'];
+    else h.docs['peopleDirectoryControl/current'] = makeControl(h, { mode });
+    h.run('(x)=>f4PeopleDirectory_({config:nodeConfig,identity:{uid:"CF_ADMIN",expiresAt:x.now+60000},clock:()=>x.now}).access(p=>nodeTx.get(p).data(),x.now)', { now: h.now });
+    return {
+      policyReads: h.reads.filter((p) => p.startsWith('memberAuthzPolicies/')).length,
+      catalogReads: h.reads.filter((p) => p.startsWith('institutionalRoleCompetencyCatalogs/')).length,
+      controlReads: h.reads.filter((p) => p === 'peopleDirectoryControl/current').length
+    };
+  };
+  h.docs['institutionalRoleCompetencyCatalogs/ROLE_CATALOG_2C1A_V1'] = h.run('(x)=>f4RoleCompetencyCatalog_().proposedReferenceCatalog(x)', {
+    issuedAt: h.now - 86400000, expiresAt: h.now + 86400000 * 90
+  });
+  const leg = countReads('LEGACY');
+  const cmp = countReads('COMPARE');
+  const sec = countReads('SECTORAL');
+  a.equal(leg.policyReads, 13);
+  a.equal(leg.catalogReads, 0);
+  a.equal(cmp.policyReads, 13);
+  a.equal(cmp.catalogReads, 1);
+  a.equal(sec.policyReads, 0, 'SECTORAL must perform ZERO full-policy scans');
+  a.equal(sec.catalogReads, 1, 'SECTORAL reads exactly 1 versioned catalog document');
+});
+
+test('2C.1-A: memberExplicitGrants v14 interface enforces assessor rules, no subdelegation, grantor loss, and no restore on confirmation', () => {
+  const h = makeUnitHarness({
+    docsMutator(docs, now) {
+      docs['memberFunctions/FN_DIR'] = {
+        schemaVersion: 'm1-memberFunctions-v4', id: 'FN_DIR', revision: 1, origin: 'FIX',
+        idPessoa: 'PES_DIR', idVinculo: 'L_DIR', idCargo: 'CARGO_DIR', scopeKey: 'ADMINISTRACAO',
+        idDiretoria: 'DIR_1', idTermo: null, startDate: '2026-06-01', endDatePlanned: '2027-05-31',
+        endDateReal: null, occupationId: 'FN_DIR', cancelled: false
+      };
+      docs['memberCurrentStates/PES_DIR'] = { schemaVersion: 'member-state-v1', idPessoa: 'PES_DIR', state: 'MEMBRO_EFETIVO', blocked: false };
+      docs['memberFunctions/FN_ADV'] = {
+        schemaVersion: 'm1-memberFunctions-v4', id: 'FN_ADV', revision: 1, origin: 'FIX',
+        idPessoa: 'PES_ADV', idVinculo: 'L_ADV', idCargo: 'CARGO_ADV', scopeKey: 'ADMINISTRACAO',
+        idDiretoria: 'DIR_1', idTermo: null, startDate: '2026-06-01', endDatePlanned: '2027-05-31',
+        endDateReal: null, occupationId: 'FN_ADV', cancelled: false, responsibleFunctionId: 'FN_DIR'
+      };
+      docs['memberCurrentStates/PES_ADV'] = { schemaVersion: 'member-state-v1', idPessoa: 'PES_ADV', state: 'MEMBRO_INGRESSANTE', blocked: false };
+    }
+  });
+  const baseGrant = {
+    schemaVersion: 'member-explicit-grant-v14',
+    id: 'GR_ADV_1',
+    revision: 1,
+    active: true,
+    grantKind: 'ADVISOR_DELEGATION',
+    origin: 'PORTAL_PERMISSOES',
+    approvalRef: 'APV_1',
+    grantorPersonId: 'PES_DIR',
+    grantorFunctionId: 'FN_DIR',
+    grantorRoleKey: 'DIRETOR_ADMINISTRATIVO',
+    boardId: 'DIR_1',
+    granteeUid: 'UID_ADV',
+    granteePersonId: 'PES_ADV',
+    granteeFunctionId: 'FN_ADV',
+    granteeBindingVersion: 1,
+    granteeSubjectEpoch: 1,
+    eligibleMemberStates: ['MEMBRO_EFETIVO', 'MEMBRO_INGRESSANTE'],
+    scopeKeys: ['ADMINISTRACAO'],
+    capabilities: [],
+    subdelegable: false,
+    sourceGrantId: null,
+    issuedAt: h.now - 3600000,
+    expiresAt: h.now + 86400000 * 30,
+    revokedAt: null,
+    revokedReason: null,
+    advisorConfirmationState: null
+  };
+
+  // Valid empty-capability interface record passes for MEMBRO_INGRESSANTE assessor
+  const ok = h.run('(x)=>f4MemberGrantDelegationInterface_().evaluateEffectiveDelegation(p=>nodeTx.get(p).data(),x.g,x.now)', { g: baseGrant, now: h.now });
+  a.equal(ok.authorized, true);
+  a.equal(ok.origin, 'ADVISOR_DELEGATION');
+
+  // Subdelegation forbidden
+  a.throws(() => h.run('(x)=>f4MemberGrantDelegationInterface_().validateV14Contract(x.g)', { g: { ...baseGrant, subdelegable: true } }), /ADVISOR_SUBDELEGATION_FORBIDDEN/);
+
+  // Undecided capability rejected (no new grants!)
+  a.throws(() => h.run('(x)=>f4MemberGrantDelegationInterface_().validateV14Contract(x.g)', { g: { ...baseGrant, capabilities: ['PUBLIC_CONTENT_MANAGE'] } }), /CAPABILITY_NOT_DELEGABLE_YET/);
+
+  // Reserved / delegation-admin capability rejected
+  a.throws(() => h.run('(x)=>f4MemberGrantDelegationInterface_().validateV14Contract(x.g)', { g: { ...baseGrant, capabilities: ['PEOPLE_CADASTRAL_READ'] } }), /M13_AUTHZ_DENIED/);
+  a.throws(() => h.run('(x)=>f4MemberGrantDelegationInterface_().validateV14Contract(x.g)', { g: { ...baseGrant, capabilities: ['ADVISOR_DELEGATION_MANAGE'] } }), /M13_AUTHZ_DENIED/);
+
+  // Simple confirmation after board transition does NOT restore old delegation
+  const confirmed = h.run('(x)=>f4MemberGrantDelegationInterface_().evaluateEffectiveDelegation(p=>nodeTx.get(p).data(),x.g,x.now)', { g: { ...baseGrant, advisorConfirmationState: 'CONFIRMED' }, now: h.now });
+  a.equal(confirmed.authorized, false);
+  a.equal(confirmed.reason, 'ADVISORY_DELEGATION_NOT_RESTORED');
+
+  // Grantor losing authority immediately revokes delegation (even while grant doc is still active!)
+  h.docs['memberFunctions/FN_DIR'].endDateReal = '2026-12-26';
+  const lost = h.run('(x)=>f4MemberGrantDelegationInterface_().evaluateEffectiveDelegation(p=>nodeTx.get(p).data(),x.g,x.now)', { g: baseGrant, now: h.now });
+  a.equal(lost.authorized, false);
+  a.equal(lost.reason, 'GRANTOR_AUTHORITY_LOST');
+  a.equal(lost.effectiveImmediately, true);
+
+  // Advisor's independent SELF state remains intact
+  a.equal(h.docs['memberCurrentStates/PES_ADV'].state, 'MEMBRO_INGRESSANTE');
+  a.equal(h.docs['memberCurrentStates/PES_ADV'].blocked, false);
+});
