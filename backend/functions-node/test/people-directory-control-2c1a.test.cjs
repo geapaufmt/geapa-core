@@ -1164,3 +1164,39 @@ test('2C.1-A Telemetry: closed lists, anti-reidentification, requests/groups/tar
     }
   }
 });
+
+test('2C.1-A: validateControl accepts real Firebase Web App IDs with colons and rejects invalid appIds', () => {
+  const h = makeUnitHarness({
+    docsMutator(docs, now, issuedAt, expiresAt) {
+      setupActor(docs, now, issuedAt, expiresAt, 'DIRETOR_ADMINISTRATIVO');
+      docs['memberOperationalConfig/portal'].policyIds = [];
+    }
+  });
+  h.docs['institutionalRoleCompetencyCatalogs/ROLE_CATALOG_2C1A_V1'] = h.run('(x)=>f4RoleCompetencyCatalog_().proposedReferenceCatalog(x)', {
+    includeP7a: false, issuedAt: h.now - 86400000, expiresAt: h.now + 86400000 * 90
+  });
+  const realAppId = '1:520248492623:web:0123456789abcdef';
+  for (const mode of ['COMPARE', 'SECTORAL']) {
+    const ctrl = makeControl(h, { mode, appCheck: { mode: 'REQUIRED', appIds: [realAppId] } });
+    h.docs['peopleDirectoryControl/current'] = ctrl;
+    const v = h.run('(x)=>f4PeopleDirectoryControl_().validateControl(nodeTx.get("peopleDirectoryControl/current").data(),nodeConfig,x.now)', { now: h.now });
+    a.deepEqual(v.appCheck.appIds, [realAppId]);
+    if (mode === 'SECTORAL') {
+      const acc = h.run('(x)=>f4PeopleDirectory_({config:nodeConfig,identity:{uid:"CF_ADMIN",expiresAt:x.now+60000},clock:()=>x.now}).access(p=>nodeTx.get(p).data(),x.now)', { now: h.now });
+      a.equal(acc.sourceMode, 'SECTORAL');
+      a.equal(acc.canReadDynamic, true);
+    }
+  }
+  const invalidLists = [
+    [],
+    [''],
+    ['bad app id'],
+    ['bad/slash'],
+    ['a'.repeat(201)],
+    ['a1', 'a2', 'a3', 'a4', 'a5']
+  ];
+  for (const badIds of invalidLists) {
+    h.docs['peopleDirectoryControl/current'] = makeControl(h, { mode: 'COMPARE', appCheck: { mode: 'REQUIRED', appIds: badIds } });
+    a.throws(() => h.run('(x)=>f4PeopleDirectoryControl_().validateControl(nodeTx.get("peopleDirectoryControl/current").data(),nodeConfig,x.now)', { now: h.now }), /ACCESS_REVOKED/);
+  }
+});
