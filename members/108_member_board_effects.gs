@@ -246,6 +246,59 @@ function f4MemberBoardEffects_(){
   const remaining=s=>Math.max(0,Math.min(3-s.semesterEquivalents,s.hasElectedHistory?1-s.postElectedSemesterEquivalents:3));
   return {state:'CALCULATED',asOf:today,accrued,committed,remainingAccrued:remaining(accrued),remainingAfterDocumentedTerms:remaining(committed),notice:'Saldo documental não autoriza prorrogação; fundamento, revisão, período e competência são revalidados.'};
  }
+ const ENROLLMENT_GUIDANCE={
+  MISSING:'Nenhuma comprovação vigente de matrícula regular em Agronomia foi encontrada. Ainda não há comando de emissão no Portal; solicite conferência e registro administrativo/RH competente antes de efetivar.',
+  EXPIRED:'A comprovação anterior de matrícula regular expirou. Ainda não há comando de renovação no Portal; solicite nova conferência e registro administrativo/RH competente antes de efetivar.',
+  NEEDS_REVIEW:'A comprovação ou o curso cadastrado requer revisão administrativa (inativa, curso divergente, data futura ou registro inválido). Corrija a conferência pelo fluxo administrativo/RH competente antes de efetivar.'
+ };
+ function evaluateRegularEnrollment(get,config,personId,basisDoc,now,options={}){
+  const isV4=basisDoc?.schemaVersion==='member-board-effect-basis-v4'&&basisDoc.normativeRegime==='REGIMENTO_2026_11_26';
+  if(!isV4)return {required:false,status:'NOT_REQUIRED',courseEligible:true,evidenceRef:null,validUntil:null,guidance:''};
+  const priv=get('memberPrivateProfiles/'+personId)||null;
+  const courseIds=Array.isArray(basisDoc.agronomyCourseIds)?basisDoc.agronomyCourseIds:[];
+  const courseEligible=Boolean(courseIds.length>0&&typeof priv?.courseId==='string'&&courseIds.includes(priv.courseId));
+  const explicitRef=typeof options.explicitRef==='string'&&options.explicitRef?options.explicitRef:null;
+  let rawDocs=[];
+  if(explicitRef){
+   if(C.id(explicitRef)){
+    const doc=get('memberEvidenceAttestations/'+explicitRef);
+    if(doc)rawDocs=[doc];
+   }
+  }else if(Array.isArray(options.prefetchedAttestations)){
+   rawDocs=options.prefetchedAttestations.filter(a=>a&&a.holderId===personId&&a.effect==='REGULAR_ENROLLMENT_VERIFIED');
+  }else if(config){
+   const db=F.connect(config),root=typeof f4DevBoundary_==='function'?f4DevBoundary_().root:'';
+   const docPrefix='projects/'+config.projectId+'/databases/(default)/documents/'+(root?root+'/':'');
+   let cursor=null;
+   for(let page=0;page<5;page++){
+    const rows=db.query({collection:'memberEvidenceAttestations',filters:[{field:'holderId',op:'EQUAL',value:personId}],limit:20,order:[{field:'__name__',direction:'ASCENDING'}],...(cursor?{cursor:[cursor]}:{})});
+    for(const row of rows){const doc=get(row.path);if(doc)rawDocs.push(doc);}
+    if(rows.length<20)break;
+    N(page<4,'SCOPE_TOO_LARGE');
+    cursor=new F.DocumentReference(docPrefix+rows.at(-1).path);
+   }
+   rawDocs=rawDocs.filter(a=>a&&a.holderId===personId&&a.effect==='REGULAR_ENROLLMENT_VERIFIED');
+  }
+  const relevant=explicitRef?rawDocs:rawDocs;
+  let needsReview=false,latestExpiredMs=null,bestValid=null,bestValidVerifiedAt=-1,bestValidExpiresAt=null;
+  for(const raw of relevant){
+   if(explicitRef&&(raw.holderId!==personId||raw.effect!=='REGULAR_ENROLLMENT_VERIFIED')){continue;}
+   let att;
+   try{att=f4MemberEvidence_().validate(raw);}catch{needsReview=true;continue;}
+   if(att.active!==true){needsReview=true;continue;}
+   const vMs=C.ms(att.verifiedAt),eMs=C.ms(att.expiresAt);
+   const contentDoc=get('memberEvidenceContents/'+att.contentHash);
+   if(contentDoc&&typeof contentDoc.courseId==='string'&&(contentDoc.courseId!==priv?.courseId||!courseIds.includes(contentDoc.courseId))){needsReview=true;continue;}
+   if(vMs>now){needsReview=true;continue;}
+   if(now>=eMs){if(latestExpiredMs===null||eMs>latestExpiredMs)latestExpiredMs=eMs;continue;}
+   if(!bestValid||vMs>bestValidVerifiedAt||(vMs===bestValidVerifiedAt&&att.id.localeCompare(bestValid.id)>0)){bestValid=att;bestValidVerifiedAt=vMs;bestValidExpiresAt=eMs;}
+  }
+  if(bestValid&&courseEligible)return {required:true,status:'VALID',courseEligible:true,evidenceRef:bestValid.id,validUntil:bestValidExpiresAt,guidance:''};
+  if(bestValid&&!courseEligible)return {required:true,status:'NEEDS_REVIEW',courseEligible:false,evidenceRef:null,validUntil:bestValidExpiresAt,guidance:'O curso cadastrado não corresponde a Agronomia na base vigente. Solicite revisão cadastral administrativa/RH antes de efetivar.'};
+  if(needsReview)return {required:true,status:'NEEDS_REVIEW',courseEligible,evidenceRef:null,validUntil:latestExpiredMs,guidance:ENROLLMENT_GUIDANCE.NEEDS_REVIEW};
+  if(latestExpiredMs!==null)return {required:true,status:'EXPIRED',courseEligible,evidenceRef:null,validUntil:latestExpiredMs,guidance:ENROLLMENT_GUIDANCE.EXPIRED};
+  return {required:true,status:'MISSING',courseEligible,evidenceRef:null,validUntil:null,guidance:ENROLLMENT_GUIDANCE.MISSING};
+ }
  function resolve(get,o,r,auth,c){
   const p=r.procedure,now=o.clock(),automatic=o.automatic===true?f4BoardAutomation_().authority(get,o,r):null,actor=automatic?automatic.actor:auth.actor.actor.h.id,B=f4BoardProcedures_();
   N(r.kind==='BOARD_PROCEDURE'&&['RECORDED','APPROVED'].includes(p.state)&&p.enactment?.state!=='ENACTED','PROCEDURE_NOT_APPROVED');
@@ -264,16 +317,13 @@ function f4MemberBoardEffects_(){
   if(p.type==='ADMINISTRATIVE_DISMISSAL')N(basis.schemaVersion==='member-board-effect-basis-v4','ADMINISTRATIVE_DISMISSAL_NOT_ALLOWED');
   N(board&&board.startDate<=today&&today<=board.endDate,'BOARD_NOT_CURRENT');N(loaded.h.revision===p.targetSnapshot.personRevision&&board.revision===p.targetSnapshot.boardRevision,'REVISION_CONFLICT');
   const state=M.derive(d,t.personId,loaded.h.revision,now);if(p.type==='ADVISOR_END')N(!d['memberIdentities/'+t.personId]?.technicalAccount,'MEMBER_NOT_ELIGIBLE');else N(!state.state.blocked&&B.eligibleState(p.type,state.state.state),'MEMBER_NOT_ELIGIBLE');
-  const O=f4MemberOccupations_(),originals=M.rows(d,'memberFunctions'),old=t.functionId?d['memberFunctions/'+t.functionId]:null;let fn,role,roleChange=null,segments=null;
+  const O=f4MemberOccupations_(),originals=M.rows(d,'memberFunctions'),old=t.functionId?d['memberFunctions/'+t.functionId]:null;let fn,role,roleChange=null,segments=null,resolvedEnrollmentRef=null;
   if(p.type==='DIRECTOR_APPOINTMENT'||p.type==='TEMPORARY_OFFICE'){
    const isRegimento2026=basis.schemaVersion==='member-board-effect-basis-v4'&&basis.normativeRegime==='REGIMENTO_2026_11_26';
    if(isRegimento2026&&!old){
-    const priv=d['memberPrivateProfiles/'+t.personId]||null;
-    const courseOk=Array.isArray(basis.agronomyCourseIds)&&basis.agronomyCourseIds.length>0&&typeof priv?.courseId==='string'&&basis.agronomyCourseIds.includes(priv.courseId);
-    const enrollRef=t.enrollmentEvidenceRef||null;
-    const enrollAtt=enrollRef&&C.id(enrollRef)?get('memberEvidenceAttestations/'+enrollRef):null;
-    const enrollOk=Boolean(enrollAtt&&enrollAtt.active===true&&enrollAtt.holderId===t.personId&&enrollAtt.effect==='REGULAR_ENROLLMENT_VERIFIED'&&C.ms(enrollAtt.verifiedAt)<=now&&now<C.ms(enrollAtt.expiresAt));
-    N(courseOk&&enrollOk,'AGRONOMY_COURSE_REQUIRED');
+    const enroll=evaluateRegularEnrollment(get,o.config,t.personId,basis,now,{explicitRef:t.enrollmentEvidenceRef||null});
+    N(enroll.status==='VALID'&&enroll.courseEligible&&C.id(enroll.evidenceRef),'AGRONOMY_COURSE_REQUIRED');
+    resolvedEnrollmentRef=enroll.evidenceRef;
    }
   }
   const isRegimento2026=basis.schemaVersion==='member-board-effect-basis-v4'&&basis.normativeRegime==='REGIMENTO_2026_11_26';
@@ -337,7 +387,7 @@ function f4MemberBoardEffects_(){
   const changes=['DIRECTOR_WARNING','DIRECTOR_SUSPENSION'].includes(p.type)?[]:[...(roleChange?[roleChange]:[]),...segments.map(f=>({path:'memberFunctions/'+f.id,expectedRevision:originals.find(x=>x.id===f.id)?.revision||0,data:f}))];
   if(!['DIRECTOR_WARNING','DIRECTOR_SUSPENSION'].includes(p.type))for(const changed of segments){const old=originals.find(f=>f.id===changed.id);if(!old)continue;const fn=changed,id='EVT_'+(old.id===t.functionId?o.operationId:C.hash({operationId:o.operationId,functionId:old.id}).slice(0,32));N(!get('memberEvents/'+id),'OPERATION_CONFLICT');changes.push({path:'memberEvents/'+id,expectedRevision:0,data:{schemaVersion:'m1-memberEvents-v1',id,revision:1,origin:'BOARD_PROCEDURE',idPessoa:t.personId,idVinculo:fn.idVinculo,type:'RETIFICACAO',effect:null,effectiveDate:today,endDate:null,supersedes:null,correctionPath:'memberFunctions/'+fn.id,prior:copy(old)}});}
   if(automatic)N(['member-board-effect-basis-v3','member-board-effect-basis-v4'].includes(basis.schemaVersion),'M13_ACT_INVALID');
-  return {documentaryAuthorization:collective(p)&&['member-board-effect-basis-v2','member-board-effect-basis-v3','member-board-effect-basis-v4'].includes(basis.schemaVersion)?copy(basis.procedureRequirements[p.type]):null,id:t.personId,expected:loaded.h.revision,changes,now,boardExpected:{},mode:'M13',deadline:automatic?automatic.validUntil:auth.validUntil,evidence:{ref,contentHash},summary,functionId:fn.id,responsibleFunctionId:t.responsibleFunctionId||null};
+  return {documentaryAuthorization:collective(p)&&['member-board-effect-basis-v2','member-board-effect-basis-v3','member-board-effect-basis-v4'].includes(basis.schemaVersion)?copy(basis.procedureRequirements[p.type]):null,id:t.personId,expected:loaded.h.revision,changes,now,boardExpected:{},mode:'M13',deadline:automatic?automatic.validUntil:auth.validUntil,evidence:{ref,contentHash},summary,functionId:fn.id,responsibleFunctionId:t.responsibleFunctionId||null,...(resolvedEnrollmentRef?{enrollmentEvidenceRef:resolvedEnrollmentRef}:{})};
  }
- return {resolve,tenure,balance,basis,evidence,defenseBasis,DEFAULT_FREE_DESIGNATION_ROLE_KEYS,validateAccumulation,addCalendarMonths,daysBetween,mergeSpans,subtractSpans,measureSpan,measureUnion,lastAllowedDate,calendarTenure,priorExtraordinary,calendarBalance,timelyDecision};
+ return {resolve,evaluateRegularEnrollment,tenure,balance,basis,evidence,defenseBasis,DEFAULT_FREE_DESIGNATION_ROLE_KEYS,validateAccumulation,addCalendarMonths,daysBetween,mergeSpans,subtractSpans,measureSpan,measureUnion,lastAllowedDate,calendarTenure,priorExtraordinary,calendarBalance,timelyDecision};
 }

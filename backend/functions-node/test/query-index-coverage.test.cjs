@@ -216,6 +216,8 @@ function sampleFilterValue(collection, field) {
   if (field === 'usage') return encode('MATERIAL_PROVIDER');
   if (field === 'recordMode') return encode('HISTORICAL_PARTIAL');
   if (field === 'idPessoa') return encode('PES-000001');
+  if (field === 'holderId') return encode('PES-000001');
+  if (field === 'effect') return encode('REGULAR_ENROLLMENT_VERIFIED');
   throw new Error(`NO_SAMPLE_FILTER_VALUE_FOR ${collection}.${field}`);
 }
 
@@ -273,7 +275,9 @@ test('src/query.cjs: every allowed collection and filter shape is covered', () =
     { collection: 'activityPolicies', filters: [], limit: 20 },
     { collection: 'activityRectificationProposals', filters: [{ field: 'activityRef.id', op: 'EQUAL', value: sampleFilterValue('activityRectificationProposals', 'activityRef.id') }], limit: 20 },
     { collection: 'memberFunctions', filters: [{ field: 'idDiretoria', op: 'EQUAL', value: sampleFilterValue('memberFunctions', 'idDiretoria') }], limit: 20 },
-    { collection: 'memberCourseCatalog', filters: [], limit: 100 }
+    { collection: 'memberCourseCatalog', filters: [], limit: 100 },
+    { collection: 'memberEvidenceAttestations', filters: [{ field: 'holderId', op: 'EQUAL', value: sampleFilterValue('memberEvidenceAttestations', 'holderId') }], limit: 20 },
+    { collection: 'memberEvidenceAttestations', filters: [{ field: 'effect', op: 'EQUAL', value: sampleFilterValue('memberEvidenceAttestations', 'effect') }], limit: 100 }
   ];
 
   // Ensure every collection listed in src/query.cjs is exercised.

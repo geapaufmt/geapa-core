@@ -83,7 +83,7 @@ async function applyTransition({ db, identity, manifest, now, hooks = {} }) {
   return runWithClock(
     db,
     identity,
-    'T.buildTransitionApplyPlan(get,x.manifest,x.now)',
+    'T.buildTransitionApplyPlan(get,x.manifest,x.now,nodeConfig)',
     { manifest, now },
     hooks
   );
@@ -94,7 +94,7 @@ async function revertTransition({ db, identity, operationId, now, hooks = {} }) 
   return runWithClock(
     db,
     identity,
-    'T.buildTransitionRevertPlan(get,x.operationId,x.now)',
+    'T.buildTransitionRevertPlan(get,x.operationId,x.now,nodeConfig)',
     { operationId, now },
     hooks
   );
@@ -105,7 +105,7 @@ async function validateTransition({ db, identity, manifest, now }) {
   const store = new EmulatorTransitionStore(db, identity);
   const domain = makeDomain(store);
   const raw = await store.read(() => domain.run(
-    '(x)=>{const T=f4BoardTransition2026_();const get=p=>nodeTx.get(p).data();return T.validateTransitionExecution(get,x.manifest,x.now);}',
+    '(x)=>{const T=f4BoardTransition2026_();const get=p=>nodeTx.get(p).data();return T.validateTransitionExecution(get,x.manifest,x.now,nodeConfig);}',
     { manifest, now }
   ));
   return JSON.parse(raw);

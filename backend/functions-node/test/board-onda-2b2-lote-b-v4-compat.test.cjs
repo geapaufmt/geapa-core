@@ -360,3 +360,96 @@ test('Lote B.3: resolve() under basis-v4 enforces calendar months, regular enrol
   a.equal(summaryOut.balance.ordinaryRemaining.exactMonths, resolved.summary.ordinaryRemaining.exactMonths);
   a.equal(summaryOut.balance.extraordinaryRemaining.exactMonths, 6);
 });
+
+test('Lote B.2: evaluateRegularEnrollment auto-resolves valid attestation, rejects expired/inactive/wrong-holder/course-mismatch, and query whitelist stays strict', () => {
+  const h = makeQueryFixture();
+  const now = Date.parse('2027-06-01T15:00:00Z');
+  const Ts = h.docs['memberAuthzPolicies/PEOPLE_POLICY'].issuedAt.constructor;
+  const { queryPlan } = require('../src/query.cjs');
+  const { readerQuery } = require('../src/reader-query.cjs');
+  const fakeDb = { projectId: 'demo-geapa-functions-local', collection() { return { where() { return this; }, orderBy() { return this; }, limit() { return this; }, startAfter() { return this; } }; }, doc: (p) => p };
+
+  // Query whitelist accepts only holderId (limit <= 20) and effect === REGULAR_ENROLLMENT_VERIFIED (limit <= 100)
+  const okHolder = { collection: 'memberEvidenceAttestations', filters: [{ field: 'holderId', op: 'EQUAL', value: encode('PES-000002') }], limit: 20, order: [{ field: '__name__', direction: 'ASCENDING' }] };
+  const okEffect = { collection: 'memberEvidenceAttestations', filters: [{ field: 'effect', op: 'EQUAL', value: encode('REGULAR_ENROLLMENT_VERIFIED') }], limit: 100, order: [{ field: '__name__', direction: 'ASCENDING' }] };
+  a.ok(queryPlan(fakeDb, okHolder, decode));
+  a.ok(readerQuery(fakeDb, okHolder, decode));
+  a.ok(queryPlan(fakeDb, okEffect, decode));
+  a.ok(readerQuery(fakeDb, okEffect, decode));
+  for (const bad of [
+    { ...okHolder, limit: 21 },
+    { ...okHolder, filters: [] },
+    { ...okEffect, filters: [{ field: 'effect', op: 'EQUAL', value: encode('OTHER_EFFECT') }] },
+    { ...okEffect, filters: [{ field: 'approvalRef', op: 'EQUAL', value: encode('X') }] },
+    { ...okEffect, limit: 101 }
+  ]) {
+    a.throws(() => queryPlan(fakeDb, bad, decode), /QUERY_NOT_IN_PILOT/);
+    a.throws(() => readerQuery(fakeDb, bad, decode), /QUERY_NOT_IN_PILOT/);
+  }
+
+  const basis = {
+    schemaVersion: 'member-board-effect-basis-v4',
+    normativeRegime: 'REGIMENTO_2026_11_26',
+    agronomyCourseIds: ['AGRONOMIA']
+  };
+  h.docs['memberPrivateProfiles/PES-000002'] = {
+    schemaVersion: 'm1-memberPrivateProfiles-v2', id: 'PES-000002', revision: 1, origin: 'FIX',
+    idPessoa: 'PES-000002', contactEmail: 'p2@example.invalid', academicReference: 'SYN',
+    courseId: 'AGRONOMIA', entrySemester: '2023/1'
+  };
+  const evalEnroll = (opts = {}) => JSON.parse(h.domain.run(
+    '(x)=>f4MemberBoardEffects_().evaluateRegularEnrollment(p=>nodeTx.get(p).data(),nodeConfig,"PES-000002",x.basis,x.now,x.opts)',
+    { basis, now, opts }
+  ));
+
+  // 1. Missing
+  a.equal(evalEnroll().status, 'MISSING');
+
+  // 2. Wrong holder ignored
+  h.docs['memberEvidenceAttestations/EV_OTHER'] = {
+    schemaVersion: 'member-evidence-attestation-v13', id: 'EV_OTHER', revision: 1, active: true,
+    kind: 'CADASTRAL_EVIDENCE', holderId: 'PES-999999', linkId: null, targetResourceIds: ['memberIdentities/PES-999999'],
+    effect: 'REGULAR_ENROLLMENT_VERIFIED', effectiveDate: '2027-06-01', issuerRef: 'CF_ADMIN', approvalRef: 'APV',
+    contentHash: 'e'.repeat(64), verifiedAt: Ts.fromMillis(now - 3600000), expiresAt: Ts.fromMillis(now + 86400000)
+  };
+  a.equal(evalEnroll().status, 'MISSING');
+
+  // 3. Expired
+  h.docs['memberEvidenceAttestations/EV_EXP'] = {
+    schemaVersion: 'member-evidence-attestation-v13', id: 'EV_EXP', revision: 1, active: true,
+    kind: 'CADASTRAL_EVIDENCE', holderId: 'PES-000002', linkId: null, targetResourceIds: ['memberIdentities/PES-000002'],
+    effect: 'REGULAR_ENROLLMENT_VERIFIED', effectiveDate: '2027-01-01', issuerRef: 'CF_ADMIN', approvalRef: 'APV',
+    contentHash: 'e'.repeat(64), verifiedAt: Ts.fromMillis(now - 86400000 * 10), expiresAt: Ts.fromMillis(now - 1000)
+  };
+  a.equal(evalEnroll().status, 'EXPIRED');
+
+  // 4. Valid attestation auto-resolved (no explicitRef needed!)
+  h.docs['memberEvidenceAttestations/EV_OK'] = {
+    schemaVersion: 'member-evidence-attestation-v13', id: 'EV_OK', revision: 1, active: true,
+    kind: 'CADASTRAL_EVIDENCE', holderId: 'PES-000002', linkId: null, targetResourceIds: ['memberIdentities/PES-000002'],
+    effect: 'REGULAR_ENROLLMENT_VERIFIED', effectiveDate: '2027-06-01', issuerRef: 'CF_ADMIN', approvalRef: 'APV',
+    contentHash: 'f'.repeat(64), verifiedAt: Ts.fromMillis(now - 3600000), expiresAt: Ts.fromMillis(now + 86400000)
+  };
+  const ok = evalEnroll();
+  a.equal(ok.status, 'VALID');
+  a.equal(ok.evidenceRef, 'EV_OK');
+
+  // 5. Explicit expired ref must NOT fall back to EV_OK!
+  a.equal(evalEnroll({ explicitRef: 'EV_EXP' }).status, 'EXPIRED');
+  a.equal(evalEnroll({ explicitRef: 'EV_OTHER' }).status, 'MISSING');
+
+  // 6. Content course mismatch -> NEEDS_REVIEW
+  h.docs['memberEvidenceContents/' + 'f'.repeat(64)] = { courseId: 'ZOOTECNIA' };
+  a.equal(evalEnroll().status, 'NEEDS_REVIEW');
+  delete h.docs['memberEvidenceContents/' + 'f'.repeat(64)];
+
+  // 7. Inactive -> NEEDS_REVIEW
+  h.docs['memberEvidenceAttestations/EV_OK'].active = false;
+  a.equal(evalEnroll().status, 'NEEDS_REVIEW');
+
+  // 8. Legacy non-v4 basis -> NOT_REQUIRED
+  a.equal(JSON.parse(h.domain.run(
+    '(x)=>f4MemberBoardEffects_().evaluateRegularEnrollment(p=>nodeTx.get(p).data(),nodeConfig,"PES-000002",{schemaVersion:"member-board-effect-basis-v3"},x.now,{})',
+    { now }
+  )).status, 'NOT_REQUIRED');
+});

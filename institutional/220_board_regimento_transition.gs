@@ -388,6 +388,105 @@ function f4BoardTransition2026_(){
 
  function priorExtensionsFor(get,personId){return Cal.priorExtraordinary(get,personId);}
 
+ function discoverBoardOccupations(get,config,boardId){
+  N(config&&C.id(boardId),'COMMAND_PAYLOAD_INVALID');
+  const db=F.connect(config),root=typeof f4DevBoundary_==='function'?f4DevBoundary_().root:'';
+  const docPrefix='projects/'+config.projectId+'/databases/(default)/documents/'+(root?root+'/':'');
+  const all=[],seen=new Set();
+  let cursor=null;
+  for(let page=0;page<10;page++){
+   const rows=db.query({collection:'memberFunctions',filters:[{field:'idDiretoria',op:'EQUAL',value:boardId}],limit:20,order:[{field:'__name__',direction:'ASCENDING'}],...(cursor?{cursor:[cursor]}:{})});
+   for(const row of rows){
+    const doc=get(row.path);
+    if(doc&&!seen.has(doc.id)){seen.add(doc.id);all.push(doc);}
+   }
+   if(rows.length<20)break;
+   N(page<9,'SCOPE_TOO_LARGE');
+   cursor=new F.DocumentReference(docPrefix+rows.at(-1).path);
+  }
+  return all.sort((a,b)=>a.id.localeCompare(b.id));
+ }
+
+ function discoverBoardEligibleSet(get,config,boardId,now){
+  const allBoardFunctions=discoverBoardOccupations(get,config,boardId);
+  const authority=f4MemberAuthority_().validate(get('memberAuthorityControl/MEMBERS'));
+  const O=f4MemberOccupations_();
+  const personIds=[...new Set(allBoardFunctions.map(f=>f.idPessoa).filter(C.id))].sort();
+  const eligiblePeople=[],excludedPeople=[];
+  for(const pid of personIds){
+   const loaded=f4MemberAuthz_().load(get,pid,authority),M=loaded.M,d=loaded.d,originals=M.rows(d,'memberFunctions');
+   O.validate(originals);
+   const boardFns=originals.filter(f=>f.idDiretoria===boardId);
+   const activeBoardFns=boardFns.filter(O.active);
+   const activeDirectors=activeBoardFns.filter(f=>get('memberRoleCatalog/'+f.idCargo)?.group==='DIRETORIA');
+   const eligibleLastSegs=activeBoardOccupationsEnding(O,originals,boardId,OLD_END).filter(s=>get('memberRoleCatalog/'+s.idCargo)?.group==='DIRETORIA');
+   if(!eligibleLastSegs.length){
+    const hasAdvisory=activeBoardFns.some(f=>get('memberRoleCatalog/'+f.idCargo)?.group==='ASSESSORIA');
+    const endedBefore=activeDirectors.some(f=>(f.endDateReal||f.endDatePlanned)<OLD_END);
+    const reason=hasAdvisory&&!activeDirectors.length?'ADVISORY_ROLE_NOT_BOARD_DIRECTOR':(endedBefore?'OCCUPATION_ENDED_BEFORE_2027_05_18':'NO_ACTIVE_OCCUPATION_ENDING_2027_05_18');
+    excludedPeople.push({personId:pid,reason});
+    continue;
+   }
+   const derived=M.derive(d,pid,loaded.h.revision,now);
+   if(derived.state.blocked||derived.state.state!=='MEMBRO_EFETIVO'){
+    excludedPeople.push({personId:pid,reason:'MEMBER_NOT_ELIGIBLE'});
+    continue;
+   }
+   const roleDocs=eligibleLastSegs.map(s=>get('memberRoleCatalog/'+s.idCargo));
+   if(roleDocs.some(r=>!r||r.group!=='DIRETORIA'||r.active!==true)){
+    excludedPeople.push({personId:pid,reason:'TARGET_FUNCTION_INVALID'});
+    continue;
+   }
+   const temporaryRoleIds=roleDocs.filter(r=>r.schemaVersion==='m1-memberRoleCatalog-v2'&&r.endDate<TRANSITION_END).map(r=>r.id);
+   eligiblePeople.push({
+    personId:pid,
+    personRevision:loaded.h.revision,
+    functionIds:eligibleLastSegs.map(s=>s.id).sort(),
+    roleIds:[...new Set(eligibleLastSegs.map(s=>s.idCargo))].sort(),
+    roleKeys:[...new Set(roleDocs.map(r=>r.roleKey))].sort(),
+    rolePairs:eligibleLastSegs.map((s,i)=>({roleKey:roleDocs[i].roleKey,scopeKey:s.scopeKey})),
+    temporaryRoleIds:[...new Set(temporaryRoleIds)].sort()
+   });
+  }
+  return {allBoardFunctions,eligiblePeople,excludedPeople};
+ }
+
+ function inspectPendingContinuity(get,manifest,eligibleEntries){
+  const transitionEndExcl=C.civilStart(C.nextDay(TRANSITION_END));
+  const oldEndStart=C.civilStart(OLD_END);
+  const pinnedControls=new Set((Array.isArray(manifest.controlContinuity)?manifest.controlContinuity:[]).map(x=>x.path));
+  const pinnedPolicies=new Set((Array.isArray(manifest.policyContinuity)?manifest.policyContinuity:[]).map(x=>x.policyId));
+  const omittedControls=[];
+  for(const path of ['institutionalMinuteAutomationControl/current','institutionalNormUpdateControl/current']){
+   const ctrl=get(path);
+   if(!ctrl||ctrl.enabled!==true)continue;
+   const expMs=typeof ctrl.expiresAt==='number'?ctrl.expiresAt:C.ms(ctrl.expiresAt);
+   if(expMs<transitionEndExcl&&!pinnedControls.has(path)){
+    omittedControls.push({path,expiresAt:expMs,reason:'CONTROL_EXPIRES_BEFORE_TRANSITION_END'});
+   }
+  }
+  const candidatePolicyIds=[...new Set([
+   ...(get('institutionalDirectoryControl/current')?.policyIds||[]),
+   ...(get('institutionalGovernanceControl/current')?.policyIds||[]),
+   ...(get('memberOperationalConfig/portal')?.policyIds||[]),
+   ...(Array.isArray(manifest.auditPolicyIds)?manifest.auditPolicyIds:[])
+  ].filter(C.id))].sort();
+  const pairs=eligibleEntries.flatMap(e=>e.rolePairs||[]);
+  const omittedPolicies=[];
+  for(const policyId of candidatePolicyIds){
+   if(pinnedPolicies.has(policyId))continue;
+   const pol=get('memberAuthzPolicies/'+policyId);
+   if(!pol||pol.active!==true||pol.proofKind!=='ROLE'||pol.actorSelector?.kind!=='ROLE')continue;
+   const expMs=typeof pol.expiresAt?.toMillis==='function'?pol.expiresAt.toMillis():C.ms(pol.expiresAt);
+   if(!(expMs>=oldEndStart&&expMs<transitionEndExcl))continue;
+   const matches=pairs.some(pair=>pair.roleKey===pol.actorSelector.roleKey&&pair.scopeKey===pol.actorSelector.actorScope);
+   if(matches){
+    omittedPolicies.push({policyId,roleKey:pol.actorSelector.roleKey,actorScope:pol.actorSelector.actorScope,expiresAt:expMs,reason:'POLICY_EXPIRES_BEFORE_TRANSITION_END'});
+   }
+  }
+  return {omittedControls,omittedPolicies};
+ }
+
  function validateBoardCalendar(get,spec){
   N(spec&&C.id(spec.boardId)&&typeof spec.name==='string'&&spec.name.trim().length>0,'COMMAND_PAYLOAD_INVALID');
   C.civilStart(spec.startDate);C.civilStart(spec.endDate);
@@ -659,7 +758,7 @@ function f4BoardTransition2026_(){
 
  // Strict pre-execution validation at cutoff date 2027-05-18 (America/Cuiaba).
  // Separates planning, validation, and transactional application.
- function validateTransitionExecution(get,manifest,now){
+ function validateTransitionExecution(get,manifest,now,config=null){
   N(manifest&&typeof manifest==='object'&&!Array.isArray(manifest),'COMMAND_PAYLOAD_INVALID');
   N(C.op(manifest.operationId),'COMMAND_PAYLOAD_INVALID');
   const required=['normPath','normHash','approvalHash','sourceFileSha256','boardId','expectedBoardRevision','expectedBoardHeadRevision','expectedAuthorityRevision','expectedPersonRevisions','personIds','asOf','countTransitionalDaysInLimit'];
@@ -670,6 +769,8 @@ function f4BoardTransition2026_(){
   N(todayCuiaba===OLD_END,'BOARD_NOT_ELIGIBLE_FOR_TRANSITION');
   N(C.rev(manifest.expectedBoardRevision)&&C.rev(manifest.expectedBoardHeadRevision)&&C.rev(manifest.expectedAuthorityRevision)&&manifest.expectedPersonRevisions&&typeof manifest.expectedPersonRevisions==='object'&&!Array.isArray(manifest.expectedPersonRevisions),'COMMAND_PAYLOAD_INVALID');
   N(Array.isArray(manifest.personIds)&&manifest.personIds.length>0&&manifest.personIds.every(C.id)&&new Set(manifest.personIds).size===manifest.personIds.length,'COMMAND_PAYLOAD_INVALID');
+  const revKeys=Object.keys(manifest.expectedPersonRevisions);
+  N(revKeys.length===manifest.personIds.length&&manifest.personIds.every(pid=>Object.hasOwn(manifest.expectedPersonRevisions,pid)),'RECONCILIATION_REQUIRED');
   for(const pid of manifest.personIds)N(C.rev(manifest.expectedPersonRevisions[pid]),'COMMAND_PAYLOAD_INVALID');
   const board=get('memberGovernanceBoards/'+manifest.boardId);
   N(board&&board.revision===manifest.expectedBoardRevision,'REVISION_CONFLICT');
@@ -677,6 +778,19 @@ function f4BoardTransition2026_(){
   N(bh&&bh.revision===manifest.expectedBoardHeadRevision,'REVISION_CONFLICT');
   const auth=f4MemberAuthority_().validate(get('memberAuthorityControl/MEMBERS'));
   N(auth.revision===manifest.expectedAuthorityRevision,'REVISION_CONFLICT');
+  let canonical=null,pendingContinuity={omittedControls:[],omittedPolicies:[]};
+  if(config){
+   canonical=discoverBoardEligibleSet(get,config,manifest.boardId,now);
+   const manifestSet=new Set(manifest.personIds);
+   for(const ep of canonical.eligiblePeople){
+    N(manifestSet.has(ep.personId),'RECONCILIATION_REQUIRED');
+    if(manifest.expectedOccupationsByPerson&&Object.hasOwn(manifest.expectedOccupationsByPerson,ep.personId)){
+     const expIds=[...manifest.expectedOccupationsByPerson[ep.personId]].sort();
+     N(JSON.stringify(expIds)===JSON.stringify(ep.functionIds),'RECONCILIATION_REQUIRED');
+    }
+   }
+   pendingContinuity=inspectPendingContinuity(get,manifest,canonical.eligiblePeople);
+  }
   const planManifest={
    normPath:manifest.normPath,
    normHash:manifest.normHash,
@@ -704,12 +818,18 @@ function f4BoardTransition2026_(){
   for(const mp of plan.memberPlans){
    N(mp.expectedPersonRevision===manifest.expectedPersonRevisions[mp.personId],'REVISION_CONFLICT');
   }
-  return {valid:true,cutoffDate:todayCuiaba,manifestDigest:hash(manifest),plan};
+  const reconciliation={
+   includedPeople:[...manifest.personIds].sort(),
+   excludedPeople:canonical?canonical.excludedPeople:[],
+   canonicalEligibleCount:canonical?canonical.eligiblePeople.length:manifest.personIds.length,
+   pendingContinuity
+  };
+  return {valid:true,cutoffDate:todayCuiaba,manifestDigest:hash(manifest),plan,reconciliation};
  }
 
  // Builds the full atomic Firestore transaction write set (<= 450 writes).
  // Never commits partial state; supports idempotent replay via boardTransitionReceipts.
- function buildTransitionApplyPlan(get,manifest,now){
+ function buildTransitionApplyPlan(get,manifest,now,config=null){
   N(manifest&&C.op(manifest.operationId),'COMMAND_PAYLOAD_INVALID');
   const receiptPath='boardTransitionReceipts/'+manifest.operationId;
   const manifestDigest=hash(manifest);
@@ -718,7 +838,7 @@ function f4BoardTransition2026_(){
    N(existingReceipt.schemaVersion==='board-transition-receipt-v1'&&existingReceipt.state==='APPLIED'&&existingReceipt.manifestDigest===manifestDigest,'OPERATION_CONFLICT');
    return {status:'IDEMPOTENT_REPLAY',writes:[],receipt:existingReceipt};
   }
-  const {plan}=validateTransitionExecution(get,manifest,now);
+  const {plan,reconciliation}=validateTransitionExecution(get,manifest,now,config);
   const pending={};
   const put=(path,expectedRevision,data)=>{pending[path]={path,expectedRevision,data};};
   const boardBefore=copy(get(plan.boardWrite.path));
@@ -784,6 +904,7 @@ function f4BoardTransition2026_(){
    policiesBefore:policiesBefore.map(p=>({path:'memberAuthzPolicies/'+p.id,expiresAt:p.expiresAt,revision:p.revision})),
    controlsBefore:plan.controlWrites.map(w=>{const old=get(w.path);return {path:w.path,expiresAt:old.expiresAt,revision:old.revision};}),
    personIds:[...manifest.personIds],
+   reconciliationSummary:{canonicalEligibleCount:reconciliation.canonicalEligibleCount,excludedCount:reconciliation.excludedPeople.length,pendingContinuity:reconciliation.pendingContinuity},
    createdSegmentIds,
    convertedAnchorIds,
    createdEventIds,
@@ -797,7 +918,7 @@ function f4BoardTransition2026_(){
  }
 
  // Safe reversal preserving ALL subsequent institutional acts created after the transition.
- function buildTransitionRevertPlan(get,operationId,now){
+ function buildTransitionRevertPlan(get,operationId,now,config=null){
   N(C.op(operationId),'COMMAND_PAYLOAD_INVALID');
   const receiptPath='boardTransitionReceipts/'+operationId;
   const receipt=get(receiptPath);
@@ -815,18 +936,30 @@ function f4BoardTransition2026_(){
   const nextAuthority=f4MemberAuthority_().validate({...copy(auth),revision:auth.revision+1,readAuthzEpoch:auth.readAuthzEpoch+1,updatedAt:F.Timestamp.fromMillis(now)});
   put('memberAuthorityControl/MEMBERS',auth.revision,nextAuthority);
 
-  // Check board endDate revert does NOT orphan any non-transitional active function covering 19-31/05
+  // Check board/role endDate revert does NOT orphan ANY non-transitional active function covering 19-31/05,
+  // INCLUDING functions created for people OUTSIDE receipt.personIds!
   const curBoard=get(receipt.boardBefore.path);
   N(curBoard&&curBoard.endDate===TRANSITION_END,'REVISION_CONFLICT');
+  const checkedFns=new Map();
+  if(config){
+   for(const f of discoverBoardOccupations(get,config,receipt.boardId))checkedFns.set(f.id,f);
+  }
   for(const pid of receipt.personIds){
    const h=get('memberAggregateHeads/'+pid);
    for(const p of h.paths.filter(x=>x.startsWith('memberFunctions/'))){
     const f=get(p);
-    if(!f||createdSet.has(f.id)||f.cancelled===true)continue;
-    const fEnd=f.endDateReal||f.endDatePlanned;
-    if(f.idDiretoria===receipt.boardId&&fEnd>receipt.boardBefore.endDate){
-     N(false,'RECONCILIATION_REQUIRED');
-    }
+    if(f&&!checkedFns.has(f.id))checkedFns.set(f.id,f);
+   }
+  }
+  const roleEndBefore=new Map((receipt.rolesBefore||[]).map(rb=>[rb.path.slice('memberRoleCatalog/'.length),rb.endDate]));
+  for(const f of checkedFns.values()){
+   if(!f||createdSet.has(f.id)||f.cancelled===true)continue;
+   const fEnd=f.endDateReal||f.endDatePlanned;
+   if(f.idDiretoria===receipt.boardId&&fEnd>receipt.boardBefore.endDate){
+    N(false,'RECONCILIATION_REQUIRED');
+   }
+   if(roleEndBefore.has(f.idCargo)&&fEnd>roleEndBefore.get(f.idCargo)){
+    N(false,'RECONCILIATION_REQUIRED');
    }
   }
   put(receipt.boardBefore.path,curBoard.revision,{...copy(curBoard),revision:curBoard.revision+1,endDate:receipt.boardBefore.endDate});
@@ -891,5 +1024,5 @@ function f4BoardTransition2026_(){
   return {status:'REVERT',writes,receipt:nextReceipt};
  }
 
- return {verifyTransitionNorm,validateBoardCalendar,planNextBoard,simulateTransition,planTransition2026_2027,validateTransitionExecution,buildTransitionApplyPlan,buildTransitionRevertPlan,OLD_END,TRANSITION_START,TRANSITION_END,ORIGIN};
+ return {verifyTransitionNorm,validateBoardCalendar,planNextBoard,simulateTransition,planTransition2026_2027,discoverBoardOccupations,discoverBoardEligibleSet,inspectPendingContinuity,validateTransitionExecution,buildTransitionApplyPlan,buildTransitionRevertPlan,OLD_END,TRANSITION_START,TRANSITION_END,ORIGIN};
 }

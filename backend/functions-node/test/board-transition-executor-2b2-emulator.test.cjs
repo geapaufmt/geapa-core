@@ -259,6 +259,46 @@ test('B.4 emulator: PEND-08, multi-office accumulation (temp + dual permanent wi
     // 2. Dual permanent directorship WITHOUT collegial approval -> ACCUMULATION_POLICY_VIOLATION!
     await a.rejects(() => applyTransition({ db, identity, manifest: baseManifest, now: cutoffMs }), /ACCUMULATION_POLICY_VIOLATION/);
 
+    // 2b. Complete-set reconciliation: omitting 1 eligible person (PES_SINGLE) from manifest AND expectedPersonRevisions -> RECONCILIATION_REQUIRED, zero writes!
+    const omittedRev = { ...manifest.expectedPersonRevisions };
+    delete omittedRev.PES_SINGLE;
+    const omittedManifest = { ...manifest, personIds: ['PES_DUAL', 'PES_DUAL_PERM'], expectedPersonRevisions: omittedRev };
+    await a.rejects(() => applyTransition({ db, identity, manifest: omittedManifest, now: cutoffMs }), /RECONCILIATION_REQUIRED/);
+    a.equal((await db.doc('memberGovernanceBoards/' + boardId).get()).data().endDate, '2027-05-18');
+    a.equal((await db.doc('boardTransitionReceipts/' + opId).get()).exists, false);
+
+    // 2c. Post-preview divergence: add a 4th eligible director (PES_LATE) after manifest was built -> RECONCILIATION_REQUIRED, zero writes!
+    const lateDocs = seedPerson('PES_LATE', 'UID_LATE', [
+      { schemaVersion: 'm1-memberFunctions-v2', id: 'VIG_LATE_FIN', revision: 1, origin: 'FIX', idPessoa: 'PES_LATE', idVinculo: 'L_PES_LATE', idCargo: 'CARGO_FIN', scopeKey: 'FINANCAS', idDiretoria: boardId, idTermo: 'TERM_2026', startDate: '2026-11-19', endDatePlanned: '2027-05-18', endDateReal: null }
+    ]);
+    await db.doc('memberRoleCatalog/CARGO_FIN').set({ schemaVersion: 'm1-memberRoleCatalog-v1', id: 'CARGO_FIN', revision: 1, origin: 'FIX', roleKey: 'DIRETOR_FINANCEIRO', group: 'DIRETORIA', active: true });
+    for (const [p, d] of Object.entries(lateDocs)) await db.doc(p).set(d);
+    await a.rejects(() => applyTransition({ db, identity, manifest, now: cutoffMs }), /RECONCILIATION_REQUIRED/);
+    for (const p of Object.keys(lateDocs)) await db.doc(p).delete();
+    await db.doc('memberRoleCatalog/CARGO_FIN').delete();
+
+    // 2c-excl. Non-eligible person on board (ended before 2027-05-18) is explicitly recorded in reconciliation.excludedPeople!
+    const endedDocs = seedPerson('PES_ENDED', 'UID_ENDED', [
+      { schemaVersion: 'm1-memberFunctions-v2', id: 'VIG_ENDED_01', revision: 1, origin: 'FIX', idPessoa: 'PES_ENDED', idVinculo: 'L_PES_ENDED', idCargo: 'CARGO_PRES', scopeKey: 'PRESIDENCIA', idDiretoria: boardId, idTermo: 'TERM_2026', startDate: '2026-05-19', endDatePlanned: '2027-04-30', endDateReal: '2027-04-30' }
+    ]);
+    for (const [p, d] of Object.entries(endedDocs)) await db.doc(p).set(d);
+    const valWithExcluded = await validateTransition({ db, identity, manifest, now: cutoffMs });
+    a.equal(valWithExcluded.reconciliation.canonicalEligibleCount, 3);
+    a.ok(valWithExcluded.reconciliation.excludedPeople.some((e) => e.personId === 'PES_ENDED' && e.reason === 'OCCUPATION_ENDED_BEFORE_2027_05_18'));
+
+    // 2d. Omitted affected control & policy reported explicitly in pendingContinuity (NEVER auto-renewed!)
+    const manifestMissingContinuity = {
+      ...manifest,
+      policyContinuity: [],
+      controlContinuity: [{ path: 'institutionalMinuteAutomationControl/current', revision: 1, sha256: hashOf(domain, ctrlMin) }],
+      auditPolicyIds: ['POL_ADM_TR']
+    };
+    const valPending = await validateTransition({ db, identity, manifest: manifestMissingContinuity, now: cutoffMs });
+    a.ok(valPending.reconciliation.pendingContinuity.omittedControls.some((c) => c.path === 'institutionalNormUpdateControl/current'));
+    a.ok(valPending.reconciliation.pendingContinuity.omittedPolicies.some((p) => p.policyId === 'POL_ADM_TR'));
+    a.equal(valPending.plan.controlWrites.some((w) => w.path === 'institutionalNormUpdateControl/current'), false);
+    a.equal(valPending.plan.policyWrites.some((w) => w.path === 'memberAuthzPolicies/POL_ADM_TR'), false);
+
     // 3. Function ended since simulation -> rejected, zero writes!
     await db.doc('memberFunctions/VIG_SINGLE_COM').update({ endDateReal: '2027-05-10' });
     await a.rejects(() => applyTransition({ db, identity, manifest, now: cutoffMs }), /RECONCILIATION_REQUIRED/);
@@ -403,7 +443,18 @@ test('B.4 emulator: PEND-08, multi-office accumulation (temp + dual permanent wi
     a.equal(resAppt.changes[0].data.schemaVersion, 'm1-memberFunctions-v4');
     a.equal(resAppt.changes[0].data.idTermo, null);
 
-    // 12. Insert a subsequent institutional event on PES_SINGLE, then revert transition -> MUST preserve subsequent event!
+    // 12a. Dependent function created for a person OUTSIDE receipt.personIds covering 19-31/05 -> revert MUST refuse with RECONCILIATION_REQUIRED and leave everything untouched!
+    const extDocs = seedPerson('PES_EXTERNAL', 'UID_EXTERNAL', [
+      { schemaVersion: 'm1-memberFunctions-v4', id: 'VIG_EXT_MAY31', revision: 1, origin: 'BOARD_PROCEDURE', occupationId: 'VIG_EXT_MAY31', cancelled: false, idPessoa: 'PES_EXTERNAL', idVinculo: 'L_PES_EXTERNAL', idCargo: 'CARGO_COM', scopeKey: 'COMUNICACAO', idDiretoria: boardId, idTermo: null, startDate: '2027-05-20', endDatePlanned: '2027-05-31', endDateReal: null }
+    ]);
+    for (const [p, d] of Object.entries(extDocs)) await db.doc(p).set(d);
+    await a.rejects(() => revertTransition({ db, identity, operationId: opId, now: may25Mid }), /RECONCILIATION_REQUIRED/);
+    a.equal((await db.doc('memberGovernanceBoards/' + boardId).get()).data().endDate, '2027-05-31', 'board endDate must NOT shrink while external dependent function exists');
+    a.equal((await db.doc('memberFunctions/VIG_EXT_MAY31').get()).exists, true, 'external dependent act must remain preserved');
+    a.equal((await db.doc('boardTransitionReceipts/' + opId).get()).data().state, 'APPLIED');
+    for (const p of Object.keys(extDocs)) await db.doc(p).delete();
+
+    // 12b. Insert a subsequent institutional event on PES_SINGLE, then revert transition -> MUST preserve subsequent event!
     const subEvtId = 'EVT_SUPER_01';
     const subEvt = {
       schemaVersion: 'm1-memberEvents-v1', id: subEvtId, revision: 1, origin: 'FIX',
