@@ -372,17 +372,21 @@ function f4BoardProcedures_(){
    const privPaths=ids.map(id=>'memberPrivateProfiles/'+id);
    for(let i=0;i<privPaths.length;i+=180)db.getMany(privPaths.slice(i,i+180));
    let cursor=null;
+   const contentHashes=new Set();
    for(let page=0;page<5;page++){
     const rows=db.query({collection:'memberEvidenceAttestations',filters:[{field:'effect',op:'EQUAL',value:'REGULAR_ENROLLMENT_VERIFIED'}],limit:100,order:[{field:'__name__',direction:'ASCENDING'}],...(cursor?{cursor:[cursor]}:{})});
     for(const row of rows){
      const att=get(row.path);if(!att||!att.holderId)continue;
      if(!enrollByHolder.has(att.holderId))enrollByHolder.set(att.holderId,[]);
      enrollByHolder.get(att.holderId).push(att);
+     if(typeof att.contentHash==='string'&&/^[a-f0-9]{64}$/.test(att.contentHash))contentHashes.add('memberEvidenceContents/'+att.contentHash);
     }
     if(rows.length<100)break;
     N(page<4,'SCOPE_TOO_LARGE');
     cursor=new F.DocumentReference(docPrefix+rows.at(-1).path);
    }
+   const contentPaths=[...contentHashes];
+   for(let i=0;i<contentPaths.length;i+=180)db.getMany(contentPaths.slice(i,i+180));
   }
   return ids.map(id=>{
    const isStatic=staticSet.has(id),loaded=loadGeneral(get,authority,id,!isStatic);
