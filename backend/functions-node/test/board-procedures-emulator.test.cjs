@@ -15,7 +15,9 @@ test('board procedures use the governance transaction, own identities and origin
   return context;
  });
  const today=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Cuiaba',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(instant));
- const databaseId=process.env.GEAPA_TEST_DATABASE||'(default)';a(databaseId==='(default)'||/^test-[a-z0-9-]+$/.test(databaseId));
+ const emuHost=process.env.FIRESTORE_EMULATOR_HOST||'';
+ a(process.env.FUNCTIONS_EMULATOR==='true'&&/^(127\.0\.0\.1|localhost):\d+$/.test(emuHost)&&DEMO.startsWith('demo-'),'EMULATOR_ONLY_REQUIRED');
+ const databaseId=process.env.GEAPA_TEST_DATABASE||('test-bp-'+crypto.randomUUID().slice(0,8));a(databaseId==='(default)'||/^test-[a-z0-9-]+$/.test(databaseId));
  const db=new Firestore({projectId:DEMO,databaseId}),ref=p=>db.doc((ROOT?ROOT+'/':'')+p),now=Date.now();let revoked=false,badApp=false;
  const auth={verifyIdToken:async(uid,check)=>{a.equal(check,true);if(revoked)throw Object.assign(Error('revoked'),{code:'auth/id-token-revoked'});return {uid,sub:uid,aud:DEMO,iss:'https://securetoken.google.com/'+DEMO,exp:Math.floor(Date.now()/1000)+3600,iat:Math.floor(now/1000),auth_time:Math.floor(now/1000)}}},appCheck={verifyToken:async()=>{if(badApp)throw Error('bad');return {appId:'SYN_APP'}}};
  const call=(uid,phase,request,hooks={})=>editGovernance({db,auth,appCheck,token:uid,appCheckToken:'synthetic',origin:'https://geapa-convergencia-dev.web.app',body:{action:'institutionalGovernance'+phase,request},hooks});

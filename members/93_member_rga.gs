@@ -17,8 +17,68 @@ function f4MemberRga_(){
 
  function isUfmtInstitution(inst){
   const s=foldText(inst);
-  if(!s)return true; // Default GEAPA institutional context while restricted to UFMT.
-  return s==='ufmt'||s.includes('universidade federal de mato grosso');
+  if(!s)return false; // Never guess UFMT before the institution is explicitly identified.
+  return s==='ufmt'||/\bufmt\b/.test(s)||s.includes('universidade federal de mato grosso');
+ }
+
+ const DEFAULT_ACADEMIC_ID_DENOMINATION='Código de identificação acadêmica';
+
+ function normalizeAcademicIdConfig(raw){
+  if(!raw||typeof raw!=='object')return {academicIdDenomination:null,academicIdAcronym:null};
+  const cleanOpt=(v,max)=>{
+   if(v===null||v===undefined||v==='')return null;
+   N(typeof v==='string'&&v.length<=max&&!/[\x00-\x1f<>]/.test(v),'COMMAND_PAYLOAD_INVALID');
+   const s=v.trim().replace(/\s+/g,' ');
+   return s||null;
+  };
+  return {
+   academicIdDenomination:cleanOpt(raw.academicIdDenomination,100),
+   academicIdAcronym:cleanOpt(raw.academicIdAcronym,24)
+  };
+ }
+
+ function formatAcademicIdLabel(denomination,acronym){
+  const base=(typeof denomination==='string'&&denomination.trim())?denomination.trim():DEFAULT_ACADEMIC_ID_DENOMINATION;
+  const sig=(typeof acronym==='string'&&acronym.trim())?acronym.trim():'';
+  if(!sig)return base;
+  const paren='('+sig+')';
+  if(base.toUpperCase().includes(paren.toUpperCase()))return base;
+  return base+' '+paren;
+ }
+
+ function resolveAcademicIdNomenclature(get,opts={}){
+  const course=opts.course||(opts.courseId&&C.id(opts.courseId)&&typeof get==='function'?get('memberCourseCatalog/'+opts.courseId):null)||null;
+  const institutionId=(opts.institutionId&&C.id(opts.institutionId))?opts.institutionId:(course?.institutionId&&C.id(course.institutionId)?course.institutionId:null);
+  const idx=typeof get==='function'?get('institutionalCourseIndex/current'):null;
+  const instEntry=(institutionId&&idx?.institutions&&typeof idx.institutions==='object'&&Object.hasOwn(idx.institutions,institutionId))?idx.institutions[institutionId]:null;
+  const instActive=instEntry&&instEntry.active!==false?instEntry:null;
+  const instDenom=instActive?.academicIdDenomination||null;
+  const instAcronym=instActive?.academicIdAcronym||null;
+  const hasCourseDenom=typeof course?.academicIdDenomination==='string'&&course.academicIdDenomination.trim().length>0;
+  const hasCourseAcronym=typeof course?.academicIdAcronym==='string'&&course.academicIdAcronym.trim().length>0;
+  let denomination=DEFAULT_ACADEMIC_ID_DENOMINATION;
+  let acronym=null;
+  let source='DEFAULT';
+  if(hasCourseDenom||hasCourseAcronym){
+   denomination=hasCourseDenom?course.academicIdDenomination.trim():(instDenom||DEFAULT_ACADEMIC_ID_DENOMINATION);
+   acronym=hasCourseAcronym?course.academicIdAcronym.trim():null;
+   source='COURSE_OVERRIDE';
+  }else if(instActive&&(instDenom||instAcronym)){
+   denomination=instDenom||DEFAULT_ACADEMIC_ID_DENOMINATION;
+   acronym=instAcronym||null;
+   source='INSTITUTION_CONFIG';
+  }
+  const label=formatAcademicIdLabel(denomination,acronym);
+  return {
+   schemaVersion:'academic-id-nomenclature-v1',
+   institutionId,
+   denomination,
+   acronym,
+   label,
+   shortLabel:acronym||denomination,
+   source,
+   ruleIndependent:true
+  };
  }
 
  function normalizeCampusKey(campus){
@@ -36,11 +96,18 @@ function f4MemberRga_(){
   return m[1]+'/'+m[2];
  }
 
- function extractEntrySemester(rawRga,pattern=null){
+ function extractEntrySemester(rawRga,pattern=null,options={}){
   const rga=clean(rawRga);
   if(!/^\d{5,30}$/.test(rga))return null;
-  if(pattern&&!isUfmtInstitution(pattern.institution))return null;
-  if(pattern&&typeof pattern.mask==='string'&&pattern.mask.slice(0,5)!=='#####')return null;
+  if(pattern){
+   if(pattern.entrySemesterEncoding==='NONE')return null;
+   const trusted=pattern.entrySemesterEncoding==='YYYY_S_PREFIX'||isUfmtInstitution(pattern.institution||options.institution||'');
+   if(!trusted)return null;
+   if(typeof pattern.mask==='string'&&pattern.mask.slice(0,5)!=='#####')return null;
+  }else{
+   const trusted=options.trustedUfmtRule===true||isUfmtInstitution(options.institution||'');
+   if(!trusted)return null;
+  }
   const m=/^((19|20)\d{2})([12])\d+$/.exec(rga);
   if(!m)return null;
   const year=Number(m[1]),maxYear=new Date().getUTCFullYear()+2;
@@ -192,7 +259,7 @@ function f4MemberRga_(){
  function derivePatternsFromCourse(course){
   if(Array.isArray(course?.patterns)&&course.patterns.length){
    return course.patterns.map(p=>({
-    id:p.id,courseId:course.id,institution:p.institution||course.institution||'UFMT',campus:p.campus!==undefined?p.campus:(course.campus||''),
+    id:p.id,courseId:course.id,institution:p.institution||course.institution||'',campus:p.campus!==undefined?p.campus:(course.campus||''),
     mask:p.mask,length:p.mask?.length||0,active:p.active!==false,applicableFrom:p.applicableFrom||null,applicableTo:p.applicableTo||null,
     provenance:p.provenance||'',notes:p.notes||'',updatedAt:p.updatedAt||null,updatedByPersonId:p.updatedByPersonId||null,
     history:Array.isArray(p.history)?p.history:[]
@@ -200,7 +267,7 @@ function f4MemberRga_(){
   }
   const codes=Array.isArray(course?.rgaCodes)?course.rgaCodes.map(normalizeRgaCodeEntry):[];
   return codes.map(c=>({
-   id:'RGA_'+c.code,courseId:course.id,institution:c.university||course.institution||'UFMT',campus:c.campus||course.campus||'',
+   id:'RGA_'+c.code,courseId:course.id,institution:c.university||course.institution||'',campus:c.campus||course.campus||'',
    mask:'######'+c.code+'###',length:12,active:c.active!==false,applicableFrom:c.applicableFrom||null,applicableTo:c.applicableTo||null,
    provenance:'LEGACY_RGA_CODE',notes:c.notes||'',updatedAt:course.updatedAt||null,updatedByPersonId:course.updatedByPersonId||null,history:[]
   }));
@@ -251,6 +318,9 @@ function f4MemberRga_(){
   const patterns=derivePatternsFromCourse(course);
   return {
    id:course.id,name:course.name,shortName:course.shortName||null,university:course.institution||course.university||null,
+   institutionId:course.institutionId||null,
+   academicIdDenomination:course.academicIdDenomination||null,
+   academicIdAcronym:course.academicIdAcronym||null,
    campus:course.campus||null,academicUnit:course.academicUnit||null,level:course.level||'GRADUACAO',
    active:course.active===true,eligibleForIngress:eligible,isPrimaryAffiliation:course.isPrimaryAffiliation===true,
    supportsDocumentaryIdentification:course.supportsDocumentaryIdentification===true,
@@ -287,29 +357,34 @@ function f4MemberRga_(){
   const eligibleCourses=courses.filter(c=>isEligibleForIngress(c,policy));
   const instSet=new Map();
   for(const c of eligibleCourses){
-   const label=String(c.institution||'UFMT').trim();
+   const label=String(c.institution||'').trim();
    const key=foldText(label);
    if(key&&!instSet.has(key))instSet.set(key,label);
   }
   const availableInstitutions=[...instSet.values()];
   const hasMultipleInstitutions=availableInstitutions.length>1;
   const docInstitutions=Array.isArray(policy?.documentaryInstitutions)?policy.documentaryInstitutions.map(foldText):[];
+  const defaultNomenclature=resolveAcademicIdNomenclature(get,{institutionId:opts.institutionId||null});
+  const withNom=(payload,courseObj=null)=>{
+   const meta=courseObj?resolveAcademicIdNomenclature(get,{course:courseObj}):defaultNomenclature;
+   return {...payload,academicIdMeta:meta,academicIdLabel:meta.label};
+  };
 
   // Optional Section 5 documentary course identification path (strictly gated by institution policy + active eligible course).
   if(opts.identificationMethod==='DOCUMENT_DECLARATION'&&opts.referenceCourseId){
    if(!parsed.validFormat){
-    return {classification:'INVALID_FORMAT',validFormat:false,eligible:false,ambiguous:false,requiresInstitutionSelection:false,requiresManualSelection:false,normalizedRga:parsed.rga,derivedEntrySemester:null,parsed,course:null,matchedPattern:null,matchedCourses:[],institutions:availableInstitutions,hasMultipleInstitutions,provesIdentity:false,provesActiveEnrollment:false,isEligibilityCheckOnly:true,message:'Informe um registro acadêmico válido (5 a 30 caracteres alfanuméricos).'};
+    return withNom({classification:'INVALID_FORMAT',validFormat:false,eligible:false,ambiguous:false,requiresInstitutionSelection:false,requiresManualSelection:false,normalizedRga:parsed.rga,derivedEntrySemester:null,parsed,course:null,matchedPattern:null,matchedCourses:[],institutions:availableInstitutions,hasMultipleInstitutions,provesIdentity:false,provesActiveEnrollment:false,isEligibilityCheckOnly:true,message:'Informe um registro acadêmico válido (5 a 30 caracteres alfanuméricos).'});
    }
    const course=courses.find(c=>c.id===opts.referenceCourseId)||null;
-   if(!course)return {classification:'UNKNOWN_COURSE',validFormat:true,eligible:false,ambiguous:false,requiresInstitutionSelection:false,requiresManualSelection:false,normalizedRga:parsed.rga,derivedEntrySemester:null,parsed,course:null,matchedPattern:null,matchedCourses:[],institutions:availableInstitutions,hasMultipleInstitutions,provesIdentity:false,provesActiveEnrollment:false,isEligibilityCheckOnly:true,message:'Curso declarado não encontrado no catálogo institucional.'};
+   if(!course)return withNom({classification:'UNKNOWN_COURSE',validFormat:true,eligible:false,ambiguous:false,requiresInstitutionSelection:false,requiresManualSelection:false,normalizedRga:parsed.rga,derivedEntrySemester:null,parsed,course:null,matchedPattern:null,matchedCourses:[],institutions:availableInstitutions,hasMultipleInstitutions,provesIdentity:false,provesActiveEnrollment:false,isEligibilityCheckOnly:true,message:'Curso declarado não encontrado no catálogo institucional.'});
    const allowedByPolicy=docInstitutions.includes(foldText(course.institution||''))&&course.supportsDocumentaryIdentification===true;
    N(allowedByPolicy,'DOCUMENTARY_IDENTIFICATION_NOT_ALLOWED');
    const ref=String(opts.documentaryReference||'').trim();
    N(ref.length>=4,'DOCUMENTARY_EVIDENCE_REQUIRED');
    if(!isEligibleForIngress(course,policy)){
-    return {classification:'KNOWN_NOT_ELIGIBLE',validFormat:true,eligible:false,ambiguous:false,requiresInstitutionSelection:false,requiresManualSelection:false,normalizedRga:parsed.rga,derivedEntrySemester:null,parsed,course:courseSummary(course,false),matchedPattern:null,matchedCourses:[courseSummary(course,false)],institutions:availableInstitutions,hasMultipleInstitutions,provesIdentity:false,provesActiveEnrollment:false,isEligibilityCheckOnly:true,message:'Curso identificado ('+course.name+'), mas não elegível para novos ingressos segundo a política vigente.'};
+    return withNom({classification:'KNOWN_NOT_ELIGIBLE',validFormat:true,eligible:false,ambiguous:false,requiresInstitutionSelection:false,requiresManualSelection:false,normalizedRga:parsed.rga,derivedEntrySemester:null,parsed,course:courseSummary(course,false),matchedPattern:null,matchedCourses:[courseSummary(course,false)],institutions:availableInstitutions,hasMultipleInstitutions,provesIdentity:false,provesActiveEnrollment:false,isEligibilityCheckOnly:true,message:'Curso identificado ('+course.name+'), mas não elegível para novos ingressos segundo a política vigente.'},course);
    }
-   return {classification:'ELIGIBLE',validFormat:true,eligible:true,ambiguous:false,requiresInstitutionSelection:false,requiresManualSelection:false,identificationMethod:'DOCUMENT_DECLARATION',documentaryReference:ref,normalizedRga:parsed.rga,derivedEntrySemester:null,parsed,course:courseSummary(course,true),matchedPattern:null,matchedCourses:[courseSummary(course,true)],institutions:availableInstitutions,hasMultipleInstitutions,provesIdentity:false,provesActiveEnrollment:false,isEligibilityCheckOnly:true,message:'Curso identificado por declaração documental autorizada: '+course.name+'.'};
+   return withNom({classification:'ELIGIBLE',validFormat:true,eligible:true,ambiguous:false,requiresInstitutionSelection:false,requiresManualSelection:false,identificationMethod:'DOCUMENT_DECLARATION',documentaryReference:ref,normalizedRga:parsed.rga,derivedEntrySemester:null,parsed,course:courseSummary(course,true),matchedPattern:null,matchedCourses:[courseSummary(course,true)],institutions:availableInstitutions,hasMultipleInstitutions,provesIdentity:false,provesActiveEnrollment:false,isEligibilityCheckOnly:true,message:'Curso identificado por declaração documental autorizada: '+course.name+'.'},course);
   }
 
   const allPatterns=courses.flatMap(c=>derivePatternsFromCourse(c).map(p=>({course:c,pattern:p})));
@@ -317,18 +392,18 @@ function f4MemberRga_(){
   const strictUfmt12=opts.strictUfmt12===true||policy?.enforceUfmtRga===true;
 
   if(!parsed.validFormat){
-   return {classification:'INVALID_FORMAT',validFormat:false,eligible:false,ambiguous:false,requiresInstitutionSelection:false,requiresManualSelection:false,normalizedRga:parsed.rga,derivedEntrySemester:null,parsed,course:null,matchedPattern:null,matchedCourses:[],institutions:availableInstitutions,hasMultipleInstitutions,provesIdentity:false,provesActiveEnrollment:false,isEligibilityCheckOnly:true,message:'Informe um registro acadêmico válido (5 a 30 caracteres alfanuméricos, sem símbolos inválidos).'};
+   return withNom({classification:'INVALID_FORMAT',validFormat:false,eligible:false,ambiguous:false,requiresInstitutionSelection:false,requiresManualSelection:false,normalizedRga:parsed.rga,derivedEntrySemester:null,parsed,course:null,matchedPattern:null,matchedCourses:[],institutions:availableInstitutions,hasMultipleInstitutions,provesIdentity:false,provesActiveEnrollment:false,isEligibilityCheckOnly:true,message:'Informe um registro acadêmico válido (5 a 30 caracteres alfanuméricos, sem símbolos inválidos).'});
   }
 
   if(!hasCatalogPatterns&&!strictUfmt12){
    if(!parsed.isNumeric){
-    return {classification:'INVALID_FORMAT',validFormat:false,eligible:false,ambiguous:false,requiresInstitutionSelection:false,requiresManualSelection:false,normalizedRga:parsed.rga,derivedEntrySemester:null,parsed,course:null,matchedPattern:null,matchedCourses:[],institutions:availableInstitutions,hasMultipleInstitutions,provesIdentity:false,provesActiveEnrollment:false,isEligibilityCheckOnly:true,message:'Informe um RGA numérico válido no padrão institucional.'};
+    return withNom({classification:'INVALID_FORMAT',validFormat:false,eligible:false,ambiguous:false,requiresInstitutionSelection:false,requiresManualSelection:false,normalizedRga:parsed.rga,derivedEntrySemester:null,parsed,course:null,matchedPattern:null,matchedCourses:[],institutions:availableInstitutions,hasMultipleInstitutions,provesIdentity:false,provesActiveEnrollment:false,isEligibilityCheckOnly:true,message:'Informe um '+defaultNomenclature.label.toLowerCase()+' válido no padrão institucional.'});
    }
-   return {classification:'LEGACY_NO_COURSE_CODE',validFormat:true,eligible:null,ambiguous:false,requiresInstitutionSelection:false,requiresManualSelection:true,normalizedRga:parsed.rga,derivedEntrySemester:extractEntrySemester(parsed.rga,null),parsed,course:null,matchedPattern:null,matchedCourses:[],institutions:availableInstitutions,hasMultipleInstitutions,provesIdentity:false,provesActiveEnrollment:false,isEligibilityCheckOnly:true,message:'Catálogo de máscaras ainda não configurado; selecione o curso no catálogo oficial.'};
+   return withNom({classification:'LEGACY_NO_COURSE_CODE',validFormat:true,eligible:null,ambiguous:false,requiresInstitutionSelection:false,requiresManualSelection:true,normalizedRga:parsed.rga,derivedEntrySemester:extractEntrySemester(parsed.rga,null,{institution:opts.institution||''}),parsed,course:null,matchedPattern:null,matchedCourses:[],institutions:availableInstitutions,hasMultipleInstitutions,provesIdentity:false,provesActiveEnrollment:false,isEligibilityCheckOnly:true,message:'Catálogo de máscaras ainda não configurado; selecione o curso no catálogo oficial.'});
   }
 
   if(!parsed.isUfmt12&&strictUfmt12&&!hasCatalogPatterns){
-   return {classification:'INVALID_FORMAT',validFormat:false,eligible:false,ambiguous:false,requiresInstitutionSelection:false,requiresManualSelection:false,normalizedRga:parsed.rga,derivedEntrySemester:null,parsed,course:null,matchedPattern:null,matchedCourses:[],institutions:availableInstitutions,hasMultipleInstitutions,provesIdentity:false,provesActiveEnrollment:false,isEligibilityCheckOnly:true,message:'O RGA institucional da UFMT exige exatamente 12 dígitos.'};
+   return withNom({classification:'INVALID_FORMAT',validFormat:false,eligible:false,ambiguous:false,requiresInstitutionSelection:false,requiresManualSelection:false,normalizedRga:parsed.rga,derivedEntrySemester:null,parsed,course:null,matchedPattern:null,matchedCourses:[],institutions:availableInstitutions,hasMultipleInstitutions,provesIdentity:false,provesActiveEnrollment:false,isEligibilityCheckOnly:true,message:'O código de identificação acadêmica (RGA) da UFMT exige exatamente 12 dígitos.'});
   }
 
   const instFilter=opts.institution?foldText(opts.institution):'';
@@ -348,13 +423,13 @@ function f4MemberRga_(){
    rawMatches.push({course,pattern});
   }
 
-  if(!rawMatches.length&&!historicalMatches.length&&parsed.isUfmt12&&/^((19|20)\d{2})([03-9])/.test(parsed.rga)&&(!instFilter||isUfmtInstitution(instFilter))){
-   return {classification:'INVALID_FORMAT',validFormat:false,eligible:false,ambiguous:false,requiresInstitutionSelection:false,requiresManualSelection:false,normalizedRga:parsed.rga,derivedEntrySemester:null,parsed,course:null,matchedPattern:null,matchedCourses:[],institutions:availableInstitutions,hasMultipleInstitutions,provesIdentity:false,provesActiveEnrollment:false,isEligibilityCheckOnly:true,message:'O 5º dígito do RGA da UFMT deve indicar semestre 1 ou 2.'};
+  if(!rawMatches.length&&!historicalMatches.length&&parsed.isUfmt12&&/^((19|20)\d{2})([03-9])/.test(parsed.rga)&&Boolean(instFilter)&&isUfmtInstitution(instFilter)){
+   return withNom({classification:'INVALID_FORMAT',validFormat:false,eligible:false,ambiguous:false,requiresInstitutionSelection:false,requiresManualSelection:false,normalizedRga:parsed.rga,derivedEntrySemester:null,parsed,course:null,matchedPattern:null,matchedCourses:[],institutions:availableInstitutions,hasMultipleInstitutions,provesIdentity:false,provesActiveEnrollment:false,isEligibilityCheckOnly:true,message:'O 5º dígito do código de identificação acadêmica (RGA) da UFMT deve indicar semestre 1 ou 2.'});
   }
 
   if(!rawMatches.length){
    const histCourses=historicalMatches.map(({course,pattern})=>courseSummary(course,isEligibleForIngress(course,policy),pattern));
-   return {classification:'UNKNOWN_COURSE',validFormat:true,eligible:false,ambiguous:false,requiresInstitutionSelection:hasMultipleInstitutions&&!instFilter,requiresManualSelection:false,normalizedRga:parsed.rga,derivedEntrySemester:null,parsed,course:null,matchedPattern:null,matchedCourses:[],historicalMatches:histCourses,institutions:availableInstitutions,hasMultipleInstitutions,provesIdentity:false,provesActiveEnrollment:false,isEligibilityCheckOnly:true,message:histCourses.length?'O registro acadêmico corresponde apenas a um padrão histórico encerrado ou inativo ('+histCourses[0].name+'), sem correspondência ativa no catálogo atual.':'O registro acadêmico não corresponde a nenhuma máscara ativa cadastrada no Catálogo Acadêmico.'};
+   return withNom({classification:'UNKNOWN_COURSE',validFormat:true,eligible:false,ambiguous:false,requiresInstitutionSelection:hasMultipleInstitutions&&!instFilter,requiresManualSelection:false,normalizedRga:parsed.rga,derivedEntrySemester:null,parsed,course:null,matchedPattern:null,matchedCourses:[],historicalMatches:histCourses,institutions:availableInstitutions,hasMultipleInstitutions,provesIdentity:false,provesActiveEnrollment:false,isEligibilityCheckOnly:true,message:histCourses.length?'O registro acadêmico corresponde apenas a um padrão histórico encerrado ou inativo ('+histCourses[0].name+'), sem correspondência ativa no catálogo atual.':'O registro acadêmico não corresponde a nenhuma máscara ativa cadastrada no Catálogo Acadêmico.'});
   }
 
   const byCourse=new Map();
@@ -367,33 +442,33 @@ function f4MemberRga_(){
   if(uniqueMatches.length>1){
    const insts=new Set(uniqueMatches.map(m=>foldText(m.pattern.institution)));
    const campuses=new Set(uniqueMatches.map(m=>normalizeCampusKey(m.pattern.campus)));
-   return {
+   return withNom({
     classification:'AMBIGUOUS_COURSE',validFormat:true,eligible:false,ambiguous:true,
     requiresInstitutionSelection:insts.size>1,requiresCampusSelection:insts.size===1&&campuses.size>1,requiresManualSelection:false,
     normalizedRga:parsed.rga,derivedEntrySemester:null,parsed,course:null,matchedPattern:null,matchedCourses:matchedSummaries,institutions:availableInstitutions,hasMultipleInstitutions,
     provesIdentity:false,provesActiveEnrollment:false,isEligibilityCheckOnly:true,
     message:insts.size>1?'Registro compatível com máscaras de instituições diferentes ('+matchedSummaries.map(c=>c.name+' — '+(c.university||'')).join('; ')+'). Selecione a instituição para desambiguar.':'Registro compatível com múltiplos cursos no mesmo contexto. Resolva a ambiguidade no catálogo ou informe o campus.'
-   };
+   });
   }
 
   const {course,pattern}=uniqueMatches[0];
   const eligible=isEligibleForIngress(course,policy);
   const summary=courseSummary(course,eligible,pattern);
-  const derivedEntrySemester=extractEntrySemester(parsed.rga,pattern);
+  const derivedEntrySemester=extractEntrySemester(parsed.rga,pattern,{institution:course.institution||''});
   if(!eligible){
-   return {
+   return withNom({
     classification:'KNOWN_NOT_ELIGIBLE',validFormat:true,eligible:false,ambiguous:false,requiresInstitutionSelection:false,requiresManualSelection:false,
     normalizedRga:parsed.rga,derivedEntrySemester,parsed,course:summary,matchedPattern:summary.matchedPattern,matchedCourses:[summary],institutions:availableInstitutions,hasMultipleInstitutions,
     provesIdentity:false,provesActiveEnrollment:false,isEligibilityCheckOnly:true,
     message:'Curso identificado por máscara ('+course.name+'), mas não elegível para novos ingressos segundo a política vigente.'
-   };
+   },course);
   }
-  return {
+  return withNom({
    classification:'ELIGIBLE',validFormat:true,eligible:true,ambiguous:false,requiresInstitutionSelection:false,requiresManualSelection:false,
    normalizedRga:parsed.rga,derivedEntrySemester,parsed,course:summary,matchedPattern:summary.matchedPattern,matchedCourses:[summary],institutions:availableInstitutions,hasMultipleInstitutions,
    provesIdentity:false,provesActiveEnrollment:false,isEligibilityCheckOnly:true,
    message:'Curso identificado e elegível para ingresso: '+course.name+(pattern.institution?' ('+pattern.institution+(pattern.campus?' · '+pattern.campus:'')+')':'')+'.'
-  };
+  },course);
  }
 
  function testMask(get,queryFn,params,now){
@@ -410,7 +485,7 @@ function f4MemberRga_(){
   }
   let overlapError=null,warnings=[];
   try{
-   const candidatePat={id:params.existingCourseId||'PAT_PREVIEW',courseId:params.existingCourseId||'COURSE_PREVIEW',institution:inst||'UFMT',campus:camp,mask:analysis.mask,length:analysis.length,active:true,applicableFrom:null,applicableTo:null,provenance:'PREVIEW'};
+   const candidatePat={id:params.existingCourseId||'PAT_PREVIEW',courseId:params.existingCourseId||'COURSE_PREVIEW',institution:inst,campus:camp,mask:analysis.mask,length:analysis.length,active:true,applicableFrom:null,applicableTo:null,provenance:'PREVIEW'};
    warnings=validateCatalogPatterns(allCourses,params.existingCourseId||'__PREVIEW__',[candidatePat]);
   }catch(e){
    overlapError={code:e.code||'COURSE_MASK_OVERLAP',message:e.code==='COURSE_DUPLICATE_MASK'?'Esta máscara já existe no curso.':e.code==='COURSE_MASK_OVERLAP'?'A máscara sobrepõe outro padrão ativo na mesma instituição/campus.':'Conflito no catálogo.'};
@@ -418,7 +493,7 @@ function f4MemberRga_(){
   let sampleTest=null;
   if(typeof params.sampleRga==='string'&&params.sampleRga.trim()){
    const normalized=clean(params.sampleRga);
-   const matchesCandidate=matchesMask(normalized,{mask:analysis.mask,institution:inst||'UFMT',campus:camp});
+   const matchesCandidate=matchesMask(normalized,{mask:analysis.mask,institution:inst,campus:camp});
    const inspected=inspect(get,params.sampleRga,{courses:allCourses,policy:reg,institution:inst,campus:camp,date:Utilities.formatDate(new Date(now||Date.now()),'America/Cuiaba','yyyy-MM-dd')});
    sampleTest={raw:params.sampleRga,normalized,length:normalized.length,matchesCandidate,catalogResolution:inspected};
   }
@@ -426,6 +501,7 @@ function f4MemberRga_(){
  }
 
  return {
+  DEFAULT_ACADEMIC_ID_DENOMINATION,normalizeAcademicIdConfig,formatAcademicIdLabel,resolveAcademicIdNomenclature,
   clean,foldText,isUfmtInstitution,normalizeCampusKey,normalizeEntrySemester,extractEntrySemester,parse,analyzeMask,masksOverlap,matchesMask,
   isEligibleForIngress,normalizeRgaCodeEntry,normalizePatternEntry,derivePatternsFromCourse,validateCatalogPatterns,
   courseSummary,collectCourses,inspect,testMask

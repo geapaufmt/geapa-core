@@ -102,7 +102,7 @@ function f4MemberEnrollmentCommands_(){
      if(inspected.course)N(inspected.course.id===facts.courseId,'COURSE_IDENTIFICATION_MISMATCH');
      derivedSemester=inspected.derivedEntrySemester||null;
     }else{
-     derivedSemester=f4MemberRga_().extractEntrySemester(old.registration.rga,null);
+     derivedSemester=f4MemberRga_().extractEntrySemester(old.registration.rga,null,{institution:completedCourse.institution||''});
     }
    }
   }

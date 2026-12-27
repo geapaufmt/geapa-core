@@ -2,7 +2,11 @@
 Object.assign(process.env,{GEAPA_RUNTIME:'EMULATOR',GEAPA_PILOT_MODE:'SHARED_DEV',GCLOUD_PROJECT:'demo-geapa-functions-local',FUNCTIONS_EMULATOR:'true',FIRESTORE_EMULATOR_HOST:'127.0.0.1:8187',FIREBASE_AUTH_EMULATOR_HOST:'127.0.0.1:9197'});
 const {test}=require('node:test'),a=require('assert/strict'),{Firestore}=require('@google-cloud/firestore'),{editGovernance}=require('../src/institutional-governance.cjs'),{PROJECT,DEMO,EXECUTOR,ROOT}=require('../src/environment.cjs'),{fixture}=require('./institutional-fixture.cjs'),crypto=require('crypto');
 test('minutes lifecycle, exact version and participant security',{skip:process.env.GEAPA_INSTITUTIONAL_EMULATOR_TEST!=='1'},async t=>{
- const db=new Firestore({projectId:DEMO}),ref=p=>db.doc((ROOT?ROOT+'/':'')+p),now=Date.now(),auth={verifyIdToken:async uid=>({uid,sub:uid,aud:DEMO,iss:'https://securetoken.google.com/'+DEMO,exp:Math.floor(Date.now()/1000)+3600,iat:Math.floor(now/1000),auth_time:Math.floor(now/1000)})},appCheck={verifyToken:async()=>({appId:'SYN_APP'})};
+ const emuHost=process.env.FIRESTORE_EMULATOR_HOST||'';
+ a(process.env.FUNCTIONS_EMULATOR==='true'&&/^(127\.0\.0\.1|localhost):\d+$/.test(emuHost)&&DEMO.startsWith('demo-'),'EMULATOR_ONLY_REQUIRED');
+ const databaseId=process.env.GEAPA_TEST_DATABASE||('test-minutes-'+crypto.randomUUID().slice(0,8));
+ a(databaseId==='(default)'||/^test-[a-z0-9-]+$/.test(databaseId));
+ const db=new Firestore({projectId:DEMO,databaseId}),ref=p=>db.doc((ROOT?ROOT+'/':'')+p),now=Date.now(),auth={verifyIdToken:async uid=>({uid,sub:uid,aud:DEMO,iss:'https://securetoken.google.com/'+DEMO,exp:Math.floor(Date.now()/1000)+3600,iat:Math.floor(now/1000),auth_time:Math.floor(now/1000)})},appCheck={verifyToken:async()=>({appId:'SYN_APP'})};
  const call=(uid,phase,request,hooks={})=>editGovernance({db,auth,appCheck,token:uid,appCheckToken:'synthetic',origin:'https://geapa-convergencia-dev.web.app',body:{action:'institutionalGovernance'+phase,request},hooks});
  const prepare=async(uid,input)=>(await call(uid,'Preview',{operationId:crypto.randomBytes(16).toString('hex'),input})).result.request;
  const doc=async()=>(await ref('institutionalGovernanceDrafts/current').get()).data();

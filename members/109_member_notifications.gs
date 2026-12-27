@@ -14,6 +14,9 @@ function f4MemberNotifications_(){
   VOLUNTARY_EXIT:['Desligamento voluntário registrado','A decisão humana sobre o desligamento foi registrada. Consulte a data de efeito e o histórico da solicitação no Portal.','/app/meu-vinculo'],
   VOLUNTARY_SUSPENSION:['Suspensão voluntária registrada','A decisão de suspensão temporária foi registrada. Consulte o período e o histórico no Portal.','/app/meu-vinculo'],
   VOLUNTARY_RETURN:['Retorno de suspensão registrado','O retorno da suspensão foi registrado no seu vínculo.','/app/meu-vinculo'],
+  PROFILE_CORRECTION_COMPLEMENT_REQUESTED:['Complemento solicitado em correção cadastral','A administração solicitou informações complementares na sua solicitação cadastral. Acesse Meu Perfil para responder.','/app/meu-perfil'],
+  PROFILE_CORRECTION_APPLIED:['Solicitação de correção cadastral deferida','Sua solicitação de correção cadastral foi analisada e aplicada. Consulte o histórico atualizado em Meu Perfil.','/app/meu-perfil'],
+  PROFILE_CORRECTION_REJECTED:['Solicitação de correção cadastral indeferida','A análise da sua solicitação cadastral foi registrada. Consulte o motivo público no histórico em Meu Perfil.','/app/meu-perfil'],
   SYNTHETIC_TEST:['Notificação de ensaio sintético','Evento sintético gerado para validação da Central de Notificações.','/app/minha-situacao'],
   SYSTEM_ANNOUNCEMENT:['Comunicado institucional','Aviso institucional do GEAPA aos membros.','/app/minha-situacao'],
   NORM_CONFERENCE_SUBMITTED:['Norma submetida à conferência','Uma atualização de instrumento normativo foi submetida à conferência administrativa da Diretoria.','/admin/gestao-institucional/norms'],
@@ -45,12 +48,15 @@ function f4MemberNotifications_(){
    if(!['APPROVE','RETURN','DENY','REQUEST_COMPLEMENT','CANCEL_ADMIN'].includes(r.payload.action))return null;
    return r.payload.requestKind==='SUSPENSAO_TEMPORARIA'&&['APPROVE','RETURN'].includes(r.payload.action)?r.payload.action==='RETURN'?'VOLUNTARY_RETURN':'VOLUNTARY_SUSPENSION':'VOLUNTARY_DECIDED';
   }
+  if(r.commandType==='members.profile.correct'&&r.payload?.operation==='CORRECTION_REQUEST'){
+   return {REQUEST_COMPLEMENT:'PROFILE_CORRECTION_COMPLEMENT_REQUESTED',APPLY:'PROFILE_CORRECTION_APPLIED',REJECT:'PROFILE_CORRECTION_REJECTED'}[r.payload.action]||null;
+  }
   return null;
  }
  function plan(get,r,changes){
   const kind=event(r,changes);if(!kind)return null;
   const configured=get('memberOperationalConfig/notifications');if(!configured||configured.enabled===false)return null;
-  const p=policy(get),request=changes.find(c=>c.path.startsWith('memberVoluntaryRequests/'))?.data;
+  const p=policy(get),request=changes.find(c=>c.path.startsWith('memberVoluntaryRequests/')||c.path.startsWith('memberProfileCorrections/'))?.data;
   return {schemaVersion:'member-notification-outbox-v1',operationId:r.operationId,commandType:r.commandType,kind:'MEMBERS_NOTIFICATION',event:kind,state:'PENDING',idempotencyKey:r.operationId,attempts:0,personId:r.target.personId,enrollmentId:r.target.enrollmentId||null,requestId:request?.id||null,policyRevision:p.revision,projectId:p.projectId,environment:p.environment,mode:p.mode,sourceDigest:r.digest};
  }
  function source(get,id){
@@ -184,7 +190,7 @@ function f4MemberNotifications_(){
   return v;
  }
  const capacity=100;
- const routes={'/app/minha-situacao':'minha-situacao','/app/meu-vinculo':'minha-situacao','/ingresso':'ingresso','/admin/membros':'admin-membros','/admin/atividades':'admin-atividades','/admin/gestao-institucional/norms':'institutional-norms','/admin/gestao-institucional/governance':'institutional-governance','/documentos':'normas','/normas':'normas'};
+ const routes={'/app/minha-situacao':'minha-situacao','/app/meu-vinculo':'minha-situacao','/app/meu-perfil':'meu-perfil','/ingresso':'ingresso','/admin/membros':'admin-membros','/admin/atividades':'admin-atividades','/admin/gestao-institucional/norms':'institutional-norms','/admin/gestao-institucional/governance':'institutional-governance','/documentos':'normas','/normas':'normas'};
  function destination(value){const target=Object.hasOwn(routes,value)?routes[value]:value;return Object.values(routes).includes(target)?target:null;}
  function inbox(get,personId){
   const ix=index(get('memberNotificationIndexes/'+personId),personId);

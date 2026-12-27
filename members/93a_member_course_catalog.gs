@@ -4,7 +4,7 @@ function f4MemberCourseCatalogCommands_() {
   const C = f4Core_(), F = f4Firestore_(), N = f4MemberAuthzContracts_().need, Rga = f4MemberRga_();
   const COURSE_INDEX_PATH = 'institutionalCourseIndex/current';
   const TYPE = 'members.courseCatalog.manage';
-  const ACTIONS = ['COURSE_UPSERT', 'COURSE_SET_ELIGIBILITY', 'COURSE_SET_PRIMARY', 'COURSE_DEACTIVATE'];
+  const ACTIONS = ['COURSE_UPSERT', 'COURSE_SET_ELIGIBILITY', 'COURSE_SET_PRIMARY', 'COURSE_DEACTIVATE', 'INSTITUTION_UPSERT'];
   const ALLOWED_ROLES = new Set(['DIRETOR_ADMINISTRATIVO', 'PRESIDENTE', 'VICE_PRESIDENTE']);
   const Cal = typeof f4ActivitiesDate_ === 'function'
     ? f4ActivitiesDate_()
@@ -141,6 +141,52 @@ function f4MemberCourseCatalogCommands_() {
     const writes = [];
     let targetId = '', basis = '', beforeSnapshot = null, afterSnapshot = null;
 
+    if (input.action === 'INSTITUTION_UPSERT') {
+      C.exact(input, ['action', 'expectedIndexRevision', 'institution', 'basis']);
+      N(C.rev(input.expectedIndexRevision) && input.expectedIndexRevision === (cIdx.revision || 0), 'REVISION_CONFLICT');
+      const rawInst = input.institution;
+      N(rawInst && typeof rawInst === 'object' && !Array.isArray(rawInst), 'COMMAND_PAYLOAD_INVALID');
+      C.exact(rawInst, [
+        'id', 'name',
+        ...(Object.hasOwn(rawInst, 'academicIdDenomination') ? ['academicIdDenomination'] : []),
+        ...(Object.hasOwn(rawInst, 'academicIdAcronym') ? ['academicIdAcronym'] : []),
+        ...(Object.hasOwn(rawInst, 'active') ? ['active'] : [])
+      ]);
+      N(C.id(rawInst.id), 'COMMAND_PAYLOAD_INVALID');
+      const idCfg = Rga.normalizeAcademicIdConfig(rawInst);
+      const prevInsts = (cIdx.institutions && typeof cIdx.institutions === 'object' && !Array.isArray(cIdx.institutions)) ? { ...cIdx.institutions } : {};
+      const oldInst = Object.hasOwn(prevInsts, rawInst.id) ? prevInsts[rawInst.id] : null;
+      basis = cleanText(input.basis || '', 1000, 10);
+      const nextInst = {
+        id: rawInst.id,
+        name: cleanText(rawInst.name, 160, 2),
+        academicIdDenomination: idCfg.academicIdDenomination,
+        academicIdAcronym: idCfg.academicIdAcronym,
+        active: rawInst.active !== false,
+        updatedAt: now
+      };
+      prevInsts[rawInst.id] = nextInst;
+      const nextIdx = {
+        schemaVersion: 'institutional-course-index-v1',
+        revision: (cIdx.revision || 0) + 1,
+        courseIds: Array.isArray(cIdx.courseIds) ? cIdx.courseIds.slice() : reg.courseIds.slice(),
+        ...(cIdx.primaryCourseId !== undefined ? { primaryCourseId: cIdx.primaryCourseId } : {}),
+        institutions: prevInsts,
+        updatedAt: now
+      };
+      writes.push({ path: COURSE_INDEX_PATH, data: nextIdx });
+      return {
+        targetId: rawInst.id,
+        basis,
+        beforeSnapshot: oldInst,
+        afterSnapshot: nextInst,
+        beforeRevision: cIdx.revision || 0,
+        afterRevision: nextIdx.revision,
+        baseHash: hash({ cIdx, target: oldInst }),
+        writes
+      };
+    }
+
     if (input.action === 'COURSE_UPSERT') {
       C.exact(input, ['action', 'expectedCourseRevision', 'expectedPolicyRevision', 'course', ...(Object.hasOwn(input, 'basis') ? ['basis'] : [])]);
       N(C.rev(input.expectedCourseRevision) && C.rev(input.expectedPolicyRevision) && input.expectedPolicyRevision === reg.revision, 'REVISION_CONFLICT');
@@ -148,6 +194,9 @@ function f4MemberCourseCatalogCommands_() {
       N(raw && typeof raw === 'object' && !Array.isArray(raw), 'COMMAND_PAYLOAD_INVALID');
       C.exact(raw, [
         'id', 'name', 'shortName', 'institution', 'campus', 'academicUnit', 'level',
+        ...(Object.hasOwn(raw, 'institutionId') ? ['institutionId'] : []),
+        ...(Object.hasOwn(raw, 'academicIdDenomination') ? ['academicIdDenomination'] : []),
+        ...(Object.hasOwn(raw, 'academicIdAcronym') ? ['academicIdAcronym'] : []),
         ...(Object.hasOwn(raw, 'patterns') ? ['patterns'] : []),
         ...(Object.hasOwn(raw, 'rgaCodes') ? ['rgaCodes'] : []),
         ...(Object.hasOwn(raw, 'supportsDocumentaryIdentification') ? ['supportsDocumentaryIdentification'] : []),
@@ -157,6 +206,18 @@ function f4MemberCourseCatalogCommands_() {
       const old = get('memberCourseCatalog/' + raw.id);
       N((old?.revision || 0) === input.expectedCourseRevision, 'REVISION_CONFLICT');
       const inst = cleanText(raw.institution, 120, 1), camp = cleanText(raw.campus, 120, 0);
+      const institutionId = Object.hasOwn(raw, 'institutionId')
+        ? (raw.institutionId === null || raw.institutionId === '' ? null : (N(C.id(raw.institutionId), 'COMMAND_PAYLOAD_INVALID'), raw.institutionId))
+        : (old?.institutionId || null);
+      const idCfg = (Object.hasOwn(raw, 'academicIdDenomination') || Object.hasOwn(raw, 'academicIdAcronym'))
+        ? Rga.normalizeAcademicIdConfig({
+            academicIdDenomination: Object.hasOwn(raw, 'academicIdDenomination') ? raw.academicIdDenomination : old?.academicIdDenomination,
+            academicIdAcronym: Object.hasOwn(raw, 'academicIdAcronym') ? raw.academicIdAcronym : old?.academicIdAcronym
+          })
+        : {
+            academicIdDenomination: old?.academicIdDenomination ?? null,
+            academicIdAcronym: old?.academicIdAcronym ?? null
+          };
       const oldPatterns = old ? Rga.derivePatternsFromCourse(old) : [];
       let patterns = [];
       if (Array.isArray(raw.patterns)) {
@@ -204,6 +265,9 @@ function f4MemberCourseCatalogCommands_() {
         name: cleanText(raw.name, 160, 2),
         shortName: cleanText(raw.shortName || '', 60, 0),
         institution: inst,
+        ...(institutionId ? { institutionId } : {}),
+        ...(idCfg.academicIdDenomination !== null ? { academicIdDenomination: idCfg.academicIdDenomination } : {}),
+        ...(idCfg.academicIdAcronym !== null ? { academicIdAcronym: idCfg.academicIdAcronym } : {}),
         campus: camp,
         academicUnit: cleanText(raw.academicUnit || '', 160, 0),
         level: cleanText(raw.level || 'GRADUACAO', 40, 1),
@@ -249,7 +313,7 @@ function f4MemberCourseCatalogCommands_() {
       }
       const nextIndexIds = [...new Set([...cIdx.courseIds, raw.id])].sort();
       const nextPrimaryCourseId = isPrimary ? raw.id : (courseList.find(c => c.id !== raw.id && c.isPrimaryAffiliation === true)?.id || cIdx.primaryCourseId || null);
-      writes.push({ path: COURSE_INDEX_PATH, data: { schemaVersion: 'institutional-course-index-v1', revision: (cIdx.revision || 0) + 1, courseIds: nextIndexIds, primaryCourseId: nextPrimaryCourseId, updatedAt: now } });
+      writes.push({ path: COURSE_INDEX_PATH, data: { schemaVersion: 'institutional-course-index-v1', revision: (cIdx.revision || 0) + 1, courseIds: nextIndexIds, primaryCourseId: nextPrimaryCourseId, ...(cIdx.institutions ? { institutions: cIdx.institutions } : {}), updatedAt: now } });
     } else {
       C.exact(input, ['action', 'courseId', 'expectedCourseRevision', 'expectedPolicyRevision', ...(input.action === 'COURSE_SET_ELIGIBILITY' ? ['eligibleForIngress'] : []), 'basis']);
       N(C.id(input.courseId) && C.rev(input.expectedCourseRevision) && C.rev(input.expectedPolicyRevision) && input.expectedPolicyRevision === reg.revision, 'REVISION_CONFLICT');
@@ -276,7 +340,7 @@ function f4MemberCourseCatalogCommands_() {
             writes.push({ path: 'memberCourseCatalog/' + other.id, data: { ...other, revision: (other.revision || 1) + 1, isPrimaryAffiliation: false, updatedAt: now, updatedByPersonId: access.personId } });
           }
         }
-        writes.push({ path: COURSE_INDEX_PATH, data: { schemaVersion: 'institutional-course-index-v1', revision: (cIdx.revision || 0) + 1, courseIds: [...new Set([...cIdx.courseIds, old.id])].sort(), primaryCourseId: old.id, updatedAt: now } });
+        writes.push({ path: COURSE_INDEX_PATH, data: { schemaVersion: 'institutional-course-index-v1', revision: (cIdx.revision || 0) + 1, courseIds: [...new Set([...cIdx.courseIds, old.id])].sort(), primaryCourseId: old.id, ...(cIdx.institutions ? { institutions: cIdx.institutions } : {}), updatedAt: now } });
       } else {
         N(old.active === true, 'DOMAIN_STATE_INVALID');
         N(old.isPrimaryAffiliation !== true, 'COURSE_PRIMARY_REQUIRED');
@@ -304,7 +368,7 @@ function f4MemberCourseCatalogCommands_() {
       afterSnapshot = nextCourse;
       writes.push({ path: 'memberCourseCatalog/' + old.id, data: nextCourse });
       if (!cIdx.courseIds.includes(old.id)) {
-        writes.push({ path: COURSE_INDEX_PATH, data: { schemaVersion: 'institutional-course-index-v1', revision: (cIdx.revision || 0) + 1, courseIds: [...cIdx.courseIds, old.id].sort(), updatedAt: now } });
+        writes.push({ path: COURSE_INDEX_PATH, data: { schemaVersion: 'institutional-course-index-v1', revision: (cIdx.revision || 0) + 1, courseIds: [...cIdx.courseIds, old.id].sort(), ...(cIdx.institutions ? { institutions: cIdx.institutions } : {}), updatedAt: now } });
       }
     }
 
@@ -405,12 +469,23 @@ function f4MemberCourseCatalogCommands_() {
     N(perms.canManageCourses, 'AUTHORIZATION_DENIED');
     const reg = get('memberOperationalConfig/registration') || { courseIds: [], revision: 0 };
     const allCourses = Rga.collectCourses(get, queryFn, reg);
-    const courses = allCourses.map(c => ({
+    const cIdx = get(COURSE_INDEX_PATH) || { revision: 0, institutions: {} };
+    const institutions = (cIdx.institutions && typeof cIdx.institutions === 'object' && !Array.isArray(cIdx.institutions))
+      ? Object.values(cIdx.institutions).filter(x => x && C.id(x.id)).sort((a, b) => (a.name || '').localeCompare(b.name || '', 'pt-BR'))
+      : [];
+    const courses = allCourses.map(c => {
+      const academicIdMeta = Rga.resolveAcademicIdNomenclature(get, { course: c });
+      return {
       id: c.id,
       revision: c.revision || 1,
       name: c.name,
       shortName: c.shortName || '',
       institution: c.institution || '',
+      institutionId: c.institutionId || null,
+      academicIdDenomination: c.academicIdDenomination || null,
+      academicIdAcronym: c.academicIdAcronym || null,
+      academicIdLabel: academicIdMeta.label,
+      academicIdMeta,
       campus: c.campus || '',
       academicUnit: c.academicUnit || '',
       level: c.level || 'GRADUACAO',
@@ -433,7 +508,8 @@ function f4MemberCourseCatalogCommands_() {
       notes: c.notes || '',
       updatedAt: c.updatedAt || null,
       history: Array.isArray(c.history) ? c.history.slice(-15).reverse() : []
-    }));
+      };
+    });
     const overlapWarnings = [];
     for (const c of allCourses.filter(x => x.active !== false)) {
       try { overlapWarnings.push(...Rga.validateCatalogPatterns(allCourses, c.id, Rga.derivePatternsFromCourse(c))); } catch {}
@@ -441,7 +517,10 @@ function f4MemberCourseCatalogCommands_() {
     return {
       schemaVersion: 'member-course-catalog-view-v1',
       policyRevision: reg.revision || 0,
+      indexRevision: cIdx.revision || 0,
+      institutions,
       courses,
+      defaultAcademicIdLabel: Rga.DEFAULT_ACADEMIC_ID_DENOMINATION,
       primaryCourseId: courses.find(c => c.isPrimaryAffiliation)?.id || null,
       documentaryInstitutions: Array.isArray(reg.documentaryInstitutions) ? reg.documentaryInstitutions : [],
       maskSyntaxHelp: {
