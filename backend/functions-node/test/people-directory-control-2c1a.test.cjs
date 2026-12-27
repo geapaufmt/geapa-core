@@ -238,8 +238,10 @@ test('2C.1-A: COMPARE mode keeps legacy as sole decision maker and isolates prop
   const cmpErr = h.run('(x)=>f4PeopleDirectory_({config:nodeConfig,identity:{uid:"CF_ADMIN",expiresAt:x.now+60000},clock:()=>x.now}).compare(x.inp)', {
     now: h.now, inp: { route: '/admin/pessoas', targetState: 'MEMBRO_EFETIVO', targetInStaticList: false }
   });
-  // Missing catalog triggers normal fail-closed ACCESS_REVOKED -> classified NORMAL_DENIAL, never breaks LEGACY
-  a.equal(cmpErr.outcomeKind, 'NORMAL_DENIAL');
+  // Missing catalog triggers CONFIG_OR_EXECUTION_ERROR with CONTROL_OR_CATALOG_INVALID, never breaks LEGACY
+  a.equal(cmpErr.outcomeKind, 'CONFIG_OR_EXECUTION_ERROR');
+  a.equal(cmpErr.divergenceClass, 'EVALUATION_ERROR');
+  a.equal(cmpErr.errorCode, 'CONTROL_OR_CATALOG_INVALID');
   a.equal(cmpErr.realAccessUnaffected, true);
 
   // Also test COMPARE with valid catalog on static EGRESSO target (Decision 15 diff) and active target (MATCH)
@@ -889,6 +891,271 @@ test('2C.1-A Fix 1 (P1 #5068503868): readAct fails closed when peopleDirectoryCo
         `Expected ACCESS_REVOKED when flipping ${initialMode} -> SECTORAL`
       );
       a.equal(flipped, true);
+    }
+  } finally {
+    for (const [k, v] of Object.entries(prevEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+});
+
+test('2C.1-A Telemetry: closed lists, anti-reidentification, requests/groups/targets split, retry dedup, UNEXPECTED_GAIN/FIELD_GAIN, log-failure isolation, and PROD suppression', async () => {
+  const { buildDirectoryCompareTelemetry, safeDirectoryCompare } = require('../src/directory-compare-telemetry.cjs');
+
+  // 1. Sanitizer drops PII, role keys, target categories, free text, and unknown enum values
+  const built = buildDirectoryCompareTelemetry('/admin/pessoas', {
+    finalDirectoryControl: { mode: 'COMPARE', revision: 7, catalogVersionId: 'CAT_SYN' },
+    finalDirectoryCompare: [
+      { route: '/admin/pessoas', actorRoleKey: 'DIRETOR_ADMINISTRATIVO', targetCategory: 'MEMBRO_EFETIVO', targetOrigin: 'DYNAMIC', targetCount: 4, outcomeKind: 'COMPARED', divergenceClass: 'MATCH', idPessoa: 'PES_SECRET_1', uid: 'UID_SECRET', rga: '2025000001' },
+      { route: '/admin/pessoas', actorRoleKey: 'DIRETOR_ADMINISTRATIVO', targetCategory: 'EGRESSO', targetOrigin: 'STATIC_ONLY', targetCount: 2, outcomeKind: 'COMPARED', divergenceClass: 'INTENDED_DECISION_15', justification: 'texto livre' },
+      { route: '/admin/pessoas', actorRoleKey: 'PRESIDENTE', targetCategory: 'EGRESSO', targetOrigin: 'DYNAMIC', targetCount: 1, outcomeKind: 'COMPARED', divergenceClass: 'UNEXPECTED_GAIN' },
+      { route: '/admin/pessoas', actorRoleKey: 'PRESIDENTE', targetCategory: 'MEMBRO_EFETIVO', targetOrigin: 'DYNAMIC', targetCount: 1, outcomeKind: 'COMPARED', divergenceClass: 'UNEXPECTED_FIELD_GAIN' }
+    ],
+    finalDirectoryCompareCapped: false,
+    finalDirectoryCompareFailed: false
+  });
+  a.equal(built.schemaVersion, 'directory-compare-telemetry-v1');
+  a.equal(built.operation, 'LIST');
+  a.equal(built.controlRevision, 7);
+  a.equal(built.catalogVersionPresent, true);
+  a.equal(built.requests, 1);
+  a.equal(built.evaluatedGroups, 4);
+  a.equal(built.processedTargets, 8);
+  a.equal(built.scope, 'PRE_FILTER_COHORT');
+  a.equal(built.collectionStatus, 'COLLECTED');
+  a.deepEqual(built.outcomeCounts, { COMPARED: 4 });
+  a.deepEqual(built.divergenceCounts, { MATCH: 1, INTENDED_DECISION_15: 1, UNEXPECTED_GAIN: 1, UNEXPECTED_FIELD_GAIN: 1 });
+  a.deepEqual(built.targetDivergenceCounts, { MATCH: 4, INTENDED_DECISION_15: 2, UNEXPECTED_GAIN: 1, UNEXPECTED_FIELD_GAIN: 1 });
+  const rawJson = JSON.stringify(built);
+  for (const forbidden of ['PES_SECRET_1', 'UID_SECRET', '2025000001', 'DIRETOR_ADMINISTRATIVO', 'PRESIDENTE', 'MEMBRO_EFETIVO', 'EGRESSO', 'STATIC_ONLY', 'texto livre', 'actorRoleKey', 'targetCategory']) {
+    a.equal(rawJson.includes(forbidden), false, 'Forbidden token leaked into telemetry: ' + forbidden);
+  }
+  a.equal(safeDirectoryCompare({ ...built, requests: 2 }), null);
+  a.equal(safeDirectoryCompare({ ...built, operation: 'FREE_TEXT' }), null);
+
+  // Empty compare collection MUST fail loudly as COLLECTION_FAILED (never treated as equivalence)
+  const emptyFail = buildDirectoryCompareTelemetry('/admin/pessoas/detalhe', {
+    finalDirectoryControl: { mode: 'COMPARE', revision: 7, catalogVersionId: 'CAT_SYN' },
+    finalDirectoryCompare: [],
+    finalDirectoryCompareCapped: false,
+    finalDirectoryCompareFailed: false
+  });
+  a.equal(emptyFail.collectionStatus, 'COLLECTION_FAILED');
+  a.deepEqual(emptyFail.outcomeCounts, { COLLECTION_ERROR: 1 });
+  a.deepEqual(emptyFail.technicalErrorCodes, ['COMPARE_COLLECTION_ERROR']);
+
+  // 2. Real handler -> readAct -> domain-port -> compareSink -> onResolvedRound with 2 transaction retries (deduped to 1 request)
+  const prevEnv = {
+    GEAPA_RUNTIME: process.env.GEAPA_RUNTIME,
+    GEAPA_PILOT_MODE: process.env.GEAPA_PILOT_MODE,
+    GCLOUD_PROJECT: process.env.GCLOUD_PROJECT,
+    FUNCTIONS_EMULATOR: process.env.FUNCTIONS_EMULATOR,
+    FIRESTORE_EMULATOR_HOST: process.env.FIRESTORE_EMULATOR_HOST,
+    FIREBASE_AUTH_EMULATOR_HOST: process.env.FIREBASE_AUTH_EMULATOR_HOST
+  };
+  Object.assign(process.env, {
+    GEAPA_RUNTIME: 'EMULATOR',
+    GEAPA_PILOT_MODE: 'SHARED_DEV',
+    GCLOUD_PROJECT: 'demo-geapa-functions-local',
+    FUNCTIONS_EMULATOR: 'true',
+    FIRESTORE_EMULATOR_HOST: '127.0.0.1:8187',
+    FIREBASE_AUTH_EMULATOR_HOST: '127.0.0.1:9197'
+  });
+  try {
+    const { handler, ORIGIN } = require('../src/http.cjs');
+    const { readAct } = require('../src/act-readers.cjs');
+    const { CONTROL: PRC_CONTROL } = require('../src/projection-recovery.cjs');
+    const { PROJECT, ROOT, fence } = require('../src/environment.cjs');
+
+    const f = seed();
+    const docs = Object.fromEntries(Object.entries(f.docs).map(([k, v]) => [k, decode({ mapValue: v })]));
+    for (const k of Object.keys(docs)) if (k.startsWith('coreDevAdmins/')) delete docs[k];
+    const nowMs = Date.now();
+    const nowSec = Math.floor(nowMs / 1000);
+    const issuedAt = Timestamp.fromMillis(nowMs - 86400000);
+    const expiresAt = Timestamp.fromMillis(nowMs + 86400000 * 90);
+    setupActor(docs, nowMs, issuedAt, expiresAt, 'DIRETOR_ADMINISTRATIVO');
+    docs['memberAuthzPolicies/DIR_ADMIN_LEG'] = {
+      schemaVersion: 'member-authz-policy-v13', id: 'DIR_ADMIN_LEG', revision: 1, active: true,
+      origin: 'F4_M621_INSTITUTIONAL', approvalRef: 'SYN', issuedAt, expiresAt,
+      proofKind: 'ROLE', capabilities: ['PEOPLE_DIRECTORY_READ'],
+      actorSelector: { kind: 'ROLE', roleKey: 'DIRETOR_ADMINISTRATIVO', group: 'DIRETORIA', actorScope: 'ADMINISTRACAO' },
+      targets: { ownPerson: false, allowedTargetScopes: [], allowedBoards: [], allowedRoles: [], allowedPersons: [], allowedResources: [], commandScopes: ['PEOPLE_DIRECTORY_CURRENT_MEMBERS'] },
+      fieldMasks: { PEOPLE_DIRECTORY_READ: ['idPessoa', 'displayLabel', 'state', 'categories', 'functions', 'relations', 'history'] }
+    };
+    docs['memberOperationalConfig/portal'].policyIds = ['DIR_ADMIN_LEG'];
+    docs[PRC_CONTROL] = {
+      schemaVersion: 'activity-projection-recovery-v1', projectId: PROJECT, namespace: ROOT,
+      mode: 'DEV_READERS_OPERATIONAL', revision: 1, enabled: true, browserEnabled: true,
+      startsAt: nowMs - 60000, expiresAt: nowMs + 3600000, actorUids: ['CF_ADMIN'],
+      appCheck: { mode: 'REQUIRED', appIds: ['SYN_APP'] }, readModelCommands: [],
+      policyIds: ['DIR_ADMIN_LEG'], specializedReaders: { enabled: true, actorUids: ['CF_ADMIN'], routes: ['/admin/pessoas', '/admin/pessoas/detalhe'] }
+    };
+    const catHarness = makeUnitHarness();
+    docs['institutionalRoleCompetencyCatalogs/ROLE_CATALOG_2C1A_V1'] = catHarness.run(
+      '(x)=>f4RoleCompetencyCatalog_().proposedReferenceCatalog(x)',
+      { includeP7a: false, issuedAt: nowMs - 86400000, expiresAt: nowMs + 86400000 * 90 }
+    );
+    docs['peopleDirectoryControl/current'] = {
+      schemaVersion: 'people-directory-control-v1', projectId: PROJECT, revision: 3, enabled: true, browserEnabled: true,
+      mode: 'COMPARE', approvalRef: 'SYN_CMP', appCheck: { mode: 'REQUIRED', appIds: ['SYN_APP'] },
+      issuedAt, expiresAt, catalogVersionId: 'ROLE_CATALOG_2C1A_V1', policyIdsByRole: null,
+      p7aEnabled: false, historicalMinimumEnabled: false, updatedAt: Timestamp.fromMillis(nowMs)
+    };
+
+    const cloneDoc = v => (v === undefined ? undefined : decode(encode(v)));
+    const stamp = new Map();
+    let seq = 1, txAttempts = 0;
+    const getStamp = p => { if (!stamp.has(p)) stamp.set(p, Timestamp.fromMillis(1700000000000 + seq++)); return stamp.get(p); };
+    const stripRoot = p => (ROOT && p.startsWith(ROOT + '/') ? p.slice(ROOT.length + 1) : p);
+    const snap = p => {
+      const k = stripRoot(p);
+      const v = docs[k];
+      return { id: k.split('/').pop(), exists: v !== undefined, ref: { path: p }, updateTime: getStamp(k), data: () => (v === undefined ? undefined : cloneDoc(v)) };
+    };
+    const makeQuery = (collection, wheres = [], limitVal = 500) => ({
+      where(field, op, value) { return makeQuery(collection, [...wheres, { field, op, value }], limitVal); },
+      orderBy() { return makeQuery(collection, wheres, limitVal); },
+      startAfter() { return makeQuery(collection, wheres, limitVal); },
+      limit(n) { return makeQuery(collection, wheres, n); },
+      async get() {
+        const prefix = stripRoot(collection) + '/';
+        const rows = Object.entries(docs)
+          .filter(([k, v]) => k.startsWith(prefix) && !k.slice(prefix.length).includes('/') && v && wheres.every(w => (w.op === '==' || w.op === 'EQUAL') ? v[w.field] === w.value : true))
+          .slice(0, limitVal)
+          .map(([k]) => snap((ROOT ? ROOT + '/' : '') + k));
+        return { docs: rows, empty: rows.length === 0, size: rows.length };
+      }
+    });
+    const db = {
+      projectId: fence().projectId,
+      collection: name => makeQuery(name),
+      doc: p => ({ path: p, async get() { return snap(p); } }),
+      async getAll(...refs) { return refs.map(r => snap(r.path)); },
+      async runTransaction(fn) {
+        const tx = {
+          async get(target) { return target && typeof target.get === 'function' && !target.path ? target.get() : snap(target.path); },
+          async getAll(...refs) { return refs.map(r => snap(r.path)); },
+          set() { throw new Error('READ_ONLY'); },
+          delete() { throw new Error('READ_ONLY'); }
+        };
+        // Simulate Firestore transaction contention: execute fn twice and return second attempt
+        txAttempts++;
+        await fn(tx);
+        txAttempts++;
+        return fn(tx);
+      }
+    };
+    const auth = { async verifyIdToken() { return { uid: 'CF_ADMIN', sub: 'CF_ADMIN', aud: fence().projectId, iss: 'https://securetoken.google.com/' + fence().projectId, exp: nowSec + 3600, iat: nowSec - 10, auth_time: nowSec - 10 }; } };
+    const appCheck = { async verifyToken() { return { appId: 'SYN_APP' }; } };
+    const invoke = async ({ body, logFn, hooks = {} }) => {
+      const logs = [];
+      let statusCode = 200, jsonBody = null;
+      const res = {
+        set() { return this; },
+        status(s) { statusCode = s; return this; },
+        json(b) { jsonBody = b; return this; },
+        send(b) { jsonBody = b; return this; }
+      };
+      const req = {
+        method: 'POST',
+        headers: { origin: ORIGIN, 'content-type': 'application/json', authorization: 'Bearer tok', 'x-firebase-appcheck': 'ac' },
+        body
+      };
+      const hFn = handler({
+        runtime: async () => ({ db, auth, appCheck }),
+        execute: opts => readAct({ ...opts, hooks }),
+        actions: ['actRead'],
+        log: logFn || (line => logs.push(JSON.parse(line)))
+      });
+      await hFn(req, res);
+      return { statusCode, jsonBody, logs };
+    };
+
+    // Retry dedup: even with 2 internal transaction attempts, emitted telemetry has requests:1 and evaluatedGroups:1
+    const rRetry = await invoke({ body: { action: 'actRead', request: { route: '/admin/pessoas/detalhe', params: { personId: 'PES-000001' } } } });
+    a.equal(rRetry.statusCode, 200);
+    a.equal(txAttempts, 2);
+    a.equal(Object.hasOwn(rRetry.jsonBody.result, 'directoryCompare'), false);
+    a.equal(rRetry.logs.length, 1);
+    a.equal(rRetry.logs[0].directoryCompare.requests, 1);
+    a.equal(rRetry.logs[0].directoryCompare.evaluatedGroups, 1);
+    a.equal(rRetry.logs[0].directoryCompare.processedTargets, 1);
+    a.equal(rRetry.logs[0].directoryCompare.collectionStatus, 'COLLECTED');
+
+    // Throwing log sink must NEVER alter HTTP 200 response
+    const rSinkFail = await invoke({
+      body: { action: 'actRead', request: { route: '/admin/pessoas/detalhe', params: { personId: 'PES-000001' } } },
+      logFn: () => { throw new Error('SINK_BOOM'); }
+    });
+    a.equal(rSinkFail.statusCode, 200);
+    a.equal(rSinkFail.jsonBody.result.ok, true);
+
+    // Emulator-only domain hook proves UNEXPECTED_GAIN and UNEXPECTED_FIELD_GAIN propagate through real handler pipeline
+    const rGain = await invoke({
+      body: { action: 'actRead', request: { route: '/admin/pessoas/detalhe', params: { personId: 'PES-000001' } } },
+      hooks: {
+        configureDomain(domain) {
+          domain.run('()=>{const orig=f4PeopleDirectoryControl_;f4PeopleDirectoryControl_=()=>{const base=orig();return {...base,compareAccess:(get,cfg,id,now,leg,ctrl,opts)=>base.compareAccess(get,cfg,id,now,leg,ctrl,{...opts,proposedOverride:{allowed:true,fields:["idPessoa","displayLabel","state","categories","functions","relations","history","cpf"]}})};};}');
+        }
+      }
+    });
+    a.equal(rGain.statusCode, 200);
+    a.equal(rGain.logs[0].directoryCompare.divergenceCounts.UNEXPECTED_FIELD_GAIN, 1);
+    a.equal(Object.hasOwn(rGain.jsonBody.result, 'directoryCompare'), false);
+
+    // Also prove PROD suppression in http.cjs (real PROD fence, HTTP 200, ZERO directoryCompare emitted)
+    const httpPath = require.resolve('../src/http.cjs');
+    const envPath = require.resolve('../src/environment.cjs');
+    const profilePath = require.resolve('../src/runtime-profile.cjs');
+    const savedHttp = require.cache[httpPath];
+    const savedEnv = require.cache[envPath];
+    const savedProfile = require.cache[profilePath];
+    const savedVars = {
+      GEAPA_TARGET_ENVIRONMENT: process.env.GEAPA_TARGET_ENVIRONMENT,
+      GEAPA_RUNTIME: process.env.GEAPA_RUNTIME,
+      GEAPA_PILOT_MODE: process.env.GEAPA_PILOT_MODE,
+      GCLOUD_PROJECT: process.env.GCLOUD_PROJECT,
+      FUNCTIONS_EMULATOR: process.env.FUNCTIONS_EMULATOR,
+      FIRESTORE_EMULATOR_HOST: process.env.FIRESTORE_EMULATOR_HOST,
+      FIREBASE_AUTH_EMULATOR_HOST: process.env.FIREBASE_AUTH_EMULATOR_HOST,
+      K_SERVICE: process.env.K_SERVICE,
+      K_REVISION: process.env.K_REVISION
+    };
+    try {
+      process.env.GEAPA_TARGET_ENVIRONMENT = 'PROD';
+      process.env.GEAPA_RUNTIME = 'PROD';
+      delete process.env.GEAPA_PILOT_MODE;
+      process.env.GCLOUD_PROJECT = 'portal-geapa';
+      delete process.env.FUNCTIONS_EMULATOR;
+      delete process.env.FIRESTORE_EMULATOR_HOST;
+      delete process.env.FIREBASE_AUTH_EMULATOR_HOST;
+      process.env.K_SERVICE = 'geapacommand';
+      process.env.K_REVISION = 'geapacommand-00001-syn';
+      delete require.cache[profilePath];
+      delete require.cache[envPath];
+      delete require.cache[httpPath];
+      const { handler: prodHandler, ORIGIN: prodOrigin } = require('../src/http.cjs');
+      const prodLogs = [];
+      let prodStatus = 200;
+      const prodRes = { set() { return this; }, status(s) { prodStatus = s; return this; }, json() { return this; }, send() { return this; } };
+      await prodHandler({
+        runtime: async () => ({}),
+        execute: async opts => { opts.telemetry.route = '/admin/pessoas'; opts.telemetry.directoryCompare = built; return { route: '/admin/pessoas', result: { ok: true }, metrics: {} }; },
+        actions: ['actRead'],
+        log: line => prodLogs.push(JSON.parse(line))
+      })({ method: 'POST', headers: { origin: prodOrigin, 'content-type': 'application/json', authorization: 'Bearer tok' }, body: { action: 'actRead', request: { route: '/admin/pessoas', params: {} } } }, prodRes);
+      a.equal(prodStatus, 200);
+      a.equal(Object.hasOwn(prodLogs[0], 'directoryCompare'), false);
+    } finally {
+      for (const [k, v] of Object.entries(savedVars)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+      require.cache[profilePath] = savedProfile;
+      require.cache[envPath] = savedEnv;
+      require.cache[httpPath] = savedHttp;
     }
   } finally {
     for (const [k, v] of Object.entries(prevEnv)) {

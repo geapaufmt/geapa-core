@@ -49,7 +49,7 @@ class Store {
  async evaluate(fn,native){
   const s={native,preparationAt:Date.now(),cache:new Map(),queries:new Map(),pendingQueries:new Map(),missing:new Set(),touched:new Set(),writes:[]};this.active=s;
   try{for(let round=0;round<120;round++){
-   this.metrics.discoveryRounds++;s.missing.clear();s.pendingQueries.clear();s.touched.clear();s.writes=[];let value,error;
+   this.metrics.discoveryRounds++;s.missing.clear();s.pendingQueries.clear();s.touched.clear();s.writes=[];s.directoryCompare=[];s.directoryCompareCapped=false;s.directoryCompareFailed=false;let value,error;
    const evalStart=performance.now(),cpuBefore=process.cpuUsage();
    try{this.guard();value=fn();if(value&&typeof value.then==='function')fail('ASYNC_DOMAIN_CALLBACK');}catch(e){error=e;}finally{const cpuDiff=process.cpuUsage(cpuBefore);this.metrics.domainEvaluationMs+=performance.now()-evalStart;this.metrics.domainCpuMs+=(cpuDiff.user+cpuDiff.system)/1000;}
    if(this.discoveryDiagnostics){
@@ -84,7 +84,7 @@ class Store {
    if(s.missing.size){const paths=[...s.missing].filter(p=>!s.cache.has(p));if(s.cache.size+paths.length>this.maxCacheDocs)fail('SCOPE_TOO_LARGE');for(let i=0;i<paths.length;i+=180){const part=paths.slice(i,i+180);this.metrics.reads+=part.length;const docs=await this.measure(()=> (native||this.db).getAll(...part.map(p=>this.ref(p))));for(let j=0;j<part.length;j++){const d=docs[j],data=d.exists?d.data():undefined;s.cache.set(part[j],{exists:d.exists,encoded:d.exists?encode(data):null,stamp:d.exists?encode(d.updateTime).timestampValue:null,revision:data?.revision??data?.sourceRevision??null});}}continue;}
    if(s.cache.size>this.maxCacheDocs)fail('SCOPE_TOO_LARGE');
    if(s.pendingQueries.size)continue;
-   if(error)throw error;
+   if(error){this.onResolvedRound?.(s);throw error;}
    if(native){
     const unread=[...new Set(s.writes.map(w=>w.path))].filter(path=>!s.cache.has(path));
     if(unread.length){for(let i=0;i<unread.length;i+=180){const paths=unread.slice(i,i+180),docs=await this.measure(()=>native.getAll(...paths.map(path=>this.ref(path))));this.metrics.reads+=paths.length;docs.forEach((d,j)=>s.cache.set(paths[j],{exists:d.exists,encoded:d.exists?encode(d.data()):null,stamp:d.exists?encode(d.updateTime).timestampValue:null,revision:d.data()?.revision??null}));}continue;}
@@ -103,6 +103,7 @@ class Store {
     if(s.missing.size){const paths=[...s.missing].filter(p=>!s.cache.has(p));if(s.cache.size+paths.length>this.maxCacheDocs)fail('SCOPE_TOO_LARGE');for(let i=0;i<paths.length;i+=180){const part=paths.slice(i,i+180);this.metrics.reads+=part.length;const docs=await this.measure(()=>native.getAll(...part.map(p=>this.ref(p))));docs.forEach((d,j)=>{const data=d.exists?d.data():undefined;s.cache.set(part[j],{exists:d.exists,encoded:d.exists?encode(data):null,stamp:d.exists?encode(d.updateTime).timestampValue:null,revision:data?.revision??data?.sourceRevision??null});});}continue;}
     if(s.writes.length&&this.beforeWrites)await this.beforeWrites(native);
     for(const w of s.writes){const ref=this.ref(w.path);if(!s.cache.has(w.path))fail('PRECONDITION_REQUIRED');if(w.mode==='delete')native.delete(ref);else if(w.mode==='update')native.update(ref,decode(w.data));else native.set(ref,decode(w.data));}this.metrics.writes+=s.writes.length;await this.beforeCommit?.();
+    this.onResolvedRound?.(s);
    }return value;
   }fail('READ_DISCOVERY_LIMIT');}catch(e){if(this.discoveryDiagnostics)e.readDiscovery={rounds:this.metrics.discoveryRounds,trace:this.discoveryTrace||[]};throw e;}finally{this.active=null;}
  }

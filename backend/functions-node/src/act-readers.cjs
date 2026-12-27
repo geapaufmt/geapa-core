@@ -1,7 +1,8 @@
 'use strict';
 // Execute canonical Portal producers without business admissions or mutations.
 // Bootstrap may repair only the authenticated caller's fenced SELF projections.
-const {Store}=require('./firestore.cjs');
+const {Store,decode}=require('./firestore.cjs');
+const {buildDirectoryCompareTelemetry,MAX_COMPARE_ENTRIES}=require('./directory-compare-telemetry.cjs');
 const {createDomain}=require('./domain.cjs');
 const {authenticate,appCheckGate}=require('./auth.cjs');
 const {CONTROL,validateControl}=require('./projection-recovery.cjs');
@@ -34,8 +35,33 @@ class ReaderStore extends Store{
   if(DIRECTORY_ROUTES.has(this.request.route))this.hostRead('peopleDirectoryControl/current');
   this.control=c;return c;
  }
+ onResolvedRound(s){
+  if(!DIRECTORY_ROUTES.has(this.request.route))return;
+  try{
+   const ctrlEntry=s.cache.get('peopleDirectoryControl/current');
+   this.finalDirectoryControl=ctrlEntry?.exists&&ctrlEntry.encoded?decode(ctrlEntry.encoded):null;
+   this.finalDirectoryCompare=Array.isArray(s.directoryCompare)?s.directoryCompare.slice():[];
+   this.finalDirectoryCompareCapped=s.directoryCompareCapped===true;
+   this.finalDirectoryCompareFailed=s.directoryCompareFailed===true;
+  }catch{
+   this.finalDirectoryControl=null;
+   this.finalDirectoryCompare=[];
+   this.finalDirectoryCompareCapped=false;
+   this.finalDirectoryCompareFailed=true;
+  }
+ }
  io(raw){
   const x=JSON.parse(raw);
+  if(x.kind==='directoryCompare'){
+   if(!require('./environment.cjs').PRODUCTION&&DIRECTORY_ROUTES.has(this.request.route)&&this.active){
+    try{
+     if(!Array.isArray(this.active.directoryCompare))this.active.directoryCompare=[];
+     if(this.active.directoryCompare.length<MAX_COMPARE_ENTRIES)this.active.directoryCompare.push(x.entry);
+     else this.active.directoryCompareCapped=true;
+    }catch{this.active.directoryCompareFailed=true;}
+   }
+   return 'null';
+  }
   if(x.kind==='auditClock'){if(!this.active?.native)fail('TRANSACTION_REQUIRED');return JSON.stringify(this.active.preparationAt);}
   if(['preview','preparationClock'].includes(x.kind)||x.kind==='write'&&!bootstrapRoutes.includes(this.request.route))fail('PILOT_WRITE_DENIED');
   if(x.kind==='pilotConfig')return JSON.stringify({root:ROOT,shared:false,executor:'CANONICAL_READ_ONLY',epoch:this.control.revision,settings:{commands:this.control.readModelCommands,policyIds:this.control.policyIds,admissionsPerHour:0,jobs:[],activityAgendaDirect:false}});
@@ -125,6 +151,14 @@ async function readAct({db,auth,appCheck,token,appCheckToken,origin,body,hooks={
  }finally{
   if(telemetry&&typeof telemetry==='object'){
    Object.assign(telemetry,timing,probe?{controlReads:probe.metrics.reads,controlSdkCalls:probe.metrics.sdkCalls}:{},store?store.metrics:{});
+   if(!require('./environment.cjs').PRODUCTION&&DIRECTORY_ROUTES.has(request.route)&&store?.finalDirectoryControl?.mode==='COMPARE'){
+    try{
+     const cmpTelemetry=buildDirectoryCompareTelemetry(request.route,store);
+     if(cmpTelemetry)telemetry.directoryCompare=cmpTelemetry;
+    }catch{
+     telemetry.directoryCompare={schemaVersion:'directory-compare-telemetry-v1',operation:request.route==='/admin/pessoas'?'LIST':request.route==='/admin/pessoas/detalhe'?'DETAIL':request.route==='/admin/pessoas/rga'?'RGA':'HISTORICAL_MINIMUM',controlRevision:null,catalogVersionPresent:false,requests:1,evaluatedGroups:0,processedTargets:0,scope:'NONE',outcomeCounts:{COLLECTION_ERROR:1},divergenceCounts:{},targetDivergenceCounts:{},coverageLimits:[],technicalErrorCodes:['COMPARE_COLLECTION_ERROR'],collectionStatus:'COLLECTION_FAILED'};
+    }
+   }
   }
  }
 }

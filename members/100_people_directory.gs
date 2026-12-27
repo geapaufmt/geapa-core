@@ -15,6 +15,10 @@ function f4PeopleDirectory_({config,identity,clock=Date.now,auditClock=clock,com
   if(typeof compareSink!=='function'||!entry||typeof f4PeopleDirectoryControl_!=='function')return;
   try{compareSink(f4PeopleDirectoryControl_().sanitizeComparison(entry));}catch{}
  }
+ function emitCompareFailure(route,errorCode){
+  if(typeof compareSink!=='function')return;
+  try{compareSink({__collectionFailure:true,route,errorCode:errorCode||'COMPARE_EVALUATOR_ERROR'});}catch{}
+ }
  function isBoardActor(a){
   if(a.actor?.source?.id&&a.actor?.source?.syntheticPersonIds)return true;
   if(a.sources?.some(s=>s.syntheticPersonIds))return true;
@@ -246,7 +250,7 @@ function f4PeopleDirectory_({config,identity,clock=Date.now,auditClock=clock,com
    if(a.rawDirectoryControl?.mode==='COMPARE'&&typeof f4PeopleDirectoryControl_==='function'){
     try{
      emitCompare(f4PeopleDirectoryControl_().compareAccess(get,config,identity,now,a,a.rawDirectoryControl,{route:routes[2],targetState:x.derived.state.state,targetBlocked:x.derived.state.blocked===true,targetInStaticList:false,targetOrigin:'DYNAMIC'}));
-    }catch{}
+    }catch{emitCompareFailure(routes[2],'COMPARE_EVALUATOR_ERROR');}
    }
    const counterId='PCR_'+C.hash({uid:identity.uid,env:config.environment}).slice(0,32);
    const counterPath='memberCadastralReadCounters/'+counterId;
@@ -302,7 +306,7 @@ function f4PeopleDirectory_({config,identity,clock=Date.now,auditClock=clock,com
    if(rawCtrl&&rawCtrl.mode==='COMPARE'&&typeof f4PeopleDirectoryControl_==='function'){
     try{
      emitCompare(f4PeopleDirectoryControl_().compareAccess(get,config,identity,now,null,rawCtrl,{route:routes[3],actorOnly:true,coverageLimit:'HISTORICAL_TARGETS_NOT_READ_IN_COMPARE'}));
-    }catch{}
+    }catch{emitCompareFailure(routes[3],'COMPARE_EVALUATOR_ERROR');}
    }
    N(rawCtrl&&rawCtrl.mode==='SECTORAL'&&rawCtrl.historicalMinimumEnabled===true,'ACCESS_REVOKED');
    const a=access(get,now);
@@ -437,7 +441,7 @@ function f4PeopleDirectory_({config,identity,clock=Date.now,auditClock=clock,com
      try{
       const origin=isStatic?(x.activeMember&&a.canReadDynamic?'DYNAMIC_AND_STATIC':'STATIC_ONLY'):'DYNAMIC';
       emitCompare(f4PeopleDirectoryControl_().compareAccess(get,config,identity,now,a,a.rawDirectoryControl,{route:routes[1],targetState:x.derived.state.state,targetBlocked:x.derived.state.blocked===true,targetInStaticList:origin==='STATIC_ONLY',targetOrigin:origin,legacyFields:x.mask}));
-     }catch{}
+     }catch{emitCompareFailure(routes[1],'COMPARE_EVALUATOR_ERROR');}
     }
     // History is institutional data too; it needs its own explicit field mask.
     const mask=x.mask,detail={...x.dto};
@@ -514,7 +518,7 @@ function f4PeopleDirectory_({config,identity,clock=Date.now,auditClock=clock,com
      }else{
       emitCompare(f4PeopleDirectoryControl_().compareAccess(get,config,identity,now,a,a.rawDirectoryControl,{route:routes[0],actorOnly:true,coverageLimit:'EMPTY_COHORT'}));
      }
-    }catch{}
+    }catch{emitCompareFailure(routes[0],'COMPARE_EVALUATOR_ERROR');}
    }
    const maskEvery=field=>resolved.length?resolved.every(x=>x.mask.includes(field)):a.dynamicMask.includes(field);
    N((!p.category||maskEvery('categories'))&&(!p.state||maskEvery('state'))&&(!p.role||maskEvery('functions')),'ACCESS_REVOKED');

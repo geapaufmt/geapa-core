@@ -71,7 +71,7 @@ function f4PeopleDirectoryControl_() {
   // Branch A: versioned catalog (Layer 2 bounded by Layer 1 code invariants) — 1 Firestore read.
   if(ctrl.catalogVersionId!==null){
    const catPath=Cat.CATALOG_COLLECTION+'/'+ctrl.catalogVersionId;
-   const catDoc=get(catPath);
+   const catDoc=Object.prototype.hasOwnProperty.call(opts,'prefetchedCatalog')?opts.prefetchedCatalog:get(catPath);
    N(catDoc,'ACCESS_REVOKED');
    const resolved=Cat.resolveActorRoleDirectoryEntry(get,actor,catDoc,now,{
     config,
@@ -342,16 +342,37 @@ function f4PeopleDirectoryControl_() {
 
   let proposed=opts.proposedResult||null;
   if(!proposed){
+   let prefetchedCatalog;
+   try{
+    const ctrl=validateControl(rawCtrl,config,now);
+    if(ctrl.catalogVersionId!==null){
+     prefetchedCatalog=get(Cat.CATALOG_COLLECTION+'/'+ctrl.catalogVersionId);
+     N(prefetchedCatalog,'ACCESS_REVOKED');
+     Cat.validateCatalog(prefetchedCatalog,now,config);
+    }
+   }catch(_ctrlErr){
+    return {
+     status:'EVALUATION_ERROR',outcomeKind:'CONFIG_OR_EXECUTION_ERROR',errorCode:'CONTROL_OR_CATALOG_INVALID',
+     route,actorRoleKey:legacyRole,targetState,targetCategory:actorOnly?'ACTOR_ONLY':targetState,targetOrigin:actorOnly?'NONE':targetOrigin,targetInStaticList,
+     targetCount:actorOnly?0:(Number.isInteger(opts.targetCount)?opts.targetCount:1),
+     legacyAllowed:actorOnly?false:legacyAllowed,proposedAllowed:null,proposedDecision:'EVALUATION_ERROR',
+     addedFields:[],removedFields:[],divergenceClass:'EVALUATION_ERROR',
+     coverageLimit:actorOnly?(opts.coverageLimit||'TARGET_COHORT_NOT_READ_ON_LEGACY_DENIAL'):null,
+     realAccessUnaffected:true,foundation:'SHADOW_COMPARE_ISOLATED',
+     reason:'Controle ou catálogo inválido/ausente ao avaliar peopleDirectoryControl/current; acesso real preservado no modelo legado.'
+    };
+   }
    try{
     const actor=legacyAccess?.actor||f4MemberAuthz_().identify(get,identity.uid,now);
-    proposed=evaluateProposedAccess(get,config,actor,rawCtrl,now,{identityExpiresAt:identity.expiresAt});
+    proposed=evaluateProposedAccess(get,config,actor,rawCtrl,now,{identityExpiresAt:identity.expiresAt,...(prefetchedCatalog!==undefined?{prefetchedCatalog}:{})});
    }catch(e){
     const code=e?.code||'ACCESS_REVOKED';
     const isDenial=isNormalDenialCode(code);
     if(isDenial){
-     // Normal authorization denial on proposed side (e.g., non-director or ended role) — NOT a config error!
+     // Normal authorization denial on proposed side (e.g., non-director, ended role, or revoked clamp).
+     // When LEGACY authorized the actor on this target, keep actorActive=true so an unexpected clamp revocation surfaces as UNEXPECTED_LOSS.
      const expDenied=actorOnly?{allowed:false,fields:[]}:expectedOutcome({
-      route,actorRoleKey:legacyRole,actorRoleKeys:legacyRole?[legacyRole]:[],actorActive:false,
+      route,actorRoleKey:legacyRole,actorRoleKeys:legacyRole?[legacyRole]:[],actorActive:Boolean(legacyOk&&legacyAllowed),
       targetState,targetBlocked,p7aEnabled:rawCtrl?.p7aEnabled===true,historicalMinimumEnabled:rawCtrl?.historicalMinimumEnabled===true
      });
      const div=actorOnly
@@ -359,7 +380,8 @@ function f4PeopleDirectoryControl_() {
       :classifyDivergence({route,targetState,targetBlocked,targetInStaticList,legacyAllowed,legacyFields,proposedAllowed:false,proposedFields:[],expected:expDenied});
      return {
       status:'NORMAL_DENIAL',outcomeKind:'NORMAL_DENIAL',errorCode:code,
-      route,actorRoleKey:legacyRole,targetState,targetCategory:targetState||'ACTOR_ONLY',targetOrigin,targetInStaticList,
+      route,actorRoleKey:legacyRole,targetState,targetCategory:actorOnly?'ACTOR_ONLY':targetState,targetOrigin:actorOnly?'NONE':targetOrigin,targetInStaticList,
+      targetCount:actorOnly?0:(Number.isInteger(opts.targetCount)?opts.targetCount:1),
       legacyAllowed:actorOnly?false:legacyAllowed,proposedAllowed:false,proposedDecision:'DENIED',
       addedFields:div.addedFields,removedFields:div.removedFields,
       unexpectedAddedFields:div.unexpectedAddedFields,unexpectedRemovedFields:div.unexpectedRemovedFields,
@@ -369,7 +391,8 @@ function f4PeopleDirectoryControl_() {
     }
     return {
      status:'EVALUATION_ERROR',outcomeKind:'CONFIG_OR_EXECUTION_ERROR',errorCode:code,
-     route,actorRoleKey:legacyRole,targetState,targetCategory:targetState||'ACTOR_ONLY',targetOrigin,targetInStaticList,
+     route,actorRoleKey:legacyRole,targetState,targetCategory:actorOnly?'ACTOR_ONLY':targetState,targetOrigin:actorOnly?'NONE':targetOrigin,targetInStaticList,
+     targetCount:actorOnly?0:(Number.isInteger(opts.targetCount)?opts.targetCount:1),
      legacyAllowed:actorOnly?false:legacyAllowed,proposedAllowed:null,proposedDecision:'EVALUATION_ERROR',
      addedFields:[],removedFields:[],divergenceClass:'EVALUATION_ERROR',
      realAccessUnaffected:true,foundation:'SHADOW_COMPARE_ISOLATED',
@@ -383,7 +406,7 @@ function f4PeopleDirectoryControl_() {
    return {
     status:'NOT_EVALUATED_SAFE_LIMIT',outcomeKind:'NOT_EVALUATED_SAFE_LIMIT',
     route,actorRoleKey:proposed.matchedRoles?.[0]?.roleKey||legacyRole,
-    targetState:null,targetCategory:'ACTOR_ONLY',targetOrigin:'NONE',targetInStaticList:false,
+    targetState:null,targetCategory:'ACTOR_ONLY',targetOrigin:'NONE',targetInStaticList:false,targetCount:0,
     legacyAllowed:false,proposedAllowed:null,addedFields:[],removedFields:[],
     divergenceClass:'NOT_EVALUATED_SAFE_LIMIT',
     coverageLimit:opts.coverageLimit||'TARGET_COHORT_NOT_READ_ON_LEGACY_DENIAL',
@@ -449,16 +472,36 @@ function f4PeopleDirectoryControl_() {
  // Batch shadow comparison for mixed list results: evaluates proposed access ONCE (1 catalog read total,
  // 0 extra reads per person) and compares inclusion/exclusion & masks per category bucket.
  function compareBatch(get,config,identity,now,legacyAccess,rawCtrl,route,buckets){
-  let proposed=null,evalErr=null;
+  let proposed=null,evalErr=null,ctrlInvalid=false,prefetchedCatalog;
   try{
-   const actor=legacyAccess?.actor||f4MemberAuthz_().identify(get,identity.uid,now);
-   proposed=evaluateProposedAccess(get,config,actor,rawCtrl,now,{identityExpiresAt:identity.expiresAt});
-  }catch(e){
-   evalErr=e;
+   const ctrl=validateControl(rawCtrl,config,now);
+   if(ctrl.catalogVersionId!==null){
+    prefetchedCatalog=get(Cat.CATALOG_COLLECTION+'/'+ctrl.catalogVersionId);
+    N(prefetchedCatalog,'ACCESS_REVOKED');
+    Cat.validateCatalog(prefetchedCatalog,now,config);
+   }
+  }catch(_ctrlErr){
+   ctrlInvalid=true;
+  }
+  if(!ctrlInvalid){
+   try{
+    const actor=legacyAccess?.actor||f4MemberAuthz_().identify(get,identity.uid,now);
+    proposed=evaluateProposedAccess(get,config,actor,rawCtrl,now,{identityExpiresAt:identity.expiresAt,...(prefetchedCatalog!==undefined?{prefetchedCatalog}:{})});
+   }catch(e){
+    evalErr=e;
+   }
   }
   const results=[];
   for(const b of buckets||[]){
-   if(evalErr){
+   if(ctrlInvalid){
+    results.push(sanitizeComparison({
+     route,actorRoleKey:legacyAccess?.sources?.[0]?.actorSelector?.roleKey||null,
+     targetCategory:b.targetState,targetOrigin:b.origin,targetCount:b.count,
+     outcomeKind:'CONFIG_OR_EXECUTION_ERROR',
+     legacyAllowed:true,proposedAllowed:null,
+     divergenceClass:'EVALUATION_ERROR',errorCode:'CONTROL_OR_CATALOG_INVALID',realAccessUnaffected:true
+    }));
+   }else if(evalErr){
     const code=evalErr?.code||'ACCESS_REVOKED';
     const isDenial=isNormalDenialCode(code);
     results.push(sanitizeComparison({

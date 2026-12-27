@@ -489,6 +489,143 @@ test('2C.1-A emulator: LEGACY/COMPARE/SECTORAL, Decision 15, P7-A/B/C, 9 profile
     await ref('peopleDirectoryControl/current').set(dirCtrl('LEGACY', { revision: 15 }));
     const benchRollbackMixed = await measurePair(mixedParams);
 
+    // 8. Real HTTP handler -> readAct -> domain-port -> compareSink -> http.cjs log (NO injected compareSink, NO direct compare())
+    const { handler: httpHandler, ORIGIN: httpOrigin } = require('../src/http.cjs');
+    const httpCall = async (route, params, { customLog = null, hooks = {} } = {}) => {
+      const logs = [];
+      let statusCode = 200;
+      let body = null;
+      const res = {
+        set() { return this; },
+        status(s) { statusCode = s; return this; },
+        json(b) { body = b; return this; },
+        send(b) { body = b; return this; }
+      };
+      const req = {
+        method: 'POST',
+        headers: { origin: httpOrigin, 'content-type': 'application/json', authorization: 'Bearer emu', 'x-firebase-appcheck': 'emu' },
+        body: { action: 'actRead', request: { route, params } }
+      };
+      await httpHandler({
+        runtime: async () => ({ db, auth, appCheck }),
+        execute: (opts) => readAct({ ...opts, hooks }),
+        actions: ['actRead'],
+        log: customLog || ((line) => logs.push(JSON.parse(line)))
+      })(req, res);
+      return { statusCode, body, logs };
+    };
+
+    // 8a. LEGACY absent & mode:'LEGACY' -> ZERO directoryCompare log emitted
+    await ref('peopleDirectoryControl/current').delete();
+    const legAbsentHttp = await httpCall('/admin/pessoas', listParams({ state: 'MEMBRO_EFETIVO', pageSize: 10 }));
+    a.equal(legAbsentHttp.statusCode, 200);
+    a.equal(legAbsentHttp.logs[0].directoryCompare, undefined);
+    await ref('peopleDirectoryControl/current').set(dirCtrl('LEGACY', { revision: 20 }));
+    const legModeHttp = await httpCall('/admin/pessoas', listParams({ state: 'MEMBRO_EFETIVO', pageSize: 10 }));
+    a.equal(legModeHttp.statusCode, 200);
+    a.equal(legModeHttp.logs[0].directoryCompare, undefined);
+
+    // 8b. COMPARE valid LIST (filtered by state='MEMBRO_EFETIVO' so pre-filter processedTargets > displayed items!)
+    await ref('peopleDirectoryControl/current').set(dirCtrl('COMPARE', { revision: 21, catalogVersionId: 'CAT_OFF', p7aEnabled: false }));
+    const cmpListHttp = await httpCall('/admin/pessoas', listParams({ state: 'MEMBRO_EFETIVO', pageSize: 10 }));
+    a.equal(cmpListHttp.statusCode, 200);
+    a.equal(Object.hasOwn(cmpListHttp.body.result, 'directoryCompare'), false);
+    const listTel = cmpListHttp.logs[0].directoryCompare;
+    a.equal(listTel.operation, 'LIST');
+    a.equal(listTel.scope, 'PRE_FILTER_COHORT');
+    a.equal(listTel.requests, 1);
+    a.ok(listTel.evaluatedGroups >= 1);
+    a.ok(listTel.processedTargets > cmpListHttp.body.result.data.items.length, 'Expected pre-filter processedTargets > displayed items');
+    a.ok(listTel.outcomeCounts.COMPARED >= 1);
+    a.ok(listTel.divergenceCounts.MATCH >= 1);
+    a.ok(listTel.divergenceCounts.INTENDED_DECISION_15 >= 1);
+    a.equal(listTel.collectionStatus, 'COLLECTED');
+    const listTelJson = JSON.stringify(listTel);
+    for (const forbidden of ['T_EF_IN', 'T_EG_IN', 'T_DE_IN', 'PES-000001', 'DIRETOR_ADMINISTRATIVO', 'SYNTHETIC_RGA', SYNTHETIC_RGA, 'actorRoleKey', 'targetCategory']) {
+      a.equal(listTelJson.includes(forbidden), false, 'PII/reid token leaked in LIST telemetry: ' + forbidden);
+    }
+
+    // 8c. COMPARE valid DETAIL
+    const cmpDetailHttp = await httpCall('/admin/pessoas/detalhe', { personId: 'T_EF_IN' });
+    a.equal(cmpDetailHttp.statusCode, 200);
+    a.equal(Object.hasOwn(cmpDetailHttp.body.result, 'directoryCompare'), false);
+    const detTel = cmpDetailHttp.logs[0].directoryCompare;
+    a.equal(detTel.operation, 'DETAIL');
+    a.equal(detTel.scope, 'SINGLE_TARGET');
+    a.equal(detTel.requests, 1);
+    a.equal(detTel.evaluatedGroups, 1);
+    a.equal(detTel.processedTargets, 1);
+    a.deepEqual(detTel.outcomeCounts, { COMPARED: 1 });
+    a.deepEqual(detTel.divergenceCounts, { MATCH: 1 });
+    a.equal(detTel.collectionStatus, 'COLLECTED');
+
+    // 8d. Synthetic divergence: UNEXPECTED_LOSS (catalog + revoked policyIdsByRole clamp)
+    await ref('memberAuthzPolicies/EMU_CLAMP_REV').set({
+      schemaVersion: 'member-authz-policy-v13', id: 'EMU_CLAMP_REV', revision: 1, active: false,
+      origin: 'F4_M621_INSTITUTIONAL', approvalRef: 'EMU_SYN', issuedAt, expiresAt,
+      proofKind: 'ROLE', capabilities: ['PEOPLE_DIRECTORY_READ'],
+      actorSelector: { kind: 'ROLE', roleKey: 'DIRETOR_ADMINISTRATIVO', group: 'DIRETORIA', actorScope: 'ADMINISTRACAO' },
+      targets: { ownPerson: false, allowedTargetScopes: [], allowedBoards: [], allowedRoles: [], allowedPersons: [], allowedResources: [], commandScopes: ['PEOPLE_DIRECTORY_CURRENT_MEMBERS'] },
+      fieldMasks: { PEOPLE_DIRECTORY_READ: ['idPessoa', 'displayLabel', 'state'] }
+    });
+    await ref('peopleDirectoryControl/current').set(dirCtrl('COMPARE', { revision: 22, catalogVersionId: 'CAT_OFF', policyIdsByRole: { DIRETOR_ADMINISTRATIVO: 'EMU_CLAMP_REV' } }));
+    const lossHttp = await httpCall('/admin/pessoas/detalhe', { personId: 'T_EF_IN' });
+    a.equal(lossHttp.statusCode, 200); // LEGACY stays authoritative!
+    a.equal(lossHttp.logs[0].directoryCompare.divergenceCounts.UNEXPECTED_LOSS, 1);
+
+    // 8e. Synthetic divergence: UNEXPECTED_FIELD_LOSS (catalog + active 3-field policyIdsByRole clamp)
+    await ref('memberAuthzPolicies/EMU_CLAMP_REV').update({ active: true });
+    await ref('peopleDirectoryControl/current').set(dirCtrl('COMPARE', { revision: 23, catalogVersionId: 'CAT_OFF', policyIdsByRole: { DIRETOR_ADMINISTRATIVO: 'EMU_CLAMP_REV' } }));
+    const fieldLossHttp = await httpCall('/admin/pessoas/detalhe', { personId: 'T_EF_IN' });
+    a.equal(fieldLossHttp.statusCode, 200);
+    a.equal(fieldLossHttp.logs[0].directoryCompare.divergenceCounts.UNEXPECTED_FIELD_LOSS, 1);
+    await ref('memberAuthzPolicies/EMU_CLAMP_REV').delete();
+
+    // 8f. Invalid control & missing/tampered catalog -> CONFIG_OR_EXECUTION_ERROR / CONTROL_OR_CATALOG_INVALID while LEGACY returns 200
+    await ref('peopleDirectoryControl/current').set(dirCtrl('COMPARE', { revision: 24, enabled: false }));
+    const badEnabledHttp = await httpCall('/admin/pessoas/detalhe', { personId: 'T_EF_IN' });
+    a.equal(badEnabledHttp.statusCode, 200);
+    a.deepEqual(badEnabledHttp.logs[0].directoryCompare.outcomeCounts, { CONFIG_OR_EXECUTION_ERROR: 1 });
+    a.deepEqual(badEnabledHttp.logs[0].directoryCompare.divergenceCounts, { EVALUATION_ERROR: 1 });
+    a.deepEqual(badEnabledHttp.logs[0].directoryCompare.technicalErrorCodes, ['CONTROL_OR_CATALOG_INVALID']);
+
+    await ref('peopleDirectoryControl/current').set(dirCtrl('COMPARE', { revision: 25, catalogVersionId: 'NO_SUCH_CAT' }));
+    const badCatHttp = await httpCall('/admin/pessoas/detalhe', { personId: 'T_EF_IN' });
+    a.equal(badCatHttp.statusCode, 200);
+    a.deepEqual(badCatHttp.logs[0].directoryCompare.technicalErrorCodes, ['CONTROL_OR_CATALOG_INVALID']);
+
+    const origCat = docs['institutionalRoleCompetencyCatalogs/CAT_OFF'];
+    const tamperedCat = { ...origCat, versionId: 'CAT_TAMPERED', roles: structuredClone(origCat.roles) };
+    tamperedCat.roles.DIRETOR_FINANCEIRO.directoryActiveMask = ['idPessoa', 'displayLabel'];
+    await ref('institutionalRoleCompetencyCatalogs/CAT_TAMPERED').set(tamperedCat);
+    await ref('peopleDirectoryControl/current').set(dirCtrl('COMPARE', { revision: 26, catalogVersionId: 'CAT_TAMPERED' }));
+    const badHashHttp = await httpCall('/admin/pessoas/detalhe', { personId: 'T_EF_IN' });
+    a.equal(badHashHttp.statusCode, 200);
+    a.deepEqual(badHashHttp.logs[0].directoryCompare.technicalErrorCodes, ['CONTROL_OR_CATALOG_INVALID']);
+    await ref('institutionalRoleCompetencyCatalogs/CAT_TAMPERED').delete();
+
+    // 8g. Denied request (ended role -> HTTP 403 ACCESS_REVOKED) -> ACTOR_ONLY, processedTargets: 0, NORMAL_DENIAL, zero simulated audits
+    const auditBeforeDeny = (await db.collection(ROOT ? `${ROOT}/memberAudit` : 'memberAudit').get()).size;
+    await ref('peopleDirectoryControl/current').set(dirCtrl('COMPARE', { revision: 27, catalogVersionId: 'CAT_OFF' }));
+    await ref('memberFunctions/VIG-001').update({ endDateReal: yesterday });
+    const deniedHttp = await httpCall('/admin/pessoas/detalhe', { personId: 'T_EF_IN' });
+    a.equal(deniedHttp.statusCode, 403);
+    a.equal(deniedHttp.logs[0].directoryCompare.scope, 'ACTOR_ONLY');
+    a.equal(deniedHttp.logs[0].directoryCompare.processedTargets, 0);
+    a.deepEqual(deniedHttp.logs[0].directoryCompare.outcomeCounts, { NORMAL_DENIAL: 1 });
+    a.deepEqual(deniedHttp.logs[0].directoryCompare.divergenceCounts, { NOT_EVALUATED_SAFE_LIMIT: 1 });
+    const auditAfterDeny = (await db.collection(ROOT ? `${ROOT}/memberAudit` : 'memberAudit').get()).size;
+    a.equal(auditAfterDeny, auditBeforeDeny, 'Denied COMPARE request must create ZERO audit records');
+    await ref('memberFunctions/VIG-001').set(origFnDoc);
+
+    // 8h. Throwing log sink never affects HTTP 200 response
+    const sinkBoomHttp = await httpCall('/admin/pessoas/detalhe', { personId: 'T_EF_IN' }, { customLog: () => { throw new Error('LOG_BOOM'); } });
+    a.equal(sinkBoomHttp.statusCode, 200);
+    a.equal(sinkBoomHttp.body.result.data.idPessoa, 'T_EF_IN');
+
+    // Restore control to absent (LEGACY)
+    await ref('peopleDirectoryControl/current').delete();
+
     console.info('2C1A_EMU_METRICS', JSON.stringify({
       legacy: { reads: legRes.metrics.reads, controlReads: legRes.metrics.controlReads, totalMs: legRes.metrics.totalMs },
       compareErrorIsolated: { reads: cmpRes.metrics.reads, controlReads: cmpRes.metrics.controlReads, totalMs: cmpRes.metrics.totalMs },
