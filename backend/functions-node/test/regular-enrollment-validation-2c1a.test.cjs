@@ -384,4 +384,26 @@ test('2C.1-A: nomination BP_ENACT resolve() enforces hardened holder/course/cont
   // Change course before enactment -> rejects AGRONOMY_COURSE_REQUIRED!
   docs['memberPrivateProfiles/PES-000002'].courseId = 'ZOOTECNIA';
   a.throws(() => runResolve('3'.repeat(32)), /AGRONOMY_COURSE_REQUIRED/);
+
+  // Validated-workflow legacy compatibility via basis-v4.allowLegacyEnrollmentCourseBinding:
+  docs['memberPrivateProfiles/PES-000002'].courseId = 'AGRONOMIA';
+  docs['memberEvidenceAttestations/EV_CAND'].contentHash = 'd'.repeat(64);
+  docs['memberEvidenceAttestations/EV_CAND'].targetResourceIds = ['memberIdentities/PES-000002', 'memberCourseCatalog/AGRONOMIA'];
+  // Without flag on basis-v4 -> rejected with AGRONOMY_COURSE_REQUIRED
+  a.throws(() => runResolve('4'.repeat(32)), /AGRONOMY_COURSE_REQUIRED/);
+
+  // With non-boolean flag on basis-v4 -> rejected by basis() with M13_ACT_INVALID
+  const badBasisBody = { ...basisBody, allowLegacyEnrollmentCourseBinding: 'yes' };
+  const badBasisHash = hashOf(badBasisBody);
+  docs['memberEvidenceContents/' + badBasisHash] = badBasisBody;
+  docs['memberEvidenceAttestations/EV_BASIS_2C1A'].contentHash = badBasisHash;
+  a.throws(() => runResolve('5'.repeat(32)), /M13_ACT_INVALID|SCHEMA_INVALID/);
+
+  // With allowLegacyEnrollmentCourseBinding: true on validated basis-v4 -> passes basis() AND resolve()!
+  const compatBasisBody = { ...basisBody, allowLegacyEnrollmentCourseBinding: true };
+  const compatBasisHash = hashOf(compatBasisBody);
+  docs['memberEvidenceContents/' + compatBasisHash] = compatBasisBody;
+  docs['memberEvidenceAttestations/EV_BASIS_2C1A'].contentHash = compatBasisHash;
+  const resolvedLegacy = JSON.parse(runResolve('6'.repeat(32)));
+  a.equal(resolvedLegacy.enrollmentEvidenceRef, 'EV_CAND');
 });
