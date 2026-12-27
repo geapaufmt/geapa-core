@@ -25,7 +25,7 @@ const { readAct } = require('../src/act-readers.cjs');
 const { editGovernance } = require('../src/institutional-governance.cjs');
 const { createDomain } = require('../src/domain.cjs');
 const { encode } = require('../src/firestore.cjs');
-const { DEMO } = require('../src/environment.cjs');
+const { DEMO, PROJECT, ROOT } = require('../src/environment.cjs');
 
 const ENABLED = process.env.GEAPA_BOARD_BROWSER_EMULATOR_TEST === '1' && !!process.env.FIRESTORE_EMULATOR_HOST;
 
@@ -66,7 +66,7 @@ function hashOf(domain, obj) {
   return JSON.parse(domain.run('(x)=>f4Core_().hash(x.v)', { v: encode(obj) }));
 }
 
-test('2B.2 browser+emulator E2E: full UI flows for permanent/temporary appointment, regular enrollment states, 8th-sem rule, and administrative dismissal', { skip: !ENABLED, timeout: 180000 }, async () => {
+test('2B.2 browser+emulator E2E: full UI flows for permanent/temporary appointment, regular enrollment states, 8th-sem rule, and administrative dismissal', { skip: !ENABLED, timeout: 240000 }, async () => {
   const portalDist = process.env.GEAPA_PORTAL_DIST || path.resolve(__dirname, '../../../..', 'geapa-portal-onda-2b2-lote-b/dist/dev');
   a.ok(fs.existsSync(path.join(portalDist, 'assets/act-ui/board-procedures.mjs')), 'Portal dist/dev must be built: ' + portalDist);
 
@@ -88,6 +88,8 @@ test('2B.2 browser+emulator E2E: full UI flows for permanent/temporary appointme
   const minuteId = 'GOV_' + crypto.randomBytes(16).toString('hex');
   const presUid = 'UID_PRES_' + tag;
   const presPid = 'PES_PRES_' + tag;
+  const p8Uid = 'UID_P8_' + tag;
+  const dismUid = 'UID_DISM_' + tag;
   const email = `pres-${tag.toLowerCase()}@example.invalid`;
   const password = crypto.randomBytes(18).toString('hex');
 
@@ -253,7 +255,7 @@ test('2B.2 browser+emulator E2E: full UI flows for permanent/temporary appointme
       approvalRef: 'SYN', issuedAt: Ts.fromMillis(now - 86400000), expiresAt: Ts.fromMillis(now + 86400000 * 30),
       proofKind: 'ROLE', actorSelector: { kind: 'ROLE', roleKey: 'PRESIDENTE', group: 'DIRETORIA', actorScope: 'PRESIDENCIA' },
       capabilities: ['INSTITUTIONAL_DIRECTORY_READ'],
-      targets: { ownPerson: false, allowedTargetScopes: [], allowedBoards: [], allowedRoles: [], allowedPersons: [], allowedResources: ['institutionalDirectory/governance'], commandScopes: [] },
+      targets: { ownPerson: false, allowedTargetScopes: [], allowedBoards: [], allowedRoles: [], allowedPersons: [presPid], allowedResources: ['institutionalDirectory/identity', 'institutionalDirectory/governance'], commandScopes: [] },
       fieldMasks: { INSTITUTIONAL_DIRECTORY_READ: ['summary', 'fields', 'provenance', 'issues', 'canonical'] }
     },
     'memberAuthzPolicies/POL_BP_PROPOSE': {
@@ -261,18 +263,34 @@ test('2B.2 browser+emulator E2E: full UI flows for permanent/temporary appointme
       approvalRef: 'SYN', issuedAt: Ts.fromMillis(now - 86400000), expiresAt: Ts.fromMillis(now + 86400000 * 30),
       proofKind: 'ROLE', actorSelector: { kind: 'ROLE', roleKey: 'PRESIDENTE', group: 'DIRETORIA', actorScope: 'PRESIDENCIA' },
       capabilities: ['INSTITUTIONAL_BOARD_PROPOSE', 'INSTITUTIONAL_BOARD_MANIFEST', 'INSTITUTIONAL_BOARD_ENACT'],
-      targets: { ownPerson: false, allowedTargetScopes: [], allowedBoards: [], allowedRoles: [], allowedPersons: [], allowedResources: ['institutionalGovernanceDrafts/current'], commandScopes: [] },
+      targets: { ownPerson: false, allowedTargetScopes: [], allowedBoards: [], allowedRoles: [], allowedPersons: [presPid], allowedResources: ['institutionalGovernanceDrafts/current'], commandScopes: [] },
       fieldMasks: {
         INSTITUTIONAL_BOARD_PROPOSE: ['procedures'],
         INSTITUTIONAL_BOARD_MANIFEST: ['procedures'],
         INSTITUTIONAL_BOARD_ENACT: ['procedures']
       }
     },
+    'memberAuthzPolicies/POL_BP_COM': {
+      schemaVersion: 'member-authz-policy-v13', id: 'POL_BP_COM', revision: 1, active: true, origin: 'F4_M621_INSTITUTIONAL',
+      approvalRef: 'SYN', issuedAt: Ts.fromMillis(now - 86400000), expiresAt: Ts.fromMillis(now + 86400000 * 30),
+      proofKind: 'ROLE', actorSelector: { kind: 'ROLE', roleKey: 'DIRETOR_COMUNICACAO', group: 'DIRETORIA', actorScope: 'COMUNICACAO' },
+      capabilities: ['INSTITUTIONAL_BOARD_MANIFEST'],
+      targets: { ownPerson: false, allowedTargetScopes: [], allowedBoards: [], allowedRoles: [], allowedPersons: [p8Ok], allowedResources: ['institutionalGovernanceDrafts/current'], commandScopes: [] },
+      fieldMasks: { INSTITUTIONAL_BOARD_MANIFEST: ['procedures'] }
+    },
+    'memberAuthzPolicies/POL_BP_ADM': {
+      schemaVersion: 'member-authz-policy-v13', id: 'POL_BP_ADM', revision: 1, active: true, origin: 'F4_M621_INSTITUTIONAL',
+      approvalRef: 'SYN', issuedAt: Ts.fromMillis(now - 86400000), expiresAt: Ts.fromMillis(now + 86400000 * 30),
+      proofKind: 'ROLE', actorSelector: { kind: 'ROLE', roleKey: 'DIRETOR_ADMINISTRATIVO', group: 'DIRETORIA', actorScope: 'ADMINISTRACAO' },
+      capabilities: ['INSTITUTIONAL_BOARD_MANIFEST'],
+      targets: { ownPerson: false, allowedTargetScopes: [], allowedBoards: [], allowedRoles: [], allowedPersons: [pPermDism], allowedResources: ['institutionalGovernanceDrafts/current'], commandScopes: [] },
+      fieldMasks: { INSTITUTIONAL_BOARD_MANIFEST: ['procedures'] }
+    },
     'institutionalDirectoryControl/current': {
       schemaVersion: 'institutional-directory-control-v1', id: 'current', revision: 1, enabled: true, policyIds: ['POL_DIR_READ']
     },
     'institutionalDirectory/governance': {
-      schemaVersion: 'institutional-directory-v1', id: 'governance', revision: 1, records: []
+      schemaVersion: 'institutional-directory-v1', id: 'governance', revision: 1, section: 'governance', nature: 'DOCUMENTARY_ONLY', records: [], sourceHash: 'a'.repeat(64)
     },
     'institutionalGovernanceDrafts/current': {
       schemaVersion: 'institutional-governance-drafts-v1', revision: 1, records: [minuteDoc]
@@ -282,9 +300,9 @@ test('2B.2 browser+emulator E2E: full UI flows for permanent/temporary appointme
     },
     'institutionalGovernanceControl/current': {
       schemaVersion: 'institutional-governance-control-v1', id: 'current', revision: 1, enabled: true,
-      projectId: DEMO, executor: 'CF_GEN2_DEV_EDIT_V1', resource: 'institutionalGovernanceDrafts/current',
-      commandType: 'institutional.governance.draft.save', epoch: 1, actorUids: [presUid], policyIds: ['POL_BP_PROPOSE'],
-      publicationEnabled: false, formalApprovalEnabled: false, appCheck: { mode: 'REQUIRED' },
+      projectId: PROJECT, executor: 'CF_GEN2_DEV_EDIT_V1', resource: 'institutionalGovernanceDrafts/current',
+      commandType: 'institutional.governance.draft.save', epoch: 1, actorUids: [presUid, p8Uid, dismUid], policyIds: ['POL_BP_PROPOSE', 'POL_BP_COM', 'POL_BP_ADM'],
+      publicationEnabled: false, formalApprovalEnabled: false, browserEnabled: true, appCheck: { mode: 'REQUIRED', appIds: ['emu-app'] },
       availabilityMode: 'TIMEBOXED', startsAt: now - 3600000, expiresAt: now + 86400000,
       rateLimit: { windowMs: 3600000, maxAdmissions: 20 },
       boardProcedures: {
@@ -307,30 +325,55 @@ test('2B.2 browser+emulator E2E: full UI flows for permanent/temporary appointme
       schemaVersion: 'portal-reader-control-v1', id: 'current', enabled: true, generation: 1, operationalWrites: false
     },
     'projectionRecoveryControl/current': {
-      schemaVersion: 'activity-projection-recovery-v1', id: 'current', projectId: DEMO, namespace: '',
-      enabled: true, revision: 1, mode: 'DEV_READERS_OPERATIONAL', availabilityMode: 'PERMANENT',
-      startsAt: now - 3600000, expiresAt: null, readModelCommands: [], policyIds: ['POL_DIR_READ'],
+      schemaVersion: 'activity-projection-recovery-v1', projectId: PROJECT, namespace: ROOT,
+      enabled: true, revision: 1, startsAt: now - 3600000, expiresAt: now + 3600000,
+      readModelCommands: [], policyIds: ['POL_DIR_READ'],
       browserEnabled: true, appCheck: { mode: 'REQUIRED', appIds: ['emu-app'] },
       specializedReaders: { enabled: true, actorUids: [presUid], routes: ['/admin/gestao-institucional', '/admin/pessoas'] }
     },
     ...seedPerson(presPid, 'Presidente Sintético', presUid, [
       { schemaVersion: 'm1-memberFunctions-v4', id: 'VIG_PRES_' + tag, revision: 1, origin: 'FIX', occupationId: 'VIG_PRES_' + tag, cancelled: false, idPessoa: presPid, idVinculo: 'L_' + presPid, idCargo: 'CARGO_PRES_' + tag, scopeKey: 'PRESIDENCIA', idDiretoria: boardId, idTermo: null, startDate: boardStart, endDatePlanned: boardEnd, endDateReal: null }
     ]),
-    ...seedPerson(p8Ok, 'Cand 8º Sem Válida', null, [], { entrySemester: '2023/1' }),
+    ...seedPerson(p8Ok, 'Cand 8º Sem Válida', p8Uid, [], { entrySemester: '2023/1' }),
     ...seedPerson(pMiss, 'Cand Sem Comprovante', null, [], { entrySemester: '2025/1' }),
     ...seedPerson(pExp, 'Cand Comprovante Expirado', null, [], { entrySemester: '2025/1' }),
     ...seedPerson(pOther, 'Cand Outro Titular', null, [], { entrySemester: '2025/1' }),
     ...seedPerson(pExpireLater, 'Cand Expira Antes Efetivar', null, [], { entrySemester: '2025/1' }),
     ...seedPerson(pTmpNo, 'Cand Temp Sem Dispensa', null, [], { entrySemester: '2025/1' }),
     ...seedPerson(pTmpYes, 'Cand Temp Com Dispensa', null, [], { entrySemester: '2025/1' }),
-    ...seedPerson(pPermDism, 'Diretor Livre Designação', null, [
+    ...seedPerson(pPermDism, 'Diretor Livre Designação', dismUid, [
       { schemaVersion: 'm1-memberFunctions-v4', id: 'VIG_DISM_' + tag, revision: 1, origin: 'FIX', occupationId: 'VIG_DISM_' + tag, cancelled: false, idPessoa: pPermDism, idVinculo: 'L_' + pPermDism, idCargo: 'CARGO_ADM_' + tag, scopeKey: 'ADMINISTRACAO', idDiretoria: boardId, idTermo: null, startDate: boardStart, endDatePlanned: boardEnd, endDateReal: null }
     ])
   };
 
   for (const [p, d] of Object.entries(docs)) await db.doc(p).set(d);
   await auth.createUser({ uid: presUid, email, password, emailVerified: true });
+  await auth.createUser({ uid: p8Uid, email: `p8-${tag.toLowerCase()}@example.invalid`, password, emailVerified: true });
+  await auth.createUser({ uid: dismUid, email: `dism-${tag.toLowerCase()}@example.invalid`, password, emailVerified: true });
+  const signInEmu = async (em) => {
+    const r = await fetch(`http://${process.env.FIREBASE_AUTH_EMULATOR_HOST}/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=fake`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email: em, password, returnSecureToken: true })
+    });
+    const j = await r.json();
+    a.ok(j.idToken, 'emulator sign-in failed for ' + em);
+    return j.idToken;
+  };
   const appCheck = { async verifyToken(t) { a.equal(t, 'emu-app-check'); return { appId: 'emu-app' }; } };
+  const castOtherDirectorVotes = async (targetPersonId, otherTokens) => {
+    for (const tok of otherTokens) {
+      const gov = (await db.doc('institutionalGovernanceDrafts/current').get()).data();
+      const rec = gov.records.find((r) => r.procedure?.type === 'TEMPORARY_OFFICE' && r.procedure?.target?.personId === targetPersonId);
+      const pv = await editGovernance({
+        db, auth, appCheck, token: tok, appCheckToken: 'emu-app-check', origin: ORIGIN,
+        body: { action: 'institutionalGovernancePreview', request: { operationId: crypto.randomBytes(16).toString('hex'), input: { action: 'BP_VOTE', id: rec.id, expectedRevision: gov.revision, expectedRecordRevision: rec.revision, reason: 'Voto unânime de diretor vigente no E2E.', choice: 'YES', contentHash: rec.procedure.contentHash } } }
+      });
+      await editGovernance({
+        db, auth, appCheck, token: tok, appCheckToken: 'emu-app-check', origin: ORIGIN,
+        body: { action: 'institutionalGovernanceExecute', request: pv.result.request }
+      });
+    }
+  };
 
   // Also verify electoral rule: 8th-semester person MUST remain blocked for PRESIDENTE ticket!
   const eligDomain = createDomain((raw) => {
@@ -355,13 +398,15 @@ test('2B.2 browser+emulator E2E: full UI flows for permanent/temporary appointme
 
   const commands = handler({
     runtime: async () => ({ db, auth, appCheck }),
-    log: () => {},
+    log: (line) => console.error('HTTP_LOG:', line),
     actions: ['actRead', 'institutionalGovernancePreview', 'institutionalGovernanceExecute', 'institutionalGovernanceStatus'],
     execute: (opts) => opts.body.action === 'actRead' ? readAct(opts) : editGovernance(opts)
   });
   app.post('/command', (req, res) => { req.headers.origin = ORIGIN; return commands(req, res); });
 
   let idToken = '';
+  const p8Token = await signInEmu(`p8-${tag.toLowerCase()}@example.invalid`);
+  const dismToken = await signInEmu(`dism-${tag.toLowerCase()}@example.invalid`);
   const signInRes = await fetch(`http://${process.env.FIREBASE_AUTH_EMULATOR_HOST}/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=fake`, {
     method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ email, password, returnSecureToken: true })
@@ -380,7 +425,7 @@ test('2B.2 browser+emulator E2E: full UI flows for permanent/temporary appointme
           body: JSON.stringify({ action, request })
         });
         const j = await r.json();
-        return { ok: r.ok, message: j.message || j.code, data: j.result || j };
+        return { ok: r.ok, status: r.status, message: j.message || j.error?.code || j.code, data: (j.result && typeof j.result === 'object' && j.result.result) ? j.result.result : (j.result || j.data || j) };
       };
       const randomOp = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
       window.PortalGeapaApi = {
@@ -399,9 +444,11 @@ test('2B.2 browser+emulator E2E: full UI flows for permanent/temporary appointme
         const root = document.getElementById('root');
         root.innerHTML = '';
         const res = await window.PortalGeapaApi.apiGet('/admin/gestao-institucional', { section: 'governance', view: 'instruments', instrument: '', query: '', visibility: 'VISIBLE', page: 1 });
-        if (!res.ok) throw new Error('LOAD_FAILED: ' + (res.message || 'unknown'));
-        window.__govData = res.data.governance;
-        dispose = mountProcedures(root, res.data.governance, window.__loadGovernance, false);
+        if (!res.ok) throw new Error('LOAD_FAILED: ' + JSON.stringify(res));
+        const gov = res.data?.governance || res.data?.data?.governance || (Array.isArray(res.data?.records) ? res.data : (Array.isArray(res.data?.data?.records) ? res.data.data : null));
+        if (!gov) throw new Error('GOV_SHAPE_UNEXPECTED: ' + JSON.stringify({ keys: Object.keys(res.data || {}), sample: res.data }).slice(0, 600));
+        window.__govData = gov;
+        dispose = mountProcedures(root, gov, window.__loadGovernance, false);
       };
       window.__ready = window.__loadGovernance();
     </script></body></html>`);
@@ -428,7 +475,7 @@ test('2B.2 browser+emulator E2E: full UI flows for permanent/temporary appointme
       await page.waitForSelector('[data-procedure-form]');
       await page.selectOption('[data-procedure-form] select[name="type"]', type);
       await page.selectOption('[data-procedure-form] select[name="boardId"]', boardId);
-      await page.fill('[data-procedure-form] input[name="title"]', 'Proc E2E ' + type + ' ' + personId.slice(-6));
+      await page.fill('[data-procedure-form] input[name="title"]', 'Proc E2E ' + type + ' ' + personId);
       await page.fill('[data-procedure-form] input[name="object"]', 'Objeto sintético E2E pela interface.');
       await page.fill('[data-procedure-form] textarea[name="basis"]', 'Regimento Interno 26/11/2026.');
       await page.fill('[data-procedure-form] textarea[name="reason"]', 'Teste integrado E2E via navegador real.');
@@ -474,11 +521,11 @@ test('2B.2 browser+emulator E2E: full UI flows for permanent/temporary appointme
       }
     });
     a.equal(badge8, 'VALID');
-    const detail1 = await openDetailByTitleSub(p8Ok.slice(-6));
+    const detail1 = await openDetailByTitleSub('DIRECTOR_APPOINTMENT ' + p8Ok);
     a.ok(detail1.includes('Matrícula regular válida'));
     a.ok(detail1.includes('Pronta para conferência e efetivação'));
     await runDialogAction('BP_ENACT');
-    const detail1After = await openDetailByTitleSub(p8Ok.slice(-6));
+    const detail1After = await openDetailByTitleSub('DIRECTOR_APPOINTMENT ' + p8Ok);
     a.ok(detail1After.includes('Efetivada no cadastro canônico'));
 
     const govSnap1 = (await db.doc('institutionalGovernanceDrafts/current').get()).data();
@@ -505,7 +552,7 @@ test('2B.2 browser+emulator E2E: full UI flows for permanent/temporary appointme
         }
       });
       a.equal(b, expectedBadge, pid);
-      const det = await openDetailByTitleSub(pid.slice(-6));
+      const det = await openDetailByTitleSub('DIRECTOR_APPOINTMENT ' + pid);
       a.ok(det.includes(expectedText), pid);
       a.ok(det.includes('matrícula regular no curso de Agronomia'), pid);
       a.equal(await page.locator('[role="dialog"] [data-procedure-action="BP_ENACT"]').count(), 0, pid + ' must NOT expose BP_ENACT');
@@ -523,10 +570,22 @@ test('2B.2 browser+emulator E2E: full UI flows for permanent/temporary appointme
     });
     a.equal(bExLat, 'VALID');
     await db.doc('memberEvidenceAttestations/EV_ENR_EXLAT_' + tag).update({ expiresAt: Ts.fromMillis(Date.now() - 5000) });
-    const detExLat = await openDetailByTitleSub(pExpireLater.slice(-6));
+    const detExLat = await openDetailByTitleSub('DIRECTOR_APPOINTMENT ' + pExpireLater);
     a.ok(detExLat.includes('Comprovação expirada'));
     a.ok(detExLat.includes('matrícula regular no curso de Agronomia'));
     a.equal(await page.locator('[role="dialog"] [data-procedure-action="BP_ENACT"]').count(), 0);
+    // Also assert direct BP_ENACT call fails closed with AGRONOMY_COURSE_REQUIRED and zero mutation
+    const exLatRec = (await db.doc('institutionalGovernanceDrafts/current').get()).data().records.find((r) => r.procedure?.target?.personId === pExpireLater);
+    const govRevBefore = (await db.doc('institutionalGovernanceDrafts/current').get()).data().revision;
+    const directRes = await page.evaluate(async ({ id, rev, recRev }) => {
+      const p = await window.PortalGeapaApi.apiPost('/admin/gestao-institucional/governanca/editar', {
+        payload: JSON.stringify({ phase: 'preview', payload: { action: 'BP_ENACT', id, expectedRevision: rev, expectedRecordRevision: recRev, reason: 'Tentativa direta após expiração da matrícula.' } })
+      });
+      return p;
+    }, { id: exLatRec.id, rev: govRevBefore, recRev: exLatRec.revision });
+    a.equal(directRes.ok, false);
+    a.equal(directRes.message, 'AGRONOMY_COURSE_REQUIRED');
+    a.equal((await db.doc('institutionalGovernanceDrafts/current').get()).data().revision, govRevBefore);
 
     // SCENARIO 2: TEMPORARY_OFFICE WITHOUT freeDismissalAllowed -> vote -> enact -> ADMINISTRATIVE_DISMISSAL blocked!
     await createProposal({
@@ -541,11 +600,14 @@ test('2B.2 browser+emulator E2E: full UI flows for permanent/temporary appointme
         a.equal(await page.locator('[data-procedure-form] input[name="freeDismissalAllowed"]').isChecked(), false);
       }
     });
-    await openDetailByTitleSub(pTmpNo.slice(-6));
+    await openDetailByTitleSub('TEMPORARY_OFFICE ' + pTmpNo);
     await runDialogAction('BP_OPEN');
-    await openDetailByTitleSub(pTmpNo.slice(-6));
+    await openDetailByTitleSub('TEMPORARY_OFFICE ' + pTmpNo);
     await runDialogAction('BP_VOTE', async () => { await page.selectOption('[data-procedure-action-form] select[name="choice"]', 'YES'); });
-    await openDetailByTitleSub(pTmpNo.slice(-6));
+    await castOtherDirectorVotes(pTmpNo, [p8Token, dismToken]);
+    await openDetailByTitleSub('TEMPORARY_OFFICE ' + pTmpNo);
+    await runDialogAction('BP_CLOSE');
+    await openDetailByTitleSub('TEMPORARY_OFFICE ' + pTmpNo);
     await runDialogAction('BP_ENACT');
     const tmpNoRec = (await db.doc('institutionalGovernanceDrafts/current').get()).data().records.find((r) => r.procedure?.target?.personId === pTmpNo);
     const tmpNoRole = (await db.doc('memberRoleCatalog/CARGO_' + tmpNoRec.id.slice(4)).get()).data();
@@ -561,9 +623,19 @@ test('2B.2 browser+emulator E2E: full UI flows for permanent/temporary appointme
         await page.fill('[data-procedure-form] input[name="reason"]', 'Tentativa de dispensa em cargo sem autorização.');
       }
     });
-    const detDismNo = await openDetailByTitleSub('ADMINISTRATIVE_DISMISSAL ' + pTmpNo.slice(-6));
+    const detDismNo = await openDetailByTitleSub('ADMINISTRATIVE_DISMISSAL ' + pTmpNo);
     a.ok(detDismNo.includes('apenas a cargos de livre designação'));
     a.equal(await page.locator('[role="dialog"] [data-procedure-action="BP_ENACT"]').count(), 0);
+
+    // Clean up Scenario 2 temporary office so Scenario 3 can create a fresh TEMPORARY_OFFICE seat without overlap
+    const tmpNoFnId = tmpNoRec.procedure.enactment.functionId;
+    const tmpNoHead = (await db.doc('memberAggregateHeads/' + pTmpNo).get()).data();
+    await db.doc('memberAggregateHeads/' + pTmpNo).update({
+      revision: tmpNoHead.revision + 1,
+      paths: tmpNoHead.paths.filter((p) => p !== 'memberFunctions/' + tmpNoFnId)
+    });
+    await db.doc('memberFunctions/' + tmpNoFnId).delete();
+    await db.doc('memberRoleCatalog/CARGO_' + tmpNoRec.id.slice(4)).delete();
 
     // SCENARIO 3: TEMPORARY_OFFICE WITH freeDismissalAllowed checked -> vote -> enact -> ADMINISTRATIVE_DISMISSAL succeeds!
     await createProposal({
@@ -578,11 +650,14 @@ test('2B.2 browser+emulator E2E: full UI flows for permanent/temporary appointme
         await page.check('[data-procedure-form] input[name="freeDismissalAllowed"]');
       }
     });
-    await openDetailByTitleSub(pTmpYes.slice(-6));
+    await openDetailByTitleSub('TEMPORARY_OFFICE ' + pTmpYes);
     await runDialogAction('BP_OPEN');
-    await openDetailByTitleSub(pTmpYes.slice(-6));
+    await openDetailByTitleSub('TEMPORARY_OFFICE ' + pTmpYes);
     await runDialogAction('BP_VOTE', async () => { await page.selectOption('[data-procedure-action-form] select[name="choice"]', 'YES'); });
-    await openDetailByTitleSub(pTmpYes.slice(-6));
+    await castOtherDirectorVotes(pTmpYes, [p8Token, dismToken]);
+    await openDetailByTitleSub('TEMPORARY_OFFICE ' + pTmpYes);
+    await runDialogAction('BP_CLOSE');
+    await openDetailByTitleSub('TEMPORARY_OFFICE ' + pTmpYes);
     await runDialogAction('BP_ENACT');
     const tmpYesRec = (await db.doc('institutionalGovernanceDrafts/current').get()).data().records.find((r) => r.procedure?.target?.personId === pTmpYes);
     const tmpYesRole = (await db.doc('memberRoleCatalog/CARGO_' + tmpYesRec.id.slice(4)).get()).data();
@@ -597,7 +672,7 @@ test('2B.2 browser+emulator E2E: full UI flows for permanent/temporary appointme
         await page.fill('[data-procedure-form] input[name="reason"]', 'Dispensa administrativa autorizada no ato de criação.');
       }
     });
-    await openDetailByTitleSub('ADMINISTRATIVE_DISMISSAL ' + pTmpYes.slice(-6));
+    await openDetailByTitleSub('ADMINISTRATIVE_DISMISSAL ' + pTmpYes);
     await runDialogAction('BP_ENACT');
     const tmpYesFnAfter = (await db.doc('memberFunctions/' + tmpYesRec.procedure.enactment.functionId).get()).data();
     a.equal(tmpYesFnAfter.endDateReal, today);
@@ -605,6 +680,9 @@ test('2B.2 browser+emulator E2E: full UI flows for permanent/temporary appointme
     a.equal(tmpYesState.state, 'MEMBRO_EFETIVO');
 
     // SCENARIO 4: Permanent free-designation director ADMINISTRATIVE_DISMISSAL via Portal!
+    // Reset synthetic hourly rate-limit bucket (20 admissions/hr cap reached across Scenarios 1-3, 5-8)
+    const presRateKey = crypto.createHash('sha256').update(JSON.stringify(presUid)).digest('hex').slice(0, 32);
+    await db.doc('institutionalGovernanceRate/' + presRateKey).delete();
     await createProposal({
       type: 'ADMINISTRATIVE_DISMISSAL',
       personId: pPermDism,
@@ -614,7 +692,7 @@ test('2B.2 browser+emulator E2E: full UI flows for permanent/temporary appointme
         await page.fill('[data-procedure-form] input[name="reason"]', 'Dispensa administrativa de cargo permanente livre.');
       }
     });
-    await openDetailByTitleSub('ADMINISTRATIVE_DISMISSAL ' + pPermDism.slice(-6));
+    await openDetailByTitleSub('ADMINISTRATIVE_DISMISSAL ' + pPermDism);
     await runDialogAction('BP_ENACT');
     a.equal((await db.doc('memberFunctions/VIG_DISM_' + tag).get()).data().endDateReal, today);
     a.equal((await db.doc('memberCurrentStates/' + pPermDism).get()).data().state, 'MEMBRO_EFETIVO');
@@ -634,6 +712,8 @@ test('2B.2 browser+emulator E2E: full UI flows for permanent/temporary appointme
     server.closeAllConnections();
     await new Promise((ok) => server.close(ok));
     await auth.deleteUser(presUid).catch(() => {});
+    await auth.deleteUser(p8Uid).catch(() => {});
+    await auth.deleteUser(dismUid).catch(() => {});
     await deleteApp(demoApp).catch(() => {});
     await db.terminate().catch(() => {});
   }

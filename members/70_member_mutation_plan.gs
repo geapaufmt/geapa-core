@@ -135,14 +135,14 @@ function renew(get,x){const {id,expected,now,work}=x;if(work){C.exact(work,['ope
   const get=p=>tx.get(p).data(),now=o.clock(),{c,auth}=f4InstitutionalGovernance_().control(get,o.config,o.identity,now,true,false,'INSTITUTIONAL_BOARD_ENACT');
   const stored=get('institutionalGovernanceDrafts/current')?.records.find(r=>r.id===record.id);N(stored&&hash(stored)===hash(record),'REVISION_CONFLICT');
   const x=f4MemberBoardEffects_().resolve(get,o,stored,auth,c),control=authority(tx,x),e=engine(control),evidence=x.evidence,summary=x.summary,functionId=x.functionId,responsibleFunctionId=x.responsibleFunctionId,documentaryAuthorization=x.documentaryAuthorization;
-  for(const key of ['evidence','summary','functionId','responsibleFunctionId','documentaryAuthorization'])delete x[key];
+  for(const key of ['evidence','summary','functionId','responsibleFunctionId','documentaryAuthorization','enrollmentEvidenceRef'])delete x[key];
   e.validate(x,get);const v=e.mutation(get,x),plan=assemble(tx,x,v,control,Math.min(x.deadline,o.validUntil||x.deadline));
   return {plan,evidence,summary,functionId,responsibleFunctionId,documentaryAuthorization};
  }
  function planBoardAutomatic(tx,o,record){
   const get=p=>tx.get(p).data(),proof=f4BoardAutomation_().authority(get,o,record),stored=get('institutionalGovernanceDrafts/current')?.records.find(r=>r.id===record.id);N(stored&&hash(stored)===hash(record),'REVISION_CONFLICT');
   const x=f4MemberBoardEffects_().resolve(get,{...o,automatic:true},stored,null,proof.governance),control=authority(tx,x),e=engine(control),metadata={};
-  for(const key of ['evidence','summary','functionId','responsibleFunctionId','documentaryAuthorization']){metadata[key]=x[key];delete x[key];}
+  for(const key of ['evidence','summary','functionId','responsibleFunctionId','documentaryAuthorization','enrollmentEvidenceRef']){metadata[key]=x[key];delete x[key];}
   e.validate(x,get);const v=e.mutation(get,x),plan=assemble(tx,x,v,control,Math.min(x.deadline,o.validUntil));return {plan,...metadata};
  }
  // Closed documentary rectification; never exposes arbitrary changes or relaxes
