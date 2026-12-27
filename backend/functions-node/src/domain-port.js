@@ -233,4 +233,4 @@ f4MemberProfileCorrectionReader_=options=>nodeCorrectionReader({...options,audit
 const nodeCadastralReader=f4PeopleCadastralReader_;
 f4PeopleCadastralReader_=options=>nodeCadastralReader({...options,auditClock:()=>nodeWire({kind:"auditClock"})});
 const nodePeopleDirectory=f4PeopleDirectory_;
-f4PeopleDirectory_=options=>nodePeopleDirectory({...options,auditClock:()=>nodeWire({kind:"auditClock"})});
+f4PeopleDirectory_=options=>nodePeopleDirectory({...options,auditClock:()=>nodeWire({kind:"auditClock"}),compareSink:typeof options?.compareSink==='function'?options.compareSink:(entry=>{try{nodeWire({kind:"directoryCompare",entry});}catch{}})});
