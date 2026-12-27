@@ -308,12 +308,23 @@ test('Lote B.3: resolve() under basis-v4 enforces calendar months, regular enrol
   });
   const sign = (rec) => { rec.procedure.contentHash = JSON.parse(h.domain.run('(x)=>f4BoardProcedures_().hash(f4BoardProcedures_().content(x.p))', { p: rec.procedure })); return rec; };
 
-  // Without verified regular enrollment -> AGRONOMY_COURSE_REQUIRED
+  // Without ANY verified regular enrollment in Firestore -> AGRONOMY_COURSE_REQUIRED
+  const savedEnroll = h.docs['memberEvidenceAttestations/EV_ENROLL_P2'];
+  delete h.docs['memberEvidenceAttestations/EV_ENROLL_P2'];
   const recNoEnroll = sign(makeAppt('2027-12-31', null));
   a.throws(() => h.domain.run(
     '(x)=>f4MemberBoardEffects_().resolve(p=>nodeTx.get(p).data(),{config:nodeConfig,identity:{uid:"CF_ADMIN",expiresAt:x.now+60000},clock:()=>x.now,operationId:"1".repeat(32)},x.rec,x.auth,x.c)',
     { now, rec: recNoEnroll, auth, c }
   ), /AGRONOMY_COURSE_REQUIRED/);
+  h.docs['memberEvidenceAttestations/EV_ENROLL_P2'] = savedEnroll;
+
+  // With valid attestation in Firestore (NO explicitRef in target!) -> auto-resolves EV_ENROLL_P2!
+  const recAutoEnroll = sign(makeAppt('2027-12-31', null));
+  const resolvedAuto = JSON.parse(h.domain.run(
+    '(x)=>f4MemberBoardEffects_().resolve(p=>nodeTx.get(p).data(),{config:nodeConfig,identity:{uid:"CF_ADMIN",expiresAt:x.now+60000},clock:()=>x.now,operationId:"4".repeat(32)},x.rec,x.auth,x.c)',
+    { now, rec: recAutoEnroll, auth, c }
+  ));
+  a.equal(resolvedAuto.enrollmentEvidenceRef, 'EV_ENROLL_P2');
 
   // With verified regular enrollment (even 8th semester!) -> emits m1-memberFunctions-v4 with idTermo: null and calendar summary!
   const recOk = sign(makeAppt('2028-05-31', 'EV_ENROLL_P2'));
