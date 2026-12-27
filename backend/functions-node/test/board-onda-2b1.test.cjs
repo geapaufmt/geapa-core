@@ -494,17 +494,19 @@ test('2B.1 D-11 & M4 & M5 & M7: advisoryAllowed, Agronomia vs 1-7 sem, 30d call 
     }
   ), /RESPONSIBLE_DIRECTOR_INVALID/);
 
-  // M4: director eligibility checks Agronomia ONLY (no 1st-7th semester restriction!)
+  // M4: director eligibility checks Agronomia + explicit regularEnrollmentVerified ONLY (no 1st-7th semester restriction!)
   addPerson(h, 'PES_AGRO_8SEM', null, null, 'DIR-001', { linkType: 'MEMBRO_EFETIVO' });
   const dirElig = JSON.parse(h.domain.run(
-    '(x)=>f4BoardEligibility_().evaluateDirectorEligibility(p=>nodeTx.get(p).data(),{personId:"PES_AGRO_8SEM",courseId:"AGRONOMIA",academicSemester:8,now:x.now,basis:{agronomyCourseIds:["AGRONOMIA"]}})',
+    '(x)=>f4BoardEligibility_().evaluateDirectorEligibility(p=>nodeTx.get(p).data(),{personId:"PES_AGRO_8SEM",courseId:"AGRONOMIA",academicSemester:8,regularEnrollmentVerified:true,now:x.now,basis:{agronomyCourseIds:["AGRONOMIA"]}})',
     { now: h.now }
   ));
   a.equal(dirElig.eligible, true);
   a.equal(dirElig.semesterRuleApplied, false);
+  a.equal(dirElig.checks.regularEnrollmentVerified, true);
+  a.equal(dirElig.checks.courseIdOk, true);
 
   const elecElig = JSON.parse(h.domain.run(
-    '(x)=>f4BoardEligibility_().evaluateElectoralEligibility(p=>nodeTx.get(p).data(),{personId:"PES_AGRO_8SEM",courseId:"AGRONOMIA",academicSemester:8,roleKey:"VICE_PRESIDENTE",boardId:"NEXT",cutoffDate:"2026-12-26",posseDate:"2027-06-01",now:x.now,basis:{agronomyCourseIds:["AGRONOMIA"]}})',
+    '(x)=>f4BoardEligibility_().evaluateElectoralEligibility(p=>nodeTx.get(p).data(),{personId:"PES_AGRO_8SEM",courseId:"AGRONOMIA",academicSemester:8,regularEnrollmentVerified:true,roleKey:"VICE_PRESIDENTE",boardId:"NEXT",cutoffDate:"2026-12-26",posseDate:"2027-06-01",now:x.now,basis:{agronomyCourseIds:["AGRONOMIA"]}})',
     { now: h.now }
   ));
   a.equal(elecElig.eligible, false);
@@ -827,4 +829,119 @@ test('Rev.2 Decisões 12 & 13 (M3/M6 default countTransitionalDaysInLimit=false)
   a.equal(partial.transitional.days, 7);
   const clamped = calc([{ id: 'F1', idCargo: 'C_DIR', origin: 'FIX', startDate: '2026-05-19', endDatePlanned: '2027-05-18', endDateReal: null, cancelled: false }, transSeg('2027-05-19', '2027-06-05')]);
   a.equal(clamped.transitional.days, 13);
+});
+
+test('Lote 3: matrícula regular explícita (eleitoral e diretoria), campos proibidos e 6 meses efetivos com reingresso', () => {
+  const h = fixture('PRESIDENTE');
+  h.now = Date.parse('2026-12-26T15:00:00Z');
+  const posOk = (reg) => ({
+    schemaVersion: 'camp07-academic-position-v1',
+    referencePeriod: '2026-2',
+    calculatedSemester: 5,
+    calculationReliable: true,
+    deferredCorrection: { correctedSemester: 5, referencePeriod: '2026-2', approvedAt: h.now, decisionRef: 'DEC_L3_001' },
+    pendingContestation: false,
+    regularEnrollmentVerified: reg
+  });
+  const evalEl = (pid, extra) => JSON.parse(h.domain.run(
+    '(x)=>f4BoardEligibility_().evaluateElectoralEligibility(p=>nodeTx.get(p).data(),x.inp)',
+    { inp: { personId: pid, courseId: 'AGRONOMIA', roleKey: 'VICE_PRESIDENTE', boardId: 'NEXT', cutoffDate: '2026-12-26', posseDate: '2027-06-01', now: h.now, basis: { agronomyCourseIds: ['AGRONOMIA'] }, ...extra } }
+  ));
+  const evalDir = (pid, extra) => JSON.parse(h.domain.run(
+    '(x)=>f4BoardEligibility_().evaluateDirectorEligibility(p=>nodeTx.get(p).data(),x.inp)',
+    { inp: { personId: pid, courseId: 'AGRONOMIA', cutoffDate: '2026-12-26', now: h.now, basis: { agronomyCourseIds: ['AGRONOMIA'] }, ...extra } }
+  ));
+
+  // 1. Matrix absent / false / true × legacy (no academicPosition) & with academicPosition
+  addPerson(h, 'PES_L3_MAT', null, null, 'DIR-001', { linkType: 'MEMBRO_EFETIVO', linkStart: '2025-01-01' });
+
+  // Electoral legacy path (NO academicPosition): absent and false MUST be INELIGIBLE; true -> ELIGIBLE
+  const elLegacyAbsent = evalEl('PES_L3_MAT', { academicSemester: 5 });
+  a.equal(elLegacyAbsent.eligible, false);
+  a.equal(elLegacyAbsent.checks.courseIdOk, true);
+  a.equal(elLegacyAbsent.checks.regularEnrollmentVerified, false);
+  a.equal(elLegacyAbsent.checks.courseOk, false);
+  a.ok(elLegacyAbsent.reasons.some((r) => r.code === 'AGRONOMY_COURSE_REQUIRED'));
+
+  const elLegacyFalse = evalEl('PES_L3_MAT', { academicSemester: 5, regularEnrollmentVerified: false });
+  a.equal(elLegacyFalse.eligible, false);
+  a.equal(elLegacyFalse.checks.regularEnrollmentVerified, false);
+
+  const elLegacyTrue = evalEl('PES_L3_MAT', { academicSemester: 5, regularEnrollmentVerified: true });
+  a.equal(elLegacyTrue.eligible, true);
+  a.equal(elLegacyTrue.checks.regularEnrollmentVerified, true);
+
+  // Electoral with academicPosition
+  const elPosFalse = evalEl('PES_L3_MAT', { academicPosition: posOk(false) });
+  a.equal(elPosFalse.eligible, false);
+  a.equal(elPosFalse.checks.regularEnrollmentVerified, false);
+  const elPosTrue = evalEl('PES_L3_MAT', { academicPosition: posOk(true) });
+  a.equal(elPosTrue.eligible, true);
+  a.equal(elPosTrue.checks.regularEnrollmentVerified, true);
+
+  // Director legacy path (NO academicPosition): absent and false MUST fail; true (even 8th sem) -> ELIGIBLE
+  const dLegacyAbsent = evalDir('PES_L3_MAT', { academicSemester: 8 });
+  a.equal(dLegacyAbsent.eligible, false);
+  a.equal(dLegacyAbsent.checks.courseIdOk, true);
+  a.equal(dLegacyAbsent.checks.regularEnrollmentVerified, false);
+  a.equal(dLegacyAbsent.checks.courseOk, false);
+
+  const dLegacyFalse = evalDir('PES_L3_MAT', { academicSemester: 8, regularEnrollmentVerified: false });
+  a.equal(dLegacyFalse.eligible, false);
+
+  const dLegacyTrue = evalDir('PES_L3_MAT', { academicSemester: 8, regularEnrollmentVerified: true });
+  a.equal(dLegacyTrue.eligible, true);
+  a.equal(dLegacyTrue.semesterRuleApplied, false);
+
+  // Director with academicPosition
+  const dPosFalse = evalDir('PES_L3_MAT', { academicPosition: posOk(false) });
+  a.equal(dPosFalse.eligible, false);
+  const dPosTrue = evalDir('PES_L3_MAT', { academicPosition: posOk(true) });
+  a.equal(dPosTrue.eligible, true);
+  a.equal(dPosTrue.semesterRuleApplied, false);
+
+  // 2. Director rejects forbidden PII keys
+  a.throws(() => evalDir('PES_L3_MAT', { rga: '20250001', regularEnrollmentVerified: true }), /COMMAND_PAYLOAD_INVALID/);
+  a.throws(() => evalDir('PES_L3_MAT', { cpf: '12345678901', regularEnrollmentVerified: true }), /COMMAND_PAYLOAD_INVALID/);
+  a.throws(() => evalDir('PES_L3_MAT', { attachments: ['doc.pdf'], regularEnrollmentVerified: true }), /COMMAND_PAYLOAD_INVALID/);
+  a.throws(() => evalDir('PES_L3_MAT', { academicPosition: { ...posOk(true), rga: '20250001' } }), /COMMAND_PAYLOAD_INVALID/);
+
+  // 3. Interrupted / reentry < 6 months effective union despite > 6 months elapsed since first ingress -> INELIGIBLE
+  addPerson(h, 'PES_L3_GAP_SHORT', null, null, 'DIR-001', { linkType: 'MEMBRO_EFETIVO', linkStart: '2026-10-01' });
+  h.docs['memberLinks/L_GAP_S_OLD'] = { schemaVersion: 'm1-memberLinks-v1', id: 'L_GAP_S_OLD', revision: 1, origin: 'FIX', idPessoa: 'PES_L3_GAP_SHORT', type: 'MEMBRO_INGRESSANTE', startDate: '2026-01-01', endDate: '2026-02-28', exitDate: null };
+  h.docs['memberAggregateHeads/PES_L3_GAP_SHORT'].paths.push('memberLinks/L_GAP_S_OLD');
+  const gapShort = evalEl('PES_L3_GAP_SHORT', { academicSemester: 5, regularEnrollmentVerified: true });
+  a.equal(gapShort.checks.hasSixMonthsInGeapa, false);
+  a.equal(gapShort.checks.hasMembershipGap, true);
+  a.ok(gapShort.checks.geapaElapsedMonthsSinceFirstIngress > 6);
+  a.ok(gapShort.checks.geapaParticipationMonths < 6);
+  a.equal(gapShort.eligible, false);
+  a.equal(gapShort.electoralDetermination, 'INELIGIBLE');
+  a.ok(gapShort.reasons.some((r) => r.code === 'GEAPA_TENURE_BELOW_6_MONTHS'));
+
+  // 4. Interrupted / reentry >= 6 months effective union, gap, < 6 months continuous -> MANUAL_BOARD_REVIEW_REQUIRED (eligible === null)
+  addPerson(h, 'PES_L3_GAP_OK', null, null, 'DIR-001', { linkType: 'MEMBRO_EFETIVO', linkStart: '2026-10-01' });
+  h.docs['memberLinks/L_GAP_O_OLD'] = { schemaVersion: 'm1-memberLinks-v1', id: 'L_GAP_O_OLD', revision: 1, origin: 'FIX', idPessoa: 'PES_L3_GAP_OK', type: 'MEMBRO_INGRESSANTE', startDate: '2025-09-01', endDate: '2026-01-31', exitDate: null };
+  h.docs['memberAggregateHeads/PES_L3_GAP_OK'].paths.push('memberLinks/L_GAP_O_OLD');
+  const gapAmbig = evalEl('PES_L3_GAP_OK', { academicSemester: 5, regularEnrollmentVerified: true });
+  a.equal(gapAmbig.checks.hasSixMonthsInGeapa, true);
+  a.equal(gapAmbig.checks.hasMembershipGap, true);
+  a.ok(gapAmbig.checks.geapaContinuousMonths < 6);
+  a.equal(gapAmbig.reviewRequired, true);
+  a.ok(gapAmbig.ambiguityNotices.includes('GEAPA_TENURE_REENTRY_CONTINUITY_AMBIGUOUS'));
+  a.equal(gapAmbig.electoralDetermination, 'MANUAL_BOARD_REVIEW_REQUIRED');
+  a.equal(gapAmbig.eligible, null);
+
+  // 5. Director at 18m limit across 19-31/05/2027 transitional window consumes 0 days from individual balance
+  h.docs['memberRoleCatalog/C_L3_DIR'] = { schemaVersion: 'm1-memberRoleCatalog-v1', id: 'C_L3_DIR', revision: 1, origin: 'FIX', roleKey: 'DIRETOR_COMUNICACAO', group: 'DIRETORIA', active: true };
+  const balAtLimit = JSON.parse(h.domain.run('(x)=>f4MemberBoardEffects_().calendarTenure(p=>nodeTx.get(p).data(),x.fns)', {
+    fns: [
+      { id: 'F_REG', idCargo: 'C_L3_DIR', origin: 'FIX', startDate: '2025-11-19', endDatePlanned: '2027-05-18', endDateReal: null, cancelled: false },
+      { id: 'F_TR', idCargo: 'C_L3_DIR', origin: 'REGIMENTO_TRANSICAO_2026_2027', startDate: '2027-05-19', endDatePlanned: '2027-05-31', endDateReal: null, cancelled: false }
+    ]
+  }));
+  a.equal(balAtLimit.transitional.days, 13);
+  a.equal(balAtLimit.transitional.countInFutureBalance, false);
+  a.equal(balAtLimit.ordinaryRemaining.exactMonths, 0);
+  a.equal(balAtLimit.extraordinaryUsed.exactMonths, 0);
 });

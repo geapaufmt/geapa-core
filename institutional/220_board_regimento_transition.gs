@@ -9,17 +9,27 @@ function f4BoardTransitionCalendar_(){return f4MemberBoardEffects_();}
 
 function f4BoardEligibility_(){
  const C=f4Core_(),N=C.need,Cal=f4BoardTransitionCalendar_();
+ const FORBIDDEN_ELIG_KEYS=['rga','academicReference','attachments','attachmentRef','cpf','evidenceType','evidenceReference','evidenceNote','justification','medicalInfo'];
+ function assertNoForbiddenKeys(node,depth=0){
+  if(!node||typeof node!=='object'||depth>6)return;
+  if(Array.isArray(node)){for(const item of node)assertNoForbiddenKeys(item,depth+1);return;}
+  for(const k of Object.keys(node)){
+   N(!FORBIDDEN_ELIG_KEYS.includes(k),'COMMAND_PAYLOAD_INVALID');
+   assertNoForbiddenKeys(node[k],depth+1);
+  }
+ }
+ function validateAcademicPosition(pos){
+  N(typeof pos==='object'&&!Array.isArray(pos),'COMMAND_PAYLOAD_INVALID');
+  C.exact(pos,['schemaVersion','referencePeriod','calculatedSemester','calculationReliable','deferredCorrection','pendingContestation','regularEnrollmentVerified']);
+  N(pos.schemaVersion==='camp07-academic-position-v1'&&typeof pos.referencePeriod==='string'&&pos.referencePeriod.trim().length>0&&typeof pos.calculationReliable==='boolean'&&typeof pos.pendingContestation==='boolean'&&typeof pos.regularEnrollmentVerified==='boolean','COMMAND_PAYLOAD_INVALID');
+  N(pos.calculatedSemester===null||(Number.isInteger(pos.calculatedSemester)&&pos.calculatedSemester>=1&&pos.calculatedSemester<=20),'COMMAND_PAYLOAD_INVALID');
+  if(pos.deferredCorrection!==null){
+   C.exact(pos.deferredCorrection,['correctedSemester','referencePeriod','approvedAt','decisionRef']);
+   N(Number.isInteger(pos.deferredCorrection.correctedSemester)&&pos.deferredCorrection.correctedSemester>=1&&pos.deferredCorrection.correctedSemester<=20&&typeof pos.deferredCorrection.referencePeriod==='string'&&pos.deferredCorrection.referencePeriod.trim().length>0&&C.id(pos.deferredCorrection.decisionRef),'COMMAND_PAYLOAD_INVALID');
+  }
+ }
  function evaluateElectoralEligibility(get,input){
   N(input&&typeof input==='object'&&C.id(input.personId)&&['PRESIDENTE','VICE_PRESIDENTE'].includes(input.roleKey),'COMMAND_PAYLOAD_INVALID');
-  const forbiddenKeys=['rga','academicReference','attachments','attachmentRef','cpf','evidenceType','evidenceReference','evidenceNote','justification','medicalInfo'];
-  const assertNoForbiddenKeys=(node,depth=0)=>{
-   if(!node||typeof node!=='object'||depth>6)return;
-   if(Array.isArray(node)){for(const item of node)assertNoForbiddenKeys(item,depth+1);return;}
-   for(const k of Object.keys(node)){
-    N(!forbiddenKeys.includes(k),'COMMAND_PAYLOAD_INVALID');
-    assertNoForbiddenKeys(node[k],depth+1);
-   }
-  };
   assertNoForbiddenKeys(input);
   const now=Number.isSafeInteger(input.now)?input.now:Date.now();
   const cutoffDate=input.cutoffDate||input.posseDate||new Date(now-4*3600000).toISOString().slice(0,10);
@@ -51,33 +61,33 @@ function f4BoardEligibility_(){
    academicEvaluationSource='PRODUCER_DIRECT';
   }
   if(pos!==null){
-   N(typeof pos==='object'&&!Array.isArray(pos),'COMMAND_PAYLOAD_INVALID');
-   C.exact(pos,['schemaVersion','referencePeriod','calculatedSemester','calculationReliable','deferredCorrection','pendingContestation','regularEnrollmentVerified']);
-   N(pos.schemaVersion==='camp07-academic-position-v1'&&typeof pos.referencePeriod==='string'&&pos.referencePeriod.trim().length>0&&typeof pos.calculationReliable==='boolean'&&typeof pos.pendingContestation==='boolean'&&typeof pos.regularEnrollmentVerified==='boolean','COMMAND_PAYLOAD_INVALID');
-   N(pos.calculatedSemester===null||(Number.isInteger(pos.calculatedSemester)&&pos.calculatedSemester>=1&&pos.calculatedSemester<=20),'COMMAND_PAYLOAD_INVALID');
-   if(pos.deferredCorrection!==null){
-    C.exact(pos.deferredCorrection,['correctedSemester','referencePeriod','approvedAt','decisionRef']);
-    N(Number.isInteger(pos.deferredCorrection.correctedSemester)&&pos.deferredCorrection.correctedSemester>=1&&pos.deferredCorrection.correctedSemester<=20&&typeof pos.deferredCorrection.referencePeriod==='string'&&pos.deferredCorrection.referencePeriod.trim().length>0&&C.id(pos.deferredCorrection.decisionRef),'COMMAND_PAYLOAD_INVALID');
-   }
+   validateAcademicPosition(pos);
   }
 
   // 1. Active MEMBRO_EFETIVO check
   const effectiveLinkActive=!derived.state.blocked&&derived.state.state==='MEMBRO_EFETIVO'&&links.some(l=>l.type==='MEMBRO_EFETIVO'&&l.startDate<=cutoffDate&&(!l.endDate||l.endDate>=cutoffDate));
   if(!effectiveLinkActive)reasons.push({code:'MEMBER_NOT_ELIGIBLE',message:'Elegibilidade exige vínculo vigente como membro efetivo.'});
 
-  // 2. Agronomia course check + separate regular enrollment verification (semester calc NEVER proves enrollment)
+  // 2. Agronomia course check + separate regular enrollment verification (NEVER defaults to true!)
   const courseIds=input.basis?.agronomyCourseIds;
   const explicitCourseId=typeof input.courseId==='string'?input.courseId:(profile?.courseId||null);
-  const regularEnrollmentOk=pos?pos.regularEnrollmentVerified===true:true;
-  const courseOk=Boolean(Array.isArray(courseIds)&&courseIds.length&&explicitCourseId&&courseIds.includes(explicitCourseId)&&regularEnrollmentOk);
+  const courseIdOk=Boolean(Array.isArray(courseIds)&&courseIds.length&&explicitCourseId&&courseIds.includes(explicitCourseId));
+  const regularEnrollmentOk=pos?pos.regularEnrollmentVerified===true:input.regularEnrollmentVerified===true;
+  const courseOk=courseIdOk&&regularEnrollmentOk;
   if(!courseOk)reasons.push({code:'AGRONOMY_COURSE_REQUIRED',message:'Elegibilidade para a Diretoria exige matrícula regular comprovada no curso de Agronomia.'});
 
   // 3. Minimum 6 calendar months in GEAPA (union of MEMBRO_INGRESSANTE + MEMBRO_EFETIVO up to cutoffDate)
   const membershipSpans=links.filter(l=>['MEMBRO_INGRESSANTE','MEMBRO_EFETIVO'].includes(l.type)&&l.startDate<=cutoffDate).map(l=>[l.startDate,!l.endDate||l.endDate>cutoffDate?cutoffDate:l.endDate]);
+  const mergedSpans=Cal.mergeSpans(membershipSpans);
   const geapaUnion=Cal.measureUnion(membershipSpans);
-  const ingress=membershipSpans.map(x=>x[0]).sort()[0];
-  const hasSixMonthsInGeapa=Boolean(ingress&&Cal.addCalendarMonths(ingress,6)<=cutoffDate);
+  const hasMembershipGap=mergedSpans.length>1;
+  const geapaElapsedMonthsSinceFirstIngress=mergedSpans.length?Cal.measureSpan(mergedSpans[0][0],cutoffDate).exactMonths:0;
+  const lastSpan=mergedSpans.length?mergedSpans[mergedSpans.length-1]:null;
+  const geapaContinuousMonths=(lastSpan&&lastSpan[1]===cutoffDate)?Cal.measureSpan(lastSpan[0],lastSpan[1]).exactMonths:0;
+  const hasSixMonthsInGeapa=geapaUnion.exactMonths+1e-9>=6;
+  const reentryContinuityAmbiguous=hasSixMonthsInGeapa&&hasMembershipGap&&(geapaContinuousMonths+1e-9<6);
   if(!hasSixMonthsInGeapa)reasons.push({code:'GEAPA_TENURE_BELOW_6_MONTHS',message:'Requisito de pelo menos 6 meses de participação ativa no GEAPA não atingido até '+cutoffDate+'.'});
+  if(reentryContinuityAmbiguous)ambiguityNotices.push('GEAPA_TENURE_REENTRY_CONTINUITY_AMBIGUOUS');
 
   // 4. Academic semester (1st to 7th) — Decisão 09 + interface CAMP-07 (NEVER infer from RGA here)
   let effectiveSemester=null,semesterSource=null,semesterOk=false,reviewRequired=false,calculatedWithin1to7=null;
@@ -157,7 +167,8 @@ function f4BoardEligibility_(){
    if(!presidential12mOk)reasons.push({code:'PRESIDENTIAL_TENURE_INSUFFICIENT',message:'Saldo ordinário na posse ('+balanceOnPosse.ordinaryRemaining.months+'m '+balanceOnPosse.ordinaryRemaining.residualDays+'d) é inferior ao mínimo de 12 meses exigido para a Presidência (saldo extraordinário não é computado).'});
   }
 
-  const manualBoardGate=Boolean(semesterSource==='CALCULATED_FROM_CAMP07'&&input.basis?.electoralCalculatedSemesterAccepted!==true&&reasons.length===0)||Boolean(contestationPending&&reasons.length===0);
+  const manualBoardGate=Boolean(semesterSource==='CALCULATED_FROM_CAMP07'&&input.basis?.electoralCalculatedSemesterAccepted!==true&&reasons.length===0)||Boolean(contestationPending&&reasons.length===0)||Boolean(reentryContinuityAmbiguous&&reasons.length===0);
+  if(reentryContinuityAmbiguous)reviewRequired=true;
   electoralDetermination=manualBoardGate?'MANUAL_BOARD_REVIEW_REQUIRED':(reasons.length===0?'ELIGIBLE':'INELIGIBLE');
   const eligible=manualBoardGate?null:reasons.length===0;
 
@@ -172,10 +183,14 @@ function f4BoardEligibility_(){
    reasons,
    checks:{
     effectiveLinkActive,
+    courseIdOk,
     courseOk,
     regularEnrollmentVerified:regularEnrollmentOk,
     hasSixMonthsInGeapa,
     geapaParticipationMonths:geapaUnion.exactMonths,
+    geapaContinuousMonths,
+    geapaElapsedMonthsSinceFirstIngress,
+    hasMembershipGap,
     semesterOk,
     academicSemester:effectiveSemester,
     semesterSource,
@@ -197,7 +212,13 @@ function f4BoardEligibility_(){
  // MEMBRO_EFETIVO and regular enrollment in Agronomia. The 1st-7th semester rule
  // (Art. 28, par. 8) applies ONLY to electoral tickets (evaluateElectoralEligibility).
  function evaluateDirectorEligibility(get,input){
-  N(input&&C.id(input.personId),'COMMAND_PAYLOAD_INVALID');
+  N(input&&typeof input==='object'&&C.id(input.personId),'COMMAND_PAYLOAD_INVALID');
+  assertNoForbiddenKeys(input);
+  let pos=null;
+  if(input.academicPosition!==undefined&&input.academicPosition!==null){
+   pos=input.academicPosition;
+   validateAcademicPosition(pos);
+  }
   const now=Number.isSafeInteger(input.now)?input.now:Date.now();
   const cutoffDate=input.cutoffDate||new Date(now-4*3600000).toISOString().slice(0,10);
   C.civilStart(cutoffDate);
@@ -211,8 +232,10 @@ function f4BoardEligibility_(){
   if(!effectiveLinkActive)reasons.push({code:'MEMBER_NOT_ELIGIBLE',message:'Cargo diretivo exige vínculo vigente como membro efetivo.'});
   const courseIds=input.basis?.agronomyCourseIds;
   const explicitCourseId=typeof input.courseId==='string'?input.courseId:(profile?.courseId||null);
-  const courseOk=Boolean(Array.isArray(courseIds)&&courseIds.length&&explicitCourseId&&courseIds.includes(explicitCourseId));
-  if(!courseOk)reasons.push({code:'AGRONOMY_COURSE_REQUIRED',message:'Cargo diretivo exige matrícula regular no curso de Agronomia (sem inferência por RGA).'});
+  const courseIdOk=Boolean(Array.isArray(courseIds)&&courseIds.length&&explicitCourseId&&courseIds.includes(explicitCourseId));
+  const regularEnrollmentOk=pos?pos.regularEnrollmentVerified===true:input.regularEnrollmentVerified===true;
+  const courseOk=courseIdOk&&regularEnrollmentOk;
+  if(!courseOk)reasons.push({code:'AGRONOMY_COURSE_REQUIRED',message:'Cargo diretivo exige matrícula regular comprovada no curso de Agronomia (sem inferência por RGA).'});
   return {
    planningOnly:true,
    scope:'DIRECTOR_OFFICE_ART_19_PAR_4',
@@ -221,7 +244,7 @@ function f4BoardEligibility_(){
    personId:input.personId,
    cutoffDate,
    reasons,
-   checks:{effectiveLinkActive,courseOk}
+   checks:{effectiveLinkActive,courseIdOk,regularEnrollmentVerified:regularEnrollmentOk,courseOk}
   };
  }
 
