@@ -13,7 +13,7 @@ function memberQuery(db,p,decode){
   const f=p.filters[0];
   if(!f||Object.keys(f).sort().join()!=='field,op,value'||f.field!=='state'||f.op!=='EQUAL')fail('QUERY_NOT_IN_PILOT');
   const state=decode(f.value);
-  if(!['MEMBRO_EFETIVO','MEMBRO_INGRESSANTE'].includes(state))fail('QUERY_NOT_IN_PILOT');
+  if(!['MEMBRO_EFETIVO','MEMBRO_INGRESSANTE','EGRESSO','DESLIGADO'].includes(state))fail('QUERY_NOT_IN_PILOT');
   let q=db.collection((ROOT?ROOT+'/':'')+'memberCurrentStates').where('state','==',state).orderBy(FieldPath.documentId(),'asc').limit(p.limit);
   if(p.cursor!==undefined){
    const prefix='projects/'+PROJECT+'/databases/(default)/documents/'+(ROOT?ROOT+'/':'')+'memberCurrentStates/';

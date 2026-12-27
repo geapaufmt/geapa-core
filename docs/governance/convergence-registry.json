@@ -3,7 +3,7 @@
   "campaign": "GEAPA-SYSTEM-CONVERGENCE-2026",
   "mission": "MISSAO-02",
   "generatedAt": "2026-12-18T18:05:00-04:00",
-  "lastVerifiedAt": "2026-12-26",
+  "lastVerifiedAt": "2026-12-27",
   "authorities": {
     "core": "https://github.com/geapaufmt/geapa-core",
     "portal": "https://github.com/geapaufmt/geapa-portal",
@@ -603,16 +603,16 @@
       "id": "CAMP-08",
       "nome": "GEAPA-COMPETENCIAS-DELEGACOES-2026",
       "categoria": "ATIVA_EM_EXECUCAO",
-      "state": "DESIGNED",
+      "state": "IN_DEVELOPMENT",
       "scope": "Reformular modelo de competências permanentes por cargo, assessorias sem numeração fixa, concessões adicionais presidenciais, delegações a assessores e substituição presidencial.",
       "owner": "Governança / Autorização",
-      "provenance": "Campanha ativa oficial — Etapa 1 v2.1 concluída",
-      "repositorio": "geapa-core + geapa-portal (sem código alterado na Etapa 1)",
-      "branchWorktree": "Entregáveis Etapa 1 fora do Git (sem branch ativa ainda)",
+      "provenance": "Campanha ativa oficial — Etapa 1 v2.1 concluída; Onda 2C.1-A em código sob LEGACY default",
+      "repositorio": "geapa-core (Onda 2C.1-A em código; geapa-portal apenas compatibilidade, sem nova UI)",
+      "branchWorktree": "PR #146 integrado em main (62b59c7); feat/onda-2c1a-permissions-directory (PR #147)",
       "shaOrigem": "66d7732e1ff0104bc9828db300df4028b4482cdd / ef68acaa63a450fcacc572ce1fc48adcb7cecde9",
-      "shaFinal": "Etapa 1 v2.1 (2026-12-13)",
-      "estadoArvore": "CLEAN (zero alterações em código até aprovação)",
-      "funcionalidadesDesenvolvidas": "Inventário exaustivo de 72 capabilities (87 operações OP-001..OP-087), matriz 7 abas, 21 divergências (DIV-01..DIV-20+), 17 decisões (D-01..D-17), arquitetura híbrida 2 camadas + v14 + UI 4 abas.",
+      "shaFinal": "PR #146 (62b59c7) + PR #147 (Onda 2C.1-A)",
+      "estadoArvore": "CLEAN (Onda 2C.1-A em integração sob LEGACY default)",
+      "funcionalidadesDesenvolvidas": "Etapa 1 v2.1 (72 capabilities, OP-001..OP-087, DIV-01..DIV-20+, D-01..D-17) + Onda 2C.1-A em código: validação estrita de matrícula regular (PR #146, binding de titular e allowLegacyEnrollmentCourseBinding em basis()), catálogo versionado em 2 camadas e controle setorial de diretório em LEGACY default, COMPARE no caminho real com matriz independente, filtro de funções v3/v4 canceladas no histórico mínimo, interface v14 de delegação com intervalo civil America/Cuiaba (DELEGABLE_CAPABILITIES_ACTIVE = [], liveCommandsEnabled: false) e blindagens fail-closed em act-readers/policyIdsByRole (PR #147).",
       "dependencies": [
         "CAMP-07"
       ],
@@ -621,21 +621,22 @@
         "Remoção/expansão do teto policyIds<=16 em members/98_member_portal_prepare.gs",
         "Reconciliação de novos mapeamentos 2B-2D/Grupo B (93a_member_course_catalog.gs, 216_institutional_registry.gs, 116_people_cadastral_reader.gs) e motor documental 3A-3B em PROD (215_institutional_norm_management.gs, 218_institutional_document_catalog.gs reutilizando INSTITUTIONAL_NORM_*; delegações granulares de rascunho/orientação permanecem com CAMP-08)"
       ],
-      "testesExistentes": "verify-deliverables.cjs (0 PII, OOXML íntegro); Codex Round 2 parcial + correção v2.1",
+      "testesExistentes": "verify-deliverables.cjs (Etapa 1); Onda 2C.1-A: unitários Node 22, 9 suítes combinadas em emulador real Firestore/Auth/Storage + Chromium pareado, capacity harness 99/99, índice canônico 69 e CI verify/verify-governance (PR #146 e PR #147)",
       "deploymentAndEnablement": {
-        "dev": "DESIGNED",
+        "dev": "IN_DEVELOPMENT",
         "prod": "PLANNED",
-        "enabledInProd": false
+        "enabledInProd": false,
+        "note": "Onda 2C.1-A em código sob LEGACY default; sem ativação SECTORAL em DEV/PROD nem delegações live"
       },
       "conflitos": "Sobreposição com CAMP-11 em 211/213/108/189/66 e OP-085 substituição VP; teto policyIds 14/16.",
       "reuseStrategy": "PRESERVE_ACTIVE",
-      "reuseNote": "Preservar campanha ativa; deliberar D-01..D-17 e executar coordenadamente com Mandatos na Onda 2.",
+      "reuseNote": "Preservar campanha ativa; Onda 2C.1-A prepara base de diretório/permissões em LEGACY sem ativar SECTORAL nem delegações; deliberar D-01..D-17 para próximas ondas.",
       "axes": {
         "codeMaturity": {
-          "state": "DESIGNED"
+          "state": "PARTIAL"
         },
         "repoIntegration": {
-          "state": "PLANNED"
+          "state": "PARTIAL"
         },
         "artifactDeployment": {
           "state": "PLANNED"
@@ -650,7 +651,7 @@
           "state": "PLANNED"
         },
         "homologation": {
-          "state": "DESIGNED"
+          "state": "IN_DEVELOPMENT"
         }
       },
       "evidence": [
@@ -658,10 +659,13 @@
         "Relatorio:INVENTARIO-OPERACIONAL-COMPETENCIAS-GEAPA.md",
         "Relatorio:PROPOSTA-ARQUITETURA-CONCESSOES-DELEGACOES-GEAPA.md",
         "Relatorio:MATRIZ-COMPETENCIAS-PERMISSOES-GEAPA.xlsx",
-        "Relatorio:PENDENCIAS-MATERIAIS-DECISAO-ETAPA-2BCD-GEAPA.md"
+        "Relatorio:PENDENCIAS-MATERIAIS-DECISAO-ETAPA-2BCD-GEAPA.md",
+        "Core PR #146",
+        "Core PR #147",
+        "Relatorio:RELATORIO-ONDA-2C1A-PERMISSOES-DIRETORIO.md"
       ],
-      "lastVerifiedAt": "2026-12-15",
-      "verificationSource": "REPORTED_DELIVERABLE"
+      "lastVerifiedAt": "2026-12-27",
+      "verificationSource": "DIRECT_VERIFICATION"
     },
     {
       "id": "CAMP-09",
@@ -4994,13 +4998,15 @@
       "tema": "Funções, assessorias, competências permanentes, concessões e delegações (D-01..D-17)",
       "status": "UNAPPROVED_PROPOSAL",
       "owner": "Governança / Diretoria",
-      "resumo": "Proposta arquitetural da Etapa 1 de CAMP-08 (catálogo híbrido 2 camadas, ASSESSOR não numerado, engine v14, split 11 capabilities, OP-085, equilíbrio RH/DA/Presidência) aguarda deliberação executiva para iniciar Etapa 2.",
+      "resumo": "Proposta arquitetural da Etapa 1 de CAMP-08 segue aguardando deliberação executiva para D-01..D-17. A Onda 2C.1-A (PR #146 integrado em 62b59c7 e PR #147 em integração) implementa apenas fundações técnicas em código sob modo LEGACY default (sem ativação SECTORAL em DEV/PROD, sem deploy nesta etapa, DELEGABLE_CAPABILITIES_ACTIVE = [] e liveCommandsEnabled: false), sem implicar aprovação humana das decisões abertas.",
       "evidence": [
         "Relatorio:RELATORIO-ETAPA-1-COMPETENCIAS-DELEGACOES-GEAPA.md",
-        "Relatorio:MATRIZ-COMPETENCIAS-PERMISSOES-GEAPA.xlsx"
+        "Relatorio:MATRIZ-COMPETENCIAS-PERMISSOES-GEAPA.xlsx",
+        "Core PR #146",
+        "Core PR #147"
       ],
-      "lastVerifiedAt": "2026-12-15",
-      "verificationSource": "REPORTED_DELIVERABLE",
+      "lastVerifiedAt": "2026-12-27",
+      "verificationSource": "DIRECT_VERIFICATION",
       "provenance": "CAMP-08 Etapa 1"
     },
     {

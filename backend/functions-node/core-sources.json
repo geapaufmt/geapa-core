@@ -282,6 +282,9 @@
     "members/117_member_privacy_self.gs",
     "members/118_member_privacy_governance.gs",
     "members/119_member_retention_prep.gs",
+    "members/120_member_role_competency_catalog.gs",
+    "members/121_people_directory_control.gs",
+    "members/122_member_grant_delegation_interface.gs",
     "activities/v2/216_act_member_exit.gs"
   ]
 }

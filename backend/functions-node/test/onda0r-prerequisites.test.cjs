@@ -795,14 +795,14 @@ test('R0-03 (canonical reader allowlist): validates 58 Core reader+download rout
     ])].sort();
     a.deepEqual([...COMMAND_TYPES].sort(), expectedCmds);
     a.equal(ACT_READER_ROUTES.length, 37);
-    a.equal(MEMBER_READER_ROUTES.length, 21);
+    a.equal(MEMBER_READER_ROUTES.length, 22);
     a.equal(DOWNLOAD_READER_ROUTES.length, 3);
-    a.equal(READER_ROUTES.size, 61);
+    a.equal(READER_ROUTES.size, 62);
 
     const nonBlocked58 = [...READER_ROUTES].filter(r => !BLOCKED_OPERATIONAL_READER_ROUTES.has(r));
     const prodSubset56 = nonBlocked58.filter(r => r !== '/admin/frequencia-rh' && r !== '/admin/frequencia-rh/providencias');
-    a.equal(nonBlocked58.length, 59);
-    a.equal(prodSubset56.length, 57);
+    a.equal(nonBlocked58.length, 60);
+    a.equal(prodSubset56.length, 58);
 
     const baseControl = routes => ({
       schemaVersion: 'activity-projection-recovery-v1',
@@ -1223,7 +1223,7 @@ test('R0-01/R0-02/R0-08 remediation: server-provenance telemetry, async rejectin
     a.equal(ACT_COMMAND_TYPES.size, 89);
     a.equal(MEMBER_COMMAND_TYPES.size, 10);
     a.equal(COMMAND_TYPES.size, 99);
-    a.equal(ALL_PORTAL_ROUTES.size, 132);
+    a.equal(ALL_PORTAL_ROUTES.size, 133);
 
     const now = Date.now();
     const mkRecoveryWrite = n => ({
