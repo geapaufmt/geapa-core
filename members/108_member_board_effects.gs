@@ -287,10 +287,30 @@ function f4MemberBoardEffects_(){
    try{att=f4MemberEvidence_().validate(raw);}catch{needsReview=true;continue;}
    if(att.active!==true){needsReview=true;continue;}
    const vMs=C.ms(att.verifiedAt),eMs=C.ms(att.expiresAt);
-   const contentDoc=get('memberEvidenceContents/'+att.contentHash);
-   if(contentDoc&&typeof contentDoc.courseId==='string'&&(contentDoc.courseId!==priv?.courseId||!courseIds.includes(contentDoc.courseId))){needsReview=true;continue;}
    if(vMs>now){needsReview=true;continue;}
    if(now>=eMs){if(latestExpiredMs===null||eMs>latestExpiredMs)latestExpiredMs=eMs;continue;}
+   // Strict course-binding & content-integrity verification (Onda 2C.1-A):
+   // Never auto-accept an attestation when no trustworthy source binds it to the pertinent course.
+   const contentDoc=get('memberEvidenceContents/'+att.contentHash);
+   const targetCourseIds=att.targetResourceIds.filter(r=>r.startsWith('memberCourseCatalog/')).map(r=>r.slice('memberCourseCatalog/'.length));
+   let boundCourseId=null;
+   if(contentDoc){
+    if(f4MemberActContent_().digest(contentDoc)!==att.contentHash){needsReview=true;continue;}
+    const holderInContent=contentDoc.holderId!==undefined?contentDoc.holderId:(contentDoc.personId!==undefined?contentDoc.personId:contentDoc.facts?.personId);
+    if(holderInContent!==undefined&&holderInContent!==personId){needsReview=true;continue;}
+    const candidateCourse=contentDoc.courseId!==undefined?contentDoc.courseId:contentDoc.facts?.courseId;
+    if(typeof candidateCourse!=='string'||!C.id(candidateCourse)){needsReview=true;continue;}
+    boundCourseId=candidateCourse;
+    if(targetCourseIds.length>0&&(targetCourseIds.length!==1||targetCourseIds[0]!==boundCourseId)){needsReview=true;continue;}
+   }else{
+    const allowLegacy=options.allowLegacyTargetCourseBinding===true||basisDoc.allowLegacyEnrollmentCourseBinding===true;
+    if(allowLegacy&&targetCourseIds.length===1&&C.id(targetCourseIds[0])){
+     boundCourseId=targetCourseIds[0];
+    }else{
+     needsReview=true;continue;
+    }
+   }
+   if(boundCourseId!==priv?.courseId||!courseIds.includes(boundCourseId)){needsReview=true;continue;}
    if(!bestValid||vMs>bestValidVerifiedAt||(vMs===bestValidVerifiedAt&&att.id.localeCompare(bestValid.id)>0)){bestValid=att;bestValidVerifiedAt=vMs;bestValidExpiresAt=eMs;}
   }
   if(bestValid&&courseEligible)return {required:true,status:'VALID',courseEligible:true,evidenceRef:bestValid.id,validUntil:bestValidExpiresAt,guidance:''};
