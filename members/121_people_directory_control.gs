@@ -26,7 +26,7 @@ function f4PeopleDirectoryControl_() {
   N(VALID_MODES.includes(ctrl.mode),'ACCESS_REVOKED');
   N(K.positive(ctrl.revision)&&C.id(ctrl.approvalRef),'ACCESS_REVOKED');
   if(config?.projectId&&ctrl.projectId!==undefined)N(ctrl.projectId===config.projectId,'ACCESS_REVOKED');
-  N(ctrl.appCheck&&ctrl.appCheck.mode==='REQUIRED'&&Array.isArray(ctrl.appCheck.appIds)&&ctrl.appCheck.appIds.length>0&&ctrl.appCheck.appIds.every(C.id),'ACCESS_REVOKED');
+  N(ctrl.appCheck&&ctrl.appCheck.mode==='REQUIRED'&&Array.isArray(ctrl.appCheck.appIds)&&ctrl.appCheck.appIds.length>0&&ctrl.appCheck.appIds.length<=4&&ctrl.appCheck.appIds.every(x=>typeof x==='string'&&x.length>0&&x.length<=200&&/^[A-Za-z0-9:_-]+$/.test(x)),'ACCESS_REVOKED');
   const issuedMs=toMillis(ctrl.issuedAt),expiresMs=toMillis(ctrl.expiresAt);
   N(issuedMs<expiresMs,'ACCESS_REVOKED');
   if(Number.isSafeInteger(now))N(issuedMs<=now&&now<expiresMs,'ACCESS_REVOKED');
