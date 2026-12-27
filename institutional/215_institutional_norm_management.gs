@@ -152,8 +152,7 @@ function f4InstitutionalNormManagement_(){
  }
 
  function hasActiveSubstitution(get,c,boardId,personId,functionId,now){
-  const sub=get('institutionalPresidentialSubstitutions/current')||c.presidentialSubstitution||null;
-  return !!(sub&&sub.active===true&&sub.boardId===boardId&&sub.personId===personId&&sub.functionId===functionId&&Number.isSafeInteger(sub.startsAt)&&Number.isSafeInteger(sub.endsAt)&&sub.startsAt<=now&&now<sub.endsAt&&text(sub.reason,5,500));
+  return f4PresidentialAuthority_().hasActiveSubstitution(get,boardId,personId,functionId,now,{requireBoard:true,requireReason:true,legacyFallback:c?.presidentialSubstitution||null});
  }
 
  // Verify material competence strictly from canonical board composition and

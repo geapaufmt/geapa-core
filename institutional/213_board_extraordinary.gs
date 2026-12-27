@@ -53,11 +53,20 @@ function f4BoardExtraordinary_(){
   N(Number.isSafeInteger(p.openedAt)&&Number.isSafeInteger(p.deadline)&&p.openedAt<p.deadline&&typeof p.allowEarlyClose==='boolean','PROCEDURE_NOT_APPROVED');
   const people=p.electorate?.people;
   N(Array.isArray(people)&&people.length>0&&new Set(people.map(x=>x.personId)).size===people.length&&people.every(x=>C.id(x.personId)),'COMPOSITION_CHANGED');
-  N(Array.isArray(p.votes)&&p.votes.length<=people.length&&new Set(p.votes.map(x=>x.personId)).size===p.votes.length,'CONTENT_VERSION_CONFLICT');
-  for(const v of p.votes)N(people.some(x=>x.personId===v.personId)&&['YES','NO','ABSTAIN'].includes(v.choice)&&v.contentHash===p.contentHash&&v.contentVersion===p.contentVersion&&Number.isSafeInteger(v.at)&&v.at>=p.openedAt&&v.at<p.deadline&&v.at<=now&&C.op(v.operationId),'CONTENT_VERSION_CONFLICT');
+  const quorumCount=Number.isInteger(p.electorate.quorumCount)?p.electorate.quorumCount:people.length;
+  N(quorumCount>=people.length,'COMPOSITION_CHANGED');
+  const excluded=Array.isArray(p.electorate.excludedPersonIds)?p.electorate.excludedPersonIds:[];
+  N(new Set(excluded).size===excluded.length&&excluded.every(id=>people.some(x=>x.personId===id)),'COMPOSITION_CHANGED');
+  const voters=people.filter(x=>!excluded.includes(x.personId));
+  N(Array.isArray(p.votes)&&new Set(p.votes.map(x=>x.personId)).size===p.votes.length,'CONTENT_VERSION_CONFLICT');
+  for(const v of p.votes){
+   N(!excluded.includes(v.personId),'INTERESTED_DIRECTOR_CANNOT_VOTE');
+   N(voters.some(x=>x.personId===v.personId)&&['YES','NO','ABSTAIN'].includes(v.choice)&&v.contentHash===p.contentHash&&v.contentVersion===p.contentVersion&&Number.isSafeInteger(v.at)&&v.at>=p.openedAt&&v.at<p.deadline&&v.at<=now&&C.op(v.operationId),'CONTENT_VERSION_CONFLICT');
+  }
+  N(p.votes.length<=voters.length,'CONTENT_VERSION_CONFLICT');
   const result=f4BoardProcedures_().outcome({...p,state:'OPEN'},now);
   N(['OPEN','APPROVED','REJECTED','INSUFFICIENT_MANIFESTATIONS'].includes(result),'PROCEDURE_NOT_APPROVED');
-  return {state:result,required:Math.floor(people.length/2)+1,eligible:people.length,yes:p.votes.filter(v=>v.choice==='YES').length};
+  return {state:result,required:Math.floor(quorumCount/2)+1,eligible:quorumCount,voters:voters.length,excludedPersonIds:[...excluded],yes:p.votes.filter(v=>v.choice==='YES').length};
  }
  function evidence(get,b,p,now){
   const q=b.individualException;

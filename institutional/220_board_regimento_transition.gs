@@ -1,0 +1,559 @@
+// Planning-only normative transition, future board calendar, temporary offices,
+// and electoral eligibility evaluation for the GEAPA Regimento approved on
+// 26/11/2026 (Onda 2B.0 preparation).
+// Strictly read-only / planning-only: NEVER writes, NEVER enables commands,
+// NEVER creates m1-memberFunctions-v4 records, NEVER alters authorization,
+// grants, schedules, or active tenures. Activation requires Onda 2B.1/2B.2.
+
+function f4BoardTransitionCalendar_(){return f4MemberBoardEffects_();}
+
+function f4BoardEligibility_(){
+ const C=f4Core_(),N=C.need,Cal=f4BoardTransitionCalendar_();
+ const FORBIDDEN_ELIG_KEYS=['rga','academicReference','attachments','attachmentRef','cpf','evidenceType','evidenceReference','evidenceNote','justification','medicalInfo'];
+ function assertNoForbiddenKeys(node,depth=0){
+  if(!node||typeof node!=='object'||depth>6)return;
+  if(Array.isArray(node)){for(const item of node)assertNoForbiddenKeys(item,depth+1);return;}
+  for(const k of Object.keys(node)){
+   N(!FORBIDDEN_ELIG_KEYS.includes(k),'COMMAND_PAYLOAD_INVALID');
+   assertNoForbiddenKeys(node[k],depth+1);
+  }
+ }
+ function validateAcademicPosition(pos){
+  N(typeof pos==='object'&&!Array.isArray(pos),'COMMAND_PAYLOAD_INVALID');
+  C.exact(pos,['schemaVersion','referencePeriod','calculatedSemester','calculationReliable','deferredCorrection','pendingContestation','regularEnrollmentVerified']);
+  N(pos.schemaVersion==='camp07-academic-position-v1'&&typeof pos.referencePeriod==='string'&&pos.referencePeriod.trim().length>0&&typeof pos.calculationReliable==='boolean'&&typeof pos.pendingContestation==='boolean'&&typeof pos.regularEnrollmentVerified==='boolean','COMMAND_PAYLOAD_INVALID');
+  N(pos.calculatedSemester===null||(Number.isInteger(pos.calculatedSemester)&&pos.calculatedSemester>=1&&pos.calculatedSemester<=20),'COMMAND_PAYLOAD_INVALID');
+  if(pos.deferredCorrection!==null){
+   C.exact(pos.deferredCorrection,['correctedSemester','referencePeriod','approvedAt','decisionRef']);
+   N(Number.isInteger(pos.deferredCorrection.correctedSemester)&&pos.deferredCorrection.correctedSemester>=1&&pos.deferredCorrection.correctedSemester<=20&&typeof pos.deferredCorrection.referencePeriod==='string'&&pos.deferredCorrection.referencePeriod.trim().length>0&&C.id(pos.deferredCorrection.decisionRef),'COMMAND_PAYLOAD_INVALID');
+  }
+ }
+ function evaluateElectoralEligibility(get,input){
+  N(input&&typeof input==='object'&&C.id(input.personId)&&['PRESIDENTE','VICE_PRESIDENTE'].includes(input.roleKey),'COMMAND_PAYLOAD_INVALID');
+  assertNoForbiddenKeys(input);
+  const now=Number.isSafeInteger(input.now)?input.now:Date.now();
+  const cutoffDate=input.cutoffDate||input.posseDate||new Date(now-4*3600000).toISOString().slice(0,10);
+  C.civilStart(cutoffDate);
+  const authority=f4MemberAuthority_().validate(get('memberAuthorityControl/MEMBERS'));
+  const loaded=f4MemberAuthz_().load(get,input.personId,authority),M=loaded.M,d=loaded.d;
+  const derived=M.derive(d,input.personId,loaded.h.revision,now);
+  const links=M.rows(d,'memberLinks'),functions=M.rows(d,'memberFunctions'),events=M.rows(d,'memberEvents');
+  const profile=d['memberPrivateProfiles/'+input.personId]||null;
+  const reasons=[],ambiguityNotices=[];
+
+  // Resolve CAMP-07 academic position contract strictly via real producer/adapter (zero duplication, zero PII).
+  let pos=null,academicEvaluationSource=null;
+  N(!(input.academicEvaluation!==undefined&&input.academicEvaluation!==null&&input.academicPosition!==undefined&&input.academicPosition!==null),'COMMAND_PAYLOAD_INVALID');
+  if(input.academicEvaluation!==undefined&&input.academicEvaluation!==null){
+   const ev=input.academicEvaluation;
+   N(typeof ev==='object'&&!Array.isArray(ev)&&ev.schemaVersion==='academic-semester-evaluation-v1','COMMAND_PAYLOAD_INVALID');
+   N(ev.personId===input.personId&&ev.referenceDate===cutoffDate&&ev.isRegularEnrollmentProof===false,'COMMAND_PAYLOAD_INVALID');
+   N(typeof f4AcademicPeriod_==='function','RECONCILIATION_REQUIRED');
+   pos=f4AcademicPeriod_().toCamp07AcademicPosition(ev,{regularEnrollmentVerified:input.regularEnrollmentVerified===true});
+   academicEvaluationSource='SUPPLIED_EVALUATION_ADAPTED';
+  }else if(input.academicPosition!==undefined&&input.academicPosition!==null){
+   pos=input.academicPosition;
+   academicEvaluationSource='SUPPLIED_POSITION';
+  }else if(input.useAcademicPeriodProducer===true){
+   N(typeof f4AcademicPeriod_==='function','RECONCILIATION_REQUIRED');
+   const ev=f4AcademicPeriod_().evaluate(get,input.personId,{referenceDate:cutoffDate,now});
+   pos=f4AcademicPeriod_().toCamp07AcademicPosition(ev,{regularEnrollmentVerified:input.regularEnrollmentVerified===true});
+   academicEvaluationSource='PRODUCER_DIRECT';
+  }
+  if(pos!==null){
+   validateAcademicPosition(pos);
+  }
+
+  // 1. Active MEMBRO_EFETIVO check
+  const effectiveLinkActive=!derived.state.blocked&&derived.state.state==='MEMBRO_EFETIVO'&&links.some(l=>l.type==='MEMBRO_EFETIVO'&&l.startDate<=cutoffDate&&(!l.endDate||l.endDate>=cutoffDate));
+  if(!effectiveLinkActive)reasons.push({code:'MEMBER_NOT_ELIGIBLE',message:'Elegibilidade exige vínculo vigente como membro efetivo.'});
+
+  // 2. Agronomia course check + separate regular enrollment verification (NEVER defaults to true!)
+  const courseIds=input.basis?.agronomyCourseIds;
+  const explicitCourseId=typeof input.courseId==='string'?input.courseId:(profile?.courseId||null);
+  const courseIdOk=Boolean(Array.isArray(courseIds)&&courseIds.length&&explicitCourseId&&courseIds.includes(explicitCourseId));
+  const regularEnrollmentOk=pos?pos.regularEnrollmentVerified===true:input.regularEnrollmentVerified===true;
+  const courseOk=courseIdOk&&regularEnrollmentOk;
+  if(!courseOk)reasons.push({code:'AGRONOMY_COURSE_REQUIRED',message:'Elegibilidade para a Diretoria exige matrícula regular comprovada no curso de Agronomia.'});
+
+  // 3. Minimum 6 calendar months in GEAPA (union of MEMBRO_INGRESSANTE + MEMBRO_EFETIVO up to cutoffDate)
+  const membershipSpans=links.filter(l=>['MEMBRO_INGRESSANTE','MEMBRO_EFETIVO'].includes(l.type)&&l.startDate<=cutoffDate).map(l=>[l.startDate,!l.endDate||l.endDate>cutoffDate?cutoffDate:l.endDate]);
+  const mergedSpans=Cal.mergeSpans(membershipSpans);
+  const geapaUnion=Cal.measureUnion(membershipSpans);
+  const hasMembershipGap=mergedSpans.length>1;
+  const geapaElapsedMonthsSinceFirstIngress=mergedSpans.length?Cal.measureSpan(mergedSpans[0][0],cutoffDate).exactMonths:0;
+  const lastSpan=mergedSpans.length?mergedSpans[mergedSpans.length-1]:null;
+  const geapaContinuousMonths=(lastSpan&&lastSpan[1]===cutoffDate)?Cal.measureSpan(lastSpan[0],lastSpan[1]).exactMonths:0;
+  const hasSixMonthsInGeapa=geapaUnion.exactMonths+1e-9>=6;
+  const reentryContinuityAmbiguous=hasSixMonthsInGeapa&&hasMembershipGap&&(geapaContinuousMonths+1e-9<6);
+  if(!hasSixMonthsInGeapa)reasons.push({code:'GEAPA_TENURE_BELOW_6_MONTHS',message:'Requisito de pelo menos 6 meses de participação ativa no GEAPA não atingido até '+cutoffDate+'.'});
+  if(reentryContinuityAmbiguous)ambiguityNotices.push('GEAPA_TENURE_REENTRY_CONTINUITY_AMBIGUOUS');
+
+  // 4. Academic semester (1st to 7th) — Decisão 09 + interface CAMP-07 (NEVER infer from RGA here)
+  let effectiveSemester=null,semesterSource=null,semesterOk=false,reviewRequired=false,calculatedWithin1to7=null;
+  const calendarUnresolved=Boolean(pos&&pos.referencePeriod==='CALENDAR_UNRESOLVED');
+  const contestationPending=Boolean(pos&&pos.pendingContestation===true);
+  if(pos){
+   if(!calendarUnresolved&&pos.deferredCorrection&&pos.deferredCorrection.referencePeriod===pos.referencePeriod){
+    effectiveSemester=pos.deferredCorrection.correctedSemester;
+    semesterSource='DEFERRED_CONTESTATION';
+   }else if(!calendarUnresolved&&pos.calculationReliable&&Number.isInteger(pos.calculatedSemester)){
+    effectiveSemester=pos.calculatedSemester;
+    semesterSource='CALCULATED_FROM_CAMP07';
+   }
+   if(contestationPending){
+    reviewRequired=true;
+    ambiguityNotices.push('ACADEMIC_SEMESTER_CONTESTATION_PENDING');
+   }
+  }else{
+   const legacy=Number.isInteger(input.academicSemester)?input.academicSemester:(Number.isInteger(profile?.academicSemester)?profile.academicSemester:null);
+   if(legacy!==null){effectiveSemester=legacy;semesterSource='EXPLICIT_DECLARED';}
+  }
+
+  let electoralDetermination=null;
+  if(contestationPending){
+   // Open contestation ALWAYS holds automated electoral approval/rejection pending review.
+   calculatedWithin1to7=effectiveSemester!==null?(effectiveSemester>=1&&effectiveSemester<=7):null;
+   semesterOk=false;
+   reviewRequired=true;
+  }else if(calendarUnresolved||effectiveSemester===null){
+   reviewRequired=true;
+   reasons.push({code:pos?'ACADEMIC_SEMESTER_REVIEW_REQUIRED':'ACADEMIC_SEMESTER_EVIDENCE_REQUIRED',message:'Semestre acadêmico (1º ao 7º) exige base confiável ou conferência humana; não é inferido nesta etapa.'});
+   ambiguityNotices.push('ACADEMIC_SEMESTER_NOT_INFERRED_FROM_RGA');
+  }else if(semesterSource==='CALCULATED_FROM_CAMP07'&&input.basis?.electoralCalculatedSemesterAccepted!==true){
+   // Until the Board defines whether the calculated semester is ordinary electoral proof,
+   // neither auto-approve nor permanently exclude a ticket solely from the estimate.
+   calculatedWithin1to7=effectiveSemester>=1&&effectiveSemester<=7;
+   semesterOk=false;
+   reviewRequired=true;
+   ambiguityNotices.push('ELECTORAL_SEMESTER_PROOF_RULE_PENDING_BOARD_DEFINITION');
+  }else{
+   if(effectiveSemester<1||effectiveSemester>7){
+    reasons.push({code:'ACADEMIC_SEMESTER_OUT_OF_RANGE',message:'Candidatura restrita a discentes regularmente matriculados do 1º ao 7º semestre do curso.'});
+   }else{
+    semesterOk=true;
+   }
+  }
+
+  // 5. Same-office re-election and same-ticket check
+  const activeFns=functions.filter(f4MemberOccupations_().active);
+  const sameOfficeHistory=activeFns.filter(f=>{
+   const role=get('memberRoleCatalog/'+f.idCargo);
+   return role?.roleKey===input.roleKey&&f.idDiretoria!==input.boardId;
+  });
+  const noSameOfficeReelection=sameOfficeHistory.length===0;
+  if(!noSameOfficeReelection)reasons.push({code:'SAME_OFFICE_REELECTION_PROHIBITED',message:'Vedada a reeleição para o mesmo cargo eletivo ('+input.roleKey+').'});
+
+  let sameTicketConflict=false;
+  if(input.partnerPersonId&&C.id(input.partnerPersonId)){
+   const partnerLoaded=f4MemberAuthz_().load(get,input.partnerPersonId,authority);
+   const partnerBoards=new Set(partnerLoaded.M.rows(partnerLoaded.d,'memberFunctions').filter(f4MemberOccupations_().active).filter(f=>['PRESIDENTE','VICE_PRESIDENTE'].includes(get('memberRoleCatalog/'+f.idCargo)?.roleKey)).map(f=>f.idDiretoria));
+   const ownElectedBoards=new Set(activeFns.filter(f=>['PRESIDENTE','VICE_PRESIDENTE'].includes(get('memberRoleCatalog/'+f.idCargo)?.roleKey)).map(f=>f.idDiretoria));
+   sameTicketConflict=[...ownElectedBoards].some(b=>partnerBoards.has(b)&&b!==input.boardId);
+   if(sameTicketConflict)reasons.push({code:'SAME_TICKET_REELECTION_PROHIBITED',message:'Vedada a reeleição da mesma chapa na composição subsequente.'});
+  }
+
+  // 6. 12-month ordinary balance on posseDate ONLY for PRESIDENTE (default countTransitionalDaysInLimit=false, Decisão 12)
+  const posseDate=input.posseDate||cutoffDate;C.civilStart(posseDate);N(posseDate>=cutoffDate,'COMMAND_PAYLOAD_INVALID');
+  const dayBeforePosse=new Date(C.civilStart(posseDate)-86400000).toISOString().slice(0,10);
+  const priorFns=activeFns.filter(f=>f.startDate<=dayBeforePosse).map(f=>{
+   const end=f.endDateReal||f.endDatePlanned;
+   return {...f,endDateReal:end>dayBeforePosse?dayBeforePosse:end};
+  });
+  const balanceOnPosse=Cal.calendarTenure(get,priorFns,{events,countTransitionalDaysInLimit:false,...(input.basis?.transitionalPolicy||{})});
+  let presidential12mOk=true;
+  if(input.roleKey==='PRESIDENTE'){
+   presidential12mOk=balanceOnPosse.ordinaryRemaining.exactMonths+1e-9>=12;
+   if(!presidential12mOk)reasons.push({code:'PRESIDENTIAL_TENURE_INSUFFICIENT',message:'Saldo ordinário na posse ('+balanceOnPosse.ordinaryRemaining.months+'m '+balanceOnPosse.ordinaryRemaining.residualDays+'d) é inferior ao mínimo de 12 meses exigido para a Presidência (saldo extraordinário não é computado).'});
+  }
+
+  const manualBoardGate=Boolean(semesterSource==='CALCULATED_FROM_CAMP07'&&input.basis?.electoralCalculatedSemesterAccepted!==true&&reasons.length===0)||Boolean(contestationPending&&reasons.length===0)||Boolean(reentryContinuityAmbiguous&&reasons.length===0);
+  if(reentryContinuityAmbiguous)reviewRequired=true;
+  electoralDetermination=manualBoardGate?'MANUAL_BOARD_REVIEW_REQUIRED':(reasons.length===0?'ELIGIBLE':'INELIGIBLE');
+  const eligible=manualBoardGate?null:reasons.length===0;
+
+  return {
+   planningOnly:true,
+   eligible,
+   electoralDetermination,
+   reviewRequired,
+   personId:input.personId,
+   roleKey:input.roleKey,
+   cutoffDate,
+   reasons,
+   checks:{
+    effectiveLinkActive,
+    courseIdOk,
+    courseOk,
+    regularEnrollmentVerified:regularEnrollmentOk,
+    hasSixMonthsInGeapa,
+    geapaParticipationMonths:geapaUnion.exactMonths,
+    geapaContinuousMonths,
+    geapaElapsedMonthsSinceFirstIngress,
+    hasMembershipGap,
+    semesterOk,
+    academicSemester:effectiveSemester,
+    semesterSource,
+    academicEvaluationSource,
+    calculatedWithin1to7,
+    noSameOfficeReelection,
+    sameTicketConflict,
+    presidential12mRequired:input.roleKey==='PRESIDENTE',
+    presidential12mOk,
+    ordinaryRemainingOnPosse:balanceOnPosse.ordinaryRemaining,
+    extraordinaryRemainingOnPosse:balanceOnPosse.extraordinaryRemaining,
+    transitionalDaysCountedInLimit:balanceOnPosse.transitional.countInFutureBalance
+   },
+   ambiguityNotices
+  };
+ }
+
+ // Art. 19, par. 4: ALL director positions (permanent or temporary) require active
+ // MEMBRO_EFETIVO and regular enrollment in Agronomia. The 1st-7th semester rule
+ // (Art. 28, par. 8) applies ONLY to electoral tickets (evaluateElectoralEligibility).
+ function evaluateDirectorEligibility(get,input){
+  N(input&&typeof input==='object'&&C.id(input.personId),'COMMAND_PAYLOAD_INVALID');
+  assertNoForbiddenKeys(input);
+  let pos=null;
+  if(input.academicPosition!==undefined&&input.academicPosition!==null){
+   pos=input.academicPosition;
+   validateAcademicPosition(pos);
+  }
+  const now=Number.isSafeInteger(input.now)?input.now:Date.now();
+  const cutoffDate=input.cutoffDate||new Date(now-4*3600000).toISOString().slice(0,10);
+  C.civilStart(cutoffDate);
+  const authority=f4MemberAuthority_().validate(get('memberAuthorityControl/MEMBERS'));
+  const loaded=f4MemberAuthz_().load(get,input.personId,authority),M=loaded.M,d=loaded.d;
+  const derived=M.derive(d,input.personId,loaded.h.revision,now);
+  const links=M.rows(d,'memberLinks');
+  const profile=d['memberPrivateProfiles/'+input.personId]||null;
+  const reasons=[];
+  const effectiveLinkActive=!derived.state.blocked&&derived.state.state==='MEMBRO_EFETIVO'&&links.some(l=>l.type==='MEMBRO_EFETIVO'&&l.startDate<=cutoffDate&&(!l.endDate||l.endDate>=cutoffDate));
+  if(!effectiveLinkActive)reasons.push({code:'MEMBER_NOT_ELIGIBLE',message:'Cargo diretivo exige vínculo vigente como membro efetivo.'});
+  const courseIds=input.basis?.agronomyCourseIds;
+  const explicitCourseId=typeof input.courseId==='string'?input.courseId:(profile?.courseId||null);
+  const courseIdOk=Boolean(Array.isArray(courseIds)&&courseIds.length&&explicitCourseId&&courseIds.includes(explicitCourseId));
+  const regularEnrollmentOk=pos?pos.regularEnrollmentVerified===true:input.regularEnrollmentVerified===true;
+  const courseOk=courseIdOk&&regularEnrollmentOk;
+  if(!courseOk)reasons.push({code:'AGRONOMY_COURSE_REQUIRED',message:'Cargo diretivo exige matrícula regular comprovada no curso de Agronomia (sem inferência por RGA).'});
+  return {
+   planningOnly:true,
+   scope:'DIRECTOR_OFFICE_ART_19_PAR_4',
+   semesterRuleApplied:false,
+   eligible:reasons.length===0,
+   personId:input.personId,
+   cutoffDate,
+   reasons,
+   checks:{effectiveLinkActive,courseIdOk,regularEnrollmentVerified:regularEnrollmentOk,courseOk}
+  };
+ }
+
+ function evaluateVacancy(get,boardId,asOfDate,activeDirectors,vacancyDate=null,options={}){
+  N(C.id(boardId),'COMMAND_PAYLOAD_INVALID');
+  C.civilStart(asOfDate);
+  const board=get('memberGovernanceBoards/'+boardId);
+  N(board,'RESOURCE_NOT_FOUND');
+  const directors=Array.isArray(activeDirectors)?activeDirectors:[];
+  const hasPresident=directors.some(d=>d.boardId===boardId&&d.roleKey==='PRESIDENTE');
+  const vice=directors.find(d=>d.boardId===boardId&&d.roleKey==='VICE_PRESIDENTE')||null;
+  if(vacancyDate){C.civilStart(vacancyDate);N(vacancyDate<=asOfDate,'COMMAND_PAYLOAD_INVALID');}
+  // Art. 26: up to 30 days to CALL the complementary election (not its election date).
+  const callDeadline30d=vacancyDate?new Date(C.civilStart(vacancyDate)+30*86400000).toISOString().slice(0,10):null;
+  const dateMissingNotice=!vacancyDate?['VACANCY_DATE_REQUIRED']:[];
+  if(hasPresident)return {planningOnly:true,boardId,asOfDate,status:vice?'REGULAR':'VACANT_VICE_PRESIDENCY',presidencyVacant:false,vicePresidencyVacant:!vice,interimSubstitute:null,autoAssignedPresidency:false,complementaryElectionRequired:!vice,complementaryElectionDeadline:vice?null:callDeadline30d,complementaryElectionCallDeadline:vice?null:callDeadline30d,deadlineMeaning:'CALL_COMPLEMENTARY_ELECTION_MAX_30_DAYS',ambiguityNotices:vice?[]:dateMissingNotice};
+  if(vice)return {planningOnly:true,boardId,asOfDate,status:'VACANT_PRESIDENCY_INTERIM_VICE',presidencyVacant:true,vicePresidencyVacant:false,interimSubstitute:{personId:vice.personId,roleKey:'VICE_PRESIDENTE',functionId:vice.idVigencia||null},autoAssignedPresidency:false,complementaryElectionRequired:true,complementaryElectionDeadline:callDeadline30d,complementaryElectionCallDeadline:callDeadline30d,deadlineMeaning:'CALL_COMPLEMENTARY_ELECTION_MAX_30_DAYS',ambiguityNotices:dateMissingNotice};
+
+  // Decisão 10 (dual vacancy without Vice): 4-tier tie-breaker ranking:
+  // 1) accumulatedDirectorDays DESC, 2) currentBoardInvestitureDate ASC,
+  // 3) effectiveMembershipStartDate ASC, 4) tie -> formal deliberation.
+  const remaining=directors.filter(d=>d.boardId===boardId&&!['PRESIDENTE','VICE_PRESIDENTE'].includes(d.roleKey));
+  const metricsMap=options.directorMetrics||{};
+  let evidenceIncomplete=false;
+  const ranking=remaining.map(d=>{
+   const m=metricsMap[d.personId]||{};
+   let accDays=Number.isSafeInteger(m.accumulatedDirectorDays)?m.accumulatedDirectorDays:null;
+   let boardInv=typeof m.currentBoardInvestitureDate==='string'?m.currentBoardInvestitureDate:(d.startDate||null);
+   let effStart=typeof m.effectiveMembershipStartDate==='string'?m.effectiveMembershipStartDate:null;
+   if((accDays===null||!effStart)&&get&&get('memberAggregateHeads/'+d.personId)){
+    try{
+     const authority=f4MemberAuthority_().validate(get('memberAuthorityControl/MEMBERS'));
+     const loaded=f4MemberAuthz_().load(get,d.personId,authority);
+     const fns=loaded.M.rows(loaded.d,'memberFunctions');
+     const links=loaded.M.rows(loaded.d,'memberLinks');
+     if(accDays===null)accDays=Cal.calendarTenure(get,fns,{countTransitionalDaysInLimit:false}).totalDays;
+     if(!boardInv){const cur=fns.filter(f=>f.idDiretoria===boardId).sort((a,b)=>a.startDate.localeCompare(b.startDate))[0];boardInv=cur?cur.startDate:null;}
+     if(!effStart){const ef=links.filter(l=>l.type==='MEMBRO_EFETIVO').sort((a,b)=>a.startDate.localeCompare(b.startDate))[0];effStart=ef?ef.startDate:null;}
+    }catch{}
+   }
+   if(accDays===null||!boardInv||!effStart)evidenceIncomplete=true;
+   return {personId:d.personId,roleKey:d.roleKey,functionId:d.idVigencia||null,accumulatedDirectorDays:accDays,currentBoardInvestitureDate:boardInv,effectiveMembershipStartDate:effStart};
+  }).sort((a,b)=>{
+   if((b.accumulatedDirectorDays??-1)!==(a.accumulatedDirectorDays??-1))return (b.accumulatedDirectorDays??-1)-(a.accumulatedDirectorDays??-1);
+   const bi=(a.currentBoardInvestitureDate||'9999-99-99').localeCompare(b.currentBoardInvestitureDate||'9999-99-99');
+   if(bi!==0)return bi;
+   return (a.effectiveMembershipStartDate||'9999-99-99').localeCompare(b.effectiveMembershipStartDate||'9999-99-99');
+  });
+  const top=ranking[0]||null,second=ranking[1]||null;
+  const persistentTie=Boolean(top&&second&&top.accumulatedDirectorDays===second.accumulatedDirectorDays&&top.currentBoardInvestitureDate===second.currentBoardInvestitureDate&&top.effectiveMembershipStartDate===second.effectiveMembershipStartDate);
+  const formalized=options.seniorityRuleFormalized===true;
+  const notices=[...dateMissingNotice];
+  if(!formalized)notices.push('SENIORITY_CRITERION_AMBIGUOUS');
+  if(evidenceIncomplete)notices.push('TENURE_EVIDENCE_REQUIRED');
+  if(persistentTie)notices.push('TIE_REQUIRES_FORMAL_DELIBERATION');
+  const canAssign=formalized&&!evidenceIncomplete&&!persistentTie&&Boolean(top);
+  return {
+   planningOnly:true,boardId,asOfDate,status:'VACANT_PRESIDENCY_AND_VICE',presidencyVacant:true,vicePresidencyVacant:true,
+   interimSubstitute:canAssign?{personId:top.personId,roleKey:top.roleKey,functionId:top.functionId}:null,
+   autoAssignedPresidency:canAssign,
+   proposedSuccessionRanking:ranking,
+   proposedInterimCandidate:(!evidenceIncomplete&&!persistentTie&&top)?{personId:top.personId,roleKey:top.roleKey,functionId:top.functionId}:null,
+   requiresFormalDeliberation:Boolean(!ranking.length||persistentTie||evidenceIncomplete),
+   formalizationStatus:formalized?'FORMALIZED':'PROPOSED_DEVELOPMENT_RULE',
+   complementaryElectionRequired:true,complementaryElectionDeadline:callDeadline30d,complementaryElectionCallDeadline:callDeadline30d,deadlineMeaning:'CALL_COMPLEMENTARY_ELECTION_MAX_30_DAYS',
+   ambiguityNotices:notices
+  };
+ }
+
+ return {evaluateDirectorEligibility,evaluateElectoralEligibility,evaluateVacancy};
+}
+
+function f4BoardTransition2026_(){
+ const C=f4Core_(),N=C.need,F=f4Firestore_(),E=f4MemberBoardEffects_(),Cal=f4BoardTransitionCalendar_(),copy=v=>F.decode(F.encode(v)),hash=v=>C.hash(F.encode(v));
+ const OLD_END='2027-05-18',TRANSITION_START='2027-05-19',TRANSITION_END='2027-05-31',ORIGIN='REGIMENTO_TRANSICAO_2026_2027';
+
+ function verifyTransitionNorm(get,manifest,now){
+  N(now>=C.civilStart('2026-11-26')&&manifest&&C.id(manifest.boardId)&&typeof manifest.normPath==='string'&&/^[a-f0-9]{64}$/.test(manifest.normHash||'')&&/^[a-f0-9]{64}$/.test(manifest.approvalHash||''),'TRANSITION_NORM_NOT_VERIFIED');
+  const norm=get(manifest.normPath),approval=norm&&get('institutionalNormApprovals/'+norm.approvalRef);
+  N(norm?.status==='CURRENT'&&hash(norm)===manifest.normHash&&C.civilStart(norm.effectiveFrom)<=now&&approval?.active===true&&approval.normId===norm.id&&approval.immutableVersionRef===norm.immutableVersionRef&&hash(approval)===manifest.approvalHash,'TRANSITION_NORM_NOT_VERIFIED');
+  return {norm,approval};
+ }
+
+ function priorExtensionsFor(get,personId){return Cal.priorExtraordinary(get,personId);}
+
+ function validateBoardCalendar(get,spec){
+  N(spec&&C.id(spec.boardId)&&typeof spec.name==='string'&&spec.name.trim().length>0,'COMMAND_PAYLOAD_INVALID');
+  C.civilStart(spec.startDate);C.civilStart(spec.endDate);
+  N(spec.startDate<spec.endDate,'TERM_OUTSIDE_BOARD');
+  const [sy,sm,sd]=spec.startDate.split('-').map(Number),[ey,em,ed]=spec.endDate.split('-').map(Number);
+  if(spec.kind==='TRANSITION_2026_2027'){
+   N(spec.startDate==='2026-05-19'&&spec.endDate===TRANSITION_END,'BOARD_NOT_ELIGIBLE_FOR_TRANSITION');
+  }else{
+   N(spec.startDate>='2027-06-01'&&sm===6&&sd===1&&ey===sy+1&&em===5&&ed===31,'TERM_OUTSIDE_BOARD');
+  }
+  for(const existingId of (spec.existingBoardIds||[])){
+   if(existingId===spec.boardId)continue;
+   const b=get('memberGovernanceBoards/'+existingId);if(!b)continue;
+   N(spec.endDate<b.startDate||spec.startDate>b.endDate,'FUNCTION_EXCLUSIVITY_CONFLICT');
+  }
+  return {boardId:spec.boardId,startDate:spec.startDate,endDate:spec.endDate,decoupledFromTerms:true};
+ }
+
+ function planNextBoard(tx,o,manifest){
+  C.exact(manifest,['normPath','normHash','approvalHash','boardId','name','startDate','endDate','existingBoardIds']);
+  const get=p=>tx.get(p).data(),now=o.clock();
+  verifyTransitionNorm(get,manifest,now);
+  validateBoardCalendar(get,{boardId:manifest.boardId,name:manifest.name,startDate:manifest.startDate,endDate:manifest.endDate,existingBoardIds:manifest.existingBoardIds,kind:'REGULAR_ANNUAL'});
+  N(!get('memberGovernanceBoards/'+manifest.boardId)&&!get('memberBoardHeads/'+manifest.boardId),'REVISION_CONFLICT');
+  const board={schemaVersion:'m1-memberGovernanceBoards-v1',id:manifest.boardId,revision:1,origin:ORIGIN,name:manifest.name.trim(),startDate:manifest.startDate,endDate:manifest.endDate};
+  const head={schemaVersion:'m11-head-v1',id:manifest.boardId,kind:'BOARD',revision:1,paths:['memberGovernanceBoards/'+manifest.boardId]};
+  return {
+   planningOnly:true,
+   decoupledFromTerms:true,
+   writes:[
+    {path:'memberGovernanceBoards/'+manifest.boardId,expectedRevision:0,data:board},
+    {path:'memberBoardHeads/'+manifest.boardId,expectedRevision:0,data:head}
+   ]
+  };
+ }
+
+ function simulateTransition(get,options){
+  N(options&&C.id(options.boardId)&&Array.isArray(options.personIds),'COMMAND_PAYLOAD_INVALID');
+  const now=Number.isSafeInteger(options.now)?options.now:Date.now();
+  const board=get('memberGovernanceBoards/'+options.boardId);N(board,'RESOURCE_NOT_FOUND');
+  const authority=f4MemberAuthority_().validate(get('memberAuthorityControl/MEMBERS'));
+  const O=f4MemberOccupations_();
+  const policies=(options.policyIds||[]).map(id=>get('memberAuthzPolicies/'+id)).filter(Boolean);
+  const cutoffMs=C.civilStart(C.nextDay(TRANSITION_END)),people=[],summary={eligibleForExtensionCount:0,exceedsLimitsButProtectedByArt43Count:0,policyRenewalNeededCount:0,divergencesCount:0,blocksCount:0,temporaryOfficeFlagCount:0};
+
+  for(const personId of options.personIds){
+   const loaded=f4MemberAuthz_().load(get,personId,authority),M=loaded.M,d=loaded.d;
+   const derived=M.derive(d,personId,loaded.h.revision,now);
+   const originals=M.rows(d,'memberFunctions'),events=M.rows(d,'memberEvents'),priorExtra=priorExtensionsFor(get,personId);
+   const activeOnBoard=originals.filter(f=>O.active(f)&&f.idDiretoria===options.boardId);
+   const lastSeg=activeOnBoard.filter(f=>f.endDateReal===null&&(f.endDateReal||f.endDatePlanned)===OLD_END).sort((a,b)=>a.startDate.localeCompare(b.startDate)).at(-1)||null;
+   const role=lastSeg?get('memberRoleCatalog/'+lastSeg.idCargo):null;
+   const legacyBalance=options.termUnits?E.balance(get,originals,options.termUnits,options.asOf||'2026-11-25'):null;
+   const currentCalendar=Cal.calendarTenure(get,originals,{events,priorExtraordinaryExtensions:priorExtra,countTransitionalDaysInLimit:false});
+
+   // Art. 43: directors in active exercise on 2027-05-18 remain until 2027-05-31
+   // regardless of crossing 18m or 24m limits; this continuity is NOT an extraordinary extension.
+   let extendedCounting=null,extendedNotCounting=null,canContinueToMay31=false,blocker=null;
+   if(!lastSeg){blocker='NO_ACTIVE_FUNCTION_ENDING_2027_05_18';}
+   else if(role?.group!=='DIRETORIA'||role.active!==true){blocker='TARGET_FUNCTION_INVALID';}
+   else if(derived.state.blocked||derived.state.state!=='MEMBRO_EFETIVO'){blocker='MEMBER_NOT_ELIGIBLE';}
+   else{
+    canContinueToMay31=true;
+    const extSeg={schemaVersion:'m1-memberFunctions-v4',id:'SIM_'+lastSeg.id,revision:1,origin:ORIGIN,occupationId:O.id(lastSeg),cancelled:false,idPessoa:personId,idVinculo:lastSeg.idVinculo,idCargo:lastSeg.idCargo,scopeKey:lastSeg.scopeKey,idDiretoria:options.boardId,idTermo:null,startDate:TRANSITION_START,endDatePlanned:TRANSITION_END,endDateReal:null};
+    const nextFns=[...originals,extSeg];
+    extendedCounting=Cal.calendarTenure(get,nextFns,{events,priorExtraordinaryExtensions:priorExtra,countTransitionalDaysInLimit:true});
+    extendedNotCounting=Cal.calendarTenure(get,nextFns,{events,priorExtraordinaryExtensions:priorExtra,countTransitionalDaysInLimit:false});
+   }
+
+   const polExpMs=p=>typeof p.expiresAt?.toMillis==='function'?p.expiresAt.toMillis():Date.parse(p.expiresAt);
+   const expPolicies=role?policies.filter(p=>p.active&&p.proofKind==='ROLE'&&p.actorSelector?.roleKey===role.roleKey&&p.actorSelector?.actorScope===lastSeg.scopeKey&&polExpMs(p)<cutoffMs):[];
+   const policyRenewalRequired=expPolicies.length>0||(role&&policies.length>0&&!policies.some(p=>p.active&&p.proofKind==='ROLE'&&p.actorSelector?.roleKey===role.roleKey&&polExpMs(p)>=cutoffMs));
+   const temporaryOfficeFlag=role?.roleKey==='DIRETOR_TEMPORARIO';
+   const requiresRoleCatalogExtension=Boolean(temporaryOfficeFlag&&role?.schemaVersion==='m1-memberRoleCatalog-v2'&&role.endDate<TRANSITION_END);
+   const exceeds18m=Boolean(extendedCounting&&extendedCounting.historical.exactMonths>18+1e-9);
+   const exceeds24m=Boolean(extendedCounting&&extendedCounting.historical.exactMonths>24+1e-9);
+   const divergenceFromLegacy=Boolean(legacyBalance&&(legacyBalance.committed.semesterEquivalents*6).toFixed(2)!==currentCalendar.exactMonths.toFixed(2));
+
+   if(canContinueToMay31){summary.eligibleForExtensionCount++;if(exceeds18m||exceeds24m)summary.exceedsLimitsButProtectedByArt43Count++;}
+   else summary.blocksCount++;
+   if(policyRenewalRequired)summary.policyRenewalNeededCount++;
+   if(divergenceFromLegacy)summary.divergencesCount++;
+   if(temporaryOfficeFlag)summary.temporaryOfficeFlagCount++;
+
+   people.push({
+    personId,
+    displayName:d['memberIdentities/'+personId]?.displayName||personId,
+    roleKey:role?.roleKey||null,
+    currentEnd:lastSeg?(lastSeg.endDateReal||lastSeg.endDatePlanned):null,
+    eligibleForExtension:canContinueToMay31,
+    extensionBlocker:blocker,
+    transitionalContinuity:{
+     authorized:canContinueToMay31,
+     legalBasis:'ART_43_TRANSITORIA',
+     countsAsExtraordinaryExtension:false,
+     exceeds18mDuringTransition:exceeds18m,
+     exceeds24mDuringTransition:exceeds24m,
+     blockedAfterTransitionEnd:Boolean(extendedCounting&&extendedCounting.exactMonths>=24-1e-9)
+    },
+    historicalAccounting:{
+     beforeTransitionMonths:currentCalendar.historical.exactMonths,
+     afterTransitionHistoricalMonths:extendedCounting?extendedCounting.historical.exactMonths:null,
+     transitionalDaysAdded:extendedCounting?extendedCounting.transitional.days:0
+    },
+    balanceConsumption:{
+     defaultPolicy:'NOT_COUNTING_13D',
+     effective:extendedNotCounting?{ordinaryUsed:extendedNotCounting.ordinaryUsed,extraordinaryUsed:extendedNotCounting.extraordinaryUsed,ordinaryRemainingForFuture:extendedNotCounting.ordinaryRemaining,extraordinaryRemainingForFuture:extendedNotCounting.extraordinaryRemaining}:null,
+     comparativeAlternativeCounting13d:extendedCounting?{ordinaryUsed:extendedCounting.ordinaryUsed,extraordinaryUsed:extendedCounting.extraordinaryUsed,ordinaryRemainingForFuture:extendedCounting.ordinaryRemaining,extraordinaryRemainingForFuture:extendedCounting.extraordinaryRemaining}:null,
+     counting13d:extendedCounting?{ordinaryUsed:extendedCounting.ordinaryUsed,extraordinaryUsed:extendedCounting.extraordinaryUsed,ordinaryRemainingForFuture:extendedCounting.ordinaryRemaining,extraordinaryRemainingForFuture:extendedCounting.extraordinaryRemaining}:null,
+     notCounting13d:extendedNotCounting?{ordinaryUsed:extendedNotCounting.ordinaryUsed,extraordinaryUsed:extendedNotCounting.extraordinaryUsed,ordinaryRemainingForFuture:extendedNotCounting.ordinaryRemaining,extraordinaryRemainingForFuture:extendedNotCounting.extraordinaryRemaining}:null
+    },
+    priorExtensionsSummary:{count:priorExtra.length,records:priorExtra,accountingState:currentCalendar.priorExtensions.accountingState,unresolvedProcedureIds:currentCalendar.priorExtensions.unresolvedProcedureIds,noArtificialBalanceReset:currentCalendar.priorExtensions.noArtificialBalanceReset},
+    temporaryOffice:temporaryOfficeFlag?{roleId:role.id,roleName:role.name||role.roleKey,roleEndDate:role.endDate||null,expresslyIncludedInTransition:canContinueToMay31,endsAtBoardEndUnlessRenewed:true,requiresRoleCatalogExtension,renewalByNextBoardRequiredAfter:TRANSITION_END}:null,
+    temporaryOfficeFlag,
+    policyRenewalRequired,
+    expiringPolicyIds:expPolicies.map(p=>p.id),
+    legacySemesters:legacyBalance?legacyBalance.committed.semesterEquivalents:null,
+    currentCalendarMonths:currentCalendar.exactMonths,
+    afterTransitionCountingMonths:extendedCounting?extendedCounting.exactMonths:null,
+    afterTransitionNotCountingMonths:extendedNotCounting?extendedNotCounting.exactMonths:null,
+    divergenceFromLegacy,
+    suspensionsDetected:currentCalendar.suspensionsDetected.length>0
+   });
+  }
+
+  return {
+   planningOnly:true,
+   defaultCountTransitionalDaysInLimit:false,
+   formalizationNotice:'ART_43_PAR_3_EXPLICIT_INTERPRETATION_RECOMMENDED_BEFORE_FUTURE_EFFECTS',
+   boardId:options.boardId,
+   boardTransition:{fromEnd:board.endDate,toEnd:TRANSITION_END,transitionalWindow:[TRANSITION_START,TRANSITION_END],transitionalDays:board.endDate===OLD_END?13:0},
+   people,
+   summary
+  };
+ }
+
+ function planTransition2026_2027(tx,o,manifest){
+  C.exact(manifest,['normPath','normHash','approvalHash','boardId','personIds','operationIdPrefix','asOf','countTransitionalDaysInLimit',...(Object.hasOwn(manifest,'extendTemporaryRoleIds')?['extendTemporaryRoleIds']:[]),...(Object.hasOwn(manifest,'policyContinuity')?['policyContinuity']:[])]);
+  N(Array.isArray(manifest.personIds)&&manifest.personIds.every(C.id)&&new Set(manifest.personIds).size===manifest.personIds.length&&C.id(manifest.operationIdPrefix)&&manifest.asOf===OLD_END&&typeof manifest.countTransitionalDaysInLimit==='boolean','COMMAND_PAYLOAD_INVALID');
+  const get=p=>tx.get(p).data(),now=o.clock();
+  verifyTransitionNorm(get,manifest,now);
+  const board=get('memberGovernanceBoards/'+manifest.boardId);
+  N(board&&board.startDate==='2026-05-19'&&board.endDate===OLD_END,'BOARD_NOT_ELIGIBLE_FOR_TRANSITION');
+  const authority=f4MemberAuthority_().validate(get('memberAuthorityControl/MEMBERS'));
+  const O=f4MemberOccupations_();
+  const nextBoard={...copy(board),revision:board.revision+1,endDate:TRANSITION_END};
+  const boardWrite={path:'memberGovernanceBoards/'+manifest.boardId,expectedRevision:board.revision,data:nextBoard};
+  const boardHead=get('memberBoardHeads/'+manifest.boardId);N(boardHead?.paths?.includes(boardWrite.path),'M1_SOURCE_MISSING');
+  const boardHeadWrite={path:'memberBoardHeads/'+manifest.boardId,expectedRevision:boardHead.revision,data:{...copy(boardHead),revision:boardHead.revision+1}};
+  const authorityWrite={path:'memberAuthorityControl/MEMBERS',expectedRevision:authority.revision,data:f4MemberAuthority_().validate({...copy(authority),revision:authority.revision+1,readAuthzEpoch:authority.readAuthzEpoch+1,updatedAt:F.Timestamp.fromMillis(now)})};
+  const roleWrites=[],policyWrites=[],memberPlans=[],skipped=[];
+  const extendTmpIds=new Set(Array.isArray(manifest.extendTemporaryRoleIds)?manifest.extendTemporaryRoleIds:[]);
+  const polPins=Array.isArray(manifest.policyContinuity)?manifest.policyContinuity:[];
+  const transitionEndExcl=C.civilStart(C.nextDay(TRANSITION_END));
+
+  for(const personId of manifest.personIds){
+   const loaded=f4MemberAuthz_().load(get,personId,authority),M=loaded.M,d=loaded.d,originals=M.rows(d,'memberFunctions');
+   O.validate(originals);
+   const lastSeg=originals.filter(f=>O.active(f)&&f.idDiretoria===manifest.boardId&&f.endDateReal===null&&f.endDatePlanned===OLD_END).sort((a,b)=>a.startDate.localeCompare(b.startDate)).at(-1)||null;
+   if(!lastSeg){skipped.push({personId,reason:'NO_ACTIVE_OCCUPATION_ENDING_2027_05_18'});continue;}
+   const derived=M.derive(d,personId,loaded.h.revision,now);
+   if(derived.state.blocked||derived.state.state!=='MEMBRO_EFETIVO'){skipped.push({personId,reason:'MEMBER_NOT_ELIGIBLE'});continue;}
+
+   const roleDoc=get('memberRoleCatalog/'+lastSeg.idCargo);
+   if(roleDoc?.group!=='DIRETORIA'||roleDoc.active!==true){skipped.push({personId,reason:'TARGET_FUNCTION_INVALID'});continue;}
+   let effectiveRoleDoc=roleDoc;
+   if(roleDoc?.schemaVersion==='m1-memberRoleCatalog-v2'&&roleDoc.endDate<TRANSITION_END){
+    if(!extendTmpIds.has(roleDoc.id)){skipped.push({personId,reason:'TEMPORARY_ROLE_TERM_NOT_EXTENDED_IN_MANIFEST'});continue;}
+    effectiveRoleDoc={...copy(roleDoc),revision:roleDoc.revision+1,endDate:TRANSITION_END};
+    if(!roleWrites.some(w=>w.path==='memberRoleCatalog/'+roleDoc.id))roleWrites.push({path:'memberRoleCatalog/'+roleDoc.id,expectedRevision:roleDoc.revision,data:effectiveRoleDoc});
+   }
+
+   // Pure planning check for the planned decoupled segment (v4 is NOT activated in Onda 2B.0).
+   const newSegId='VIG_'+C.hash({op:manifest.operationIdPrefix,boardId:manifest.boardId,personId,oldId:lastSeg.id,start:TRANSITION_START}).slice(0,32);
+   N(!get('memberFunctions/'+newSegId),'REVISION_CONFLICT');
+   N(C.nextDay(lastSeg.endDatePlanned)===TRANSITION_START&&lastSeg.endDateReal===null,'M1_OCCUPATION_INVALID');
+   const plannedSegment={schemaVersion:'m1-memberFunctions-v4',id:newSegId,revision:1,origin:ORIGIN,occupationId:O.id(lastSeg),cancelled:false,idPessoa:personId,idVinculo:lastSeg.idVinculo,idCargo:lastSeg.idCargo,scopeKey:lastSeg.scopeKey,idDiretoria:manifest.boardId,idTermo:null,startDate:TRANSITION_START,endDatePlanned:TRANSITION_END,endDateReal:null};
+   const converted=O.modern(lastSeg)?null:{...copy(lastSeg),schemaVersion:'m1-memberFunctions-v3',revision:lastSeg.revision+1,occupationId:lastSeg.id,cancelled:false};
+   const correctionId='EVT_'+C.hash({op:manifest.operationIdPrefix,personId,legacyAnchor:lastSeg.id}).slice(0,32);
+   const correction=converted?{schemaVersion:'m1-memberEvents-v1',id:correctionId,revision:1,origin:ORIGIN,idPessoa:personId,idVinculo:lastSeg.idVinculo,type:'RETIFICACAO',effect:null,effectiveDate:TRANSITION_START,endDate:null,supersedes:null,correctionPath:'memberFunctions/'+lastSeg.id,prior:copy(lastSeg)}:null;
+   if(correction)N(!get('memberEvents/'+correctionId),'REVISION_CONFLICT');
+   const plannedAnchorConversion=converted?{anchorWrite:{path:'memberFunctions/'+lastSeg.id,expectedRevision:lastSeg.revision,data:converted},correctionWrite:{path:'memberEvents/'+correctionId,expectedRevision:0,data:correction}}:null;
+   const nextFns=[...originals.map(f=>converted&&f.id===lastSeg.id?converted:f),plannedSegment];
+   const priorExtra=priorExtensionsFor(get,personId);
+   const accounting=Cal.calendarTenure(get,nextFns,{events:M.rows(d,'memberEvents'),priorExtraordinaryExtensions:priorExtra,countTransitionalDaysInLimit:manifest.countTransitionalDaysInLimit});
+
+   for(const pin of polPins.filter(x=>x.functionId===lastSeg.id&&x.personId===personId)){
+    C.exact(pin,['personId','functionId','policyId','revision','sha256']);N(C.id(pin.policyId)&&C.rev(pin.revision)&&/^[a-f0-9]{64}$/.test(pin.sha256),'SCHEMA_INVALID');
+    const pPath='memberAuthzPolicies/'+pin.policyId,oldPol=get(pPath);f4MemberAuthzContracts_().policy(oldPol);
+    N(oldPol.active===true&&oldPol.revision===pin.revision&&hash(oldPol)===pin.sha256&&oldPol.proofKind==='ROLE'&&oldPol.actorSelector.kind==='ROLE'&&oldPol.actorSelector.roleKey===effectiveRoleDoc.roleKey&&oldPol.targets.allowedPersons.length===1&&oldPol.targets.allowedPersons[0]===personId,'AUTHORIZATION_DENIED');
+    if(C.ms(oldPol.expiresAt)<transitionEndExcl&&!policyWrites.some(w=>w.path===pPath)){
+     const nextPol={...copy(oldPol),revision:oldPol.revision+1,expiresAt:F.Timestamp.fromMillis(transitionEndExcl)};f4MemberAuthzContracts_().policy(nextPol);
+     policyWrites.push({path:pPath,expectedRevision:oldPol.revision,data:nextPol});
+    }
+   }
+
+   memberPlans.push({
+    personId,
+    functionId:newSegId,
+    expectedPersonRevision:loaded.h.revision,
+    legalBasis:'ART_43_TRANSITORIA',
+    countsAsExtraordinaryExtension:false,
+    requiresV4Contract:true,
+    plannedSegment,
+    plannedAnchorConversion,
+    accounting
+   });
+  }
+
+  return {
+   planningOnly:true,
+   v4ActivationDeferredTo2B1:true,
+   requiresEligibilityRecheckOn:OLD_END,
+   boardWrite,
+   boardHeadWrite,
+   authorityWrite,
+   roleWrites,
+   policyWrites,
+   memberPlans,
+   skipped,
+   normPath:manifest.normPath,
+   countTransitionalDaysInLimit:manifest.countTransitionalDaysInLimit
+  };
+ }
+
+ return {verifyTransitionNorm,validateBoardCalendar,planNextBoard,simulateTransition,planTransition2026_2027,OLD_END,TRANSITION_START,TRANSITION_END,ORIGIN};
+}

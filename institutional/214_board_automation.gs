@@ -13,8 +13,8 @@ function f4BoardAutomation_(){
   N(r.kind==='BOARD_PROCEDURE'&&p.type==='EXTRAORDINARY_EXTENSION'&&c.boardIds.includes(p.boardId)&&g?.enabled===true&&f4ServiceAvailability_().live(g,now)&&g.projectId===o.config.projectId&&g.executor===c.executor&&g.boardProcedures?.enabled===true&&g.boardProcedures.types.includes(p.type)&&g.boardProcedures.boardIds.includes(p.boardId)&&g.boardProcedures.targetPersonIds.includes(p.target.personId),'SCOPE_INVALID');
   N(g.publicationEnabled===false&&g.formalApprovalEnabled===false&&g.appCheck?.mode==='REQUIRED','ACCESS_REVOKED');
   N(hash(B.content(p))===p.contentHash,'CONTENT_VERSION_CONFLICT');
-  const current=B.composition(get,o,p.boardId);N(hash(current)===hash(p.electorate),'COMPOSITION_CHANGED');
-  N(current.people.some(x=>x.personId===p.proposer&&x.functions.some(f=>f.roleKey==='PRESIDENTE')),'PRESIDENT_REQUIRED');
+  const current=B.composition(get,o,p.boardId);N(hash(current)===hash(B.electorateBase?B.electorateBase(p.electorate):p.electorate),'COMPOSITION_CHANGED');
+  N(current.people.some(x=>x.personId===p.proposer&&x.functions.some(f=>f.roleKey==='PRESIDENTE'))||(typeof f4PresidentialAuthority_==='function'&&f4PresidentialAuthority_().resolve(get,p.proposer,p.boardId,now,{config:o.config,allowQuery:!!o.config,requireBoard:true,requireReason:true}).authorized),'PRESIDENT_REQUIRED');
   // A typed procedure is insufficient without its original authenticated journal.
   const history=get('institutionalGovernanceHistory/current'),events=(history?.events||[]).filter(e=>e.recordId===r.id);N(events.length<=50,'SCOPE_TOO_LARGE');
   // Legacy records lack openingOperationId. Resolve the original immutable

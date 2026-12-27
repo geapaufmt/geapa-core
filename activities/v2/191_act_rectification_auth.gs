@@ -41,8 +41,8 @@ function f4ActivitiesRectificationCommands_(x){
     }
    }
   }
-  const sub=get('institutionalPresidentialSubstitutions/current');
-  if(sub&&sub.active===true&&sub.personId&&sub.personId!==excludePersonId&&Number.isSafeInteger(sub.startsAt)&&Number.isSafeInteger(sub.endsAt)&&sub.startsAt<=now&&now<sub.endsAt){
+  const sub=f4PresidentialAuthority_().normalizeSubstitution(get('institutionalPresidentialSubstitutions/current'));
+  if(sub&&sub.personId&&sub.personId!==excludePersonId&&Number.isSafeInteger(sub.startsAt)&&Number.isSafeInteger(sub.endsAt)&&sub.startsAt<=now&&now<sub.endsAt){
    if(P.hasPresidentialAuthority(get,sub.personId,()=>now,config))recipients.add(sub.personId);
   }
   return [...recipients];
