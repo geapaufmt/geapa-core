@@ -152,25 +152,25 @@ test('CAMP-08 2C.1-C emulator suite', { skip: process.env.GEAPA_CAMP08_2C1C_EMUL
   d['memberAuthzPolicies/INST_DIR_READ_2C1C'] = {
     ...p, id: 'INST_DIR_READ_2C1C', capabilities: ['INSTITUTIONAL_DIRECTORY_READ'],
     actorSelector: { kind: 'ROLE', roleKey: 'DIRETOR_ADMINISTRATIVO', group: 'DIRETORIA', actorScope: 'ADMINISTRACAO' },
-    targets: { ownPerson: false, allowedTargetScopes: [], allowedBoards: [], allowedRoles: [], allowedPersons: [], allowedResources: ['institutionalDirectory/governance'], commandScopes: [] },
+    targets: { ...p.targets, allowedPersons: ['PES_DIR_ADM'], allowedResources: ['institutionalDirectory/governance'] },
     fieldMasks: { INSTITUTIONAL_DIRECTORY_READ: ['summary', 'fields', 'canonical'] }
   };
   d['memberAuthzPolicies/INST_GOV_ADM_2C1C'] = {
     ...p, id: 'INST_GOV_ADM_2C1C', capabilities: ['INSTITUTIONAL_GOVERNANCE_DRAFT', 'INSTITUTIONAL_MINUTES_EDIT', 'INSTITUTIONAL_MINUTES_MANIFEST', 'INSTITUTIONAL_MINUTES_ARCHIVE'],
     actorSelector: { kind: 'ROLE', roleKey: 'DIRETOR_ADMINISTRATIVO', group: 'DIRETORIA', actorScope: 'ADMINISTRACAO' },
-    targets: { ownPerson: false, allowedTargetScopes: [], allowedBoards: [], allowedRoles: [], allowedPersons: [], allowedResources: ['institutionalGovernanceDrafts/current'], commandScopes: [] },
+    targets: { ...p.targets, allowedPersons: ['PES_DIR_ADM'], allowedResources: ['institutionalGovernanceDrafts/current'] },
     fieldMasks: { INSTITUTIONAL_GOVERNANCE_DRAFT: ['draft'], INSTITUTIONAL_MINUTES_EDIT: ['minutes'], INSTITUTIONAL_MINUTES_MANIFEST: ['minutes'], INSTITUTIONAL_MINUTES_ARCHIVE: ['minutes'] }
   };
   d['memberAuthzPolicies/INST_GOV_COM_2C1C'] = {
     ...p, id: 'INST_GOV_COM_2C1C', capabilities: ['INSTITUTIONAL_MINUTES_MANIFEST'],
     actorSelector: { kind: 'ROLE', roleKey: 'DIRETOR_COMUNICACAO', group: 'DIRETORIA', actorScope: 'COMUNICACAO' },
-    targets: { ownPerson: false, allowedTargetScopes: [], allowedBoards: [], allowedRoles: [], allowedPersons: [], allowedResources: ['institutionalGovernanceDrafts/current'], commandScopes: [] },
+    targets: { ...p.targets, allowedPersons: ['PES-000001'], allowedResources: ['institutionalGovernanceDrafts/current'] },
     fieldMasks: { INSTITUTIONAL_MINUTES_MANIFEST: ['minutes'] }
   };
   d['memberAuthzPolicies/INST_GOV_RH_2C1C'] = {
     ...p, id: 'INST_GOV_RH_2C1C', capabilities: ['INSTITUTIONAL_MINUTES_MANIFEST'],
     actorSelector: { kind: 'ROLE', roleKey: 'DIRETOR_RECURSOS_HUMANOS', group: 'DIRETORIA', actorScope: 'RECURSOS_HUMANOS' },
-    targets: { ownPerson: false, allowedTargetScopes: [], allowedBoards: [], allowedRoles: [], allowedPersons: [], allowedResources: ['institutionalGovernanceDrafts/current'], commandScopes: [] },
+    targets: { ...p.targets, allowedPersons: ['PES_RH'], allowedResources: ['institutionalGovernanceDrafts/current'] },
     fieldMasks: { INSTITUTIONAL_MINUTES_MANIFEST: ['minutes'] }
   };
   d['institutionalDirectoryControl/current'] = {
@@ -327,6 +327,7 @@ test('CAMP-08 2C.1-C emulator suite', { skip: process.env.GEAPA_CAMP08_2C1C_EMUL
           title, meetingDate: '2026-12-20',
           body: 'Registro sintético de reunião de diretoria para verificação do rito da PERM-13.',
           documentaryState: 'DRAFT', sourceRecordId: null, references: [], reason: '',
+          ...(submit ? { submitAfterSave: true } : {}),
           minutes: {
             number, meetingType: 'Ordinária', boardId: 'DIR-001',
             startTime: '19:00', endTime: '20:00', location: 'Sala sintética', modality: 'REMOTE',
@@ -338,9 +339,6 @@ test('CAMP-08 2C.1-C emulator suite', { skip: process.env.GEAPA_CAMP08_2C1C_EMUL
         };
         const created = (await govCall('CF_DIR_ADM', 'Execute', await govPrepare('CF_DIR_ADM', minInput))).result;
         if (!submit) return created.recordId;
-        await govCall('CF_DIR_ADM', 'Execute', await govPrepare('CF_DIR_ADM', {
-          action: 'SUBMIT', id: created.recordId, expectedRevision: created.revision, expectedRecordRevision: created.recordRevision, reason: '', excerpt: ''
-        }));
         let lastDoc = (await ref('institutionalGovernanceDrafts/current').get()).data();
         let rec = lastDoc.records.find(r => r.id === created.recordId);
         for (const uid of directors) {
@@ -636,8 +634,8 @@ test('CAMP-08 2C.1-C emulator suite', { skip: process.env.GEAPA_CAMP08_2C1C_EMUL
         db, auth, appCheck, token: 'CF_DIR_ADM', appCheckToken: 'synthetic', origin,
         body: { action: 'actRead', request: { route: '/admin/pessoas/dados-cadastrais', params: { personId: 'PES_ADV_COM', purpose: 'ADMINISTRATIVE_CADASTRAL_CONSULTATION' } } }
       });
-      a.equal(admBefore.result.data.authorizedFields.length, 11, 'Absent control alone MUST NOT alter Admin 11-field policy mask');
-      a.equal(admBefore.result.data.authorizedFields.includes('cpfReveal'), true);
+      a.equal(admBefore.result.data.authorizedFields.length, 10, 'Admin 11-field policy returns 10 data fields (cpfReveal exposed via canRevealCpf)');
+      a.equal(admBefore.result.data.canRevealCpf, true, 'Admin 11-field mask grants cpfReveal BEFORE Decisão 14 alignment');
       a.equal(admBefore.result.data.authorizedFields.includes('rga'), true);
       a.equal(admBefore.result.data.authorizedFields.includes('academicReference'), true);
 
@@ -687,7 +685,8 @@ test('CAMP-08 2C.1-C emulator suite', { skip: process.env.GEAPA_CAMP08_2C1C_EMUL
         db, auth, appCheck, token: 'CF_DIR_ADM', appCheckToken: 'synthetic', origin,
         body: { action: 'actRead', request: { route: '/admin/pessoas/dados-cadastrais', params: { personId: 'PES_ADV_COM', purpose: 'ADMINISTRATIVE_CADASTRAL_CONSULTATION' } } }
       });
-      a.equal(admReverted.result.data.authorizedFields.length, 11);
+      a.equal(admReverted.result.data.authorizedFields.length, 10);
+      a.equal(admReverted.result.data.canRevealCpf, true);
       await ref('memberAuthzPolicies/CAD_RH_18').set(origRhPol);
       await ref('memberAuthzPolicies/CAD_ADM_11').set(origAdmPol);
       await ref('memberOperationalConfig/portal').set(origCfg);
