@@ -898,7 +898,7 @@ function f4MemberPermissionsCommands_(){
    const p=prepareAdvisoryTransition(get,caller,r.input,now);
    targetId=r.input.transitionId;beforeDoc=p.old;afterDoc=p.next;
    sourceWrites.push({path:ADVISORY_WIN_PREFIX+targetId,kind:'set',data:p.next});
-   resultExtra={transitionId:targetId,state:p.next.state,linkPreserved:p.next.linkPreserved,restoredPermissions:[]};
+   resultExtra={transitionId:targetId,transitionState:p.next.state,linkPreserved:p.next.linkPreserved,restoredPermissions:[]};
   }
 
   if(touchedSubjects.size>0){

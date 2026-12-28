@@ -265,7 +265,8 @@ test('CAMP-08 2C.4 paired Core–Portal E2E emulator: all 8 minimum acceptance c
     schemaVersion: 'advisory-transition-v1', transitionId: 'TR_2C4', revision: 1,
     boardId: 'DIR-001', scopeKey: 'COMUNICACAO', personId: 'PES_ADV_COM', functionId: 'FN_ADV_COM',
     state: 'CONFIRMATION_PENDING', linkPreserved: true, outgoingDirectorPersonId: 'PES_OUT',
-    successorDirectorPersonId: 'PES_COM', windowStartDate: '2026-12-20', windowEndDateExclusive: '2027-01-04',
+    successorDirectorPersonId: 'PES_COM', endDatePlanned: '2027-05-31', endDateReal: null,
+    windowStartDate: '2026-12-20', windowEndDateExclusive: '2027-01-04',
     windowEndsAtExclusive: now + 86400000 * 7, restoredPermissions: []
   };
   d['memberAdvisoryTransitionIndexes/DIR-001'] = { schemaVersion: 'member-advisory-transition-index-v1', id: 'DIR-001', revision: 1, ids: ['TR_2C4'] };
@@ -410,6 +411,7 @@ test('CAMP-08 2C.4 paired Core–Portal E2E emulator: all 8 minimum acceptance c
     });
     const confOut = await comPortal.execute(pConf.request);
     a.equal(confOut.state, 'COMPLETED');
+    a.equal(confOut.transitionState, 'CONFIRMED');
     a.equal(confOut.linkPreserved, true);
     a.deepEqual(confOut.restoredPermissions, []);
 
