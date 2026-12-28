@@ -313,6 +313,7 @@ test('CAMP-08 2C.3 emulator: PERM-22 permission request queue, self/queue/adviso
     }), /GRANTEE_FUNCTION_INACTIVE/);
 
     // 16. REQUEST_CREATE fails with REQUEST_INELIGIBLE when requester's advisory function is ended
+    await ref('memberFunctions/FN_ADV_COM').update({ cancelled: false, endDateReal: '2026-12-20' });
     await a.rejects(() => permPrepare('CF_ADV_COM', {
       action: 'REQUEST_CREATE', requestId: 'REQ_ENDED_FN', boardId: 'DIR-001', granteeFunctionId: 'FN_ADV_COM',
       scopeKeys: ['COMUNICACAO'], targetAreaScopeKey: 'COMUNICACAO',
