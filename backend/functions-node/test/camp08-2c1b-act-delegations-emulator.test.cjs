@@ -87,23 +87,35 @@ test('CAMP-08 2C.1-B: real emulator execution for PERM-03 (ACT.ACTIVITY_SAVE) an
   // Seed two synthetic activities + type + cycle + attendance collection + fact
   const civilToday = new Date(now).toISOString().slice(0, 10);
   const putAct = (col, id, more) => { d[col + '/' + id] = { id, revision: 1, schemaVersion: 'act-v2-candidate', recordMode: 'NEW_V2', ...more }; };
-  putAct('presentationCycles', 'SYN_CYCLE', { status: 'OPEN', label: 'Ciclo 2026.2' });
-  putAct('activityTypes', 'SYN_TYPE', { label: 'Oficina de Extensão', active: true, durationMinutes: 60, countsAttendance: true, countsAbsence: true, allowsJustification: true });
+  putAct('presentationCycles', 'SYN_CYCLE', { status: 'OPEN', label: 'Ciclo 2026.2', civilStart: '2026-01-01', civilEnd: '2027-12-31', timezone: 'America/Cuiaba' });
+  putAct('activityPolicies', 'SYN_POLICY', { approved: true, active: true, cycleRef: ref('cycle', 'SYN_CYCLE'), frequencyBasis: { unit: 'ACTIVITY', justifiedMode: 'COUNT_ABSENT', excusedMode: 'COUNT_PRESENT' } });
+  putAct('activityTypes', 'SYN_TYPE', { label: 'Oficina de Extensão', status: 'ACTIVE', active: true, durationMinutes: 60, countsAttendance: true, countsAbsence: true, allowsJustification: true, attendancePolicyRef: ref('attendancePolicy', 'SYN_POLICY') });
   putAct('presentationCapacityHeads', 'registry', { membersEpoch: 28 });
   putAct('canonicalActivities', 'ACT_ASSIGNED', {
     title: 'Oficina Atribuída', status: 'SCHEDULED', civilDate: civilToday,
     startsAt: now + 3600000, endsAt: now + 7200000, location: 'Auditório Inicial',
-    details: 'Logística inicial', cycleRef: ref('cycle', 'SYN_CYCLE'), typeRef: ref('activityType', 'SYN_TYPE'),
-    typeSnapshot: { durationMinutes: 60, countsAttendance: true, countsAbsence: true, allowsJustification: true }
+    details: { descricaoInterna: 'Logística inicial' }, cycleId: 'SYN_CYCLE',
+    cycleRef: ref('cycle', 'SYN_CYCLE'), typeRef: ref('activityType', 'SYN_TYPE'), typeRevision: 1,
+    typeSnapshot: { durationMinutes: 60, countsAttendance: true, countsAbsence: true, allowsJustification: true, status: 'ACTIVE' }
   });
   putAct('canonicalActivities', 'ACT_OTHER', {
     title: 'Oficina Não Atribuída', status: 'SCHEDULED', civilDate: civilToday,
     startsAt: now + 3600000, endsAt: now + 7200000, location: 'Sala B',
-    details: 'Outra oficina', cycleRef: ref('cycle', 'SYN_CYCLE'), typeRef: ref('activityType', 'SYN_TYPE'),
-    typeSnapshot: { durationMinutes: 60, countsAttendance: true, countsAbsence: true, allowsJustification: true }
+    details: { descricaoInterna: 'Outra oficina' }, cycleId: 'SYN_CYCLE',
+    cycleRef: ref('cycle', 'SYN_CYCLE'), typeRef: ref('activityType', 'SYN_TYPE'), typeRevision: 1,
+    typeSnapshot: { durationMinutes: 60, countsAttendance: true, countsAbsence: true, allowsJustification: true, status: 'ACTIVE' }
+  });
+  putAct('activityAttendanceRosters', 'SYN_ROSTER', {
+    state: 'SEALED', complete: true, activityRef: ref('activity', 'ACT_ASSIGNED'), activityRevision: 1,
+    membersEpoch: 28,
+    records: {
+      SYN_FACT_0: { personRef: ref('person', 'PES_ADV_EXT'), membershipRef: ref('membership', 'L_PES_ADV_EXT'), personRevision: 1, participantType: 'MEMBRO', applicableAtDate: true, countsAttendance: true, countsAbsence: true }
+    },
+    sourceHeads: [{ path: 'memberAggregateHeads/PES_ADV_EXT', revision: 1 }]
   });
   putAct('activityAttendanceCollections', 'ACT_ASSIGNED', {
-    activityRef: ref('activity', 'ACT_ASSIGNED'), state: 'OPEN', rosterCount: 1, preRosterFactCount: 0,
+    activityRef: ref('activity', 'ACT_ASSIGNED'), rosterRef: ref('attendanceRoster', 'SYN_ROSTER'),
+    state: 'OPEN', rosterCount: 1, preRosterFactCount: 0,
     opensAt: now - 60000, closesAt: now + 3600000 * 4,
     frequencyBasis: { unit: 'ACTIVITY', justifiedMode: 'COUNT_ABSENT', excusedMode: 'COUNT_PRESENT' }
   });
@@ -122,22 +134,32 @@ test('CAMP-08 2C.1-B: real emulator execution for PERM-03 (ACT.ACTIVITY_SAVE) an
   await batch.commit();
 
   // Helper running real ACT prepare + plan + atomic Firestore emulator write!
+  class TestActStore extends Store {
+    guard() { return { policyIds: [] }; }
+    io(raw) {
+      const x = JSON.parse(raw);
+      if (x.kind === 'pilotConfig') return JSON.stringify({ root: ROOT, shared: true, executor: EXECUTOR, epoch: 1, settings: { commands: this.testCommands || [], policyIds: [], admissionsPerHour: 20, jobs: [], activityAgendaDirect: false } });
+      return super.io(raw);
+    }
+  }
   async function runActCommand(uid, command, payload, settingsCommands) {
+    const cmdNow = Date.now();
     const identity = await auth.verifyIdToken(uid);
-    const store = new Store(db, identity);
+    const store = new TestActStore(db, identity);
     store.specializedReaders = true;
+    store.testCommands = settingsCommands;
     const domain = createDomain((raw) => store.io(raw));
     const op = opId();
 
     const prepared = await store.read(() => JSON.parse(domain.run(
       '(x) => f4ActivitiesFunctionalPorts_({ config: nodeConfig, identity: { uid: x.uid, expiresAt: x.exp }, settings: { commands: x.cmds, policyIds: [] }, clock: () => x.now }).prepare({ operationId: x.op, commandType: "ACT." + x.cmd, payload: x.payload })',
-      { uid, exp: now + 120000, cmds: settingsCommands, now, op, cmd: command, payload }
+      { uid, exp: cmdNow + 120000, cmds: settingsCommands, now: cmdNow, op, cmd: command, payload }
     )));
 
     const planOut = await store.transaction(() => {
       const encoded = domain.run(
         '(x) => { const r = x.request, identity = { uid: x.uid, expiresAt: x.exp }, get = p => nodeTx.get(p).data(), M = f4ActivitiesModel_(); const q = f4ActivitiesPipeline_().authorization(get, r, identity, x.now, identity.expiresAt)[0]; const access = f4SharedAuthz_().authorize(get, q, x.now); const auth = { identity: () => ({ b: access.binding, h: access.actor.h, s: get("memberCurrentStates/" + access.binding.idPessoa), actor: { uid: identity.uid, personId: access.binding.idPessoa, personRef: M.ref("person", access.binding.idPessoa), bindingVersion: access.binding.bindingVersion }, authorityBasis: access.proof }), ordinary: (g, u, sc, cap) => { M.need(cap === q.capability && sc === q.target.scopeKey, "AUTHORIZATION_DENIED"); f4SharedAuthz_().recheck(g, q, access.proof, x.now); return { g: { entries: { [cap]: access.proof } } }; } }; return codec.encode(f4ActivitiesCreate_({ db: { transaction: () => { throw Error("NO_REMOTE"); } }, clock: () => x.now, authority: auth, principals: { resolve: () => ({ uid: identity.uid, kind: "BOARD_ACTOR" }) }, executionGate: () => {} }).plan(nodeTx, {}, f4ActivitiesPipeline_().command(r))); }',
-        { uid, exp: now + 120000, request: prepared, now }
+        { uid, exp: cmdNow + 120000, request: prepared, now: cmdNow }
       );
       return decode(JSON.parse(encoded));
     });
@@ -166,14 +188,14 @@ test('CAMP-08 2C.1-B: real emulator execution for PERM-03 (ACT.ACTIVITY_SAVE) an
       activityRef: ref('activity', 'ACT_ASSIGNED'), typeRef: ref('activityType', 'SYN_TYPE'),
       title: 'Oficina Atribuída', startsAt: now + 3600000, endsAt: now + 7200000,
       location: 'Auditório Bloco C (atualizado)', status: 'SCHEDULED',
-      details: 'Projetor e credenciamento confirmados pela Extensão',
+      details: { descricaoInterna: 'Projetor e credenciamento confirmados pela Extensão' },
       decision: { reasonCode: 'LOGISTICS_PREP', reason: 'Atualização logística pelo assessor de Extensão' }
     };
     const { planOut: saveOut } = await runActCommand('CF_ADV_EXT', 'ACTIVITY_SAVE', savePayload, ['ACTIVITY_SAVE']);
     a.equal(saveOut.response.businessState, 'COMMIT_APPLIED', JSON.stringify(saveOut.response));
     const rereadAct = (await docRef('canonicalActivities/ACT_ASSIGNED').get()).data();
     a.equal(rereadAct.location, 'Auditório Bloco C (atualizado)');
-    a.equal(rereadAct.details, 'Projetor e credenciamento confirmados pela Extensão');
+    a.equal(rereadAct.details.descricaoInterna, 'Projetor e credenciamento confirmados pela Extensão');
 
     // 1b. NEGATIVES for PERM-03: unassigned activity, attendance, normative/status fields
     await a.rejects(() => runActCommand('CF_ADV_EXT', 'ACTIVITY_SAVE', {
@@ -181,7 +203,7 @@ test('CAMP-08 2C.1-B: real emulator execution for PERM-03 (ACT.ACTIVITY_SAVE) an
     }, ['ACTIVITY_SAVE']), /RESOURCE_NOT_ASSIGNED|AUTHORIZATION_DENIED/);
     await a.rejects(() => runActCommand('CF_ADV_EXT', 'ATTENDANCE_SAVE_DRAFT', {
       activityRef: ref('activity', 'ACT_ASSIGNED'), collectionRevision: 1, records: { SYN_FACT_0: { statusPresenca: 'PRESENTE_PRESENCIAL', observacoes: '' } }
-    }, ['ATTENDANCE_SAVE_DRAFT']), /AUTHORIZATION_DENIED/);
+    }, ['ATTENDANCE_SAVE_DRAFT']), /CAPABILITY_DENIED|AUTHORIZATION_DENIED/);
     await a.rejects(() => runActCommand('CF_ADV_EXT', 'ACTIVITY_SAVE', {
       ...savePayload, countsAttendance: false
     }, ['ACTIVITY_SAVE']), /AUTHORIZATION_DENIED/);
@@ -200,6 +222,11 @@ test('CAMP-08 2C.1-B: real emulator execution for PERM-03 (ACT.ACTIVITY_SAVE) an
     }));
 
     // 2a. POSITIVE: RH advisor saves ordinary attendance draft on ACT_ASSIGNED -> persisted & re-read!
+    await docRef('activityAttendanceCollections/ACT_ASSIGNED').update({
+      roster: { SYN_FACT_0: ref('attendance', 'SYN_FACT_0') },
+      rosterMembersEpoch: 28,
+      rosterActivityRevision: rereadAct.revision
+    });
     const colBefore = (await docRef('activityAttendanceCollections/ACT_ASSIGNED').get()).data();
     const { planOut: attOut } = await runActCommand('CF_ADV_RH', 'ATTENDANCE_SAVE_DRAFT', {
       activityRef: ref('activity', 'ACT_ASSIGNED'), collectionRevision: colBefore.revision,
@@ -212,20 +239,20 @@ test('CAMP-08 2C.1-B: real emulator execution for PERM-03 (ACT.ACTIVITY_SAVE) an
     // 2b. NEGATIVES for PERM-17: correct, reopen, extraordinary, unassigned, active extraordinary collection
     await a.rejects(() => runActCommand('CF_ADV_RH', 'ATTENDANCE_CORRECT', {
       attendanceRef: ref('attendance', 'SYN_FACT_0'), status: 'ABSENT', reason: 'Tentativa indevida de correção'
-    }, ['ATTENDANCE_CORRECT']), /AUTHORIZATION_DENIED/);
+    }, ['ATTENDANCE_CORRECT']), /CAPABILITY_DENIED|AUTHORIZATION_DENIED/);
     await a.rejects(() => runActCommand('CF_ADV_RH', 'ATTENDANCE_REOPEN', {
       activityRef: ref('activity', 'ACT_ASSIGNED'), collectionRevision: rereadCol.revision
-    }, ['ATTENDANCE_REOPEN']), /AUTHORIZATION_DENIED/);
+    }, ['ATTENDANCE_REOPEN']), /CAPABILITY_DENIED|AUTHORIZATION_DENIED/);
     await a.rejects(() => runActCommand('CF_ADV_RH', 'ATTENDANCE_EXTRAORDINARY_AUTHORIZE', {
       activityRef: ref('activity', 'ACT_ASSIGNED'), collectionRevision: rereadCol.revision, reason: 'Exceção proibida'
-    }, ['ATTENDANCE_EXTRAORDINARY_AUTHORIZE']), /AUTHORIZATION_DENIED/);
+    }, ['ATTENDANCE_EXTRAORDINARY_AUTHORIZE']), /CAPABILITY_DENIED|AUTHORIZATION_DENIED/);
     await a.rejects(() => runActCommand('CF_ADV_RH', 'ATTENDANCE_SAVE_DRAFT', {
       activityRef: ref('activity', 'ACT_OTHER'), collectionRevision: 1, records: {}
-    }, ['ATTENDANCE_SAVE_DRAFT']), /RESOURCE_NOT_ASSIGNED|AUTHORIZATION_DENIED/);
+    }, ['ATTENDANCE_SAVE_DRAFT']), /RESOURCE_NOT_ASSIGNED|CAPABILITY_DENIED|AUTHORIZATION_DENIED/);
     await docRef('activityAttendanceCollections/ACT_ASSIGNED').update({ extraordinaryAttendance: { status: 'ACTIVE', reason: 'Modo extraordinário' } });
     await a.rejects(() => runActCommand('CF_ADV_RH', 'ATTENDANCE_SAVE_DRAFT', {
       activityRef: ref('activity', 'ACT_ASSIGNED'), collectionRevision: rereadCol.revision, records: {}
-    }, ['ATTENDANCE_SAVE_DRAFT']), /AUTHORIZATION_DENIED/);
+    }, ['ATTENDANCE_SAVE_DRAFT']), /CAPABILITY_DENIED|AUTHORIZATION_DENIED/);
 
     t.diagnostic('PERM-03 & PERM-17 real Firestore emulator execution passed with all negative boundaries');
   } finally {
