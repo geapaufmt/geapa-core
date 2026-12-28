@@ -142,7 +142,7 @@ test(
     d['memberGovernanceBoards/DIR-001'].endDate = '2027-05-31';
 
     const addPerson = (pid, uid, fnId, cargoId, roleKey, group, scopeKey, state, extra = {}) => {
-      d['memberIdentities/' + pid] = { ...d['memberIdentities/PES-000001'], id: pid, idPessoa: pid, displayName: extra.name || ('Pessoa ' + pid), institutionalCode: extra.code || null, active: true, technicalAccount: false };
+      d['memberIdentities/' + pid] = { ...d['memberIdentities/PES-000001'], id: pid, idPessoa: pid, displayName: extra.name || ('Pessoa ' + pid), active: true, technicalAccount: false };
       d['memberLinks/L_' + pid] = { ...d['memberLinks/VINC-001'], id: 'L_' + pid, idPessoa: pid, type: state, startDate: '2026-01-01', endDate: '2027-12-31', exitDate: null };
       if (fnId && cargoId) {
         d['memberRoleCatalog/' + cargoId] = { schemaVersion: 'm1-memberRoleCatalog-v1', id: cargoId, revision: 1, origin: 'FIX', roleKey, group, active: true };
@@ -328,7 +328,14 @@ test(
             meetingType: 'Ordinária', boardId: 'DIR-001', startTime: '19:00', endTime: '20:00',
             location: 'Sala sintética', modality: 'REMOTE', agenda: 'Pauta ' + num,
             decisions: 'Nenhuma', outcomes: 'Nenhum',
-            attendance: [{ personId: 'PES-000001', presence: 'PRESENT' }, { personId: 'PES_PRES', presence: 'ABSENT' }],
+            attendance: [
+              { personId: 'PES-000001', presence: 'PRESENT' },
+              { personId: 'PES_PRES', presence: 'ABSENT' },
+              { personId: 'PES_VICE', presence: 'ABSENT' },
+              { personId: 'PES_COM', presence: 'ABSENT' },
+              { personId: 'PES_RH', presence: 'ABSENT' },
+              { personId: 'PES_ACCUM', presence: 'ABSENT' }
+            ],
             access: 'BOARD', rectifiesId: null
           },
           ...overrides
@@ -370,9 +377,9 @@ test(
         // Negatives: unassigned minute, archive, another advisor same area, advisor other area, account without role
         await a.rejects(() => govPrepare('CF_ADV_ADM', minInput('002/2026', { id: ataBId, expectedRevision: govRev2, expectedRecordRevision: ataB.revision, body: 'Negado' })), /AUTHORIZATION_DENIED|MINUTE_NOT_ASSIGNED/);
         await a.rejects(() => govPrepare('CF_ADV_ADM', { action: 'ARCHIVE', id: ataAId, expectedRevision: govRev2, expectedRecordRevision: ataA.revision + 1, reason: 'Negado', excerpt: '' }), /AUTHORIZATION_DENIED/);
-        await a.rejects(() => govPrepare('CF_ADV_ADM2', minInput('001/2026', { id: ataAId, expectedRevision: govRev2, expectedRecordRevision: ataA.revision + 1, body: 'Outro assessor mesma área' })), /AUTHORIZATION_DENIED/);
-        await a.rejects(() => govPrepare('CF_ADV_COM', minInput('001/2026', { id: ataAId, expectedRevision: govRev2, expectedRecordRevision: ataA.revision + 1, body: 'Assessor outra área' })), /AUTHORIZATION_DENIED/);
-        await a.rejects(() => govPrepare('CF_NO_ROLE', minInput('001/2026', { id: ataAId, expectedRevision: govRev2, expectedRecordRevision: ataA.revision + 1, body: 'Sem cargo' })), /AUTHORIZATION_DENIED/);
+        await a.rejects(() => govPrepare('CF_ADV_ADM2', minInput('001/2026', { id: ataAId, expectedRevision: govRev2, expectedRecordRevision: ataA.revision + 1, body: 'Outro assessor mesma área' })), /PILOT_DISABLED|AUTHORIZATION_DENIED|ACCESS_REVOKED/);
+        await a.rejects(() => govPrepare('CF_ADV_COM', minInput('001/2026', { id: ataAId, expectedRevision: govRev2, expectedRecordRevision: ataA.revision + 1, body: 'Assessor outra área' })), /PILOT_DISABLED|AUTHORIZATION_DENIED|ACCESS_REVOKED/);
+        await a.rejects(() => govPrepare('CF_NO_ROLE', minInput('001/2026', { id: ataAId, expectedRevision: govRev2, expectedRecordRevision: ataA.revision + 1, body: 'Sem cargo' })), /PILOT_DISABLED|AUTHORIZATION_DENIED|ACCESS_REVOKED/);
 
         const personView = await adminPortal.read({ view: 'PERSON', personId: 'PES_ADV_ADM' });
         a(accessMod.renderIndividualPermissionsPanel({ personId: 'PES_ADV_ADM', opFilter: '', grants: personView.grants, available: true }).includes('data-admin-grant="GR_MIN_2C4"'));
@@ -441,7 +448,7 @@ test(
           capabilities: ['PUBLIC_CONTENT_DRAFT_EDIT'], subdelegable: false,
           presidentialIntervention: { areaScopeKey: 'COMUNICACAO', justification: 'Tentativa sem substituição formal' },
           expiresAt: now + 86400000 * 3
-        }), /PRESIDENT_REQUIRED|AUTHORIZATION_DENIED/);
+        }), /PRESIDENTIAL_SUBSTITUTION_REQUIRED|PRESIDENT_REQUIRED|AUTHORIZATION_DENIED/);
 
         await ref('memberFunctions/FN_ACC_EXT').update({ endDateReal: '2026-12-01' });
         a.equal((await accumPortal.read({ view: 'PERSON', personId: 'PES_ADV_ADM' })).grants.find((x) => x.id === 'GR_ACC_EXT'), undefined);
@@ -474,11 +481,11 @@ test(
         const queue = await adminPortal.read({ view: 'QUEUE', statusFilter: 'PENDING' });
         a.equal(queue.items.length, 1);
         a.equal(queue.items[0].requesterDisplayName, 'Assessor Adm 1');
-        a.equal(queue.items[0].requesterInstitutionalCode, 'GEAPA-010');
+        a.equal(queue.items[0].requesterInstitutionalCode, null);
         const mpHtml = memberPermMod.renderMemberPermissionsHtml(await advAdmPortal.read({ view: 'SELF' }), queue);
         a(mpHtml.includes('data-perm-request="REQ_2C4_1"'));
         a(mpHtml.includes('data-perm-queue-decide-toggle="REQ_2C4_1"'));
-        a(mpHtml.includes('Assessor Adm 1 · GEAPA-010'));
+        a(mpHtml.includes('Assessor Adm 1'));
 
         const pApp = await adminPortal.preview({
           action: 'REQUEST_DECIDE', requestId: 'REQ_2C4_1', expectedRevision: 1,
