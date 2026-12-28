@@ -27,7 +27,7 @@ const { CONTROL: PRC_CONTROL } = require('../src/projection-recovery.cjs');
 const { PROJECT, DEMO, EXECUTOR, ROOT } = require('../src/environment.cjs');
 const { fixture } = require('./institutional-fixture.cjs');
 
-const PAIRED_FIXTURE = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../config/paired-portal-fixture.json'), 'utf8'));
+const PAIRED_FIXTURE = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../config/paired-portal-fixture.json'), 'utf8').replace(/^\uFEFF/, ''));
 const PORTAL_ROOT = process.env.GEAPA_PORTAL_DIR ? path.resolve(process.env.GEAPA_PORTAL_DIR) : null;
 const PORTAL_UI = (file) => pathToFileURL(path.join(PORTAL_ROOT, 'dist/dev/assets/act-ui', file)).href;
 
