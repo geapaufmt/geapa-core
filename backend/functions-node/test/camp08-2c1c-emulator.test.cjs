@@ -21,6 +21,7 @@ const crypto = require('node:crypto');
 const { Firestore, Timestamp } = require('@google-cloud/firestore');
 const { manageEditorial } = require('../src/editorial-commands.cjs');
 const { managePermissions } = require('../src/member-permissions.cjs');
+const { editGovernance } = require('../src/institutional-governance.cjs');
 const { readAct } = require('../src/act-readers.cjs');
 const { CONTROL: PRC_CONTROL } = require('../src/projection-recovery.cjs');
 const { PROJECT, DEMO, EXECUTOR, ROOT } = require('../src/environment.cjs');
@@ -54,6 +55,11 @@ test('CAMP-08 2C.1-C emulator suite', { skip: process.env.GEAPA_CAMP08_2C1C_EMUL
     body: { action: 'permissions' + phase, request }
   });
   const permPrepare = async (uid, input, id = opId()) => (await permCall(uid, 'Preview', { operationId: id, input })).result.request;
+  const govCall = (uid, phase, request) => editGovernance({
+    db, auth, appCheck, token: uid, appCheckToken: 'synthetic', origin,
+    body: { action: 'institutionalGovernance' + phase, request }
+  });
+  const govPrepare = async (uid, input, id = opId()) => (await govCall(uid, 'Preview', { operationId: id, input })).result.request;
 
   const h = fixture('DIRETOR_COMUNICACAO');
   const d = h.docs;
@@ -81,6 +87,14 @@ test('CAMP-08 2C.1-C emulator suite', { skip: process.env.GEAPA_CAMP08_2C1C_EMUL
   addPerson('PES_RH', 'CF_RH', 'FN_RH', 'C_RH', 'DIRETOR_RECURSOS_HUMANOS', 'DIRETORIA', 'RECURSOS_HUMANOS', 'MEMBRO_EFETIVO');
   addPerson('PES_DIR_ADM', 'CF_DIR_ADM', 'FN_DIR_ADM', 'C_DIR_ADM', 'DIRETOR_ADMINISTRATIVO', 'DIRETORIA', 'ADMINISTRACAO', 'MEMBRO_EFETIVO');
   addPerson('PES_MEM', 'CF_MEM', 'FN_MEM', 'C_MEM', 'ASSESSOR_EXTENSAO', 'ASSESSORIA', 'EXTENSAO', 'MEMBRO_EFETIVO');
+  // Genuine zero-function active member (distinct from CF_MEM who holds ASSESSOR_EXTENSAO)
+  d['memberIdentities/PES_NO_ROLE'] = { ...d['memberIdentities/PES-000001'], id: 'PES_NO_ROLE', idPessoa: 'PES_NO_ROLE', displayName: 'Membro Sem Função', active: true, technicalAccount: false };
+  d['memberLinks/L_PES_NO_ROLE'] = { ...d['memberLinks/VINC-001'], id: 'L_PES_NO_ROLE', idPessoa: 'PES_NO_ROLE', type: 'MEMBRO_EFETIVO', startDate: '2026-01-01', endDate: '2027-12-31', exitDate: null };
+  d['memberAggregateHeads/PES_NO_ROLE'] = { schemaVersion: 'm11-head-v1', id: 'PES_NO_ROLE', kind: 'PERSON', revision: 1, paths: ['memberIdentities/PES_NO_ROLE', 'memberLinks/L_PES_NO_ROLE'] };
+  d['memberCurrentStates/PES_NO_ROLE'] = { ...d['memberCurrentStates/PES-000001'], idPessoa: 'PES_NO_ROLE', state: 'MEMBRO_EFETIVO', blocked: false };
+  d['memberAuthBindings/CF_NO_ROLE'] = { ...d['memberAuthBindings/CF_ADMIN'], id: 'CF_NO_ROLE', uid: 'CF_NO_ROLE', idPessoa: 'PES_NO_ROLE', bindingVersion: 1, revision: 1, sourceRevision: 1 };
+  d['memberAuthzSubjects/PES_NO_ROLE'] = { ...d['memberAuthzSubjects/PES-000001'], idPessoa: 'PES_NO_ROLE', revision: 1, authzEpoch: 1, active: true };
+  d['portalUsers/CF_NO_ROLE'] = JSON.parse(h.domain.run('(x)=>f4MemberRepository_().bindingView(x.binding,x.person)', { binding: d['memberAuthBindings/CF_NO_ROLE'], person: d['memberIdentities/PES_NO_ROLE'] }));
 
   // Seed editorial policies (Director + legacy ASSESSOR_COMUNICACAO_1)
   d['memberAuthzPolicies/ED_DIR'] = {
@@ -129,9 +143,52 @@ test('CAMP-08 2C.1-C emulator suite', { skip: process.env.GEAPA_CAMP08_2C1C_EMUL
     targets: { ownPerson: false, allowedTargetScopes: [], allowedBoards: [], allowedRoles: [], allowedPersons: [], allowedResources: [], commandScopes: ['PEOPLE_DIRECTORY_CURRENT_MEMBERS'] },
     fieldMasks: { PEOPLE_DIRECTORY_READ: ['idPessoa', 'displayLabel', 'state', 'categories', 'functions', 'relations', 'history'] }
   };
+  d['memberAuthzPolicies/CAD_ADM_11'] = {
+    ...p, id: 'CAD_ADM_11', capabilities: ['PEOPLE_CADASTRAL_READ'],
+    actorSelector: { kind: 'ROLE', roleKey: 'DIRETOR_ADMINISTRATIVO', group: 'DIRETORIA', actorScope: 'ADMINISTRACAO' },
+    targets: { ownPerson: false, allowedTargetScopes: [], allowedBoards: [], allowedRoles: [], allowedPersons: [], allowedResources: [], commandScopes: ['PEOPLE_CADASTRAL_CURRENT_MEMBERS'] },
+    fieldMasks: { PEOPLE_CADASTRAL_READ: [...exact18, 'cpfReveal', 'rga', 'academicReference'] }
+  };
+  d['memberAuthzPolicies/INST_DIR_READ_2C1C'] = {
+    ...p, id: 'INST_DIR_READ_2C1C', capabilities: ['INSTITUTIONAL_DIRECTORY_READ'],
+    actorSelector: { kind: 'ROLE', roleKey: 'DIRETOR_ADMINISTRATIVO', group: 'DIRETORIA', actorScope: 'ADMINISTRACAO' },
+    targets: { ownPerson: false, allowedTargetScopes: [], allowedBoards: [], allowedRoles: [], allowedPersons: [], allowedResources: ['institutionalDirectory/governance'], commandScopes: [] },
+    fieldMasks: { INSTITUTIONAL_DIRECTORY_READ: ['summary', 'fields', 'canonical'] }
+  };
+  d['memberAuthzPolicies/INST_GOV_ADM_2C1C'] = {
+    ...p, id: 'INST_GOV_ADM_2C1C', capabilities: ['INSTITUTIONAL_GOVERNANCE_DRAFT', 'INSTITUTIONAL_MINUTES_EDIT', 'INSTITUTIONAL_MINUTES_MANIFEST', 'INSTITUTIONAL_MINUTES_ARCHIVE'],
+    actorSelector: { kind: 'ROLE', roleKey: 'DIRETOR_ADMINISTRATIVO', group: 'DIRETORIA', actorScope: 'ADMINISTRACAO' },
+    targets: { ownPerson: false, allowedTargetScopes: [], allowedBoards: [], allowedRoles: [], allowedPersons: [], allowedResources: ['institutionalGovernanceDrafts/current'], commandScopes: [] },
+    fieldMasks: { INSTITUTIONAL_GOVERNANCE_DRAFT: ['draft'], INSTITUTIONAL_MINUTES_EDIT: ['minutes'], INSTITUTIONAL_MINUTES_MANIFEST: ['minutes'], INSTITUTIONAL_MINUTES_ARCHIVE: ['minutes'] }
+  };
+  d['memberAuthzPolicies/INST_GOV_COM_2C1C'] = {
+    ...p, id: 'INST_GOV_COM_2C1C', capabilities: ['INSTITUTIONAL_MINUTES_MANIFEST'],
+    actorSelector: { kind: 'ROLE', roleKey: 'DIRETOR_COMUNICACAO', group: 'DIRETORIA', actorScope: 'COMUNICACAO' },
+    targets: { ownPerson: false, allowedTargetScopes: [], allowedBoards: [], allowedRoles: [], allowedPersons: [], allowedResources: ['institutionalGovernanceDrafts/current'], commandScopes: [] },
+    fieldMasks: { INSTITUTIONAL_MINUTES_MANIFEST: ['minutes'] }
+  };
+  d['memberAuthzPolicies/INST_GOV_RH_2C1C'] = {
+    ...p, id: 'INST_GOV_RH_2C1C', capabilities: ['INSTITUTIONAL_MINUTES_MANIFEST'],
+    actorSelector: { kind: 'ROLE', roleKey: 'DIRETOR_RECURSOS_HUMANOS', group: 'DIRETORIA', actorScope: 'RECURSOS_HUMANOS' },
+    targets: { ownPerson: false, allowedTargetScopes: [], allowedBoards: [], allowedRoles: [], allowedPersons: [], allowedResources: ['institutionalGovernanceDrafts/current'], commandScopes: [] },
+    fieldMasks: { INSTITUTIONAL_MINUTES_MANIFEST: ['minutes'] }
+  };
+  d['institutionalDirectoryControl/current'] = {
+    schemaVersion: 'institutional-directory-control-v1', enabled: true, policyIds: ['INST_DIR_READ_2C1C']
+  };
+  d['institutionalGovernanceControl/current'] = {
+    schemaVersion: 'institutional-governance-control-v1', projectId: PROJECT,
+    resource: 'institutionalGovernanceDrafts/current', commandType: 'institutional.governance.draft.save',
+    executor: EXECUTOR, enabled: true, delegatedGrantsEnabled: true, publicationEnabled: false, formalApprovalEnabled: false,
+    minutesV1Enabled: true, minutesActions: ['CREATE', 'EDIT', 'SUBMIT', 'REQUEST_CORRECTION', 'APPROVE_SIGN', 'ACKNOWLEDGE', 'OBSERVE', 'ARCHIVE'],
+    epoch: 1, revision: 1, actorUids: ['CF_DIR_ADM', 'CF_ADMIN', 'CF_RH'],
+    policyIds: ['INST_GOV_ADM_2C1C', 'INST_GOV_COM_2C1C', 'INST_GOV_RH_2C1C'],
+    availabilityMode: 'TIMEBOXED', startsAt: now - 1000, expiresAt: now + 3600000,
+    rateLimit: { windowMs: 3600000, maxAdmissions: 20 }, browserEnabled: true, appCheck: { mode: 'REQUIRED', appIds: ['SYN_APP'] }
+  };
   d['memberOperationalConfig/portal'] = {
     schemaVersion: 'member-operational-portal-v1', enabled: true, approvalRef: 'APV_2C1C',
-    commands: [], policyIds: ['CAD_RH_18', 'DIR_RH_POL'],
+    commands: [], policyIds: ['CAD_RH_18', 'CAD_ADM_11', 'DIR_RH_POL'],
     enforceDecisao14WhenControlAbsent: true
   };
   d['memberIdentifiers/CPF_ADV'] = {
@@ -166,77 +223,8 @@ test('CAMP-08 2C.1-C emulator suite', { skip: process.env.GEAPA_CAMP08_2C1C_EMUL
   d['institutionalGovernanceDrafts/current'] = {
     schemaVersion: 'institutional-governance-drafts-v1',
     id: 'current',
-    revision: 6,
-    records: [
-      {
-        id: 'ATA_DRAFT_UNVERIFIED',
-        kind: 'MINUTE',
-        revision: 1,
-        title: 'Ata em redação (não arquivada)',
-        meetingDate: '2026-12-20',
-        minutes: { state: 'DRAFT', number: '049/2026', agenda: 'Catálogo PROP_V2 CAT_V2', decisions: 'Pendente', outcomes: '' }
-      },
-      {
-        id: 'ATA_TEXT_ONLY_NO_STRUCT',
-        kind: 'MINUTE',
-        revision: 2,
-        title: 'Ata arquivada que só menciona PROP_V2 CAT_V2 no texto',
-        meetingDate: '2026-12-21',
-        minutes: { state: 'ARCHIVED', number: '049A/2026', agenda: 'PROP_V2 CAT_V2', decisions: 'Menciona PROP_V2 mas sem decisão estruturada', outcomes: '' }
-      },
-      {
-        id: 'ATA_AGENDA_ONLY',
-        kind: 'MINUTE',
-        revision: 2,
-        title: 'Ata arquivada apenas pautada',
-        meetingDate: '2026-12-21',
-        minutes: { state: 'ARCHIVED', number: '049B/2026', agenda: 'Pauta PROP_V2', decisions: 'Adiada', outcomes: '' },
-        catalogDecision: {
-          schemaVersion: 'catalog-collegial-decision-v1', action: 'CATALOG_ENACT', outcome: 'AGENDA_ONLY',
-          proposalId: 'PROP_V2', proposalRevision: 1, sourceVersionId: BASE_VID, targetVersionId: 'CAT_V2',
-          approvedContentHash: V2_HASH, effectiveFrom: V2_EFF_FROM, expiresAt: V2_EXP_MS
-        }
-      },
-      {
-        id: 'ATA_REJECTED',
-        kind: 'MINUTE',
-        revision: 2,
-        title: 'Ata arquivada rejeitada',
-        meetingDate: '2026-12-21',
-        minutes: { state: 'ARCHIVED', number: '049C/2026', agenda: 'Votação PROP_V2', decisions: 'Rejeitada', outcomes: '' },
-        catalogDecision: {
-          schemaVersion: 'catalog-collegial-decision-v1', action: 'CATALOG_ENACT', outcome: 'REJECTED',
-          proposalId: 'PROP_V2', proposalRevision: 1, sourceVersionId: BASE_VID, targetVersionId: 'CAT_V2',
-          approvedContentHash: V2_HASH, effectiveFrom: V2_EFF_FROM, expiresAt: V2_EXP_MS
-        }
-      },
-      {
-        id: 'ATA_ARCHIVED_ENACT',
-        kind: 'MINUTE',
-        revision: 2,
-        title: 'Ata aprovada e arquivada — Catálogo CAT_V2',
-        meetingDate: '2026-12-22',
-        minutes: { state: 'ARCHIVED', number: '050/2026', agenda: 'Revisão do catálogo', decisions: 'Aprovada proposta PROP_V2 para CAT_V2', outcomes: 'Encaminhada promulgação' },
-        catalogDecision: {
-          schemaVersion: 'catalog-collegial-decision-v1', action: 'CATALOG_ENACT', outcome: 'APPROVED',
-          proposalId: 'PROP_V2', proposalRevision: 1, sourceVersionId: BASE_VID, targetVersionId: 'CAT_V2',
-          approvedContentHash: V2_HASH, effectiveFrom: V2_EFF_FROM, expiresAt: V2_EXP_MS
-        }
-      },
-      {
-        id: 'PROC_APPROVED_RB',
-        kind: 'BOARD_PROCEDURE',
-        revision: 1,
-        title: 'Deliberação de reversão para ' + BASE_VID,
-        meetingDate: '2026-12-27',
-        procedure: { state: 'APPROVED', object: 'Reversão CAT_V3_RB para ' + BASE_VID, summary: 'Restaurar competências anteriores sem reativar delegações encerradas.' },
-        catalogDecision: {
-          schemaVersion: 'catalog-collegial-decision-v1', action: 'CATALOG_ROLLBACK', outcome: 'APPROVED',
-          sourceVersionId: 'CAT_V2', rollbackToVersionId: BASE_VID, targetVersionId: 'CAT_V3_RB',
-          approvedContentHash: V1_RB_HASH
-        }
-      }
-    ]
+    revision: 0,
+    records: []
   };
 
   // Seed one already-revoked grant to verify rollback never reactivates ended delegations
@@ -325,10 +313,54 @@ test('CAMP-08 2C.1-C emulator suite', { skip: process.env.GEAPA_CAMP08_2C1C_EMUL
         updatedAt: now - 60000
       });
 
+      // Helper: drive a real institutional minute lifecycle via editGovernance (ZERO direct DB decision seeding!)
+      const directors = ['CF_DIR_ADM', 'CF_ADMIN', 'CF_RH'];
+      const attendance = [
+        { personId: 'PES_DIR_ADM', presence: 'PRESENT' },
+        { personId: 'PES-000001', presence: 'PRESENT' },
+        { personId: 'PES_RH', presence: 'PRESENT' }
+      ];
+      async function runMinuteLifecycle({ number, title, decisions, catalogDecision = null, submit = true, archive = true }) {
+        const gDoc = (await ref('institutionalGovernanceDrafts/current').get()).data();
+        const minInput = {
+          id: '', expectedRevision: gDoc.revision, expectedRecordRevision: 0,
+          title, meetingDate: '2026-12-20',
+          body: 'Registro sintético de reunião de diretoria para verificação do rito da PERM-13.',
+          documentaryState: 'DRAFT', sourceRecordId: null, references: [], reason: '',
+          minutes: {
+            number, meetingType: 'Ordinária', boardId: 'DIR-001',
+            startTime: '19:00', endTime: '20:00', location: 'Sala sintética', modality: 'REMOTE',
+            agenda: 'Deliberação de competências (' + number + ')',
+            decisions, outcomes: 'Encaminhamento institucional sintético',
+            attendance, access: 'BOARD', rectifiesId: null
+          },
+          ...(catalogDecision ? { catalogDecision } : {})
+        };
+        const created = (await govCall('CF_DIR_ADM', 'Execute', await govPrepare('CF_DIR_ADM', minInput))).result;
+        if (!submit) return created.recordId;
+        await govCall('CF_DIR_ADM', 'Execute', await govPrepare('CF_DIR_ADM', {
+          action: 'SUBMIT', id: created.recordId, expectedRevision: created.revision, expectedRecordRevision: created.recordRevision, reason: '', excerpt: ''
+        }));
+        let lastDoc = (await ref('institutionalGovernanceDrafts/current').get()).data();
+        let rec = lastDoc.records.find(r => r.id === created.recordId);
+        for (const uid of directors) {
+          await govCall(uid, 'Execute', await govPrepare(uid, {
+            action: 'APPROVE_SIGN', id: created.recordId, expectedRevision: lastDoc.revision, expectedRecordRevision: rec.revision, reason: '', excerpt: ''
+          }));
+          lastDoc = (await ref('institutionalGovernanceDrafts/current').get()).data();
+          rec = lastDoc.records.find(r => r.id === created.recordId);
+        }
+        if (archive) {
+          await govCall('CF_DIR_ADM', 'Execute', await govPrepare('CF_DIR_ADM', {
+            action: 'ARCHIVE', id: created.recordId, expectedRevision: lastDoc.revision, expectedRecordRevision: rec.revision, reason: '', excerpt: ''
+          }));
+        }
+        return created.recordId;
+      }
+
       const catBefore = await permCall('CF_DIR_ADM', 'Read', { view: 'CATALOG' });
       a.equal(catBefore.result.effectiveVersionId, BASE_VID);
-      // ONLY structured APPROVED decisions are listed (text-only, AGENDA_ONLY, REJECTED excluded!)
-      a.equal(catBefore.result.canonicalDecisions.length, 2);
+      a.equal(catBefore.result.canonicalDecisions.length, 0);
       a.ok(catBefore.result.versions[0].roles && Object.keys(catBefore.result.versions[0].roles).length > 0);
 
       // Verify Directory BEFORE proposal gives DIRETOR_COMUNICACAO 'history'
@@ -355,11 +387,31 @@ test('CAMP-08 2C.1-C emulator suite', { skip: process.env.GEAPA_CAMP08_2C1C_EMUL
       a.ok(propPrev.result.preview.impact.affectedHolders.some(h => h.roleKey === 'DIRETOR_COMUNICACAO'));
       await permCall('CF_DIR_ADM', 'Execute', propPrev.result.request);
 
+      // Verify real minute lifecycle creates ALL deliberations (draft, text-only, AGENDA_ONLY, REJECTED, APPROVED)
+      const ataDraftId = await runMinuteLifecycle({ number: '049/2026', title: 'Ata em redação (não arquivada)', decisions: 'Pendente PROP_V2 CAT_V2', submit: false, archive: false });
+      const ataTextOnlyId = await runMinuteLifecycle({ number: '049A/2026', title: 'Ata arquivada só com texto', decisions: 'Menciona PROP_V2 CAT_V2 mas sem decisão estruturada', catalogDecision: null });
+      const baseEnactDec = { schemaVersion: 'catalog-collegial-decision-v1', action: 'CATALOG_ENACT', proposalId: 'PROP_V2', proposalRevision: 1, sourceVersionId: BASE_VID, targetVersionId: 'CAT_V2', approvedContentHash: V2_HASH, effectiveFrom: V2_EFF_FROM, expiresAt: V2_EXP_MS };
+      const ataAgendaOnlyId = await runMinuteLifecycle({ number: '049B/2026', title: 'Ata apenas pautada', decisions: 'Adiada', catalogDecision: { ...baseEnactDec, outcome: 'AGENDA_ONLY' } });
+      const ataRejectedId = await runMinuteLifecycle({ number: '049C/2026', title: 'Ata rejeitada', decisions: 'Rejeitada', catalogDecision: { ...baseEnactDec, outcome: 'REJECTED' } });
+      const ataApprovedId = await runMinuteLifecycle({ number: '050/2026', title: 'Ata aprovada e arquivada — Catálogo CAT_V2', decisions: 'Aprovada proposta PROP_V2 para CAT_V2', catalogDecision: { ...baseEnactDec, outcome: 'APPROVED' } });
+
+      // Ensure catalogDecision is immutable after archive
+      const gAfterMin = (await ref('institutionalGovernanceDrafts/current').get()).data();
+      const recApp = gAfterMin.records.find(r => r.id === ataApprovedId);
+      await a.rejects(() => govPrepare('CF_DIR_ADM', {
+        id: ataApprovedId, expectedRevision: gAfterMin.revision, expectedRecordRevision: recApp.revision,
+        title: recApp.title, meetingDate: recApp.meetingDate, body: recApp.body, documentaryState: 'DRAFT',
+        sourceRecordId: null, references: [], reason: 'Tentativa ilegal de alterar ata arquivada',
+        minutes: { number: '050/2026', meetingType: 'Ordinária', boardId: 'DIR-001', startTime: '19:00', endTime: '20:00', location: 'Sala sintética', modality: 'REMOTE', agenda: 'A', decisions: 'B', outcomes: 'C', attendance, access: 'BOARD', rectifiesId: null }
+      }), /MINUTE_IMMUTABLE|REVISION_CONFLICT/);
+
       const catAfterPropose = await permCall('CF_DIR_ADM', 'Read', { view: 'CATALOG' });
       a.equal(catAfterPropose.result.effectiveVersionId, BASE_VID);
       a.equal(catAfterPropose.result.proposals.length, 1);
       a.equal(catAfterPropose.result.proposals[0].hasMatchingApproval, true);
       a.equal(catAfterPropose.result.proposals[0].changeKind, 'COMPETENCY_CHANGE');
+      a.equal(catAfterPropose.result.canonicalDecisions.length, 1);
+      a.equal(catAfterPropose.result.canonicalDecisions[0].recordId, ataApprovedId);
 
       // 2. Propose renewal WITHOUT content change -> VALIDITY_RENEWAL_NO_CONTENT_CHANGE
       const renewPrev = await permCall('CF_DIR_ADM', 'Preview', {
@@ -375,7 +427,7 @@ test('CAMP-08 2C.1-C emulator suite', { skip: process.env.GEAPA_CAMP08_2C1C_EMUL
       a.equal(renewPrev.result.preview.impact.changeKind, 'VALIDITY_RENEWAL_NO_CONTENT_CHANGE');
 
       // 3. Reject: non-existent ref, DRAFT minute, text-only ARCHIVED minute, AGENDA_ONLY, REJECTED!
-      for (const badRef of ['REF_INVENTADA', 'ATA_DRAFT_UNVERIFIED', 'ATA_TEXT_ONLY_NO_STRUCT', 'ATA_AGENDA_ONLY', 'ATA_REJECTED']) {
+      for (const badRef of ['REF_INVENTADA', ataDraftId, ataTextOnlyId, ataAgendaOnlyId, ataRejectedId]) {
         await a.rejects(() => permPrepare('CF_DIR_ADM', {
           action: 'CATALOG_ENACT', proposalId: 'PROP_V2', expectedRevision: 1, currentVersionId: BASE_VID,
           boardDecisionRef: badRef, normativeRef: 'NORM_V2'
@@ -389,19 +441,19 @@ test('CAMP-08 2C.1-C emulator suite', { skip: process.env.GEAPA_CAMP08_2C1C_EMUL
       await ref('institutionalRoleCompetencyCatalogProposals/PROP_V2').update({ proposedRoles: tamperedRoles });
       await a.rejects(() => permPrepare('CF_DIR_ADM', {
         action: 'CATALOG_ENACT', proposalId: 'PROP_V2', expectedRevision: 1, currentVersionId: BASE_VID,
-        boardDecisionRef: 'ATA_ARCHIVED_ENACT', normativeRef: 'NORM_V2'
+        boardDecisionRef: ataApprovedId, normativeRef: 'NORM_V2'
       }), /PROCEDURE_NOT_APPROVED/);
       await ref('institutionalRoleCompetencyCatalogProposals/PROP_V2').set(origPropDoc);
 
       // 5. Enact with valid structured APPROVED decision & verify stale preview refusal
       const enactReq = await permPrepare('CF_DIR_ADM', {
         action: 'CATALOG_ENACT', proposalId: 'PROP_V2', expectedRevision: 1, currentVersionId: BASE_VID,
-        boardDecisionRef: 'ATA_ARCHIVED_ENACT', normativeRef: 'NORM_V2'
+        boardDecisionRef: ataApprovedId, normativeRef: 'NORM_V2'
       });
       await permCall('CF_DIR_ADM', 'Execute', enactReq);
       await a.rejects(() => permPrepare('CF_DIR_ADM', {
         action: 'CATALOG_ENACT', proposalId: 'PROP_V2', expectedRevision: 1, currentVersionId: BASE_VID,
-        boardDecisionRef: 'ATA_ARCHIVED_ENACT', normativeRef: 'NORM_V2'
+        boardDecisionRef: ataApprovedId, normativeRef: 'NORM_V2'
       }), /REVISION_CONFLICT/);
 
       // 6. Effective version DURING vigência is CAT_V2 AND real /admin/pessoas reader reflects dropped 'history'!
@@ -427,8 +479,29 @@ test('CAMP-08 2C.1-C emulator suite', { skip: process.env.GEAPA_CAMP08_2C1C_EMUL
       const catWithFuture = await permCall('CF_DIR_ADM', 'Read', { view: 'CATALOG' });
       a.equal(catWithFuture.result.effectiveVersionId, 'CAT_V2');
 
-      // 8. Rollback requires dedicated CATALOG_ROLLBACK structured decision (rejects enact decision & text-only!)
-      for (const badRb of ['ATA_DRAFT_UNVERIFIED', 'ATA_TEXT_ONLY_NO_STRUCT', 'ATA_ARCHIVED_ENACT']) {
+      // 7b. Expired catalog vigência is NOT selected as effectiveVersionId
+      const expiredCatalog = {
+        ...baseCatalogV1, versionId: 'CAT_EXPIRED', revision: 10, active: true,
+        issuedAt: now - 86400000 * 30, expiresAt: now - 86400000
+      };
+      await ref('institutionalRoleCompetencyCatalogs/CAT_EXPIRED').set(expiredCatalog);
+      await ref('institutionalRoleCompetencyCatalogIndexes/current').set({
+        schemaVersion: 'role-competency-catalog-index-v1', id: 'current', revision: 4, ids: [BASE_VID, 'CAT_V2', 'CAT_FUTURE', 'CAT_EXPIRED']
+      });
+      const catWithExpired = await permCall('CF_DIR_ADM', 'Read', { view: 'CATALOG' });
+      a.equal(catWithExpired.result.effectiveVersionId, 'CAT_V2');
+
+      // 8. Rollback requires dedicated CATALOG_ROLLBACK structured decision created via REAL minute lifecycle!
+      const ataRollbackId = await runMinuteLifecycle({
+        number: '051/2026', title: 'Deliberação de reversão para ' + BASE_VID,
+        decisions: 'Restaurar competências anteriores sem reativar delegações encerradas.',
+        catalogDecision: {
+          schemaVersion: 'catalog-collegial-decision-v1', action: 'CATALOG_ROLLBACK', outcome: 'APPROVED',
+          sourceVersionId: 'CAT_V2', rollbackToVersionId: BASE_VID, targetVersionId: 'CAT_V3_RB',
+          approvedContentHash: V1_RB_HASH
+        }
+      });
+      for (const badRb of [ataDraftId, ataTextOnlyId, ataApprovedId]) {
         await a.rejects(() => permPrepare('CF_DIR_ADM', {
           action: 'CATALOG_ROLLBACK', currentVersionId: 'CAT_V2', rollbackToVersionId: BASE_VID,
           newVersionId: 'CAT_V3_RB', boardDecisionRef: badRb, normativeRef: 'NORM_RB',
@@ -438,7 +511,7 @@ test('CAMP-08 2C.1-C emulator suite', { skip: process.env.GEAPA_CAMP08_2C1C_EMUL
 
       const rb = await permCall('CF_DIR_ADM', 'Execute', await permPrepare('CF_DIR_ADM', {
         action: 'CATALOG_ROLLBACK', currentVersionId: 'CAT_V2', rollbackToVersionId: BASE_VID,
-        newVersionId: 'CAT_V3_RB', boardDecisionRef: 'PROC_APPROVED_RB', normativeRef: 'NORM_RB',
+        newVersionId: 'CAT_V3_RB', boardDecisionRef: ataRollbackId, normativeRef: 'NORM_RB',
         reason: 'Reversão colegiada aprovada pela Diretoria'
       }));
       a.equal(rb.result.versionId, 'CAT_V3_RB');
@@ -451,6 +524,9 @@ test('CAMP-08 2C.1-C emulator suite', { skip: process.env.GEAPA_CAMP08_2C1C_EMUL
       a.equal(catAfterRb.result.effectiveVersionId, 'CAT_V3_RB');
       const rbDoc = (await ref('institutionalRoleCompetencyCatalogs/CAT_V3_RB').get()).data();
       a.equal(rbDoc.roles.DIRETOR_COMUNICACAO.directoryActiveMask.includes('history'), true);
+
+      // Expose IDs for OPTIONS test assertion
+      globalThis.__camp08_2c1c_ids = { ataDraftId, ataApprovedId, ataRollbackId };
     });
 
     await t.test('OPTIONS view exposes canonical institutionalActs and unavailable PERM-08 without leaking raw UIDs', async () => {
@@ -458,11 +534,12 @@ test('CAMP-08 2C.1-C emulator suite', { skip: process.env.GEAPA_CAMP08_2C1C_EMUL
       a.ok(Array.isArray(opt.result.boards) && opt.result.boards.length >= 1);
       a.ok(Array.isArray(opt.result.recipients) && opt.result.recipients.length >= 1);
       a.equal('uid' in opt.result.recipients[0], false);
+      const ids = globalThis.__camp08_2c1c_ids;
       a.ok(Array.isArray(opt.result.institutionalActs) && opt.result.institutionalActs.length === 5);
-      a.equal(opt.result.institutionalActs.some((x) => x.recordId === 'ATA_DRAFT_UNVERIFIED'), false);
+      a.equal(opt.result.institutionalActs.some((x) => x.recordId === ids.ataDraftId), false);
       const approvedStructured = opt.result.institutionalActs.filter((x) => x.decision !== null);
       a.equal(approvedStructured.length, 2);
-      a.deepEqual(approvedStructured.map((x) => x.recordId).sort(), ['ATA_ARCHIVED_ENACT', 'PROC_APPROVED_RB']);
+      a.deepEqual(approvedStructured.map((x) => x.recordId).sort(), [ids.ataApprovedId, ids.ataRollbackId].sort());
       const fin = opt.result.capabilities.find((c) => c.code === 'FINANCE_OPERATIONAL_PREP');
       a.equal(fin?.operationalTargetAvailable, false);
     });
@@ -471,10 +548,10 @@ test('CAMP-08 2C.1-C emulator suite', { skip: process.env.GEAPA_CAMP08_2C1C_EMUL
       await ref(PRC_CONTROL).set({
         schemaVersion: 'activity-projection-recovery-v1', projectId: PROJECT, namespace: ROOT,
         mode: 'DEV_READERS_OPERATIONAL', revision: 1, enabled: true, browserEnabled: true,
-        startsAt: now - 60000, expiresAt: now + 3600000, actorUids: ['CF_RH', 'CF_MEM'],
+        startsAt: now - 60000, expiresAt: now + 3600000, actorUids: ['CF_RH', 'CF_DIR_ADM', 'CF_MEM', 'CF_NO_ROLE'],
         appCheck: { mode: 'REQUIRED', appIds: ['SYN_APP'] }, readModelCommands: [],
-        policyIds: ['CAD_RH_18', 'DIR_RH_POL'],
-        specializedReaders: { enabled: true, actorUids: ['CF_RH', 'CF_MEM'], routes: ['/admin/pessoas/dados-cadastrais', '/admin/pessoas', '/admin/pessoas/historico-minimo'] }
+        policyIds: ['CAD_RH_18', 'CAD_ADM_11', 'DIR_RH_POL'],
+        specializedReaders: { enabled: true, actorUids: ['CF_RH', 'CF_DIR_ADM', 'CF_MEM', 'CF_NO_ROLE'], routes: ['/admin/pessoas/dados-cadastrais', '/admin/pessoas', '/admin/pessoas/historico-minimo'] }
       });
       const cadRes = await readAct({
         db, auth, appCheck, token: 'CF_RH', appCheckToken: 'synthetic', origin,
@@ -510,39 +587,80 @@ test('CAMP-08 2C.1-C emulator suite', { skip: process.env.GEAPA_CAMP08_2C1C_EMUL
       a.equal(selfRes.result.personId, 'PES_MEM');
       await a.rejects(() => permCall('CF_MEM', 'Read', { view: 'PERSON', personId: 'PES_ADV_COM' }), /AUTHORIZATION_DENIED/);
       await a.rejects(() => permCall('CF_MEM', 'Read', { view: 'CATALOG' }), /AUTHORIZATION_DENIED/);
+
+      // Genuine zero-function active member (CF_NO_ROLE, ZERO memberFunctions records)
+      await a.rejects(() => readAct({
+        db, auth, appCheck, token: 'CF_NO_ROLE', appCheckToken: 'synthetic', origin,
+        body: { action: 'actRead', request: { route: '/admin/pessoas', params: { query: '', category: '', state: '', role: '', order: 'name-asc', page: 1, pageSize: 25 } } }
+      }), /ACCESS_REVOKED/);
+      await a.rejects(() => readAct({
+        db, auth, appCheck, token: 'CF_NO_ROLE', appCheckToken: 'synthetic', origin,
+        body: { action: 'actRead', request: { route: '/admin/pessoas/dados-cadastrais', params: { personId: 'PES_ADV_COM', purpose: 'ADMINISTRATIVE_CADASTRAL_CONSULTATION' } } }
+      }), /ACCESS_REVOKED/);
+      await a.rejects(() => readAct({
+        db, auth, appCheck, token: 'CF_NO_ROLE', appCheckToken: 'synthetic', origin,
+        body: { action: 'actRead', request: { route: '/admin/pessoas/historico-minimo', params: { purpose: 'HISTORICAL_VERIFICATION', justification: 'Teste negativa sem funcao', query: '', state: '', page: 1, pageSize: 25 } } }
+      }), /ACCESS_REVOKED/);
+      const noRoleSelf = await permCall('CF_NO_ROLE', 'Read', { view: 'SELF' });
+      a.equal(noRoleSelf.result.selfAccess.active, true);
+      a.equal(noRoleSelf.result.personId, 'PES_NO_ROLE');
+      await a.rejects(() => permCall('CF_NO_ROLE', 'Read', { view: 'PERSON', personId: 'PES_ADV_COM' }), /AUTHORIZATION_DENIED/);
+      await a.rejects(() => permCall('CF_NO_ROLE', 'Read', { view: 'CATALOG' }), /AUTHORIZATION_DENIED/);
+      await a.rejects(() => permCall('CF_NO_ROLE', 'Read', { view: 'HISTORY' }), /AUTHORIZATION_DENIED/);
+      await a.rejects(() => permCall('CF_NO_ROLE', 'Read', { view: 'OPTIONS' }), /AUTHORIZATION_DENIED/);
     });
 
-    await t.test('Section 4 Cadastral Alignment: DEV 10-field starting mask stays 10 when control absent, expands to 18 ONLY with explicit alignment + control, reverts cleanly, and distinguishes route-off vs profile refusal', async () => {
-      const dev10 = ['displayName', 'givenNames', 'familyNames', 'preferredName', 'contactEmail', 'phone', 'course', 'entrySemester', 'accountBindingStatus', 'profileCompleteness'];
-      const origPol = (await ref('memberAuthzPolicies/CAD_RH_18').get()).data();
+    await t.test('Section 4 Cadastral Alignment: DEV RH 10-field (incl. rga, academicReference) & Admin 11-field (incl. cpfReveal, rga, academicReference) -> 18 canonical, CPF masked, and ABSENT_404 revert', async () => {
+      // Exact DEV counts confirmed; remaining 8 keys per profile are synthetic placeholders for unknown DEV key names (documented in ANEXO-03)
+      const devRh10 = ['displayName', 'givenNames', 'familyNames', 'preferredName', 'contactEmail', 'phone', 'course', 'entrySemester', 'rga', 'academicReference'];
+      const devAdm11 = ['displayName', 'givenNames', 'familyNames', 'preferredName', 'contactEmail', 'phone', 'course', 'entrySemester', 'cpfReveal', 'rga', 'academicReference'];
+      const origRhPol = (await ref('memberAuthzPolicies/CAD_RH_18').get()).data();
+      const origAdmPol = (await ref('memberAuthzPolicies/CAD_ADM_11').get()).data();
       const origCfg = (await ref('memberOperationalConfig/portal').get()).data();
       const origPrc = (await ref(PRC_CONTROL).get()).data();
 
-      // 1. Exact DEV starting state: 10-field RH mask, peopleCadastralControl/current ABSENT -> returns ONLY 10 fields (NOT 18!)
-      await ref('memberAuthzPolicies/CAD_RH_18').set({ ...origPol, fieldMasks: { PEOPLE_CADASTRAL_READ: dev10 } });
+      // 1. Exact DEV starting state: RH 10-field & Admin 11-field masks, peopleCadastralControl/current ABSENT
+      await ref('memberAuthzPolicies/CAD_RH_18').set({ ...origRhPol, fieldMasks: { PEOPLE_CADASTRAL_READ: devRh10 } });
+      await ref('memberAuthzPolicies/CAD_ADM_11').set({ ...origAdmPol, fieldMasks: { PEOPLE_CADASTRAL_READ: devAdm11 } });
       await ref('memberOperationalConfig/portal').set({ ...origCfg, enforceDecisao14WhenControlAbsent: false });
       await ref('peopleCadastralControl/current').delete().catch(() => {});
-      const beforeRes = await readAct({
+      const rhBefore = await readAct({
         db, auth, appCheck, token: 'CF_RH', appCheckToken: 'synthetic', origin,
         body: { action: 'actRead', request: { route: '/admin/pessoas/dados-cadastrais', params: { personId: 'PES_ADV_COM', purpose: 'ADMINISTRATIVE_CADASTRAL_CONSULTATION' } } }
       });
-      a.equal(beforeRes.result.data.authorizedFields.length, 10, 'Absent control alone MUST NOT add fields beyond policy mask');
+      a.equal(rhBefore.result.data.authorizedFields.length, 10, 'Absent control alone MUST NOT add fields beyond RH 10-field policy mask');
+      a.equal(rhBefore.result.data.authorizedFields.includes('rga'), true);
+      a.equal(rhBefore.result.data.authorizedFields.includes('academicReference'), true);
+      a.equal(rhBefore.result.data.authorizedFields.includes('cpfReveal'), false);
+      const admBefore = await readAct({
+        db, auth, appCheck, token: 'CF_DIR_ADM', appCheckToken: 'synthetic', origin,
+        body: { action: 'actRead', request: { route: '/admin/pessoas/dados-cadastrais', params: { personId: 'PES_ADV_COM', purpose: 'ADMINISTRATIVE_CADASTRAL_CONSULTATION' } } }
+      });
+      a.equal(admBefore.result.data.authorizedFields.length, 11, 'Absent control alone MUST NOT alter Admin 11-field policy mask');
+      a.equal(admBefore.result.data.authorizedFields.includes('cpfReveal'), true);
+      a.equal(admBefore.result.data.authorizedFields.includes('rga'), true);
+      a.equal(admBefore.result.data.authorizedFields.includes('academicReference'), true);
 
-      // 2. Simulated alignment package (18 fields + explicit peopleCadastralControl/current enforceDecisao14:true, cpfRevealEnabled:false)
-      await ref('memberAuthzPolicies/CAD_RH_18').set(origPol);
+      // 2. Simulated alignment package (18 canonical fields + explicit peopleCadastralControl/current enforceDecisao14:true, cpfRevealEnabled:false)
+      await ref('memberAuthzPolicies/CAD_RH_18').set(origRhPol);
+      await ref('memberAuthzPolicies/CAD_ADM_11').set(origAdmPol);
       await ref('peopleCadastralControl/current').set({
         schemaVersion: 'people-cadastral-control-v1', projectId: PROJECT, revision: 1,
         enabled: true, browserEnabled: true, appCheck: { mode: 'REQUIRED', appIds: ['SYN_APP'] },
-        policyIds: ['CAD_RH_18'], cpfRevealEnabled: false, enforceDecisao14: true
+        policyIds: ['CAD_RH_18', 'CAD_ADM_11'], cpfRevealEnabled: false, enforceDecisao14: true
       });
-      const alignedRes = await readAct({
-        db, auth, appCheck, token: 'CF_RH', appCheckToken: 'synthetic', origin,
-        body: { action: 'actRead', request: { route: '/admin/pessoas/dados-cadastrais', params: { personId: 'PES_ADV_COM', purpose: 'ADMINISTRATIVE_CADASTRAL_CONSULTATION' } } }
-      });
-      a.equal(alignedRes.result.data.authorizedFields.length, 18);
-      a.equal(alignedRes.result.data.canRevealCpf, false);
-      a.equal(Object.hasOwn(alignedRes.result.data.fields, 'rga'), false);
-      a.equal(Object.hasOwn(alignedRes.result.data.fields, 'academicReference'), false);
+      for (const tok of ['CF_RH', 'CF_DIR_ADM']) {
+        const alignedRes = await readAct({
+          db, auth, appCheck, token: tok, appCheckToken: 'synthetic', origin,
+          body: { action: 'actRead', request: { route: '/admin/pessoas/dados-cadastrais', params: { personId: 'PES_ADV_COM', purpose: 'ADMINISTRATIVE_CADASTRAL_CONSULTATION' } } }
+        });
+        a.equal(alignedRes.result.data.authorizedFields.length, 18);
+        a.equal(alignedRes.result.data.canRevealCpf, false);
+        a.equal(alignedRes.result.data.fields.cpfMasked, '***.***.***-01');
+        a.equal(Object.hasOwn(alignedRes.result.data.fields, 'cpfReveal'), false);
+        a.equal(Object.hasOwn(alignedRes.result.data.fields, 'rga'), false);
+        a.equal(Object.hasOwn(alignedRes.result.data.fields, 'academicReference'), false);
+      }
 
       // 3. Distinguish route-off refusal vs profile-competency refusal
       await ref(PRC_CONTROL).set({ ...origPrc, specializedReaders: { enabled: false, actorUids: ['CF_RH'], routes: [] } });
@@ -552,19 +670,26 @@ test('CAMP-08 2C.1-C emulator suite', { skip: process.env.GEAPA_CAMP08_2C1C_EMUL
       }), /PILOT_DISABLED|ACCESS_REVOKED/);
       await ref(PRC_CONTROL).set(origPrc);
       await a.rejects(() => readAct({
-        db, auth, appCheck, token: 'CF_MEM', appCheckToken: 'synthetic', origin,
+        db, auth, appCheck, token: 'CF_NO_ROLE', appCheckToken: 'synthetic', origin,
         body: { action: 'actRead', request: { route: '/admin/pessoas/dados-cadastrais', params: { personId: 'PES_ADV_COM', purpose: 'ADMINISTRATIVE_CADASTRAL_CONSULTATION' } } }
       }), /ACCESS_REVOKED/);
 
-      // 4. Revert to exact starting state (10-field mask + delete peopleCadastralControl/current -> ABSENT_404)
-      await ref('memberAuthzPolicies/CAD_RH_18').set({ ...origPol, fieldMasks: { PEOPLE_CADASTRAL_READ: dev10 } });
+      // 4. Revert to exact starting state (10-field RH / 11-field Admin + delete peopleCadastralControl/current -> ABSENT_404)
+      await ref('memberAuthzPolicies/CAD_RH_18').set({ ...origRhPol, fieldMasks: { PEOPLE_CADASTRAL_READ: devRh10 } });
+      await ref('memberAuthzPolicies/CAD_ADM_11').set({ ...origAdmPol, fieldMasks: { PEOPLE_CADASTRAL_READ: devAdm11 } });
       await ref('peopleCadastralControl/current').delete();
-      const revertedRes = await readAct({
+      const rhReverted = await readAct({
         db, auth, appCheck, token: 'CF_RH', appCheckToken: 'synthetic', origin,
         body: { action: 'actRead', request: { route: '/admin/pessoas/dados-cadastrais', params: { personId: 'PES_ADV_COM', purpose: 'ADMINISTRATIVE_CADASTRAL_CONSULTATION' } } }
       });
-      a.equal(revertedRes.result.data.authorizedFields.length, 10);
-      await ref('memberAuthzPolicies/CAD_RH_18').set(origPol);
+      a.equal(rhReverted.result.data.authorizedFields.length, 10);
+      const admReverted = await readAct({
+        db, auth, appCheck, token: 'CF_DIR_ADM', appCheckToken: 'synthetic', origin,
+        body: { action: 'actRead', request: { route: '/admin/pessoas/dados-cadastrais', params: { personId: 'PES_ADV_COM', purpose: 'ADMINISTRATIVE_CADASTRAL_CONSULTATION' } } }
+      });
+      a.equal(admReverted.result.data.authorizedFields.length, 11);
+      await ref('memberAuthzPolicies/CAD_RH_18').set(origRhPol);
+      await ref('memberAuthzPolicies/CAD_ADM_11').set(origAdmPol);
       await ref('memberOperationalConfig/portal').set(origCfg);
     });
 

@@ -22,6 +22,8 @@ const crypto = require('node:crypto');
 const { Firestore } = require('@google-cloud/firestore');
 const { managePermissions } = require('../src/member-permissions.cjs');
 const { editGovernance } = require('../src/institutional-governance.cjs');
+const { readAct } = require('../src/act-readers.cjs');
+const { CONTROL: PRC_CONTROL } = require('../src/projection-recovery.cjs');
 const { PROJECT, DEMO, EXECUTOR, ROOT } = require('../src/environment.cjs');
 const { fixture } = require('./institutional-fixture.cjs');
 
@@ -238,14 +240,85 @@ test('CAMP-08 2C.1-B phase 2 emulator: >500 history pagination, area isolation, 
       decision: 'CONFIRM_FOR_PRESIDENCY', reason: 'Conferido pelo RH; aguarda aprovação presidencial'
     }));
     a.equal(rvOut.result.status, 'CONFIRMED_AWAITING_PRESIDENCY');
+    const draftsRead = (await permCall('CF_RH', 'Read', { view: 'PREREG_DRAFTS' })).result;
+    a.ok(draftsRead.drafts.some(dr => dr.draftId === 'DR_RH_1' && dr.status === 'CONFIRMED_AWAITING_PRESIDENCY'));
+    const advRhSelf = (await permCall('CF_ADV_RH', 'Read', { view: 'SELF' })).result;
+    a.equal(advRhSelf.canCreatePreregDraft, true);
+    a.equal(advRhSelf.canReviewPreregDraft, false);
+    a.ok(advRhSelf.preregDrafts.some(dr => dr.draftId === 'DR_RH_1'));
 
-    // 7. PERM-09: Vice-Presidente assigns advisory task without presidential powers
+    // 7. PERM-09: Vice-Presidente assigns advisory task without presidential powers -> advisor sees & confirms receipt (PRESIDENCY_TASK_ACK)
     const tkOut = await permCall('CF_VICE', 'Execute', await permPrepare('CF_VICE', {
       action: 'PRESIDENCY_TASK_ASSIGN', taskId: 'TK_PRES_1', boardId: 'DIR-001',
       assigneePersonId: 'PES_ADV_PRES', assigneeFunctionId: 'FN_ADV_PRES',
       title: 'Consolidar pauta de acompanhamento', scopeRef: 'PAUTA_2026_12'
     }));
     a.equal(tkOut.result.grantsPresidentialPowers, false);
+    const advPresSelf = (await permCall('CF_ADV_PRES', 'Read', { view: 'SELF' })).result;
+    a.ok(advPresSelf.assignedPresidencyTasks.some(tk => tk.taskId === 'TK_PRES_1'));
+    const ackOut = await permCall('CF_ADV_PRES', 'Execute', await permPrepare('CF_ADV_PRES', {
+      action: 'PRESIDENCY_TASK_ACK', taskId: 'TK_PRES_1', expectedRevision: 1
+    }));
+    a.equal(ackOut.result.status, 'ACKNOWLEDGED');
+    a.equal(ackOut.result.grantsPresidentialPowers, false);
+    const viceTasks = (await permCall('CF_VICE', 'Read', { view: 'PRESIDENCY_TASKS' })).result;
+    a.ok(viceTasks.tasks.some(tk => tk.taskId === 'TK_PRES_1' && tk.status === 'ACKNOWLEDGED'));
+
+    // 7b. PERM-02 delegated minute read via real readAct -> f4InstitutionalNormRead_ WITHOUT INSTITUTIONAL_DIRECTORY_READ
+    const minuteId = 'GOV_' + 'a'.repeat(32);
+    await ref(PRC_CONTROL).set({
+      schemaVersion: 'activity-projection-recovery-v1', projectId: PROJECT, namespace: ROOT,
+      mode: 'DEV_READERS_OPERATIONAL', revision: 1, enabled: true, browserEnabled: true,
+      selfMembersEnabled: true, startsAt: now - 60000, expiresAt: now + 3600000,
+      actorUids: ['CF_ADMIN'],
+      appCheck: { mode: 'REQUIRED', appIds: ['SYN_APP'] }, readModelCommands: [],
+      policyIds: ['PEOPLE_POLICY'],
+      specializedReaders: { enabled: true, actorUids: ['CF_ADMIN'], routes: ['/admin/gestao-institucional'] }
+    });
+    await ref('institutionalDirectoryControl/current').set({ schemaVersion: 'institutional-directory-control-v1', enabled: true, policyIds: ['PEOPLE_POLICY'] });
+    await ref('institutionalGovernanceControl/current').set({
+      schemaVersion: 'institutional-governance-control-v1', projectId: PROJECT,
+      resource: 'institutionalGovernanceDrafts/current', commandType: 'institutional.governance.draft.save',
+      executor: EXECUTOR, enabled: true, delegatedGrantsEnabled: true, publicationEnabled: false, formalApprovalEnabled: false,
+      minutesV1Enabled: true, minutesActions: ['CREATE', 'EDIT'], epoch: 1, revision: 1,
+      actorUids: ['CF_ADMIN'], policyIds: ['PEOPLE_POLICY'],
+      availabilityMode: 'TIMEBOXED', startsAt: now - 1000, expiresAt: now + 3600000,
+      rateLimit: { windowMs: 3600000, maxAdmissions: 20 }, browserEnabled: true, appCheck: { mode: 'REQUIRED', appIds: ['SYN_APP'] }
+    });
+    await ref('institutionalGovernanceDrafts/current').set({
+      schemaVersion: 'institutional-governance-drafts-v1', id: 'current', revision: 1,
+      records: [
+        { id: minuteId, kind: 'MINUTE', revision: 1, title: 'Ata Comum Atribuída', meetingDate: '2026-12-20', minutes: { access: 'BOARD', state: 'DRAFT', number: '077/2026', boardId: 'DIR-001', agenda: 'Pauta comum' } },
+        { id: 'GOV_' + 'b'.repeat(32), kind: 'MINUTE', revision: 1, title: 'Ata Restrita Não Expor', meetingDate: '2026-12-21', minutes: { access: 'COMPOSITION', state: 'DRAFT', number: '078/2026', boardId: 'DIR-001', agenda: 'Secreta' } }
+      ]
+    });
+    await permCall('CF_ADMIN', 'Execute', await permPrepare('CF_ADMIN', {
+      action: 'GRANT_ISSUE', grantId: 'GR_MIN_READ_TEST', grantKind: 'ADVISOR_DELEGATION', approvalRef: 'APV_MIN_R',
+      boardId: 'DIR-001', granteeUid: 'CF_ADV_ADM', granteePersonId: 'PES_ADV_ADM', granteeFunctionId: 'FN_ADV_ADM',
+      scopeKeys: ['ADMINISTRACAO'], targetAreaScopeKey: 'ADMINISTRACAO',
+      capabilities: ['INSTITUTIONAL_MINUTES_DRAFT_ASSIGNED'], subdelegable: false, grantScopeMode: 'DOCUMENT',
+      targets: { allowedResources: ['institutionalGovernanceMinutes/' + minuteId], allowedPersons: [], allowedBoards: ['DIR-001'], targetScopeKeys: ['ADMINISTRACAO'] },
+      expiresAt: now + 86400000 * 5
+    }));
+    const normRes = await readAct({
+      db, auth, appCheck, token: 'CF_ADV_ADM', appCheckToken: 'synthetic', origin,
+      body: { action: 'actRead', request: { route: '/admin/gestao-institucional', params: { section: 'governance', view: 'instruments', instrument: '', query: '', visibility: 'ALL', page: 1 } } }
+    });
+    const normRead = normRes.result;
+    a.equal(normRead.ok, true);
+    a.equal(normRead.data.delegatedMinuteOnly, true);
+    a.equal(normRead.data.items.length, 0, 'Delegated advisor must NOT see general institutional directory items');
+    a.deepEqual(normRead.data.governance.records.map(r => r.id), [minuteId], 'Delegated advisor must see ONLY the assigned BOARD minute');
+    await a.rejects(() => readAct({
+      db, auth, appCheck, token: 'CF_ADV_ADM', appCheckToken: 'synthetic', origin,
+      body: { action: 'actRead', request: { route: '/admin/gestao-institucional', params: { section: 'norms', view: 'instruments', instrument: '', query: '', visibility: 'ALL', page: 1 } } }
+    }), /AUTHORIZATION_DENIED|ACCESS_REVOKED/);
+
+    // 7c. OPTIONS exposes canIntervene, canAssignPresidencyTask, and subdelegableGrants
+    const presOpts = (await permCall('CF_VICE', 'Read', { view: 'OPTIONS' })).result;
+    a.equal(presOpts.canAssignPresidencyTask, true);
+    const admOpts = (await permCall('CF_ADMIN', 'Read', { view: 'OPTIONS' })).result;
+    a.equal(Array.isArray(admOpts.subdelegableGrants), true);
 
     // 8. PERM-21: ADVISORY_TRANSITION_CONFIRM preserves state=COMPLETED & exposes transitionState=CONFIRMED
     const advOut = await permCall('CF_COM', 'Execute', await permPrepare('CF_COM', {

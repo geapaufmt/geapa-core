@@ -9,7 +9,10 @@ function f4MemberPermissionsCommands_(){
  const HISTORY_PATH='memberPermissionHistory/current';
  const HISTORY_EVENT_PREFIX='memberPermissionHistoryEvents/';
  const PREREG_DRAFT_PREFIX='memberPreRegistrationDrafts/';
+ const PREREG_IDX='memberPreregDraftIndexes/';
  const PRESIDENCY_TASK_PREFIX='memberPresidencyTasks/';
+ const PRESIDENCY_TASK_BOARD_IDX='memberPresidencyTaskIndexes/';
+ const PRESIDENCY_TASK_ASSIGNEE_IDX='memberPresidencyTaskByAssigneeIndexes/';
  const RECEIPT_PREFIX='memberPermissionReceipts/';
  const AUDIT_PREFIX='memberPermissionAudit/';
  const GRANT_PREFIX='memberExplicitGrants/';
@@ -21,7 +24,7 @@ function f4MemberPermissionsCommands_(){
  const CATALOG_PREFIX='institutionalRoleCompetencyCatalogs/';
  const CATALOG_INDEX_PATH='institutionalRoleCompetencyCatalogIndexes/current';
  const CATALOG_PROPOSAL_INDEX_PATH='institutionalRoleCompetencyCatalogProposalIndexes/current';
- const ACTIONS=['GRANT_ISSUE','GRANT_SUSPEND','GRANT_RESTORE','GRANT_REVOKE','ADVISORY_TRANSITION_CONFIRM','ADVISORY_TRANSITION_DECLINE','ADVISORY_TRANSITION_EXPIRE','PREREG_DRAFT_CREATE','PREREG_DRAFT_REVIEW','PRESIDENCY_TASK_ASSIGN','CATALOG_PROPOSE','CATALOG_ENACT','CATALOG_ROLLBACK'];
+ const ACTIONS=['GRANT_ISSUE','GRANT_SUSPEND','GRANT_RESTORE','GRANT_REVOKE','ADVISORY_TRANSITION_CONFIRM','ADVISORY_TRANSITION_DECLINE','ADVISORY_TRANSITION_EXPIRE','PREREG_DRAFT_CREATE','PREREG_DRAFT_REVIEW','PRESIDENCY_TASK_ASSIGN','PRESIDENCY_TASK_ACK','CATALOG_PROPOSE','CATALOG_ENACT','CATALOG_ROLLBACK'];
  const OPERATIONAL_CAPABILITY_AVAILABILITY={
   INSTITUTIONAL_MINUTES_DRAFT_ASSIGNED:{operationalTargetAvailable:true,label:'Redigir minuta de ata comum atribuída',areaScopeKey:'ADMINISTRACAO'},
   PUBLIC_CONTENT_DRAFT_EDIT:{operationalTargetAvailable:true,label:'Editar rascunho de conteúdo público atribuído',areaScopeKey:'COMUNICACAO'},
@@ -379,6 +382,33 @@ function f4MemberPermissionsCommands_(){
   };
  }
 
+ function preparePresidencyTaskAck(get,caller,input,now){
+  C.exact(input,['action','taskId','expectedRevision']);
+  N(K.id(input.taskId)&&K.positive(input.expectedRevision),'COMMAND_PAYLOAD_INVALID');
+  const old=get(PRESIDENCY_TASK_PREFIX+input.taskId);
+  N(old&&old.schemaVersion==='member-presidency-task-v1','RESOURCE_NOT_FOUND');
+  N(old.revision===input.expectedRevision,'REVISION_CONFLICT');
+  if(old.assigneePersonId!==caller.personId)fail('AUTHORIZATION_DENIED');
+  N(old.status!=='ACKNOWLEDGED','OPERATION_CONFLICT');
+  const next={...copy(old),revision:old.revision+1,status:'ACKNOWLEDGED',acknowledgedAt:now,acknowledgedByPersonId:caller.personId};
+  return {old,next,impact:{effect:'PRESIDENCY_TASK_ACK',taskId:old.taskId,areaScopeKey:'PRESIDENCIA',grantsPresidentialPowers:false,selfAccessPreserved:true}};
+ }
+
+ function addToSimpleIndex(get,prefix,key,itemId,schemaVersion){
+  const doc=get(prefix+key);
+  const base=doc||{schemaVersion,id:key,revision:0,ids:[]};
+  N(base.schemaVersion===schemaVersion&&Array.isArray(base.ids)&&base.ids.length<=200,'SCHEMA_INVALID');
+  const nextIds=base.ids.includes(itemId)?base.ids:[...base.ids,itemId];
+  N(nextIds.length<=200,'SCOPE_TOO_LARGE');
+  return {path:prefix+key,kind:'set',data:{schemaVersion,id:key,revision:base.revision+1,ids:nextIds}};
+ }
+ function readSimpleIndex(get,prefix,key,schemaVersion){
+  const doc=get(prefix+key);
+  if(!doc)return {schemaVersion,id:key,revision:0,ids:[]};
+  N(doc.schemaVersion===schemaVersion&&Array.isArray(doc.ids)&&doc.ids.length<=200,'SCHEMA_INVALID');
+  return doc;
+ }
+
  function prepareAdvisoryTransition(get,caller,input,now){
   C.exact(input,['action','transitionId','expectedRevision','justification']);
   N(K.id(input.transitionId)&&C.rev(input.expectedRevision),'COMMAND_PAYLOAD_INVALID');
@@ -660,6 +690,7 @@ function f4MemberPermissionsCommands_(){
   else if(input.action==='PREREG_DRAFT_CREATE')prepared=preparePreregDraftCreate(get,caller,input,now);
   else if(input.action==='PREREG_DRAFT_REVIEW')prepared=preparePreregDraftReview(get,caller,input,now);
   else if(input.action==='PRESIDENCY_TASK_ASSIGN')prepared=preparePresidencyTaskAssign(get,caller,input,now);
+  else if(input.action==='PRESIDENCY_TASK_ACK')prepared=preparePresidencyTaskAck(get,caller,input,now);
   else prepared=prepareAdvisoryTransition(get,caller,input,now);
   const documentHash=hash({control:{revision:c.revision,epoch:c.epoch},input,prepared:prepared.impact,oldRev:prepared.old?.revision||0});
   return {
@@ -770,6 +801,7 @@ function f4MemberPermissionsCommands_(){
    const p=preparePreregDraftCreate(get,caller,r.input,now);
    targetId=p.doc.draftId;afterDoc=p.doc;eventAreaScopeKey='RECURSOS_HUMANOS';
    sourceWrites.push({path:PREREG_DRAFT_PREFIX+targetId,kind:'set',data:p.doc});
+   sourceWrites.push(addToSimpleIndex(get,PREREG_IDX,p.doc.boardId,targetId,'member-prereg-draft-index-v1'));
    resultExtra={draftId:targetId,status:p.doc.status,createsMemberLink:false,sendsInvitation:false};
   }else if(r.input.action==='PREREG_DRAFT_REVIEW'){
    const p=preparePreregDraftReview(get,caller,r.input,now);
@@ -780,7 +812,14 @@ function f4MemberPermissionsCommands_(){
    const p=preparePresidencyTaskAssign(get,caller,r.input,now);
    targetId=p.doc.taskId;afterDoc=p.doc;eventAreaScopeKey='PRESIDENCIA';eventGranteePersonId=p.doc.assigneePersonId;
    sourceWrites.push({path:PRESIDENCY_TASK_PREFIX+targetId,kind:'set',data:p.doc});
+   sourceWrites.push(addToSimpleIndex(get,PRESIDENCY_TASK_BOARD_IDX,p.doc.boardId,targetId,'member-presidency-task-index-v1'));
+   sourceWrites.push(addToSimpleIndex(get,PRESIDENCY_TASK_ASSIGNEE_IDX,p.doc.assigneePersonId,targetId,'member-presidency-task-index-v1'));
    resultExtra={taskId:targetId,assigneePersonId:p.doc.assigneePersonId,grantsPresidentialPowers:false};
+  }else if(r.input.action==='PRESIDENCY_TASK_ACK'){
+   const p=preparePresidencyTaskAck(get,caller,r.input,now);
+   targetId=p.next.taskId;beforeDoc=p.old;afterDoc=p.next;eventAreaScopeKey='PRESIDENCIA';eventGranteePersonId=caller.personId;
+   sourceWrites.push({path:PRESIDENCY_TASK_PREFIX+targetId,kind:'set',data:p.next});
+   resultExtra={taskId:targetId,status:p.next.status,acknowledgedAt:p.next.acknowledgedAt,grantsPresidentialPowers:false};
   }else{
    const p=prepareAdvisoryTransition(get,caller,r.input,now);
    targetId=r.input.transitionId;beforeDoc=p.old;afterDoc=p.next;eventAreaScopeKey=p.next.scopeKey||'GERAL';eventGranteePersonId=p.next.personId||null;
@@ -871,7 +910,7 @@ function f4MemberPermissionsCommands_(){
   return out;
  }
  function read(get,o,query){
-  N(query&&typeof query==='object'&&['SELF','PERSON','HISTORY','OPTIONS','CATALOG'].includes(query.view),'COMMAND_PAYLOAD_INVALID');
+  N(query&&typeof query==='object'&&['SELF','PERSON','HISTORY','OPTIONS','CATALOG','PREREG_DRAFTS','PRESIDENCY_TASKS'].includes(query.view),'COMMAND_PAYLOAD_INVALID');
   const now=o.clock();
   control(get,o.config,o.identity,now,true,true);
   const caller=identifyCaller(get,o.identity,now);
@@ -914,6 +953,23 @@ function f4MemberPermissionsCommands_(){
   if(query.view==='SELF'){
    const idx=readIndex(get,GRANTEE_IDX,caller.personId);
    const grants=idx.grantIds.map(id=>get(GRANT_PREFIX+id)).filter(Boolean).map(g=>summarizeGrant(get,g,now));
+   const taskIdx=readSimpleIndex(get,PRESIDENCY_TASK_ASSIGNEE_IDX,caller.personId,'member-presidency-task-index-v1');
+   const assignedPresidencyTasks=taskIdx.ids.map(id=>get(PRESIDENCY_TASK_PREFIX+id)).filter(Boolean);
+   const isRhDir=caller.currentDirectors.some(f=>f.roleKey==='DIRETOR_RECURSOS_HUMANOS');
+   const hasRhPrep=grants.some(g=>g.effectiveAuthorized&&g.capabilities.includes('MEMBERS_RH_PREREGISTRATION_PREP'));
+   let preregDrafts=[];
+   if(isRhDir||hasRhPrep){
+    const boards=[...new Set([...caller.currentDirectors.filter(f=>f.roleKey==='DIRETOR_RECURSOS_HUMANOS').map(f=>f.idDiretoria),...caller.currentFunctions.filter(f=>f.scopeKey==='RECURSOS_HUMANOS').map(f=>f.idDiretoria)])];
+    const seenD=new Set();
+    for(const bid of boards){
+     const dIdx=readSimpleIndex(get,PREREG_IDX,bid,'member-prereg-draft-index-v1');
+     for(const did of dIdx.ids){
+      if(seenD.has(did))continue;seenD.add(did);
+      const dd=get(PREREG_DRAFT_PREFIX+did);
+      if(dd&&(isRhDir||dd.preparedByPersonId===caller.personId))preregDrafts.push(dd);
+     }
+    }
+   }
    return {
     schemaVersion:'member-permissions-read-v1',
     view:'SELF',
@@ -921,8 +977,52 @@ function f4MemberPermissionsCommands_(){
     state:caller.state,
     selfAccess:{origin:'SELF_ACCESS',active:true},
     automaticFunctions:caller.currentFunctions.map(f=>({idVigencia:f.idVigencia,roleKey:f.roleKey,group:f.group,scopeKey:f.scopeKey,boardId:f.idDiretoria,endDate:f.endDateReal||f.endDatePlanned,origin:'ACTIVE_ROLE_FUNCTION'})),
-    grants
+    grants,
+    assignedPresidencyTasks,
+    preregDrafts,
+    canCreatePreregDraft:isRhDir||hasRhPrep,
+    canReviewPreregDraft:isRhDir
    };
+  }
+  if(query.view==='PREREG_DRAFTS'){
+   const isRhDir=caller.currentDirectors.some(f=>f.roleKey==='DIRETOR_RECURSOS_HUMANOS');
+   const isPres=isPresidentOrActiveSubstitute(get,caller,null,now).ok;
+   const rhAuth=resolveDelegatedOrDirectorCap(get,caller,'MEMBERS_RH_PREREGISTRATION_PREP','RECURSOS_HUMANOS',now);
+   N(isRhDir||isPres||rhAuth.ok,'AUTHORIZATION_DENIED');
+   const boards=query.boardId?[query.boardId]:[...new Set([...caller.currentDirectors.map(f=>f.idDiretoria),...caller.currentFunctions.map(f=>f.idDiretoria)])];
+   const drafts=[];const seen=new Set();
+   for(const bid of boards){
+    const dIdx=readSimpleIndex(get,PREREG_IDX,bid,'member-prereg-draft-index-v1');
+    for(const did of dIdx.ids){
+     if(seen.has(did))continue;seen.add(did);
+     const dd=get(PREREG_DRAFT_PREFIX+did);
+     if(!dd)continue;
+     if(isRhDir||isPres||dd.preparedByPersonId===caller.personId)drafts.push(dd);
+    }
+   }
+   return {schemaVersion:'member-permissions-read-v1',view:'PREREG_DRAFTS',drafts,canCreate:isRhDir||rhAuth.ok,canReview:isRhDir};
+  }
+  if(query.view==='PRESIDENCY_TASKS'){
+   const isPV=caller.currentDirectors.some(f=>['PRESIDENTE','VICE_PRESIDENTE'].includes(f.roleKey));
+   const tasks=[];const seen=new Set();
+   if(isPV){
+    const boards=query.boardId?[query.boardId]:[...new Set(caller.currentDirectors.map(f=>f.idDiretoria))];
+    for(const bid of boards){
+     const tIdx=readSimpleIndex(get,PRESIDENCY_TASK_BOARD_IDX,bid,'member-presidency-task-index-v1');
+     for(const tid of tIdx.ids){
+      if(seen.has(tid))continue;seen.add(tid);
+      const td=get(PRESIDENCY_TASK_PREFIX+tid);
+      if(td)tasks.push(td);
+     }
+    }
+   }else{
+    const tIdx=readSimpleIndex(get,PRESIDENCY_TASK_ASSIGNEE_IDX,caller.personId,'member-presidency-task-index-v1');
+    for(const tid of tIdx.ids){
+     const td=get(PRESIDENCY_TASK_PREFIX+tid);
+     if(td)tasks.push(td);
+    }
+   }
+   return {schemaVersion:'member-permissions-read-v1',view:'PRESIDENCY_TASKS',tasks,canAssign:isPV};
   }
   const canInspectAll=caller.currentDirectors.some(f=>['PRESIDENTE','VICE_PRESIDENTE','DIRETOR_ADMINISTRATIVO'].includes(f.roleKey));
   if(query.view==='OPTIONS'){
@@ -1053,6 +1153,21 @@ function f4MemberPermissionsCommands_(){
      if(page===3){hasMoreActivities=true;nextActivityCursor=actCursorId;}
     }
    }
+   const canIntervene=isPresidentOrActiveSubstitute(get,caller,selectedBoard,now).ok;
+   const canAssignPresidencyTask=caller.currentDirectors.some(f=>f.idDiretoria===selectedBoard&&['PRESIDENTE','VICE_PRESIDENTE'].includes(f.roleKey));
+   const ownIdx=readIndex(get,GRANTEE_IDX,caller.personId);
+   const subdelegableGrants=[];
+   for(const gid of ownIdx.grantIds){
+    const g=get(GRANT_PREFIX+gid);
+    if(!g||g.schemaVersion!==G.SCHEMA_V14||!g.active||g.revokedAt!==null||g.suspended===true)continue;
+    if(g.grantKind!=='ADDITIONAL_GRANT'||g.subdelegable!==true||(g.subdelegationDepth||0)!==0)continue;
+    try{
+     const ev=G.evaluateEffectiveDelegation(get,g,now,{requireServerIdentity:false});
+     if(ev.authorized===true){
+      subdelegableGrants.push({id:g.id,capabilities:g.capabilities||[],areaScopeKey:g.targetAreaScopeKey||g.scopeKeys?.[0]||null,targets:g.targets||null,allowedActions:g.allowedActions||null,expiresAt:g.expiresAt,effectiveExpiresAt:ev.expiresAt});
+     }
+    }catch(_err){}
+   }
    return {
     schemaVersion:'member-permissions-options-v1',
     view:'OPTIONS',
@@ -1065,6 +1180,9 @@ function f4MemberPermissionsCommands_(){
     resources,
     nextActivityCursor,
     hasMoreActivities,
+    canIntervene,
+    canAssignPresidencyTask,
+    subdelegableGrants,
     capabilities:Object.entries(OPERATIONAL_CAPABILITY_AVAILABILITY)
      .filter(([,meta])=>areas.includes(meta.areaScopeKey))
      .map(([code,meta])=>({code,...meta})),
