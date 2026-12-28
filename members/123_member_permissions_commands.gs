@@ -783,8 +783,10 @@ function f4MemberPermissionsCommands_(){
   }else if(typeof query.areaScopeKey==='string'&&/^[A-Z_]{2,40}$/.test(query.areaScopeKey)){
    filters.push({field:'areaScopeKey',op:'EQUAL',value:query.areaScopeKey});
   }
+  let filterActionInMemory=null;
   if(typeof query.action==='string'&&/^[A-Z_]{2,48}$/.test(query.action)){
-   filters.push({field:'action',op:'EQUAL',value:query.action});
+   if(filters.length===0)filters.push({field:'action',op:'EQUAL',value:query.action});
+   else filterActionInMemory=query.action;
   }
   const root=typeof f4DevBoundary_==='function'?f4DevBoundary_().root:'';
   const docPrefix='projects/'+o.config.projectId+'/databases/(default)/documents/'+(root?root+'/':'');
@@ -809,6 +811,9 @@ function f4MemberPermissionsCommands_(){
    reason:r.data.reason||null,
    at:r.data.at
   }));
+  if(filterActionInMemory){
+   events=events.filter(e=>e.action===filterActionInMemory);
+  }
   if(typeof query.targetId==='string'&&query.targetId.trim()){
    const tq=query.targetId.trim().toLowerCase();
    events=events.filter(e=>String(e.targetId||'').toLowerCase().includes(tq));
