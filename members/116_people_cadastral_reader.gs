@@ -31,7 +31,8 @@ function f4PeopleCadastralReader_({config,identity,clock=Date.now,auditClock=clo
   const actor=A.identify(get,identity.uid,now),settings=f4MemberPortalPrepare_({config,identity,clock}).configuration(get);
   N(settings?.enabled===true,'ACCESS_REVOKED');
   const sectoral=get('peopleCadastralControl/current');
-  let policyIds=settings.policyIds,cpfRevealAllowed=true;
+  const DECISAO_14_EXCLUDED=new Set(['cpfReveal','rga','academicReference']);
+  let policyIds=settings.policyIds,cpfRevealAllowed=true,stripDecisao14=settings.enforceDecisao14WhenControlAbsent===true;
   if(sectoral!==undefined&&sectoral!==null){
    N(sectoral.schemaVersion==='people-cadastral-control-v1'&&sectoral.enabled===true&&sectoral.browserEnabled===true,'ACCESS_REVOKED');
    if(config?.projectId&&sectoral.projectId!==undefined)N(sectoral.projectId===config.projectId,'ACCESS_REVOKED');
@@ -39,8 +40,10 @@ function f4PeopleCadastralReader_({config,identity,clock=Date.now,auditClock=clo
    N(Array.isArray(sectoral.policyIds)&&sectoral.policyIds.length>0&&sectoral.policyIds.length<=4&&sectoral.policyIds.every(C.id),'ACCESS_REVOKED');
    N(typeof sectoral.cpfRevealEnabled==='boolean','ACCESS_REVOKED');
    policyIds=sectoral.policyIds;
-   cpfRevealAllowed=sectoral.cpfRevealEnabled===true;
+   cpfRevealAllowed=sectoral.cpfRevealEnabled===true&&sectoral.enforceDecisao14!==true;
+   stripDecisao14=sectoral.enforceDecisao14===true;
   }
+  if(stripDecisao14)cpfRevealAllowed=false;
   const policies=policyIds.map(id=>get('memberAuthzPolicies/'+id)).filter(p=>{
    if(!p||!p.active||!p.capabilities?.includes(cap))return false;
    K.policy(p);
@@ -70,7 +73,7 @@ function f4PeopleCadastralReader_({config,identity,clock=Date.now,auditClock=clo
    forTarget:(personId,activeMember)=>policies.filter(p=>
     (p.targets.allowedPersons.includes(personId)&&p.targets.allowedResources.includes('memberIdentities/'+personId))||
     (activeMember&&p.targets.commandScopes?.includes('PEOPLE_CADASTRAL_CURRENT_MEMBERS'))
-   ).map(p=>({source:p,mask:cpfRevealAllowed?p.fieldMasks[cap]:p.fieldMasks[cap].filter(f=>f!=='cpfReveal')}))
+   ).map(p=>({source:p,mask:p.fieldMasks[cap].filter(f=>(cpfRevealAllowed||f!=='cpfReveal')&&(!stripDecisao14||!DECISAO_14_EXCLUDED.has(f)))}))
   };
  }
 

@@ -3,7 +3,7 @@
   "campaign": "GEAPA-SYSTEM-CONVERGENCE-2026",
   "mission": "MISSAO-02",
   "generatedAt": "2026-12-18T18:05:00-04:00",
-  "lastVerifiedAt": "2026-12-27",
+  "lastVerifiedAt": "2026-12-28",
   "authorities": {
     "core": "https://github.com/geapaufmt/geapa-core",
     "portal": "https://github.com/geapaufmt/geapa-portal",
@@ -608,11 +608,11 @@
       "owner": "Governança / Autorização",
       "provenance": "Campanha ativa oficial — Etapa 1 v2.1 concluída; Onda 2C.1-A em código sob LEGACY default",
       "repositorio": "geapa-core (Onda 2C.1-A em código; geapa-portal apenas compatibilidade, sem nova UI)",
-      "branchWorktree": "PR #146 integrado em main (62b59c7); feat/onda-2c1a-permissions-directory (PR #147)",
+      "branchWorktree": "PRs #146-#149 integrados em main (251e698); feat/camp08-onda-2c1b-grants-delegations (DRAFT PR #150); feat/camp08-onda-2c1c-catalog-migration",
       "shaOrigem": "66d7732e1ff0104bc9828db300df4028b4482cdd / ef68acaa63a450fcacc572ce1fc48adcb7cecde9",
       "shaFinal": "PR #146 (62b59c7) + PR #147 (Onda 2C.1-A)",
       "estadoArvore": "CLEAN (Onda 2C.1-A em integração sob LEGACY default)",
-      "funcionalidadesDesenvolvidas": "Etapa 1 v2.1 (72 capabilities, OP-001..OP-087, DIV-01..DIV-20+, D-01..D-17) + Onda 2C.1-A em código: validação estrita de matrícula regular (PR #146, binding de titular e allowLegacyEnrollmentCourseBinding em basis()), catálogo versionado em 2 camadas e controle setorial de diretório em LEGACY default, COMPARE no caminho real com matriz independente, filtro de funções v3/v4 canceladas no histórico mínimo, interface v14 de delegação com intervalo civil America/Cuiaba (DELEGABLE_CAPABILITIES_ACTIVE = [], liveCommandsEnabled: false) e blindagens fail-closed em act-readers/policyIdsByRole (PR #147).",
+      "funcionalidadesDesenvolvidas": "Onda 2C.1-A homologada em DEV (Core 251e698, revisao 00255-fah, 42/42 MATCH, restaurada para LEGACY/ABSENT_404). Ondas 2C.1-B (DRAFT PR #150, motor v14 + PERM-02 em emulador real) e 2C.1-C (catalogo colegiado PERM-13, travas PERM-01/PERM-18, matriz PERM-01..22, simulacao PERM-06, pacote cadastral DEV Decisao 14) em desenvolvimento local/DRAFT PR sem merge, deploy ou ativacao em DEV/PROD.",
       "dependencies": [
         "CAMP-07"
       ],
@@ -623,10 +623,10 @@
       ],
       "testesExistentes": "verify-deliverables.cjs (Etapa 1); Onda 2C.1-A: unitários Node 22, 9 suítes combinadas em emulador real Firestore/Auth/Storage + Chromium pareado, capacity harness 99/99, índice canônico 69 e CI verify/verify-governance (PR #146 e PR #147)",
       "deploymentAndEnablement": {
-        "dev": "IN_DEVELOPMENT",
+        "dev": "DEV_VALIDATED",
         "prod": "PLANNED",
         "enabledInProd": false,
-        "note": "Onda 2C.1-A em código sob LEGACY default; sem ativação SECTORAL em DEV/PROD nem delegações live"
+        "note": "2C.1-A COMPARE homologada e restaurada para LEGACY em DEV (00255-fah). 2C.1-B e 2C.1-C apenas em DRAFT PR/emulador; SECTORAL e OP-085 permanecem inativos."
       },
       "conflitos": "Sobreposição com CAMP-11 em 211/213/108/189/66 e OP-085 substituição VP; teto policyIds 14/16.",
       "reuseStrategy": "PRESERVE_ACTIVE",
@@ -662,9 +662,10 @@
         "Relatorio:PENDENCIAS-MATERIAIS-DECISAO-ETAPA-2BCD-GEAPA.md",
         "Core PR #146",
         "Core PR #147",
-        "Relatorio:RELATORIO-ONDA-2C1A-PERMISSOES-DIRETORIO.md"
+        "Relatorio:RELATORIO-ONDA-2C1A-PERMISSOES-DIRETORIO.md",
+        "Core DRAFT PR #150"
       ],
-      "lastVerifiedAt": "2026-12-27",
+      "lastVerifiedAt": "2026-12-28",
       "verificationSource": "DIRECT_VERIFICATION"
     },
     {
@@ -5156,6 +5157,336 @@
       "lastVerifiedAt": "2026-12-18",
       "verificationSource": "DIRECT_VERIFICATION",
       "provenance": "Campanha GEAPA-PORTAL-SETTINGS-V1 (CAMP-15, PR #109 integrado em 2026-12-18)"
+    },
+    {
+      "id": "PERM-01",
+      "tema": "Comunicação: delegação de rascunhos sem publicação (ref. D-03, D-05)",
+      "status": "APPROVED",
+      "owner": "CAMP-08 / Governança de Permissões",
+      "resumo": "Diretor de Comunicação aprova a versão a publicar; assessor não publica, altera visibilidade nem identidade oficial; edição após aprovação exige nova aprovação. (Decisão confirmada para desenvolvimento em 27/12/2026; não substitui ato da Diretoria, norma, investidura ou concessão real.)",
+      "evidence": [
+        "CAMP-08 Ondas 2C.1-B a 2C.4",
+        "Core DRAFT PR #150",
+        "members/124_member_permissions_catalog_audit.gs"
+      ],
+      "lastVerifiedAt": "2026-12-28",
+      "verificationSource": "DIRECT_VERIFICATION",
+      "provenance": "Confirmação de desenvolvimento CAMP-08 (27/12/2026)"
+    },
+    {
+      "id": "PERM-02",
+      "tema": "Administração: atribuição de minuta de ata comum determinada (ref. D-03)",
+      "status": "APPROVED",
+      "owner": "CAMP-08 / Governança de Permissões",
+      "resumo": "Restrito à reunião e minuta atribuída (access=BOARD); exclui atas restritas, demais atas, manifestações, assinatura e arquivamento; classificação restrita encerra acesso. (Decisão confirmada para desenvolvimento em 27/12/2026; não substitui ato da Diretoria, norma, investidura ou concessão real.)",
+      "evidence": [
+        "CAMP-08 Ondas 2C.1-B a 2C.4",
+        "Core DRAFT PR #150",
+        "members/124_member_permissions_catalog_audit.gs"
+      ],
+      "lastVerifiedAt": "2026-12-28",
+      "verificationSource": "DIRECT_VERIFICATION",
+      "provenance": "Confirmação de desenvolvimento CAMP-08 (27/12/2026)"
+    },
+    {
+      "id": "PERM-03",
+      "tema": "Extensão: delegação de agenda, preparação e logística (ref. D-03)",
+      "status": "APPROVED",
+      "owner": "CAMP-08 / Governança de Permissões",
+      "resumo": "Não concede chamada, correção, reabertura, exceção ou retificação; chamada segue PERM-17. (Decisão confirmada para desenvolvimento em 27/12/2026; não substitui ato da Diretoria, norma, investidura ou concessão real.)",
+      "evidence": [
+        "CAMP-08 Ondas 2C.1-B a 2C.4",
+        "Core DRAFT PR #150",
+        "members/124_member_permissions_catalog_audit.gs"
+      ],
+      "lastVerifiedAt": "2026-12-28",
+      "verificationSource": "DIRECT_VERIFICATION",
+      "provenance": "Confirmação de desenvolvimento CAMP-08 (27/12/2026)"
+    },
+    {
+      "id": "PERM-04",
+      "tema": "Administração de área e intervenção presidencial justificada (ref. D-12)",
+      "status": "APPROVED",
+      "owner": "CAMP-08 / Governança de Permissões",
+      "resumo": "Diretor administra sua área; Presidência pode intervir com justificativa, fundamento, autoria, área, destinatário, escopo e prazo sem criar poder geral permanente. (Decisão confirmada para desenvolvimento em 27/12/2026; não substitui ato da Diretoria, norma, investidura ou concessão real.)",
+      "evidence": [
+        "CAMP-08 Ondas 2C.1-B a 2C.4",
+        "Core DRAFT PR #150",
+        "members/124_member_permissions_catalog_audit.gs"
+      ],
+      "lastVerifiedAt": "2026-12-28",
+      "verificationSource": "DIRECT_VERIFICATION",
+      "provenance": "Confirmação de desenvolvimento CAMP-08 (27/12/2026)"
+    },
+    {
+      "id": "PERM-05",
+      "tema": "Elegibilidade de assessores ingressantes e efetivos (ref. D-13)",
+      "status": "APPROVED",
+      "owner": "CAMP-08 / Governança de Permissões",
+      "resumo": "Mesmas delegações operacionais delimitadas com vínculo e função válidos; não transfere voto, elegibilidade diretiva ou poderes reservados. (Decisão confirmada para desenvolvimento em 27/12/2026; não substitui ato da Diretoria, norma, investidura ou concessão real.)",
+      "evidence": [
+        "CAMP-08 Ondas 2C.1-B a 2C.4",
+        "Core DRAFT PR #150",
+        "members/124_member_permissions_catalog_audit.gs"
+      ],
+      "lastVerifiedAt": "2026-12-28",
+      "verificationSource": "DIRECT_VERIFICATION",
+      "provenance": "Confirmação de desenvolvimento CAMP-08 (27/12/2026)"
+    },
+    {
+      "id": "PERM-06",
+      "tema": "Substituição gradual de listas nominais actorUids por funções e v14 (ref. D-14, D-16)",
+      "status": "APPROVED",
+      "owner": "CAMP-08 / Governança de Permissões",
+      "resumo": "Preserva controles técnicos de ambiente/teste/admissão; compara por operação e prevê reversão. (Decisão confirmada para desenvolvimento em 27/12/2026; não substitui ato da Diretoria, norma, investidura ou concessão real.)",
+      "evidence": [
+        "CAMP-08 Ondas 2C.1-B a 2C.4",
+        "Core DRAFT PR #150",
+        "members/124_member_permissions_catalog_audit.gs"
+      ],
+      "lastVerifiedAt": "2026-12-28",
+      "verificationSource": "DIRECT_VERIFICATION",
+      "provenance": "Confirmação de desenvolvimento CAMP-08 (27/12/2026)"
+    },
+    {
+      "id": "PERM-07",
+      "tema": "RH: delegações operacionais com dados mínimos (ref. D-02, D-03)",
+      "status": "APPROVED",
+      "owner": "CAMP-08 / Governança de Permissões",
+      "resumo": "Pré-cadastros, seleção, integração, chamada ordinária, relatórios de frequência e minutas de avisos; proíbe ficha privada, RGA, CPF, comprovantes, penalidades, desligamento, justificativas, matrícula e efetivação. (Decisão confirmada para desenvolvimento em 27/12/2026; não substitui ato da Diretoria, norma, investidura ou concessão real.)",
+      "evidence": [
+        "CAMP-08 Ondas 2C.1-B a 2C.4",
+        "Core DRAFT PR #150",
+        "members/124_member_permissions_catalog_audit.gs"
+      ],
+      "lastVerifiedAt": "2026-12-28",
+      "verificationSource": "DIRECT_VERIFICATION",
+      "provenance": "Confirmação de desenvolvimento CAMP-08 (27/12/2026)"
+    },
+    {
+      "id": "PERM-08",
+      "tema": "Finanças: delegação operacional sem poderes decisórios (ref. D-01, D-03)",
+      "status": "APPROVED",
+      "owner": "CAMP-08 / Governança de Permissões",
+      "resumo": "Orçamentos, preparação, organização limitada de comprovantes, prestação de contas e relatórios; proíbe aprovação de despesa, pagamento, aprovação de contas e alteração bancária (contrato e testes). (Decisão confirmada para desenvolvimento em 27/12/2026; não substitui ato da Diretoria, norma, investidura ou concessão real.)",
+      "evidence": [
+        "CAMP-08 Ondas 2C.1-B a 2C.4",
+        "Core DRAFT PR #150",
+        "members/124_member_permissions_catalog_audit.gs"
+      ],
+      "lastVerifiedAt": "2026-12-28",
+      "verificationSource": "DIRECT_VERIFICATION",
+      "provenance": "Confirmação de desenvolvimento CAMP-08 (27/12/2026)"
+    },
+    {
+      "id": "PERM-09",
+      "tema": "Assessoria compartilhada da Presidência (ref. D-11)",
+      "status": "APPROVED",
+      "owner": "CAMP-08 / Governança de Permissões",
+      "resumo": "Apoia Presidente e Vice; Presidente designa/delega, Vice distribui tarefas já autorizadas; sem representação formal, voto, nomeação, destituição ou aprovação presidencial. (Decisão confirmada para desenvolvimento em 27/12/2026; não substitui ato da Diretoria, norma, investidura ou concessão real.)",
+      "evidence": [
+        "CAMP-08 Ondas 2C.1-B a 2C.4",
+        "Core DRAFT PR #150",
+        "members/124_member_permissions_catalog_audit.gs"
+      ],
+      "lastVerifiedAt": "2026-12-28",
+      "verificationSource": "DIRECT_VERIFICATION",
+      "provenance": "Confirmação de desenvolvimento CAMP-08 (27/12/2026)"
+    },
+    {
+      "id": "PERM-10",
+      "tema": "Diretoria temporária definida pelo ato de criação (ref. D-11)",
+      "status": "APPROVED",
+      "owner": "CAMP-08 / Governança de Permissões",
+      "resumo": "Exige autorização expressa para assessores e subconjunto delegável; encerra delegações ao término do cargo. (Decisão confirmada para desenvolvimento em 27/12/2026; não substitui ato da Diretoria, norma, investidura ou concessão real.)",
+      "evidence": [
+        "CAMP-08 Ondas 2C.1-B a 2C.4",
+        "Core DRAFT PR #150",
+        "members/124_member_permissions_catalog_audit.gs"
+      ],
+      "lastVerifiedAt": "2026-12-28",
+      "verificationSource": "DIRECT_VERIFICATION",
+      "provenance": "Confirmação de desenvolvimento CAMP-08 (27/12/2026)"
+    },
+    {
+      "id": "PERM-11",
+      "tema": "Separação das origens de acesso (ref. D-02, D-15)",
+      "status": "APPROVED",
+      "owner": "CAMP-08 / Governança de Permissões",
+      "resumo": "Separa SELF, função automática, concessão adicional, delegação e reservadas; perda de uma origem preserva as demais válidas. (Decisão confirmada para desenvolvimento em 27/12/2026; não substitui ato da Diretoria, norma, investidura ou concessão real.)",
+      "evidence": [
+        "CAMP-08 Ondas 2C.1-B a 2C.4",
+        "Core DRAFT PR #150",
+        "members/124_member_permissions_catalog_audit.gs"
+      ],
+      "lastVerifiedAt": "2026-12-28",
+      "verificationSource": "DIRECT_VERIFICATION",
+      "provenance": "Confirmação de desenvolvimento CAMP-08 (27/12/2026)"
+    },
+    {
+      "id": "PERM-12",
+      "tema": "Autoridade por papel e anti-autoconcessão (ref. D-10, D-12)",
+      "status": "APPROVED",
+      "owner": "CAMP-08 / Governança de Permissões",
+      "resumo": "Presidente/Vice consultam; Vice só exerce poderes presidenciais em substituição formal ou vacância; proíbe autoconcessão/autoaprovação mesmo em acúmulo. (Decisão confirmada para desenvolvimento em 27/12/2026; não substitui ato da Diretoria, norma, investidura ou concessão real.)",
+      "evidence": [
+        "CAMP-08 Ondas 2C.1-B a 2C.4",
+        "Core DRAFT PR #150",
+        "members/124_member_permissions_catalog_audit.gs"
+      ],
+      "lastVerifiedAt": "2026-12-28",
+      "verificationSource": "DIRECT_VERIFICATION",
+      "provenance": "Confirmação de desenvolvimento CAMP-08 (27/12/2026)"
+    },
+    {
+      "id": "PERM-13",
+      "tema": "Alteração colegiada versionada do catálogo permanente (ref. D-15)",
+      "status": "APPROVED",
+      "owner": "CAMP-08 / Governança de Permissões",
+      "resumo": "Versão, autoria, fundamento, ato, vigência, prévia de impacto e reversão rastreável sem reativar delegações vencidas; proposta administrativa não vigora sozinha. (Decisão confirmada para desenvolvimento em 27/12/2026; não substitui ato da Diretoria, norma, investidura ou concessão real.)",
+      "evidence": [
+        "CAMP-08 Ondas 2C.1-B a 2C.4",
+        "Core DRAFT PR #150",
+        "members/124_member_permissions_catalog_audit.gs"
+      ],
+      "lastVerifiedAt": "2026-12-28",
+      "verificationSource": "DIRECT_VERIFICATION",
+      "provenance": "Confirmação de desenvolvimento CAMP-08 (27/12/2026)"
+    },
+    {
+      "id": "PERM-14",
+      "tema": "Modos de término verificável e uso único atômico (ref. D-03, D-14)",
+      "status": "APPROVED",
+      "owner": "CAMP-08 / Governança de Permissões",
+      "resumo": "Data, ciclo, projeto, evento, substituição, função, documento ou uso único; aplica menor limite; consumo atômico com repetição segura. (Decisão confirmada para desenvolvimento em 27/12/2026; não substitui ato da Diretoria, norma, investidura ou concessão real.)",
+      "evidence": [
+        "CAMP-08 Ondas 2C.1-B a 2C.4",
+        "Core DRAFT PR #150",
+        "members/124_member_permissions_catalog_audit.gs"
+      ],
+      "lastVerifiedAt": "2026-12-28",
+      "verificationSource": "DIRECT_VERIFICATION",
+      "provenance": "Confirmação de desenvolvimento CAMP-08 (27/12/2026)"
+    },
+    {
+      "id": "PERM-15",
+      "tema": "Limite de subdelegação (ref. D-12)",
+      "status": "APPROVED",
+      "owner": "CAMP-08 / Governança de Permissões",
+      "resumo": "Assessores nunca repassam; diretor só repassa adicional expressamente subdelegável, máx. 1 nível, sem ciclos; perda/suspensão da origem derruba derivados. (Decisão confirmada para desenvolvimento em 27/12/2026; não substitui ato da Diretoria, norma, investidura ou concessão real.)",
+      "evidence": [
+        "CAMP-08 Ondas 2C.1-B a 2C.4",
+        "Core DRAFT PR #150",
+        "members/124_member_permissions_catalog_audit.gs"
+      ],
+      "lastVerifiedAt": "2026-12-28",
+      "verificationSource": "DIRECT_VERIFICATION",
+      "provenance": "Confirmação de desenvolvimento CAMP-08 (27/12/2026)"
+    },
+    {
+      "id": "PERM-16",
+      "tema": "Suspensão, restabelecimento e revogação sem destituição automática (ref. D-14)",
+      "status": "APPROVED",
+      "owner": "CAMP-08 / Governança de Permissões",
+      "resumo": "Justificativa, efeito e condições de retorno; restabelecer exige verificação integral; recusa revogada ou expirada. (Decisão confirmada para desenvolvimento em 27/12/2026; não substitui ato da Diretoria, norma, investidura ou concessão real.)",
+      "evidence": [
+        "CAMP-08 Ondas 2C.1-B a 2C.4",
+        "Core DRAFT PR #150",
+        "members/124_member_permissions_catalog_audit.gs"
+      ],
+      "lastVerifiedAt": "2026-12-28",
+      "verificationSource": "DIRECT_VERIFICATION",
+      "provenance": "Confirmação de desenvolvimento CAMP-08 (27/12/2026)"
+    },
+    {
+      "id": "PERM-17",
+      "tema": "Separação de chamada, correção, reabertura e exceção (ref. D-06, D-07)",
+      "status": "APPROVED",
+      "owner": "CAMP-08 / Governança de Permissões",
+      "resumo": "RH ou responsável faz chamada ordinária; assessor precisa de delegação específica do RH; sem ativar minuta NC 01/2025 nem automatizar penalidade. (Decisão confirmada para desenvolvimento em 27/12/2026; não substitui ato da Diretoria, norma, investidura ou concessão real.)",
+      "evidence": [
+        "CAMP-08 Ondas 2C.1-B a 2C.4",
+        "Core DRAFT PR #150",
+        "members/124_member_permissions_catalog_audit.gs"
+      ],
+      "lastVerifiedAt": "2026-12-28",
+      "verificationSource": "DIRECT_VERIFICATION",
+      "provenance": "Confirmação de desenvolvimento CAMP-08 (27/12/2026)"
+    },
+    {
+      "id": "PERM-18",
+      "tema": "Vinculação de contas como competência institucional de Administração (ref. D-16)",
+      "status": "APPROVED",
+      "owner": "CAMP-08 / Governança de Permissões",
+      "resumo": "Não delegável; própria conta exige outro executor + participação registrada da Presidência; preserva nominal v13 até migração validada. (Decisão confirmada para desenvolvimento em 27/12/2026; não substitui ato da Diretoria, norma, investidura ou concessão real.)",
+      "evidence": [
+        "CAMP-08 Ondas 2C.1-B a 2C.4",
+        "Core DRAFT PR #150",
+        "members/124_member_permissions_catalog_audit.gs"
+      ],
+      "lastVerifiedAt": "2026-12-28",
+      "verificationSource": "DIRECT_VERIFICATION",
+      "provenance": "Confirmação de desenvolvimento CAMP-08 (27/12/2026)"
+    },
+    {
+      "id": "PERM-19",
+      "tema": "Etapas separadas do fluxo de ingresso (ref. D-09)",
+      "status": "APPROVED",
+      "owner": "CAMP-08 / Governança de Permissões",
+      "resumo": "Pré-cadastro, conferência RH, aprovação Presidência, convite e ativação pelo sistema; conferência cadastral não substitui prova de matrícula regular. (Decisão confirmada para desenvolvimento em 27/12/2026; não substitui ato da Diretoria, norma, investidura ou concessão real.)",
+      "evidence": [
+        "CAMP-08 Ondas 2C.1-B a 2C.4",
+        "Core DRAFT PR #150",
+        "members/124_member_permissions_catalog_audit.gs"
+      ],
+      "lastVerifiedAt": "2026-12-28",
+      "verificationSource": "DIRECT_VERIFICATION",
+      "provenance": "Confirmação de desenvolvimento CAMP-08 (27/12/2026)"
+    },
+    {
+      "id": "PERM-20",
+      "tema": "Regularização extraordinária de apresentações (ref. D-08)",
+      "status": "APPROVED",
+      "owner": "CAMP-08 / Governança de Permissões",
+      "resumo": "Administração executa com justificativa e histórico preservando segregação; não amplia para frequência ou eixos. (Decisão confirmada para desenvolvimento em 27/12/2026; não substitui ato da Diretoria, norma, investidura ou concessão real.)",
+      "evidence": [
+        "CAMP-08 Ondas 2C.1-B a 2C.4",
+        "Core DRAFT PR #150",
+        "members/124_member_permissions_catalog_audit.gs"
+      ],
+      "lastVerifiedAt": "2026-12-28",
+      "verificationSource": "DIRECT_VERIFICATION",
+      "provenance": "Confirmação de desenvolvimento CAMP-08 (27/12/2026)"
+    },
+    {
+      "id": "PERM-21",
+      "tema": "Janela de 15 dias na transição de assessorias (ref. D-11)",
+      "status": "APPROVED",
+      "owner": "CAMP-08 / Governança de Permissões",
+      "resumo": "America/Cuiaba; saída elimina delegações imediatamente; confirmação preserva apenas vínculo; sem sucessor mostra Aguardando responsável; não reinicia prazo. (Decisão confirmada para desenvolvimento em 27/12/2026; não substitui ato da Diretoria, norma, investidura ou concessão real.)",
+      "evidence": [
+        "CAMP-08 Ondas 2C.1-B a 2C.4",
+        "Core DRAFT PR #150",
+        "members/124_member_permissions_catalog_audit.gs"
+      ],
+      "lastVerifiedAt": "2026-12-28",
+      "verificationSource": "DIRECT_VERIFICATION",
+      "provenance": "Confirmação de desenvolvimento CAMP-08 (27/12/2026)"
+    },
+    {
+      "id": "PERM-22",
+      "tema": "Configurações -> Minhas permissões e solicitações (ref. D-03, D-14)",
+      "status": "APPROVED",
+      "owner": "CAMP-08 / Governança de Permissões",
+      "resumo": "Exibe acessos próprios, origem, prazo e pedidos; pedido contextual não concede acesso nem expõe poderes reservados ou dados alheios. (Decisão confirmada para desenvolvimento em 27/12/2026; não substitui ato da Diretoria, norma, investidura ou concessão real.)",
+      "evidence": [
+        "CAMP-08 Ondas 2C.1-B a 2C.4",
+        "Core DRAFT PR #150",
+        "members/124_member_permissions_catalog_audit.gs"
+      ],
+      "lastVerifiedAt": "2026-12-28",
+      "verificationSource": "DIRECT_VERIFICATION",
+      "provenance": "Confirmação de desenvolvimento CAMP-08 (27/12/2026)"
     }
   ],
   "baselines": [

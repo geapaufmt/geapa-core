@@ -15,7 +15,8 @@ function f4EditorialCommands_(){
  const C=f4Core_(),F=f4Firestore_(),N=f4MemberAuthzContracts_().need,P=f4Projections_(),A=f4Public_(),T=f4TransactionPlans_(),PM=f4InstitutionalParameters_();
  const CONTROL='editorialControl/current',TYPE='editorial.public.manage',CAP='PUBLIC_CONTENT_MANAGE';
  const PAGE_IDS=['home','about'],SECTION_TYPES=['TEXT','HERO','CTA','IMAGE_TEXT','DOCUMENT_LIST'];
- const ACTIONS=['PAGE_SAVE_DRAFT','PAGE_PUBLISH','PAGE_UNPUBLISH','TIMELINE_SAVE_DRAFT','TIMELINE_PUBLISH','TIMELINE_UNPUBLISH','TIMELINE_REORDER','MEDIA_UPLOAD_PREPARE','MEDIA_ARCHIVE'];
+ const ACTIONS=['PAGE_SAVE_DRAFT','PAGE_APPROVE_DRAFT','PAGE_PUBLISH','PAGE_UNPUBLISH','TIMELINE_SAVE_DRAFT','TIMELINE_APPROVE_DRAFT','TIMELINE_PUBLISH','TIMELINE_UNPUBLISH','TIMELINE_REORDER','MEDIA_UPLOAD_PREPARE','MEDIA_ARCHIVE'];
+ const ADVISOR_BLOCKED_ACTIONS=new Set(['PAGE_PUBLISH','PAGE_UNPUBLISH','PAGE_APPROVE_DRAFT','TIMELINE_PUBLISH','TIMELINE_UNPUBLISH','TIMELINE_APPROVE_DRAFT','TIMELINE_REORDER','MEDIA_ARCHIVE']);
  const ALLOWED_MEDIA_MIMES=['image/jpeg','image/png','image/webp'];
  const hash=v=>C.hash(F.encode(v)),hex=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
  const mediaIdOk=v=>typeof v==='string'&&/^edm_[a-f0-9]{28}$/.test(v);
@@ -27,16 +28,61 @@ function f4EditorialCommands_(){
  const publicMediaUrl=(projectId,id)=>'https://firebasestorage.googleapis.com/v0/b/'+bucketOf(projectId)+'/o/'+encodeURIComponent('public-editorial/'+envTagOf(projectId)+'/'+id)+'?alt=media';
  const tsMillis=v=>v==null?null:typeof v==='number'?v:typeof v?.toMillis==='function'?v.toMillis():Number.isFinite(Date.parse(String(v)))?Date.parse(String(v)):null;
 
- function control(get,config,identity,now,admit,resourcePath,inspection=false){
+ function resolveDelegatedEditorialGrant(get,actor,targetRes,now){
+  const pid=actor.binding?.idPessoa;
+  if(!pid||!targetRes)return null;
+  const idx=get('memberExplicitGrantIndexes/'+pid);
+  if(!idx||!Array.isArray(idx.grantIds)||idx.grantIds.length===0)return null;
+  const G=f4MemberGrantDelegationInterface_();
+  let lastReason=null;
+  for(const gid of idx.grantIds){
+   const g=get('memberExplicitGrants/'+gid);
+   if(!g||g.schemaVersion!==G.SCHEMA_V14)continue;
+   if(!Array.isArray(g.capabilities)||!g.capabilities.includes('PUBLIC_CONTENT_DRAFT_EDIT'))continue;
+   const resList=g.targets?.allowedResources||[];
+   if(!resList.includes(targetRes))continue;
+   if(g.granteeUid!==actor.binding.uid||g.granteePersonId!==pid||g.granteeBindingVersion!==actor.binding.bindingVersion||g.granteeSubjectEpoch!==actor.subject.authzEpoch){lastReason='GRANT_REVOKED';continue;}
+   let ev;
+   try{ev=G.evaluateEffectiveDelegation(get,g,now,{capability:'PUBLIC_CONTENT_DRAFT_EDIT',resource:targetRes,action:'SAVE_DRAFT',requireServerIdentity:true});}
+   catch(e){lastReason=e.code||'AUTHORIZATION_DENIED';continue;}
+   if(ev.authorized===true)return {grant:g,eval:ev,targetRes};
+   lastReason=ev.reason||'AUTHORIZATION_DENIED';
+  }
+  if(lastReason){const err=new Error(lastReason);err.code=lastReason;throw err;}
+  return null;
+ }
+
+ function control(get,config,identity,now,admit,resourcePath,inspection=false,action=null,targetRes=null){
   C.destination(config);const c=get(CONTROL),actual=f4CommandExecutorId_();
   const expected=inspection&&actual==='CANONICAL_READ_ONLY'?(f4ExecutionEnvironment_().production?'CF_GEN2_PROD_V1':'CF_GEN2_DEV_EDIT_V1'):actual;
-  N(c?.schemaVersion==='editorial-control-v1'&&c.projectId===config.projectId&&c.executor===expected&&c.commandType===TYPE&&C.rev(c.revision)&&c.revision>0&&C.rev(c.epoch)&&c.epoch>0&&Array.isArray(c.actorUids)&&c.actorUids.length>0&&c.actorUids.length<=32&&c.actorUids.includes(identity.uid),'ACCESS_REVOKED');
+  const inActors=Array.isArray(c?.actorUids)&&c.actorUids.length>0&&c.actorUids.length<=32&&c.actorUids.includes(identity.uid);
+  const delegatedEligible=Boolean(c?.delegatedGrantsEnabled===true&&['PAGE_SAVE_DRAFT','TIMELINE_SAVE_DRAFT'].includes(action)&&targetRes);
+  N(c?.schemaVersion==='editorial-control-v1'&&c.projectId===config.projectId&&c.executor===expected&&c.commandType===TYPE&&C.rev(c.revision)&&c.revision>0&&C.rev(c.epoch)&&c.epoch>0&&(inActors||delegatedEligible),'ACCESS_REVOKED');
   N(c.rateLimit?.windowMs===3600000&&Number.isInteger(c.rateLimit.maxAdmissions)&&c.rateLimit.maxAdmissions>0&&c.rateLimit.maxAdmissions<=120,'ACCESS_REVOKED');
   if(admit)N(c.enabled===true&&f4ServiceAvailability_().live(c,now),'PILOT_DISABLED');
-  const auth=f4InstitutionalPolicies_(get,identity,now,c.policyIds,CAP,resourcePath);
-  if(resourcePath==='canonicalEditorial/timeline')N(auth.mask.includes('timeline'),'AUTHORIZATION_DENIED');
-  else N(auth.mask.includes('pages'),'AUTHORIZATION_DENIED');
-  return {c,auth};
+  if(inActors){
+   try{
+    const auth=f4InstitutionalPolicies_(get,identity,now,c.policyIds,CAP,resourcePath);
+    if(resourcePath==='canonicalEditorial/timeline')N(auth.mask.includes('timeline'),'AUTHORIZATION_DENIED');
+    else N(auth.mask.includes('pages'),'AUTHORIZATION_DENIED');
+    // PERM-01: Block legacy advisor policies (e.g. ASSESSOR_COMUNICACAO_1/2) from publishing/approving when enabled.
+    if(c.blockAdvisorDirectPublish===true&&ADVISOR_BLOCKED_ACTIONS.has(action)){
+     const hasDirectorRole=(auth.actor?.derived?.currentFunctions||[]).some(f=>f.group==='DIRETORIA');
+     const onlyAdvisorPolicy=auth.policies.length>0&&auth.policies.every(p=>p.actorSelector?.group==='ASSESSORIA');
+     if(!hasDirectorRole&&onlyAdvisorPolicy)N(false,'AUTHORIZATION_DENIED');
+    }
+    return {c,auth};
+   }catch(e){
+    if(!(delegatedEligible&&['AUTHORIZATION_DENIED','M13_AUTHZ_DENIED'].includes(e.code)))throw e;
+   }
+  }
+  if(delegatedEligible){
+   const actor=f4MemberAuthz_().identify(get,identity.uid,now);
+   const dg=resolveDelegatedEditorialGrant(get,actor,targetRes,now);
+   N(dg,'RESOURCE_NOT_ASSIGNED');
+   return {c,auth:{actor,policies:[],mask:[resourcePath==='canonicalEditorial/timeline'?'timeline':'pages'],validUntil:Math.min(identity.expiresAt,now+60000,dg.eval.expiresAt),delegatedEditorialGrant:dg}};
+  }
+  N(false,'AUTHORIZATION_DENIED');
  }
 
  function controlAnyEditorial(get,config,identity,now,admit=true,inspection=false){
@@ -223,11 +269,12 @@ function f4EditorialCommands_(){
 
   const isTimeline=input.action.startsWith('TIMELINE_');
   const resourcePath=isTimeline?'canonicalEditorial/timeline':'canonicalEditorial/pages';
-  const {c,auth}=control(get,o.config,o.identity,now,true,resourcePath);
+  const targetRes=!isTimeline&&PAGE_IDS.includes(input.pageId)?('canonicalEditorial/'+input.pageId):(isTimeline&&input.itemId?('canonicalEditorial/timeline_'+input.itemId):null);
+  const {c,auth}=control(get,o.config,o.identity,now,true,resourcePath,false,input.action,targetRes);
   const validUntil=Math.min(auth.validUntil,f4ServiceAvailability_().bound(c,now+60000));
 
   if(!isTimeline){
-   C.exact(input,['action','pageId','expectedRevision',...(input.action==='PAGE_SAVE_DRAFT'?['content']:[])]);
+   C.exact(input,['action','pageId','expectedRevision',...(input.action==='PAGE_SAVE_DRAFT'?['content']:input.action==='PAGE_APPROVE_DRAFT'?['expectedDraftSourceHash']:[])]);
    N(PAGE_IDS.includes(input.pageId)&&C.rev(input.expectedRevision),'COMMAND_PAYLOAD_INVALID');
    const doc=validatePageCanonical(get(pagePath(input.pageId)),input.pageId);
    N(doc.revision===input.expectedRevision,'REVISION_CONFLICT');
@@ -236,7 +283,16 @@ function f4EditorialCommands_(){
     draft=sanitizePageDraft(input.pageId,input.content);
     ensureActiveMediaRefs(get,collectMediaIdsFromSections(draft.sections));
     summary='Rascunho da página '+input.pageId+' salvo ('+draft.sections.length+' blocos).';
+   }else if(input.action==='PAGE_APPROVE_DRAFT'){
+    N(!auth.delegatedEditorialGrant,'AUTHORIZATION_DENIED');
+    N((auth.actor?.derived?.currentFunctions||[]).some(f=>f.roleKey==='DIRETOR_COMUNICACAO'),'AUTHORIZATION_DENIED');
+    N(doc.hasDraft&&doc.draft&&doc.draft.sourceHash===input.expectedDraftSourceHash,'REVISION_CONFLICT');
+    summary='Aprovação da versão do rascunho da página '+input.pageId+' para publicação.';
    }else if(input.action==='PAGE_PUBLISH'){
+    N(!auth.delegatedEditorialGrant,'AUTHORIZATION_DENIED');
+    if(c.requireDraftApprovalForDelegated===true&&doc.draftEditedByDelegated===true){
+     N(doc.draftApproval&&doc.draftApproval.draftSourceHash===doc.draft?.sourceHash&&doc.draftApproval.approvedByRole==='DIRETOR_COMUNICACAO','PROCEDURE_NOT_APPROVED');
+    }
     const candidate=doc.draft||doc.publishedSnapshot;
     const rawPub=candidate&&Array.isArray(candidate.sections)?candidate.sections.filter(s=>s.published===true):[];
     N(candidate&&rawPub.length>0,'DOMAIN_STATE_INVALID');
@@ -248,10 +304,11 @@ function f4EditorialCommands_(){
     P.publicPages({sourceRevision:nextRev,data:pubData});
     summary='Publicação da página '+input.pageId+' para revisão '+nextRev+'.';
    }else{
+    N(!auth.delegatedEditorialGrant,'AUTHORIZATION_DENIED');
     N(doc.published===true,'DOMAIN_STATE_INVALID');
     summary='Despublicação da página '+input.pageId+'.';
    }
-   return {action:input.action,targetId:input.pageId,resourcePath,beforeRevision:doc.revision,afterRevision:doc.revision+1,summary,draft,documentHash:hash({control:{revision:c.revision,epoch:c.epoch},doc}),epoch:c.epoch,controlRevision:c.revision,validUntil,publicUpdate:input.action!=='PAGE_SAVE_DRAFT'};
+   return {action:input.action,targetId:input.pageId,resourcePath,beforeRevision:doc.revision,afterRevision:doc.revision+1,summary,draft,documentHash:hash({control:{revision:c.revision,epoch:c.epoch},doc}),epoch:c.epoch,controlRevision:c.revision,validUntil,publicUpdate:!['PAGE_SAVE_DRAFT','PAGE_APPROVE_DRAFT'].includes(input.action)};
   }
 
   const idx=validateTimelineIndex(get(timelineIndexPath));
@@ -388,7 +445,7 @@ function f4EditorialCommands_(){
   const {digest:given,...semantic}=r;N(given===digest(o.config,o.identity.uid,semantic),'OPERATION_CONFLICT');
   const get=p=>tx.get(p).data(),now=o.clock();
   if(get('editorialReceipts/'+r.operationId))return status(tx,o,{operationId:r.operationId,digest:r.digest});
-  const q=preview(tx,o,r.input,r.operationId),{c,auth}=control(get,o.config,o.identity,now,true,q.resourcePath);
+  const q=preview(tx,o,r.input,r.operationId),targetRes=q.resourcePath==='canonicalEditorial/pages'&&PAGE_IDS.includes(r.input.pageId)?('canonicalEditorial/'+r.input.pageId):(q.resourcePath==='canonicalEditorial/timeline'&&r.input.itemId?('canonicalEditorial/timeline_'+r.input.itemId):null),{c,auth}=control(get,o.config,o.identity,now,true,q.resourcePath,false,r.input.action,targetRes);
   N(q.documentHash===r.documentHash&&c.epoch===r.epoch&&c.revision===r.controlRevision,'REVISION_CONFLICT');
   N(Number.isSafeInteger(r.validUntil)&&now<r.validUntil&&r.validUntil<=now+60000,'ACCESS_REVOKED');
   for(const prefix of ['commandExecutorOwners','commandRequests','commandReceipts','commandLedger','editorialAudit'])N(!get(prefix+'/'+r.operationId),'OPERATION_CONFLICT');
@@ -426,9 +483,14 @@ function f4EditorialCommands_(){
    let nextDoc,afterDraftIds=beforeDraftIds,afterPubIds=beforePubIds;
    if(q.action==='PAGE_SAVE_DRAFT'){
     const draftObj={...q.draft,sourceHash:hash(q.draft),updatedAt:now,updatedByPersonId:actorPersonId};
-    nextDoc={schemaVersion:'canonical-editorial-page-v1',id:q.targetId,revision:nextRev,draftRevision:nextRev,publishedRevision:old.publishedRevision||0,hasDraft:true,published:old.published===true,draft:draftObj,publishedSnapshot:old.publishedSnapshot||null,updatedAt:now,updatedByPersonId:actorPersonId};
+    // PERM-01: Any edit after approval invalidates prior draftApproval, requiring fresh approval by DIRETOR_COMUNICACAO.
+    nextDoc={schemaVersion:'canonical-editorial-page-v1',id:q.targetId,revision:nextRev,draftRevision:nextRev,publishedRevision:old.publishedRevision||0,hasDraft:true,published:old.published===true,draft:draftObj,draftApproval:null,draftEditedByDelegated:Boolean(auth.delegatedEditorialGrant||old.draftEditedByDelegated),publishedSnapshot:old.publishedSnapshot||null,updatedAt:now,updatedByPersonId:actorPersonId};
     afterDraftIds=collectMediaIdsFromSections(draftObj.sections);
     resultPublished=nextDoc.published;resultHasDraft=true;snapshotForHistory=draftObj;
+   }else if(q.action==='PAGE_APPROVE_DRAFT'){
+    const approval={draftSourceHash:old.draft.sourceHash,approvedByPersonId:actorPersonId,approvedByRole:'DIRETOR_COMUNICACAO',approvedAt:now,operationId:r.operationId};
+    nextDoc={...old,revision:nextRev,draftApproval:approval,updatedAt:now,updatedByPersonId:actorPersonId};
+    resultPublished=old.published===true;resultHasDraft=true;snapshotForHistory={draftApproval:approval};
    }else if(q.action==='PAGE_PUBLISH'){
     const base=old.draft||old.publishedSnapshot;
     const rawPub=base.sections.filter(s=>s.published===true);

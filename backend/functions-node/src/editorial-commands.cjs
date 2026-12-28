@@ -7,7 +7,17 @@ const CONTROL='editorialControl/current';
 class EditorialStore extends Store{
  guard(){
   const c=this.hostRead(CONTROL);
-  if(c?.projectId!==PROJECT||c.schemaVersion!=='editorial-control-v1'||c.executor!==EXECUTOR||!c.actorUids?.includes(this.identity.uid)||c.appCheck?.mode!=='REQUIRED')fail('PILOT_DISABLED');
+  if(c?.projectId!==PROJECT||c.schemaVersion!=='editorial-control-v1'||c.executor!==EXECUTOR||c.appCheck?.mode!=='REQUIRED')fail('PILOT_DISABLED');
+  const inActors=Array.isArray(c.actorUids)&&c.actorUids.includes(this.identity.uid);
+  if(!inActors){
+   let delegatedCandidate=false;
+   if(c.delegatedGrantsEnabled===true&&['editorialPreview','editorialExecute','editorialStatus'].includes(this.action)){
+    const b=this.hostRead('memberAuthBindings/'+this.identity.uid);
+    const idx=b?.active===true&&b.idPessoa?this.hostRead('memberExplicitGrantIndexes/'+b.idPessoa):null;
+    delegatedCandidate=Boolean(Array.isArray(idx?.grantIds)&&idx.grantIds.length>0);
+   }
+   if(!delegatedCandidate)fail('PILOT_DISABLED');
+  }
   if(this.pinned&&JSON.stringify(c)!==this.pinned)fail('ACCESS_REVOKED');
   this.pinned=JSON.stringify(c);this.control=c;return c;
  }

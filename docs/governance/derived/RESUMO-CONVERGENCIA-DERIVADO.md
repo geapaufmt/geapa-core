@@ -4,7 +4,7 @@
 # Resumo Derivado de Convergência — Portal GEAPA
 
 - **Campanha / Missão:** `GEAPA-SYSTEM-CONVERGENCE-2026` · `MISSAO-02`
-- **Última verificação registrada:** `2026-12-27` (`schemaVersion: 2.0.0`)
+- **Última verificação registrada:** `2026-12-28` (`schemaVersion: 2.0.0`)
 - **HEAD Core `main`:** `1e272b9877049a52bcf3fb0fff683539656dc83d`
 - **HEAD Portal `main`:** `dc3dcacfb7fa6aa810a85c4e8cac7c6719c7716c`
 
@@ -17,7 +17,7 @@
 | Registros de Branches e Worktrees | 24 |
 | Dependências mapeadas | 14 |
 | Conflitos mapeados | 7 |
-| Decisões catalogadas | 23 |
+| Decisões catalogadas | 45 |
 | Baselines monitoradas | 9 |
 | Pendências registradas | 13 |
 | Ondas do Roadmap | 6 |
@@ -64,7 +64,7 @@
 
 | Status da Decisão | Quantidade |
 |---|---:|
-| `APPROVED` | 15 |
+| `APPROVED` | 37 |
 | `PENDING` | 4 |
 | `REQUIRES_CONFIRMATION` | 1 |
 | `UNAPPROVED_PROPOSAL` | 2 |
@@ -81,7 +81,7 @@
 | `CAMP-05` | GEAPA-STABILIZACAO-FINAL-2026 | `OPERATIONAL` | `OPERATIONAL` | `OPERATIONAL` | Sim | `INCORPORATE` |
 | `CAMP-06` | GEAPA-PEOPLE-GOVERNANCE-2026 | `PROD_DEPLOYED` | `DEV_VALIDATED` | `PARTIAL` | Sim | `INCORPORATE` |
 | `CAMP-07` | GEAPA-DATA-PRIVACY-2026 | `PROD_DEPLOYED` | `DEV_VALIDATED` | `PROD_DEPLOYED` | Sim | `PRESERVE_ACTIVE` |
-| `CAMP-08` | GEAPA-COMPETENCIAS-DELEGACOES-2026 | `IN_DEVELOPMENT` | `IN_DEVELOPMENT` | `PLANNED` | Não | `PRESERVE_ACTIVE` |
+| `CAMP-08` | GEAPA-COMPETENCIAS-DELEGACOES-2026 | `IN_DEVELOPMENT` | `DEV_VALIDATED` | `PLANNED` | Não | `PRESERVE_ACTIVE` |
 | `CAMP-09` | IDENTIDADE-CADASTROS-INSTITUCIONAIS-V1 | `SUPERSEDED` | `SUPERSEDED` | `SUPERSEDED` | Não | `SUPERSEDED` |
 | `CAMP-10` | CENTRAL-COMUNICACOES-V2 | `ISOLATED` | `ISOLATED` | `ISOLATED` | Não | `RECONCILE` |
 | `CAMP-11` | ADEQUACAO-REGIMENTAL-MANDATOS | `ISOLATED` | `ISOLATED` | `ISOLATED` | Não | `RECONCILE` |
