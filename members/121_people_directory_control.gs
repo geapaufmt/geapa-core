@@ -68,10 +68,28 @@ function f4PeopleDirectoryControl_() {
    ctrl._expiresMs
   );
 
-  // Branch A: versioned catalog (Layer 2 bounded by Layer 1 code invariants) — 1 Firestore read.
+  // Branch A: versioned catalog (Layer 2 bounded by Layer 1 code invariants) — 1 Firestore read (or index lookup for EFFECTIVE_LATEST).
   if(ctrl.catalogVersionId!==null){
-   const catPath=Cat.CATALOG_COLLECTION+'/'+ctrl.catalogVersionId;
-   const catDoc=Object.prototype.hasOwnProperty.call(opts,'prefetchedCatalog')?opts.prefetchedCatalog:get(catPath);
+   let catDoc=null;
+   if(ctrl.catalogVersionId==='EFFECTIVE_LATEST'){
+    const idxDoc=get('institutionalRoleCompetencyCatalogIndexes/current');
+    if(idxDoc&&Array.isArray(idxDoc.ids)){
+     let best=null;
+     for(const vid of idxDoc.ids){
+      const cand=get(Cat.CATALOG_COLLECTION+'/'+vid);
+      if(!cand||cand.active!==true)continue;
+      const sm=cand.issuedAt?.toMillis?cand.issuedAt.toMillis():cand.issuedAt;
+      const em=cand.expiresAt?.toMillis?cand.expiresAt.toMillis():cand.expiresAt;
+      if(Number.isSafeInteger(sm)&&Number.isSafeInteger(em)&&sm<=now&&now<em){
+       if(!best||cand.revision>best.revision)best=cand;
+      }
+     }
+     catDoc=best;
+    }
+   }else{
+    const catPath=Cat.CATALOG_COLLECTION+'/'+ctrl.catalogVersionId;
+    catDoc=Object.prototype.hasOwnProperty.call(opts,'prefetchedCatalog')?opts.prefetchedCatalog:get(catPath);
+   }
    N(catDoc,'ACCESS_REVOKED');
    const resolved=Cat.resolveActorRoleDirectoryEntry(get,actor,catDoc,now,{
     config,

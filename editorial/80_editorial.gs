@@ -679,8 +679,48 @@ function f4EditorialCommands_(){
    let authPages=null,authTimeline=null,c=null;
    try{const r=control(get,options.config,options.identity,now,true,'canonicalEditorial/pages',true);authPages=r.auth;c=r.c;}catch(e){if(!['AUTHORIZATION_DENIED','M13_AUTHZ_DENIED'].includes(e.code))throw e;}
    try{const r=control(get,options.config,options.identity,now,true,'canonicalEditorial/timeline',true);authTimeline=r.auth;c=c||r.c;}catch(e){if(!['AUTHORIZATION_DENIED','M13_AUTHZ_DENIED'].includes(e.code))throw e;}
+   // PERM-01: Delegated advisor draft-only view — returns ONLY assigned page(s), never timeline/unassigned/publish.
+   if(!authPages&&!authTimeline){
+    const rawCtrl=get(CONTROL);
+    if(rawCtrl?.delegatedGrantsEnabled===true&&rawCtrl.enabled===true&&f4ServiceAvailability_().live(rawCtrl,now)){
+     const actor=f4MemberAuthz_().identify(get,options.identity.uid,now);
+     const assignedPageIds=[];
+     let minExp=Infinity;
+     for(const id of PAGE_IDS){
+      try{
+       const dg=resolveDelegatedEditorialGrant(get,actor,'canonicalEditorial/'+id,now);
+       if(dg&&dg.eval?.authorized===true){
+        assignedPageIds.push(id);
+        minExp=Math.min(minExp,dg.eval.expiresAt||Infinity);
+       }
+      }catch(_err){}
+     }
+     if(assignedPageIds.length>0){
+      const pages={};
+      const mediaRefs={};
+      const referencedIds=new Set();
+      for(const id of assignedPageIds){
+       pages[id]=validatePageCanonical(get(pagePath(id)),id);
+       for(const mid of collectMediaIdsFromSections(pages[id]?.draft?.sections))referencedIds.add(mid);
+       for(const mid of collectMediaIdsFromSections(pages[id]?.publishedSnapshot?.sections))referencedIds.add(mid);
+      }
+      if(referencedIds.size){
+       const idx=validateMediaIndex(get(mediaIndexPath));
+       for(const it of idx.items)if(referencedIds.has(it.id))mediaRefs[it.id]=it;
+      }
+      const mediaConfig=PM.editorialMediaConfig(get);
+      const validUntil=Math.min(f4ServiceAvailability_().bound(rawCtrl,now+60000),options.identity.expiresAt,minExp);
+      return {ok:true,data:{schemaVersion:'editorial-admin-view-v1',controlRevision:rawCtrl.revision,epoch:rawCtrl.epoch,canManagePages:true,canManageTimeline:false,canPublishPages:false,canApproveDrafts:false,delegatedAdvisorOnly:true,assignedPageIds,pages,timeline:{revision:0,items:[]},history:{home:[],about:[],timeline:[]},mediaConfig,mediaRefs,validUntil}};
+     }
+    }
+   }
    N(authPages||authTimeline,'AUTHORIZATION_DENIED');
    const canManagePages=!!authPages,canManageTimeline=!!authTimeline;
+   const actorFns=authPages?.actor?.derived?.currentFunctions||authTimeline?.actor?.derived?.currentFunctions||[];
+   const hasDirectorRole=actorFns.some(f=>f.group==='DIRETORIA');
+   const onlyAdvisorPol=authPages&&authPages.policies.length>0&&authPages.policies.every(p=>p.actorSelector?.group==='ASSESSORIA');
+   const canPublishPages=canManagePages&&!(c.blockAdvisorDirectPublish===true&&!hasDirectorRole&&onlyAdvisorPol);
+   const canApproveDrafts=canManagePages&&actorFns.some(f=>f.roleKey==='DIRETOR_COMUNICACAO');
    const validUntil=Math.min(f4ServiceAvailability_().bound(c,now+60000),options.identity.expiresAt,authPages?.validUntil??Infinity,authTimeline?.validUntil??Infinity);
    const pages={};
    if(canManagePages){
@@ -715,7 +755,7 @@ function f4EditorialCommands_(){
     for(const it of idx.items)if(referencedIds.has(it.id))mediaRefs[it.id]=it;
    }
    const mediaConfig=PM.editorialMediaConfig(get);
-   return {ok:true,data:{schemaVersion:'editorial-admin-view-v1',controlRevision:c.revision,epoch:c.epoch,canManagePages,canManageTimeline,pages,timeline,history,mediaConfig,mediaRefs,validUntil}};
+   return {ok:true,data:{schemaVersion:'editorial-admin-view-v1',controlRevision:c.revision,epoch:c.epoch,canManagePages,canManageTimeline,canPublishPages,canApproveDrafts,delegatedAdvisorOnly:false,assignedPageIds:canManagePages?PAGE_IDS.slice():[],pages,timeline,history,mediaConfig,mediaRefs,validUntil}};
   });
  }
 
