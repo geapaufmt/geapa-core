@@ -24,16 +24,32 @@ function f4AdvisoryTransition_(){
   const windowEndDateExclusive=shiftDays(windowStartDate,CONFIRMATION_WINDOW_DAYS);
   const windowEndsAtExclusive=C.civilStart(windowEndDateExclusive);
 
-  // Immediately revoke ALL delegations granted by the outgoing titular director function.
-  // Under role accumulation (PERM-21), match grantorFunctionId strictly when present so
+  // Immediately revoke ALL delegations granted by the outgoing titular director function
+  // AND any dependent subdelegations linked via sourceGrantId (PERM-15 / PERM-21).
+  // Under role accumulation, match grantorFunctionId strictly when present so
   // delegations from another still-active function held by the same person are preserved.
   const rawDelegations=Array.isArray(input.delegations)?input.delegations:[];
+  const revokedIds=new Set();
+  for(const d of rawDelegations){
+   if(!d||d.active===false)continue;
+   const matches=C.id(d.grantorFunctionId)
+    ? d.grantorFunctionId===outgoing.functionId
+    : (d.grantedByPersonId===outgoing.personId||d.grantorPersonId===outgoing.personId);
+   if(matches&&C.id(d.id))revokedIds.add(d.id);
+  }
+  let added=true;
+  while(added){
+   added=false;
+   for(const d of rawDelegations){
+    if(!d||d.active===false||!C.id(d.id)||revokedIds.has(d.id))continue;
+    if(C.id(d.sourceGrantId)&&revokedIds.has(d.sourceGrantId)){
+     revokedIds.add(d.id);
+     added=true;
+    }
+   }
+  }
   const revokedDelegations=rawDelegations
-   .filter(d=>{
-    if(!d||d.active===false)return false;
-    if(C.id(d.grantorFunctionId))return d.grantorFunctionId===outgoing.functionId;
-    return d.grantedByPersonId===outgoing.personId||d.grantorPersonId===outgoing.personId;
-   })
+   .filter(d=>d&&d.active!==false&&revokedIds.has(d.id))
    .map(d=>({
     delegationId:d.id,
     granteePersonId:d.granteePersonId||d.idPessoa||null,

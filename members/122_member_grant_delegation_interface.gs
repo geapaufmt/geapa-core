@@ -417,17 +417,25 @@ function f4MemberGrantDelegationInterface_() {
    }
   }
 
-  // Scope clamp: unless grantor is exercising an explicit presidential intervention
-  // or issuing an ADDITIONAL_GRANT (with targetAreaScopeKey), delegation scope must match grantor's scope.
+  // Scope clamp: unless grantor is exercising an explicit presidential intervention,
+  // issuing an ADDITIONAL_GRANT (with targetAreaScopeKey), or acting as a temporary
+  // board office whose creation act explicitly authorizes the capability subset (PERM-10),
+  // delegation scope must match grantor's scope.
   const crossAreaPresidential=Boolean(
    (g.presidentialIntervention&&['PRESIDENTE','VICE_PRESIDENTE'].includes(g.grantorRoleKey))||
    (g.grantKind==='ADDITIONAL_GRANT'&&['PRESIDENTE','VICE_PRESIDENTE'].includes(g.grantorRoleKey))
+  );
+  const authorizedByTempAct=Boolean(
+   (g.grantorRoleKey==='DIRETOR_TEMPORARIO'||grantorRole?.roleKey==='DIRETOR_TEMPORARIO')&&
+   g.temporaryBoardActRef&&grantorRole?.advisorsAllowed===true&&
+   Array.isArray(grantorRole.delegableCapabilities)&&
+   g.capabilities.every(c=>grantorRole.delegableCapabilities.includes(c))
   );
   if(!crossAreaPresidential&&!g.scopeKeys.includes(grantorFn.scopeKey)){
    return {authorized:false,reason:'SCOPE_EXCEEDS_GRANTOR',origin};
   }
   const effectiveAreaScope=g.targetAreaScopeKey||(g.presidentialIntervention?g.presidentialIntervention.areaScopeKey:grantorFn.scopeKey);
-  if(!crossAreaPresidential){
+  if(!crossAreaPresidential&&!authorizedByTempAct){
    for(const cap of g.capabilities){
     const rule=CAPABILITY_AREA_RULES[cap];
     if(rule&&rule.areaScopeKey!==grantorFn.scopeKey&&g.sourceGrantId===null){
