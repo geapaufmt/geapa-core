@@ -26,18 +26,52 @@ function f4InstitutionalMinutes_(){
  function compositionMatches(saved,current){
   return !!(saved&&current&&hash(compositionMaterial(saved))===hash(compositionMaterial(current)));
  }
+ function resolveAssignedMinuteGrant(get,actor,recordId,now,operationId=null){
+  if(!actor||!recordId||!/^GOV_[a-f0-9]{32}$/.test(recordId))return null;
+  const pid=actor.binding?.idPessoa;
+  if(!pid)return null;
+  const idx=get('memberExplicitGrantIndexes/'+pid);
+  if(!idx||!Array.isArray(idx.grantIds)||idx.grantIds.length===0)return null;
+  const targetRes='institutionalGovernanceMinutes/'+recordId;
+  const G=f4MemberGrantDelegationInterface_();
+  let lastReason=null;
+  for(const gid of idx.grantIds){
+   const g=get('memberExplicitGrants/'+gid);
+   if(!g||g.schemaVersion!==G.SCHEMA_V14)continue;
+   if(!Array.isArray(g.capabilities)||!g.capabilities.includes('INSTITUTIONAL_MINUTES_DRAFT_ASSIGNED'))continue;
+   const resList=g.targets?.allowedResources||[];
+   if(!resList.includes(targetRes))continue;
+   if(g.granteeUid!==actor.binding.uid||g.granteePersonId!==pid||g.granteeBindingVersion!==actor.binding.bindingVersion||g.granteeSubjectEpoch!==actor.subject.authzEpoch){lastReason='GRANT_REVOKED';continue;}
+   let ev;
+   try{ev=G.evaluateEffectiveDelegation(get,g,now,{capability:'INSTITUTIONAL_MINUTES_DRAFT_ASSIGNED',resource:targetRes,action:'EDIT_DRAFT',operationId,requireServerIdentity:true});}
+   catch(e){lastReason=e.code||'AUTHORIZATION_DENIED';continue;}
+   if(ev.authorized===true)return {grant:g,eval:ev,recordId};
+   lastReason=ev.reason||'AUTHORIZATION_DENIED';
+  }
+  if(lastReason){const err=new Error(lastReason);err.code=lastReason;throw err;}
+  return null;
+ }
  function scope(auth,boardId){N(auth.actor.derived.currentDirectors.some(f=>f.idDiretoria===boardId),'AUTHORIZATION_DENIED');}
  function accessible(auth,r){return !!r.minutes&&auth.actor.derived.currentDirectors.some(f=>f.idDiretoria===r.minutes.boardId)&&(r.minutes.access==='BOARD'||r.minutes.composition.people.some(p=>p.personId===auth.actor.actor.h.id));}
  function validate(get,o,input,old,auth,c){
   enabled(c,old?'EDIT':'CREATE');const m=input.minutes;C.exact(m,['number','meetingType','boardId','startTime','endTime','location','modality','agenda','decisions','outcomes','attendance','access','rectifiesId',...(Object.hasOwn(m,'fullText')?['fullText','documentLayoutVersion','images']:[])]);
+  const isDelegated=Boolean(auth.delegatedMinuteGrant);
+  if(isDelegated){
+   N(old&&old.minutes&&old.id===auth.delegatedMinuteGrant.recordId,'MINUTE_NOT_ASSIGNED');
+   N(old.minutes.access==='BOARD'&&m.access==='BOARD','MINUTE_RESTRICTED_FOR_ADVISOR');
+   N(input.submitAfterSave!==true,'AUTHORIZATION_DENIED');
+   N(['DRAFT','CORRECTIONS_REQUESTED'].includes(old.minutes.state),'MINUTE_STATE_INVALID');
+   N(old.minutes.boardId===auth.delegatedMinuteGrant.grant.boardId,'MINUTE_NOT_ASSIGNED');
+  }
   if(c.minutesNarrativeRequired||Object.hasOwn(m,'fullText')){
    N(text(m.fullText,40000,30)&&m.documentLayoutVersion==='GEAPA_MINUTE_PDF_1'&&Array.isArray(m.images)&&m.images.length<=2,'COMMAND_PAYLOAD_INVALID');
    for(const im of m.images){C.exact(im,['mime','base64','sha256','caption']);N(['image/jpeg','image/png'].includes(im.mime)&&text(im.caption,500,3)&&typeof im.base64==='string'&&im.base64.length<=90000&&/^[A-Za-z0-9+/]+={0,2}$/.test(im.base64)&&/^[a-f0-9]{64}$/.test(im.sha256),'COMMAND_PAYLOAD_INVALID');const bytes=Utilities.base64Decode(im.base64);N(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,bytes).map(x=>((x+256)%256).toString(16).padStart(2,'0')).join('')===im.sha256,'COMMAND_PAYLOAD_INVALID');}
   }
   N(input.meetingDate&&C.civilStart(input.meetingDate)<=o.clock()&&text(m.number,64)&&text(m.meetingType,100)&&text(m.location,300)&&['PRESENTIAL','REMOTE','HYBRID'].includes(m.modality)&&['BOARD','COMPOSITION'].includes(m.access),'COMMAND_PAYLOAD_INVALID');
   N(/^\d{2}:\d{2}$/.test(m.startTime)&&/^\d{2}:\d{2}$/.test(m.endTime)&&m.startTime<'24:00'&&m.endTime<'24:00'&&m.startTime.slice(3)<'60'&&m.endTime.slice(3)<'60'&&m.endTime>m.startTime,'MEETING_TIME_INVALID');
-  N(text(m.agenda,8000)&&text(m.decisions,8000)&&text(m.outcomes,8000),'COMMAND_PAYLOAD_INVALID');scope(auth,m.boardId);
-  if(old)N(accessible(auth,old)&&old.minutes.state!=='ARCHIVED'&&m.boardId===old.minutes.boardId&&m.rectifiesId===old.minutes.rectifiesId,'MINUTE_IMMUTABLE');
+  N(text(m.agenda,8000)&&text(m.decisions,8000)&&text(m.outcomes,8000),'COMMAND_PAYLOAD_INVALID');
+  if(!isDelegated)scope(auth,m.boardId);
+  if(old)N((isDelegated||accessible(auth,old))&&old.minutes.state!=='ARCHIVED'&&m.boardId===old.minutes.boardId&&m.rectifiesId===old.minutes.rectifiesId,'MINUTE_IMMUTABLE');
   const comp=composition(get,o.config,m.boardId,input.meetingDate);N(Array.isArray(m.attendance)&&m.attendance.length===comp.people.length&&new Set(m.attendance.map(p=>p.personId)).size===m.attendance.length,'COMPOSITION_MISMATCH');
   for(const p of m.attendance){C.exact(p,['personId','presence']);N(comp.people.some(x=>x.personId===p.personId)&&['PRESENT','ABSENT'].includes(p.presence),'COMPOSITION_MISMATCH');}
   N(m.rectifiesId===null||/^GOV_[a-f0-9]{32}$/.test(m.rectifiesId),'COMMAND_PAYLOAD_INVALID');if(m.rectifiesId){const origin=f4InstitutionalGovernance_().state(get).records.find(r=>r.id===m.rectifiesId);N(origin?.minutes?.state==='ARCHIVED'&&accessible(auth,origin),'RECTIFICATION_SOURCE_INVALID');}
@@ -136,6 +170,7 @@ function f4InstitutionalMinutes_(){
   return true;
  }
  function transition(get,o,input,v,auth,c){
+  N(!auth.delegatedMinuteGrant,'AUTHORIZATION_DENIED');
   C.exact(input,['action','id','expectedRevision','expectedRecordRevision','reason','excerpt']);
   const optionalReason=optionalReasonActions.includes(input.action);
   N(actions.includes(input.action)&&(optionalReason&&(input.reason==='')||text(input.reason,1500,optionalReason?1:10))&&text(input.excerpt,1500,0),'COMMAND_PAYLOAD_INVALID');
@@ -174,5 +209,5 @@ function f4InstitutionalMinutes_(){
   }
   return {old,next};
  }
- return {actions,optionalReasonActions,caps,enabled,composition,compositionMaterial,compositionMatches,scope,accessible,validate,payload,contentSignature,evaluate,complete,maybeStartDeadline,transition,hash};
+ return {actions,optionalReasonActions,caps,enabled,composition,compositionMaterial,compositionMatches,resolveAssignedMinuteGrant,scope,accessible,validate,payload,contentSignature,evaluate,complete,maybeStartDeadline,transition,hash};
 }

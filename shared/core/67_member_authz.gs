@@ -25,7 +25,24 @@ return {control,binding:b,actor,person,state,subject,derived};}
   N(!domain&&!governanceCommand&&['MEMBERS_PROFILE_CORRECT','MEMBERS_INGRESS_EXECUTE'].includes(cap)&&r.sourceId===r.uid);
   const dev=f4DevAdministrativeAccess_().command(get,{uid:r.uid,expiresAt:K.timestamp(r.tokenExpiresAt)},now,cap,target,memberCommand);source=dev.source;N(r.expected.authorizationRevision===source.revision);deadline=Math.min(deadline,dev.validUntil);extra={grantId:source.id,grantRevision:source.revision,technicalGrantPath:f4DevAdministrativeAccess_().path(r.uid),technicalGrantRevision:source.revision,projectId:source.projectId};
  }else if(r.kind==='EXPLICIT'){
-  source=K.grant(get('memberExplicitGrants/'+r.sourceId));N(source.uid===r.uid&&source.idPessoa===b.idPessoa&&source.bindingVersion===b.bindingVersion&&source.subjectEpoch===subject.authzEpoch&&source.actorScopes.includes(r.actorScope));N(state.state==='MEMBRO_EFETIVO');extra={grantId:source.id,grantRevision:source.revision,issuerRef:source.issuerRef,approvalRef:source.approvalRef,targets:source.targets};
+  const rawGrant=get('memberExplicitGrants/'+r.sourceId);N(rawGrant);
+  if(rawGrant.schemaVersion==='member-explicit-grant-v14'){
+   const dg=f4MemberGrantDelegationInterface_().evaluateEffectiveDelegation(get,rawGrant,now,{capability:cap,resource:target.resources?.[0]||null,fields:target.fieldMask||[],requireServerIdentity:true});
+   N(dg.authorized===true,dg.reason||'M13_AUTHZ_DENIED');
+   N(rawGrant.granteeUid===r.uid&&rawGrant.granteePersonId===b.idPessoa&&rawGrant.granteeBindingVersion===b.bindingVersion&&rawGrant.granteeSubjectEpoch===subject.authzEpoch&&rawGrant.scopeKeys.includes(r.actorScope)&&rawGrant.revision===r.expected.authorizationRevision);
+   if(rawGrant.targets){
+    if(rawGrant.targets.allowedResources.length>0)K.subset(target.resources,rawGrant.targets.allowedResources);
+    if(rawGrant.targets.allowedPersons.length>0)N(rawGrant.targets.allowedPersons.includes(target.personId));
+    if(target.boardId!==null&&rawGrant.targets.allowedBoards.length>0)N(rawGrant.targets.allowedBoards.includes(target.boardId));
+    if(target.scopeKey!==null&&rawGrant.targets.targetScopeKeys.length>0)N(rawGrant.targets.targetScopeKeys.includes(target.scopeKey));
+   }
+   if(rawGrant.fieldMasks?.[cap])K.subset(target.fieldMask,rawGrant.fieldMasks[cap]);
+   deadline=Math.min(deadline,dg.expiresAt);
+   source={...rawGrant,_v14:true};
+   extra={grantId:rawGrant.id,grantRevision:rawGrant.revision,grantKind:rawGrant.grantKind,grantorPersonId:rawGrant.grantorPersonId,grantorFunctionId:rawGrant.grantorFunctionId,granteeFunctionId:rawGrant.granteeFunctionId,approvalRef:rawGrant.approvalRef,origin:dg.origin};
+  }else{
+   source=K.grant(rawGrant);N(source.uid===r.uid&&source.idPessoa===b.idPessoa&&source.bindingVersion===b.bindingVersion&&source.subjectEpoch===subject.authzEpoch&&source.actorScopes.includes(r.actorScope));N(state.state==='MEMBRO_EFETIVO');extra={grantId:source.id,grantRevision:source.revision,issuerRef:source.issuerRef,approvalRef:source.approvalRef,targets:source.targets};
+  }
  }else{
   source=K.policy(get('memberAuthzPolicies/'+r.sourceId));N(source.proofKind===r.kind);extra={policyId:source.id,policyRevision:source.revision};
   if(r.kind==='SELF'){
@@ -44,7 +61,7 @@ return {control,binding:b,actor,person,state,subject,derived};}
    extra={...extra,functionId:f.id,functionRevision:f.revision,roleId:role.id,roleRevision:role.revision,actorScope:f.scopeKey,boardId:board.id,boardEpoch:actor.boards[board.id].revision,termId:isV4?null:term.id,termRevision:isV4?null:term.revision,relationId:isV4?null:relation.id,relationRevision:isV4?null:relation.revision};
   }
  }
- if(!technical&&r.kind!=='DEV_TECHNICAL'){N(source.id===r.sourceId&&source.active&&source.revision===r.expected.authorizationRevision&&source.capabilities.includes(cap));K.live(source,now);if(governanceCommand)f4MemberGovernanceContent_().match(target,source.targets);else{if(domain?.match)domain.match(get,target,source.targets,b.idPessoa);else if(cap==='MEMBERS_VOLUNTARY_REQUEST')f4MemberVoluntaryScope_(target,source.targets,b.idPessoa);else f4MemberOperationalScope_(get,r,source.targets,b.idPessoa,memberCommand,now);K.subset(target.fieldMask,source.fieldMasks[cap]);}}deadline=Math.min(deadline,K.timestamp(source.expiresAt));
+ if(!technical&&r.kind!=='DEV_TECHNICAL'){N(source.id===r.sourceId&&source.active&&source.revision===r.expected.authorizationRevision&&source.capabilities.includes(cap));if(source._v14){const expMs=source.expiresAt&&typeof source.expiresAt.toMillis==='function'?source.expiresAt.toMillis():source.expiresAt;deadline=Math.min(deadline,expMs);}else{K.live(source,now);if(governanceCommand)f4MemberGovernanceContent_().match(target,source.targets);else{if(domain?.match)domain.match(get,target,source.targets,b.idPessoa);else if(cap==='MEMBERS_VOLUNTARY_REQUEST')f4MemberVoluntaryScope_(target,source.targets,b.idPessoa);else f4MemberOperationalScope_(get,r,source.targets,b.idPessoa,memberCommand,now);K.subset(target.fieldMask,source.fieldMasks[cap]);}deadline=Math.min(deadline,K.timestamp(source.expiresAt));}}
  const targetAggregate=domain?actor:governanceCommand?null:proposed||(target.personId===b.idPessoa?actor:load(get,target.personId,control));const targetDerived=targetAggregate&&targetAggregate.M.derive(targetAggregate.d,target.personId,targetAggregate.h.revision,now);
  const evidence=domain?[]:governanceCommand?f4MemberGovernanceContent_().evidence(get,r,governanceCommand,now).rows:f4MemberEvidence_().check(get,r,targetAggregate,now);for(const e of evidence)deadline=Math.min(deadline,K.timestamp(e.expiresAt));N(now<deadline);
  const proof={schemaVersion:domain?'act-authz-proof-v13':'member-authz-proof-v13',kind:r.kind,uid:r.uid,idPessoa:b.idPessoa,capability:cap,authorityEpoch:control.epoch,policyEpoch:control.policyEpoch,subjectEpoch:subject.authzEpoch,bindingVersion:b.bindingVersion,personRevision:actor.h.revision,stateRevision:state.sourceRevision,targetsDigest:K.digest(target),evidenceRevisions:evidence.map(e=>({id:e.id,revision:e.revision})),issuedAt:T.fromMillis(now),expiresAt:T.fromMillis(deadline),...extra};

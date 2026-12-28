@@ -349,7 +349,10 @@ const OPERATION_ACTIONS = new Set([
   'storageStart',
   'storageStatus',
   'storageChunk',
-  'storageFinalize'
+  'storageFinalize',
+  'permissionsPreview',
+  'permissionsExecute',
+  'permissionsStatus'
 ]);
 
 function resolveValidatedRouteForAction(action, raw) {
