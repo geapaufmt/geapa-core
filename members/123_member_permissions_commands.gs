@@ -839,33 +839,70 @@ function f4MemberPermissionsCommands_(){
    const areas=canInspectAll
     ?['PRESIDENCIA','ADMINISTRACAO','COMUNICACAO','EXTENSAO','RECURSOS_HUMANOS','FINANCAS']
     :[...new Set(caller.currentDirectors.filter(f=>f.idDiretoria===selectedBoard).map(f=>f.scopeKey))];
+   const root=typeof f4DevBoundary_==='function'?f4DevBoundary_().root:'';
+   const docPrefix='projects/'+o.config.projectId+'/databases/(default)/documents/'+(root?root+'/':'');
    const db=F.connect(o.config);
-   const fnRows=selectedBoard?db.query({collection:'memberFunctions',filters:[{field:'idDiretoria',op:'EQUAL',value:selectedBoard}],order:[{field:'__name__',direction:'ASCENDING'}],limit:20}):[];
+   const recipientSearch=typeof query.recipientSearch==='string'?query.recipientSearch.trim().toLowerCase():'';
+   const recipientLimit=Math.min(Math.max(1,Number.isInteger(query.recipientLimit)?query.recipientLimit:25),50);
+   let fnCursorId=typeof query.recipientCursor==='string'&&/^[A-Za-z0-9_-]{1,80}$/.test(query.recipientCursor)?query.recipientCursor:null;
    const recipients=[];
    const seenRec=new Set();
-   for(const row of fnRows){
-    const fn=row.data;
-    if(!fn||fn.cancelled===true||fn.endDateReal!==null)continue;
-    if(!areas.includes(fn.scopeKey))continue;
-    const role=fn.idCargo?get('memberRoleCatalog/'+fn.idCargo):null;
-    if(!role||role.active!==true)continue;
-    if(!['ASSESSORIA','DIRETORIA'].includes(role.group))continue;
-    const person=get('memberIdentities/'+fn.idPessoa);
-    if(!person||person.active!==true||person.technicalAccount===true)continue;
-    const key=fn.idPessoa+'|'+fn.id;
-    if(seenRec.has(key))continue;
-    seenRec.add(key);
-    recipients.push({
-     personId:fn.idPessoa,
-     displayName:person.displayName||fn.idPessoa,
-     institutionalCode:person.institutionalCode||null,
-     functionId:fn.id,
-     roleKey:role.roleKey,
-     group:role.group,
-     scopeKey:fn.scopeKey,
-     boardId:fn.idDiretoria,
-     endDate:fn.endDateReal||fn.endDatePlanned||null
-    });
+   let hasMoreRecipients=false;
+   let nextRecipientCursor=null;
+   if(selectedBoard){
+    for(let page=0;page<10;page++){
+     const fnRows=db.query({
+      collection:'memberFunctions',
+      filters:[{field:'idDiretoria',op:'EQUAL',value:selectedBoard}],
+      order:[{field:'__name__',direction:'ASCENDING'}],
+      limit:20,
+      ...(fnCursorId?{cursor:[new F.DocumentReference(docPrefix+'memberFunctions/'+fnCursorId)]}:{})
+     });
+     if(!fnRows.length){hasMoreRecipients=false;nextRecipientCursor=null;break;}
+     let stoppedMidPage=false;
+     for(let i=0;i<fnRows.length;i++){
+      const row=fnRows[i];
+      const docId=row.path.split('/')[1];
+      const fn=row.data;
+      if(!fn||fn.cancelled===true||fn.endDateReal!==null)continue;
+      if(!areas.includes(fn.scopeKey))continue;
+      const role=fn.idCargo?get('memberRoleCatalog/'+fn.idCargo):null;
+      if(!role||role.active!==true)continue;
+      if(!['ASSESSORIA','DIRETORIA'].includes(role.group))continue;
+      const person=get('memberIdentities/'+fn.idPessoa);
+      if(!person||person.active!==true||person.technicalAccount===true)continue;
+      if(recipientSearch){
+       const hay=[person.displayName||'',person.institutionalCode||'',role.roleKey||'',fn.scopeKey||''].join(' ').toLowerCase();
+       if(!hay.includes(recipientSearch))continue;
+      }
+      const key=fn.idPessoa+'|'+fn.id;
+      if(seenRec.has(key))continue;
+      seenRec.add(key);
+      recipients.push({
+       personId:fn.idPessoa,
+       displayName:person.displayName||fn.idPessoa,
+       institutionalCode:person.institutionalCode||null,
+       functionId:fn.id,
+       roleKey:role.roleKey,
+       group:role.group,
+       scopeKey:fn.scopeKey,
+       boardId:fn.idDiretoria,
+       endDate:fn.endDateReal||fn.endDatePlanned||null
+      });
+      if(recipients.length>=recipientLimit){
+       if(i<fnRows.length-1||fnRows.length===20){
+        hasMoreRecipients=true;
+        nextRecipientCursor=docId;
+       }
+       stoppedMidPage=true;
+       break;
+      }
+     }
+     if(stoppedMidPage)break;
+     if(fnRows.length<20){hasMoreRecipients=false;nextRecipientCursor=null;break;}
+     fnCursorId=fnRows.at(-1).path.split('/')[1];
+     if(page===9){hasMoreRecipients=true;nextRecipientCursor=fnCursorId;}
+    }
    }
    const resources=[];
    if(areas.includes('COMUNICACAO')){
@@ -880,13 +917,46 @@ function f4MemberPermissionsCommands_(){
      }
     }
    }
+   let hasMoreActivities=false;
+   let nextActivityCursor=null;
    if(areas.includes('EXTENSAO')||areas.includes('RECURSOS_HUMANOS')){
-    const actRows=db.query({collection:'canonicalActivities',filters:[],order:[{field:'__name__',direction:'ASCENDING'}],limit:20});
-    for(const row of actRows){
-     const act=row.data;
-     if(!act||['CANCELLED','ARCHIVED'].includes(act.status))continue;
-     if(areas.includes('EXTENSAO'))resources.push({resource:'canonicalActivities/'+act.id,title:act.title||act.id,kind:'ACTIVITY',date:act.civilDate||null,areaScopeKey:'EXTENSAO',capability:'ACTIVITY_EXTENSAO_LOGISTICS'});
-     if(areas.includes('RECURSOS_HUMANOS'))resources.push({resource:'canonicalActivities/'+act.id,title:act.title||act.id,kind:'ACTIVITY',date:act.civilDate||null,areaScopeKey:'RECURSOS_HUMANOS',capability:'ACTIVITY_ATTENDANCE_ORDINARY_CALL'});
+    const activitySearch=typeof query.activitySearch==='string'?query.activitySearch.trim().toLowerCase():'';
+    const activityLimit=Math.min(Math.max(1,Number.isInteger(query.activityLimit)?query.activityLimit:25),50);
+    let actCursorId=typeof query.activityCursor==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(query.activityCursor)?query.activityCursor:null;
+    let actAdded=0;
+    for(let page=0;page<4;page++){
+     const actRows=db.query({
+      collection:'canonicalActivities',
+      filters:[],
+      order:[{field:'__name__',direction:'ASCENDING'}],
+      limit:50,
+      ...(actCursorId?{cursor:[new F.DocumentReference(docPrefix+'canonicalActivities/'+actCursorId)]}:{})
+     });
+     if(!actRows.length){hasMoreActivities=false;nextActivityCursor=null;break;}
+     let stoppedMidPage=false;
+     for(let i=0;i<actRows.length;i++){
+      const row=actRows[i];
+      const docId=row.path.split('/')[1];
+      const act=row.data;
+      if(!act||['CANCELLED','ARCHIVED'].includes(act.status))continue;
+      if(activitySearch&&!String(act.title||act.id||'').toLowerCase().includes(activitySearch))continue;
+      const aid=act.id||docId;
+      if(areas.includes('EXTENSAO'))resources.push({resource:'canonicalActivities/'+aid,title:act.title||aid,kind:'ACTIVITY',date:act.civilDate||null,areaScopeKey:'EXTENSAO',capability:'ACTIVITY_EXTENSAO_LOGISTICS'});
+      if(areas.includes('RECURSOS_HUMANOS'))resources.push({resource:'canonicalActivities/'+aid,title:act.title||aid,kind:'ACTIVITY',date:act.civilDate||null,areaScopeKey:'RECURSOS_HUMANOS',capability:'ACTIVITY_ATTENDANCE_ORDINARY_CALL'});
+      actAdded++;
+      if(actAdded>=activityLimit){
+       if(i<actRows.length-1||actRows.length===50){
+        hasMoreActivities=true;
+        nextActivityCursor=docId;
+       }
+       stoppedMidPage=true;
+       break;
+      }
+     }
+     if(stoppedMidPage)break;
+     if(actRows.length<50){hasMoreActivities=false;nextActivityCursor=null;break;}
+     actCursorId=actRows.at(-1).path.split('/')[1];
+     if(page===3){hasMoreActivities=true;nextActivityCursor=actCursorId;}
     }
    }
    return {
@@ -896,7 +966,11 @@ function f4MemberPermissionsCommands_(){
     boards,
     areas,
     recipients,
+    nextRecipientCursor,
+    hasMoreRecipients,
     resources,
+    nextActivityCursor,
+    hasMoreActivities,
     capabilities:Object.entries(OPERATIONAL_CAPABILITY_AVAILABILITY)
      .filter(([,meta])=>areas.includes(meta.areaScopeKey))
      .map(([code,meta])=>({code,...meta})),
@@ -935,58 +1009,87 @@ function f4MemberPermissionsCommands_(){
   }else if(typeof query.areaScopeKey==='string'&&/^[A-Z_]{2,40}$/.test(query.areaScopeKey)){
    filters.push({field:'areaScopeKey',op:'EQUAL',value:query.areaScopeKey});
   }
-  let filterActionInMemory=null;
-  if(typeof query.action==='string'&&/^[A-Z_]{2,48}$/.test(query.action)){
-   if(filters.length===0)filters.push({field:'action',op:'EQUAL',value:query.action});
-   else filterActionInMemory=query.action;
-  }
+  const filterActionInMemory=typeof query.action==='string'&&/^[A-Z_]{2,48}$/.test(query.action)?query.action:null;
+  const targetQuery=typeof query.targetId==='string'&&query.targetId.trim()?query.targetId.trim().toLowerCase():'';
+  const reqAreaFilter=filters.find(f=>f.field==='areaScopeKey')?.value||null;
   const root=typeof f4DevBoundary_==='function'?f4DevBoundary_().root:'';
   const docPrefix='projects/'+o.config.projectId+'/databases/(default)/documents/'+(root?root+'/':'');
-  const cursorId=typeof query.cursor==='string'&&/^[0-9]{13}_[a-f0-9]{32}$/.test(query.cursor)?query.cursor:null;
+  let cursorId=typeof query.cursor==='string'&&/^[0-9]{13}_[a-f0-9]{32}$/.test(query.cursor)?query.cursor:null;
   const db=F.connect(o.config);
-  const rows=db.query({
-   collection:'memberPermissionHistoryEvents',
-   filters,
-   order:[{field:'__name__',direction:'ASCENDING'}],
-   limit:limit+1,
-   ...(cursorId?{cursor:[new F.DocumentReference(docPrefix+HISTORY_EVENT_PREFIX+cursorId)]}:{})
-  });
-  const hasMore=rows.length>limit;
-  const slice=rows.slice(0,limit);
-  let events=slice.map(r=>({
-   eventId:r.data.eventId||r.path.split('/')[1],
-   operationId:r.data.operationId,
-   action:r.data.action,
-   targetId:r.data.targetId,
-   areaScopeKey:r.data.areaScopeKey||'GERAL',
-   actorPersonId:r.data.actorPersonId,
-   reason:r.data.reason||null,
-   at:r.data.at
-  }));
-  if(filterActionInMemory){
-   events=events.filter(e=>e.action===filterActionInMemory);
+  const events=[];
+  const seenOps=new Set();
+  const batchLimit=Math.min(Math.max(limit,25),50);
+  const useSingleActionFilter=filterActionInMemory&&filters.length===0;
+  const activeFilters=useSingleActionFilter?[{field:'action',op:'EQUAL',value:filterActionInMemory}]:filters;
+  let hasMoreRaw=false;
+  let lastScannedId=cursorId;
+  // Scan up to 10 raw pages when post-filters (action/targetId) are active so page 1
+  // finds matches beyond the first raw slice and never claims false definitive absence.
+  const maxBatches=(filterActionInMemory&&!useSingleActionFilter)||targetQuery?10:1;
+  for(let batchIdx=0;batchIdx<maxBatches;batchIdx++){
+   const rows=db.query({
+    collection:'memberPermissionHistoryEvents',
+    filters:activeFilters,
+    order:[{field:'__name__',direction:'ASCENDING'}],
+    limit:batchLimit+1,
+    ...(cursorId?{cursor:[new F.DocumentReference(docPrefix+HISTORY_EVENT_PREFIX+cursorId)]}:{})
+   });
+   const moreAfterBatch=rows.length>batchLimit;
+   const slice=rows.slice(0,batchLimit);
+   if(!slice.length){hasMoreRaw=false;break;}
+   let stoppedFull=false;
+   for(let i=0;i<slice.length;i++){
+    const r=slice[i];
+    const eid=r.data.eventId||r.path.split('/')[1];
+    lastScannedId=eid;
+    const ev={
+     eventId:eid,
+     operationId:r.data.operationId,
+     action:r.data.action,
+     targetId:r.data.targetId,
+     areaScopeKey:r.data.areaScopeKey||'GERAL',
+     actorPersonId:r.data.actorPersonId,
+     reason:r.data.reason||null,
+     at:r.data.at
+    };
+    if(!useSingleActionFilter&&filterActionInMemory&&ev.action!==filterActionInMemory)continue;
+    if(targetQuery&&!String(ev.targetId||'').toLowerCase().includes(targetQuery))continue;
+    if(seenOps.has(ev.operationId))continue;
+    seenOps.add(ev.operationId);
+    events.push(ev);
+    if(events.length>=limit){
+     hasMoreRaw=i<slice.length-1||moreAfterBatch;
+     stoppedFull=true;
+     break;
+    }
+   }
+   if(stoppedFull)break;
+   hasMoreRaw=moreAfterBatch;
+   if(!moreAfterBatch)break;
+   cursorId=lastScannedId;
   }
-  if(typeof query.targetId==='string'&&query.targetId.trim()){
-   const tq=query.targetId.trim().toLowerCase();
-   events=events.filter(e=>String(e.targetId||'').toLowerCase().includes(tq));
-  }
-  const nextCursor=hasMore&&slice.length?slice.at(-1).path.split('/')[1]:null;
-  // Backward-compatible read merge of legacy single-doc history (if present) on final page.
-  if(!hasMore){
+  // Backward-compatible read merge of legacy single-doc history ONLY when raw collection is exhausted.
+  if(!hasMoreRaw&&canInspectAll&&events.length<limit){
    const legacy=get(HISTORY_PATH);
    if(Array.isArray(legacy?.events)&&legacy.events.length>0){
-    const seenOps=new Set(events.map(e=>e.operationId));
+    const legacyMatches=[];
     for(const ev of [...legacy.events].reverse()){
      if(!ev||seenOps.has(ev.operationId))continue;
-     if(!canInspectAll)continue;
-     if(typeof query.action==='string'&&query.action&&ev.action!==query.action)continue;
-     if(typeof query.targetId==='string'&&query.targetId.trim()&&!String(ev.targetId||'').toLowerCase().includes(query.targetId.trim().toLowerCase()))continue;
+     if(reqAreaFilter&&reqAreaFilter!=='GERAL'&&(ev.areaScopeKey||'GERAL')!==reqAreaFilter)continue;
+     if(filterActionInMemory&&ev.action!==filterActionInMemory)continue;
+     if(targetQuery&&!String(ev.targetId||'').toLowerCase().includes(targetQuery))continue;
      seenOps.add(ev.operationId);
-     events.push({eventId:'LEGACY_'+ev.operationId,operationId:ev.operationId,action:ev.action,targetId:ev.targetId,areaScopeKey:'GERAL',actorPersonId:ev.actorPersonId,reason:ev.reason||null,at:ev.at});
+     legacyMatches.push({eventId:'LEGACY_'+ev.operationId,operationId:ev.operationId,action:ev.action,targetId:ev.targetId,areaScopeKey:ev.areaScopeKey||'GERAL',actorPersonId:ev.actorPersonId,reason:ev.reason||null,at:ev.at});
+    }
+    legacyMatches.sort((a,b)=>(b.at||0)-(a.at||0));
+    for(const lm of legacyMatches){
+     if(events.length>=limit)break;
+     events.push(lm);
     }
    }
   }
-  return {schemaVersion:'member-permissions-read-v1',view:'HISTORY',events,nextCursor,hasMore};
+  const nextCursor=hasMoreRaw&&lastScannedId?lastScannedId:null;
+  return {schemaVersion:'member-permissions-read-v1',view:'HISTORY',events,nextCursor,hasMore:hasMoreRaw};
  }
 
  return {CONTROL,TYPE,GRANT_PREFIX,GRANTEE_IDX,GRANTOR_IDX,CHILD_IDX,HISTORY_PATH,HISTORY_EVENT_PREFIX,PREREG_DRAFT_PREFIX,PRESIDENCY_TASK_PREFIX,ADVISORY_WIN_PREFIX,ACTIONS,OPERATIONAL_CAPABILITY_AVAILABILITY,control,preview,digest,status,execute,read,readIndex,summarizeGrant};
