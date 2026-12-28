@@ -359,7 +359,7 @@ function f4MemberPermissionsCommands_(){
 
  function prepareAdvisoryTransition(get,caller,input,now){
   C.exact(input,['action','transitionId','expectedRevision','justification']);
-  N(K.id(input.transitionId)&&K.rev(input.expectedRevision),'COMMAND_PAYLOAD_INVALID');
+  N(K.id(input.transitionId)&&C.rev(input.expectedRevision),'COMMAND_PAYLOAD_INVALID');
   N(input.justification===null||(typeof input.justification==='string'&&input.justification.length<=500),'COMMAND_PAYLOAD_INVALID');
   const win=get(ADVISORY_WIN_PREFIX+input.transitionId);
   N(win,'RESOURCE_NOT_FOUND');
