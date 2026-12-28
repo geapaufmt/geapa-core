@@ -14,7 +14,7 @@ const shapes={
  activityRectificationProposals:[['activityRef.id']],
  memberCourseCatalog:[[]],
  memberEvidenceAttestations:[['holderId'],['effect']],
- memberPermissionHistoryEvents:[[],['areaScopeKey'],['action'],['areaScopeKey','action']]
+ memberPermissionHistoryEvents:[[],['areaScopeKey'],['action']]
 };
 for(const c of material)shapes[c]=[['presentationRef']];
 function readerQuery(db,p,decode){
