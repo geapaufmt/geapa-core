@@ -41,10 +41,21 @@ function f4InstitutionalNormRead_(options,params){
  C.exact(params,['section','view','instrument','query','visibility','page',...(Object.hasOwn(params,'governanceQuery')?['governanceQuery']:[])]);N(['norms','governance'].includes(params.section)&&params.view==='instruments'&&typeof params.instrument==='string'&&params.instrument.length<=80&&typeof params.query==='string'&&params.query.length<=80&&['VISIBLE','HIDDEN','ALL'].includes(params.visibility)&&Number.isInteger(params.page)&&params.page>=1&&params.page<=50,'COMMAND_PAYLOAD_INVALID');
  return f4Firestore_().connect(options.config).transaction(tx=>{
   const get=p=>tx.get(p).data(),now=(options.clock||Date.now)(),control=get('institutionalDirectoryControl/current');N(control?.enabled===true&&control.schemaVersion==='institutional-directory-control-v1','FEATURE_DISABLED');
-  const resolve=s=>f4InstitutionalPolicies_(get,options.identity,now,control.policyIds,'INSTITUTIONAL_DIRECTORY_READ','institutionalDirectory/'+s),auth=resolve(params.section);N(auth.mask.includes('summary')&&auth.mask.includes('fields'),'AUTHORIZATION_DENIED');
+  let governanceQuery={query:params.query,meetingType:'',boardId:'',state:'',from:'',to:'',normVersionId:'',page:1};if(params.governanceQuery){N(typeof params.governanceQuery==='string'&&params.governanceQuery.length<1500,'COMMAND_PAYLOAD_INVALID');try{governanceQuery=JSON.parse(params.governanceQuery);}catch(e){N(false,'COMMAND_PAYLOAD_INVALID');}}
+  const resolve=s=>f4InstitutionalPolicies_(get,options.identity,now,control.policyIds,'INSTITUTIONAL_DIRECTORY_READ','institutionalDirectory/'+s);
+  let auth;
+  try{auth=resolve(params.section);N(auth.mask.includes('summary')&&auth.mask.includes('fields'),'AUTHORIZATION_DENIED');}
+  catch(e){
+   // PERM-02: Allow an advisor with an active assigned common-minute draft grant to read ONLY
+   // their assigned minute(s) via the normal governance route WITHOUT granting general directory access.
+   if(!(params.section==='governance'&&get('institutionalGovernanceControl/current')?.delegatedGrantsEnabled===true&&['AUTHORIZATION_DENIED','M13_AUTHZ_DENIED','ACCESS_REVOKED'].includes(e.code)))throw e;
+   const gov=f4InstitutionalGovernance_().read(get,{...options,clock:()=>now,governanceQuery});
+   N(gov?.delegatedMinuteView===true&&Array.isArray(gov.records)&&gov.records.length>0,'AUTHORIZATION_DENIED');
+   const minValidUntil=Math.min(options.identity.expiresAt,now+60000,...gov.records.map(r=>r.delegatedReadOnlyGrant?.expiresAt||now+60000));
+   return {ok:true,data:{schemaVersion:'institutional-instruments-view-v1',section:'governance',index:{schemaVersion:'institutional-norm-index-v1',sourceHash:'',instruments:[],versions:[]},instrument:'',items:[],total:0,page:1,pages:1,hiddenCount:0,unavailableSections:['governance','norms'],revision:0,validUntil:minValidUntil,publicationEnabled:false,delegatedMinuteOnly:true,governance:gov}};
+  }
   const sections={},masks={},auths=[auth],unavailable=[];
   for(const s of params.section==='norms'?['norms','parameters','governance']:['governance','norms']){let a;try{a=s===params.section?auth:resolve(s);N(a.mask.includes('summary')&&a.mask.includes('fields'),'AUTHORIZATION_DENIED');}catch(e){if(e.code==='AUTHORIZATION_DENIED'){unavailable.push(s);continue;}throw e;}const v=get('institutionalDirectory/'+s);if(!v){if(s===params.section)N(false,'PROJECTION_NOT_READY');unavailable.push(s);continue;}M.validate(v);sections[s]=v;masks[s]=a.mask;auths.push(a);}
-  let governanceQuery={query:params.query,meetingType:'',boardId:'',state:'',from:'',to:'',normVersionId:'',page:1};if(params.governanceQuery){N(typeof params.governanceQuery==='string'&&params.governanceQuery.length<1500,'COMMAND_PAYLOAD_INVALID');try{governanceQuery=JSON.parse(params.governanceQuery);}catch(e){N(false,'COMMAND_PAYLOAD_INVALID');}}
   const idx=I.index(sections,get,now),visibility={};for(const s of Object.keys(sections))if(['norms','governance'].includes(s))visibility[s]=I.overlay(get('institutionalPresentation/'+s),s);
   const histories={};for(const s of Object.keys(visibility)){const h=get('institutionalPresentationHistory/'+s);N(!h||(h.schemaVersion==='institutional-presentation-history-v1'&&Array.isArray(h.events)&&h.events.length<=500),'SCHEMA_INVALID');histories[s]=h?.events||[];}
   const actions={};for(const s of Object.keys(visibility)){actions[s]=[];try{const a=f4InstitutionalVisibilityCommands_().control(get,options.config,options.identity,now,true,s,true);actions[s]=sections[s].records.filter(r=>I.eligible(r)&&a.c.recordIds[s]?.includes(r.id)&&a.auth.mask.includes('presentation')).map(r=>r.id);}catch(e){if(!['AUTHORIZATION_DENIED','ACCESS_REVOKED','PILOT_DISABLED','FEATURE_DISABLED','M13_AUTHZ_DENIED'].includes(e.code))throw e;}}

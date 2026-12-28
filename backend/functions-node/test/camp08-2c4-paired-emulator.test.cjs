@@ -161,6 +161,7 @@ test(
     };
 
     addPerson('PES_PRES', 'CF_PRES', 'FN_PRES', 'C_PRES', 'PRESIDENTE', 'DIRETORIA', 'PRESIDENCIA', 'MEMBRO_EFETIVO', { name: 'Presidente Sintético', code: 'GEAPA-001' });
+    addPerson('PES_ADMIN_2', 'CF_ADMIN_2', 'FN_ADMIN_2', 'C_ADMIN_2', 'DIRETOR_ADMINISTRATIVO', 'DIRETORIA', 'ADMINISTRACAO', 'MEMBRO_EFETIVO', { name: 'Dir. Adm 2 Sintético', code: 'GEAPA-005' });
     addPerson('PES_VICE', 'CF_VICE', 'FN_VICE', 'C_VICE', 'VICE_PRESIDENTE', 'DIRETORIA', 'PRESIDENCIA', 'MEMBRO_EFETIVO', { name: 'Vice Sintético', code: 'GEAPA-002' });
     addPerson('PES_COM', 'CF_COM', 'FN_COM', 'C_COM', 'DIRETOR_COMUNICACAO', 'DIRETORIA', 'COMUNICACAO', 'MEMBRO_EFETIVO', { name: 'Dir. Comunicação', code: 'GEAPA-003' });
     addPerson('PES_RH', 'CF_RH', 'FN_RH', 'C_RH', 'DIRETOR_RECURSOS_HUMANOS', 'DIRETORIA', 'RECURSOS_HUMANOS', 'MEMBRO_EFETIVO', { name: 'Dir. RH', code: 'GEAPA-004' });
@@ -513,7 +514,7 @@ test(
         a.equal((await advAdm2Portal.execute(pCanc.request)).status, 'CANCELLED');
       });
 
-      await t.test('C6 PERM-18: self-binding blocked & non-self permitted', async () => {
+      await t.test('C6 PERM-18: self-binding blocked, ordinary binding allowed, and own-director binding requires second executor + Presidential co-sign', async () => {
         await a.rejects(() => bindingAdmin({
           db, auth, appCheck, token: 'CF_ADMIN', appCheckToken: 'synthetic', origin,
           body: { action: 'memberBindingContext', request: { personId: 'PES-000001' } }
@@ -523,6 +524,28 @@ test(
           body: { action: 'memberBindingContext', request: { personId: 'PES_TARGET_UNBOUND' } }
         });
         a.equal(otherRes.result.canManage, true);
+
+        // Adjusting the Admin Director's OWN account (PES-000001) by another Admin Director (CF_ADMIN_2):
+        // 1. Blocked WITHOUT Presidential co-sign -> PRESIDENT_REQUIRED
+        await ref('memberBindingPresidentialCoSigns/PES-000001').delete().catch(() => {});
+        await a.rejects(() => bindingAdmin({
+          db, auth, appCheck, token: 'CF_ADMIN_2', appCheckToken: 'synthetic', origin,
+          body: { action: 'memberBindingContext', request: { personId: 'PES-000001' } }
+        }), /PRESIDENT_REQUIRED/);
+
+        // 2. Permitted WITH valid active Presidential co-sign (while CF_ADMIN self-edit remains forbidden!)
+        await ref('memberBindingPresidentialCoSigns/PES-000001').set({
+          active: true, presidentialPersonId: 'PES_PRES', expiresAt: now + 86400000
+        });
+        const coSignedRes = await bindingAdmin({
+          db, auth, appCheck, token: 'CF_ADMIN_2', appCheckToken: 'synthetic', origin,
+          body: { action: 'memberBindingContext', request: { personId: 'PES-000001' } }
+        });
+        a.equal(coSignedRes.result.canManage, true);
+        await a.rejects(() => bindingAdmin({
+          db, auth, appCheck, token: 'CF_ADMIN', appCheckToken: 'synthetic', origin,
+          body: { action: 'memberBindingContext', request: { personId: 'PES-000001' } }
+        }), /SELF_GRANT_FORBIDDEN/);
       });
 
       await t.test('C7 Decisão 14: absent-control returns exact 18 fields, CPF masked only', async () => {

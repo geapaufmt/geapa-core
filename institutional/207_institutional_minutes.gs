@@ -79,14 +79,41 @@ function f4InstitutionalMinutes_(){
   N(m.rectifiesId===null||/^GOV_[a-f0-9]{32}$/.test(m.rectifiesId),'COMMAND_PAYLOAD_INVALID');if(m.rectifiesId){const origin=f4InstitutionalGovernance_().state(get).records.find(r=>r.id===m.rectifiesId);N(origin?.minutes?.state==='ARCHIVED'&&accessible(auth,origin),'RECTIFICATION_SOURCE_INVALID');}
   return {...copy(m),state:'DRAFT',contentRevision:(old?.minutes?.contentRevision||0)+1,composition:comp,writerPersonId:old?.minutes?.writerPersonId||auth.actor.actor.h.id,manifestations:[],submitted:null,ackDeadline:null,archive:null};
  }
- function payload(r){return {title:r.title,meetingDate:r.meetingDate,body:r.body,sourceRecordId:r.sourceRecordId,sourceHash:r.sourceHash,references:r.references,...(r.attachments?{attachments:r.attachments}:{}),...(r.documentaryEvidence?{documentaryEvidence:r.documentaryEvidence}:{}),minutes:Object.fromEntries(Object.entries(r.minutes).filter(([k])=>!['state','manifestations','submitted','ackDeadline','archive','notificationRefs'].includes(k)))};}
+ function validateCatalogDecision(get,dec,isDelegated,access){
+  N(!isDelegated,'AUTHORIZATION_DENIED');
+  N(access==='BOARD','COMMAND_PAYLOAD_INVALID');
+  N(dec&&typeof dec==='object'&&!Array.isArray(dec),'COMMAND_PAYLOAD_INVALID');
+  N(dec.schemaVersion==='catalog-collegial-decision-v1'&&['CATALOG_ENACT','CATALOG_ROLLBACK'].includes(dec.action)&&['AGENDA_ONLY','REJECTED','APPROVED'].includes(dec.outcome),'COMMAND_PAYLOAD_INVALID');
+  const Cat=f4RoleCompetencyCatalog_();
+  const toMs=v=>v&&typeof v.toMillis==='function'?v.toMillis():v;
+  if(dec.action==='CATALOG_ENACT'){
+   C.exact(dec,['schemaVersion','action','outcome','proposalId','proposalRevision','sourceVersionId','targetVersionId','approvedContentHash','effectiveFrom','expiresAt']);
+   N(C.id(dec.proposalId)&&C.rev(dec.proposalRevision)&&dec.proposalRevision>0&&C.id(dec.sourceVersionId)&&C.id(dec.targetVersionId)&&/^[a-f0-9]{64}$/.test(dec.approvedContentHash)&&/^\d{4}-\d{2}-\d{2}$/.test(dec.effectiveFrom)&&Number.isSafeInteger(dec.expiresAt),'COMMAND_PAYLOAD_INVALID');
+   const prop=get('institutionalRoleCompetencyCatalogProposals/'+dec.proposalId);
+   N(prop&&prop.status==='PROPOSED'&&prop.revision===dec.proposalRevision&&prop.sourceVersionId===dec.sourceVersionId&&prop.targetVersionId===dec.targetVersionId&&prop.effectiveFrom===dec.effectiveFrom,'PROCEDURE_NOT_APPROVED');
+   const expMs=toMs(prop.expiresAt);
+   N(expMs===dec.expiresAt,'PROCEDURE_NOT_APPROVED');
+   const hashOk=Cat.computeCatalogApprovalHash(prop.proposedRoles,prop.effectiveFrom,expMs);
+   N(dec.approvedContentHash===hashOk,'PROCEDURE_NOT_APPROVED');
+  }else{
+   C.exact(dec,['schemaVersion','action','outcome','sourceVersionId','rollbackToVersionId','targetVersionId','approvedContentHash']);
+   N(C.id(dec.sourceVersionId)&&C.id(dec.rollbackToVersionId)&&dec.sourceVersionId!==dec.rollbackToVersionId&&C.id(dec.targetVersionId)&&/^[a-f0-9]{64}$/.test(dec.approvedContentHash),'COMMAND_PAYLOAD_INVALID');
+   const src=get('institutionalRoleCompetencyCatalogs/'+dec.sourceVersionId);
+   const prior=get('institutionalRoleCompetencyCatalogs/'+dec.rollbackToVersionId);
+   N(src&&prior,'RESOURCE_NOT_FOUND');
+   const hashOk=Cat.computeCatalogApprovalHash(prior.roles,null,null);
+   N(dec.approvedContentHash===hashOk,'PROCEDURE_NOT_APPROVED');
+  }
+  return copy(dec);
+ }
+ function payload(r){return {title:r.title,meetingDate:r.meetingDate,body:r.body,sourceRecordId:r.sourceRecordId,sourceHash:r.sourceHash,references:r.references,...(r.attachments?{attachments:r.attachments}:{}),...(r.documentaryEvidence?{documentaryEvidence:r.documentaryEvidence}:{}),...(r.catalogDecision?{catalogDecision:r.catalogDecision}:{}),minutes:Object.fromEntries(Object.entries(r.minutes).filter(([k])=>!['state','manifestations','submitted','ackDeadline','archive','notificationRefs'].includes(k)))};}
  function contentSignature(r){
   const p=payload(r);
   const refs=(p.references||[]).map(x=>({label:x.label,url:x.url,sha256:x.sha256||'',targetId:x.targetId??null,evidence:x.evidence}));
   const atts=(p.attachments||[]).map(a=>{const f=a.existing||a.upload||a;const size=Number.isInteger(f.size)?f.size:(typeof f.base64==='string'?Utilities.base64Decode(f.base64).length:0);return {sha256:f.sha256||'',name:f.name||'',mime:f.mime||'',size,origin:f.origin||'',caption:a.caption!==undefined?a.caption:(f.caption||'')};});
   const doc=p.documentaryEvidence?{modality:p.documentaryEvidence.modality,documentDate:p.documentaryEvidence.documentDate,documentDatePrecision:p.documentaryEvidence.documentDatePrecision,documentAuthors:p.documentaryEvidence.documentAuthors,sourceDescription:p.documentaryEvidence.sourceDescription,sourceSha256:p.documentaryEvidence.sourceSha256,relations:(p.documentaryEvidence.relations||[]).map(l=>({normVersionId:l.normVersionId,expectedNormRevision:l.expectedNormRevision,expectedNormHash:l.expectedNormHash,relation:l.relation,evidence:l.evidence}))}:null;
   const mins=Object.fromEntries(Object.entries(p.minutes).filter(([k])=>!['contentRevision','writerPersonId'].includes(k)));
-  return hash({title:p.title,meetingDate:p.meetingDate,body:p.body,sourceRecordId:p.sourceRecordId,sourceHash:p.sourceHash,references:refs,attachments:atts,documentaryEvidence:doc,minutes:mins});
+  return hash({title:p.title,meetingDate:p.meetingDate,body:p.body,sourceRecordId:p.sourceRecordId,sourceHash:p.sourceHash,references:refs,attachments:atts,documentaryEvidence:doc,...(p.catalogDecision?{catalogDecision:p.catalogDecision}:{}),minutes:mins});
  }
  function priorVersionManifested(r,personId){
   return !!(r.versions||[]).some(v=>v?.record?.minutes?.manifestations?.some(x=>x.personId===personId&&['APPROVE_SIGN','ACKNOWLEDGE'].includes(x.action)));
@@ -211,5 +238,5 @@ function f4InstitutionalMinutes_(){
   }
   return {old,next};
  }
- return {actions,optionalReasonActions,caps,enabled,composition,compositionMaterial,compositionMatches,resolveAssignedMinuteGrant,scope,accessible,validate,payload,contentSignature,evaluate,complete,maybeStartDeadline,transition,hash};
+ return {actions,optionalReasonActions,caps,enabled,composition,compositionMaterial,compositionMatches,resolveAssignedMinuteGrant,scope,accessible,validate,validateCatalogDecision,payload,contentSignature,evaluate,complete,maybeStartDeadline,transition,hash};
 }
