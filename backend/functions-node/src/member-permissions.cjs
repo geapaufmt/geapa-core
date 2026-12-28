@@ -25,10 +25,17 @@ class PermissionsStore extends Store{
  validateWrites(s){
   if(!s.writes.length)return;
   if(this.action!=='permissionsExecute'||!Array.isArray(this.sealedWrites))fail('PILOT_WRITE_DENIED');
+  const {decode}=require('./firestore.cjs');
   const expected=new Map(this.sealedWrites.map(w=>[w.path,w]));
-  if(s.writes.length!==expected.size)fail('PILOT_WRITE_DENIED');
-  const allowedPattern=/^(memberExplicitGrants\/[A-Za-z0-9_-]{1,48}|memberExplicitGrantIndexes\/[A-Za-z0-9_-]{1,48}|memberExplicitGrantGrantorIndexes\/[A-Za-z0-9_-]{1,48}|memberExplicitGrantChildIndexes\/[A-Za-z0-9_-]{1,48}|memberAdvisoryTransitions\/[A-Za-z0-9_-]{1,48}|memberPermissionHistory\/current|memberAuthzSubjects\/[A-Za-z0-9_-]{1,48}|memberAuthorityControl\/MEMBERS|portalReaderControl\/current|memberPermissionRate\/[a-f0-9]{32}|commandExecutorOwners\/[a-f0-9]{32}|memberPermissionReceipts\/[a-f0-9]{32}|memberPermissionAudit\/[a-f0-9]{32})$/;
+  const readerGate=this.hostRead('portalReaderControl/current');
+  const hasAutoGate=Boolean(readerGate?.enabled&&s.writes.some(w=>w.path==='portalReaderControl/current'&&w.mode==='update'));
+  if(s.writes.length!==expected.size+(hasAutoGate?1:0))fail('PILOT_WRITE_DENIED');
+  const allowedPattern=/^(memberExplicitGrants\/[A-Za-z0-9_-]{1,48}|memberExplicitGrantIndexes\/[A-Za-z0-9_-]{1,48}|memberExplicitGrantGrantorIndexes\/[A-Za-z0-9_-]{1,48}|memberExplicitGrantChildIndexes\/[A-Za-z0-9_-]{1,48}|memberAdvisoryTransitions\/[A-Za-z0-9_-]{1,48}|memberPermissionHistory\/current|memberAuthzSubjects\/[A-Za-z0-9_-]{1,48}|memberAuthorityControl\/MEMBERS|memberPermissionRate\/[a-f0-9]{32}|commandExecutorOwners\/[a-f0-9]{32}|memberPermissionReceipts\/[a-f0-9]{32}|memberPermissionAudit\/[a-f0-9]{32})$/;
   for(const w of s.writes){
+   if(hasAutoGate&&w.path==='portalReaderControl/current'){
+    if(w.mode!=='update'||JSON.stringify(decode(w.data))!==JSON.stringify({...readerGate,generation:readerGate.generation+1}))fail('PILOT_WRITE_DENIED');
+    continue;
+   }
    if(w.mode!=='set'||!allowedPattern.test(w.path))fail('PILOT_WRITE_DENIED');
    const exp=expected.get(w.path);
    if(!exp||JSON.stringify(w.data)!==JSON.stringify(exp.data))fail('PILOT_WRITE_DENIED');

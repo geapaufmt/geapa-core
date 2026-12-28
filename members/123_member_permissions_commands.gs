@@ -445,7 +445,6 @@ function f4MemberPermissionsCommands_(){
    if(p.doc.sourceGrantId)sourceWrites.push(addToIndex(get,CHILD_IDX,p.doc.sourceGrantId,p.doc.id));
    technicalWrites.push(subjWrite);
    technicalWrites.push(bumpAuthorityControl(get));
-   const rcW=bumpReaderControl(get);if(rcW)technicalWrites.push(rcW);
    resultExtra={grantId:p.doc.id,revision:1,effectiveExpiresAt:p.eval.expiresAt,granteeSubjectEpoch:subjWrite.data.authzEpoch};
   }else if(r.input.action==='GRANT_SUSPEND'){
    const p=prepareGrantSuspend(get,caller,r.input,now);
@@ -462,7 +461,6 @@ function f4MemberPermissionsCommands_(){
    sourceWrites.push({path:GRANT_PREFIX+p.next.id,kind:'set',data:p.next});
    technicalWrites.push(subjWrite);
    technicalWrites.push(bumpAuthorityControl(get));
-   const rcW=bumpReaderControl(get);if(rcW)technicalWrites.push(rcW);
    resultExtra={grantId:p.next.id,revision:p.next.revision,suspended:false,effectiveExpiresAt:p.eval.expiresAt};
   }else if(r.input.action==='GRANT_REVOKE'){
    const p=prepareGrantRevoke(get,caller,r.input,now);
@@ -484,7 +482,6 @@ function f4MemberPermissionsCommands_(){
   if(touchedSubjects.size>0){
    for(const pid of [...touchedSubjects].sort())technicalWrites.push(bumpSubject(get,pid,now));
    technicalWrites.push(bumpAuthorityControl(get));
-   const rcW=bumpReaderControl(get);if(rcW)technicalWrites.push(rcW);
   }
 
   const hist=get(HISTORY_PATH)||{schemaVersion:'member-permission-history-v1',events:[]};
