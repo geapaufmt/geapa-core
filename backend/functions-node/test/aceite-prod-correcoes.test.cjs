@@ -459,7 +459,8 @@ test('Problema 2 & Complemento: v1->v2 compatibility with sealed historical vers
   const auth = { verifyIdToken: async (_t, revoked) => { a.equal(revoked, true); return { uid: 'UID_ADMIN', sub: 'UID_ADMIN', aud: DEMO, iss: 'https://securetoken.google.com/' + DEMO, iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 3600, auth_time: Math.floor(Date.now() / 1000) }; } };
   const appCheck = { verifyToken: async () => ({ appId: 'SYN_APP' }) };
   const provider = memoryProvider();
-  const realNow = Date.now();
+  // Synchronize domain clock with fixture base timestamp (2026-12-01T14:00:00-04:00),
+  // while auth.verifyIdToken remains aligned to wall clock as required by authenticate().
   const opMeta = crypto.randomUUID().replaceAll('-', '');
   const metaInput = {
     action: 'NORM_METADATA_UPDATE', boardId, instrumentId: 'NC01_2025', expectedInstrumentRevision: 1,
@@ -467,8 +468,8 @@ test('Problema 2 & Complemento: v1->v2 compatibility with sealed historical vers
     description: 'Norma complementar sobre frequência e manutenção de vínculo institucional.',
     reason: 'Padronização administrativa de nome abreviado e resumo cadastral.'
   };
-  const prevMeta = await manageNorms({ db, auth, appCheck, token: 't', appCheckToken: 't', origin: ORIGIN, body: { action: 'institutionalNormPreview', request: { operationId: opMeta, input: metaInput } }, hooks: { clock: () => realNow, pdfProvider: provider } });
-  const execMeta = await manageNorms({ db, auth, appCheck, token: 't', appCheckToken: 't', origin: ORIGIN, body: { action: 'institutionalNormExecute', request: prevMeta.result.request }, hooks: { clock: () => realNow, pdfProvider: provider } });
+  const prevMeta = await manageNorms({ db, auth, appCheck, token: 't', appCheckToken: 't', origin: ORIGIN, body: { action: 'institutionalNormPreview', request: { operationId: opMeta, input: metaInput } }, hooks: { clock: () => now, pdfProvider: provider } });
+  const execMeta = await manageNorms({ db, auth, appCheck, token: 't', appCheckToken: 't', origin: ORIGIN, body: { action: 'institutionalNormExecute', request: prevMeta.result.request }, hooks: { clock: () => now, pdfProvider: provider } });
   a.equal(execMeta.result.state, 'COMPLETED');
   a.equal(docs['institutionalNormInstruments/NC01_2025'].shortName, 'NC nº 01/2025 — Frequência e vínculo');
   a.equal(docs['institutionalNormInstruments/NC01_2025'].number, '01');
@@ -491,10 +492,15 @@ test('Problema 2 & Complemento: v1->v2 compatibility with sealed historical vers
     minutesEvidence: { mode: 'UPLOADED_ATTACHMENT', file: { name: pdfAta.name, mime: pdfAta.mime, base64: pdfAta.base64, sha256: pdfAta.sha256, origin: 'LOCAL_UPLOAD', caption: 'Ata' }, accessLevel: 'BOARD_RESTRICTED' },
     publicUrl: 'https://drive.google.com/file/d/SYN_REG_V3/view', requiresMemberAcknowledgment: true
   };
-  const prevUpd = await manageNorms({ db, auth, appCheck, token: 't', appCheckToken: 't', origin: ORIGIN, body: { action: 'institutionalNormPreview', request: { operationId: opUpd, input: updInput } }, hooks: { clock: () => realNow, pdfProvider: provider } });
-  const execUpd = await manageNorms({ db, auth, appCheck, token: 't', appCheckToken: 't', origin: ORIGIN, body: { action: 'institutionalNormExecute', request: prevUpd.result.request }, hooks: { clock: () => realNow, pdfProvider: provider } });
+  const prevUpd = await manageNorms({ db, auth, appCheck, token: 't', appCheckToken: 't', origin: ORIGIN, body: { action: 'institutionalNormPreview', request: { operationId: opUpd, input: updInput } }, hooks: { clock: () => now, pdfProvider: provider } });
+  const execUpd = await manageNorms({ db, auth, appCheck, token: 't', appCheckToken: 't', origin: ORIGIN, body: { action: 'institutionalNormExecute', request: prevUpd.result.request }, hooks: { clock: () => now, pdfProvider: provider } });
   a.equal(execUpd.result.state, 'COMPLETED');
   const endMs = execUpd.result.conferenceEndsAt + 1000;
+  // Negative check: expired control window must still fail closed with ACCESS_REVOKED.
+  await a.rejects(
+    () => runUpdate({ db, updateId: execUpd.result.updateId, hooks: { clock: () => docs['institutionalNormUpdateControl/current'].expiresAt + 1000 } }),
+    /ACCESS_REVOKED/
+  );
   const pubRes = await runUpdate({ db, updateId: execUpd.result.updateId, hooks: { clock: () => endMs } });
   a.equal(pubRes.published.result.state, 'COMPLETED');
   // Sealed v1 document stays 100% byte-identical, while resolveVersionStatus classifies it as HISTORICA!
