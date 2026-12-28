@@ -30,7 +30,7 @@ class PermissionsStore extends Store{
   const readerGate=this.hostRead('portalReaderControl/current');
   const hasAutoGate=Boolean(readerGate?.enabled&&s.writes.some(w=>w.path==='portalReaderControl/current'&&w.mode==='update'));
   if(s.writes.length!==expected.size+(hasAutoGate?1:0))fail('PILOT_WRITE_DENIED');
-  const allowedPattern=/^(memberExplicitGrants\/[A-Za-z0-9_-]{1,48}|memberExplicitGrantIndexes\/[A-Za-z0-9_-]{1,48}|memberExplicitGrantGrantorIndexes\/[A-Za-z0-9_-]{1,48}|memberExplicitGrantChildIndexes\/[A-Za-z0-9_-]{1,48}|memberPermissionRequests\/[A-Za-z0-9_-]{1,48}|memberPermissionRequestIndexes\/[A-Za-z0-9_-]{1,48}|memberPermissionQueueIndexes\/[A-Za-z0-9_-]{1,80}|memberAdvisoryTransitions\/[A-Za-z0-9_-]{1,48}|institutionalRoleCompetencyCatalogProposals\/[A-Za-z0-9_-]{1,48}|institutionalRoleCompetencyCatalogs\/[A-Za-z0-9_-]{1,48}|memberPermissionHistory\/current|memberAuthzSubjects\/[A-Za-z0-9_-]{1,48}|memberAuthorityControl\/MEMBERS|memberPermissionRate\/[a-f0-9]{32}|commandExecutorOwners\/[a-f0-9]{32}|memberPermissionReceipts\/[a-f0-9]{32}|memberPermissionAudit\/[a-f0-9]{32})$/;
+  const allowedPattern=/^(memberExplicitGrants\/[A-Za-z0-9_-]{1,48}|memberExplicitGrantIndexes\/[A-Za-z0-9_-]{1,48}|memberExplicitGrantGrantorIndexes\/[A-Za-z0-9_-]{1,48}|memberExplicitGrantChildIndexes\/[A-Za-z0-9_-]{1,48}|memberPermissionRequests\/[A-Za-z0-9_-]{1,48}|memberPermissionRequestIndexes\/[A-Za-z0-9_-]{1,48}|memberPermissionQueueIndexes\/[A-Za-z0-9_-]{1,80}|memberAdvisoryTransitions\/[A-Za-z0-9_-]{1,48}|institutionalRoleCompetencyCatalogProposals\/[A-Za-z0-9_-]{1,48}|institutionalRoleCompetencyCatalogs\/[A-Za-z0-9_-]{1,48}|institutionalRoleCompetencyCatalogIndexes\/current|institutionalRoleCompetencyCatalogProposalIndexes\/current|memberPermissionHistoryEvents\/[0-9]{13}_[a-f0-9]{32}|memberPreRegistrationDrafts\/[A-Za-z0-9_-]{1,48}|memberPresidencyTasks\/[A-Za-z0-9_-]{1,48}|memberPermissionHistory\/current|memberAuthzSubjects\/[A-Za-z0-9_-]{1,48}|memberAuthorityControl\/MEMBERS|memberPermissionRate\/[a-f0-9]{32}|commandExecutorOwners\/[a-f0-9]{32}|memberPermissionReceipts\/[a-f0-9]{32}|memberPermissionAudit\/[a-f0-9]{32})$/;
   for(const w of s.writes){
    if(hasAutoGate&&w.path==='portalReaderControl/current'){
     if(w.mode!=='update'||JSON.stringify(decode(w.data))!==JSON.stringify({...readerGate,generation:readerGate.generation+1}))fail('PILOT_WRITE_DENIED');
@@ -64,13 +64,14 @@ async function managePermissions({db,auth,appCheck,token,appCheckToken,origin,bo
   await appCheckGate(appCheck,appCheckToken,store.control,origin);
   if(gateRecheck)await gateRecheck();
  };
+ const fixedNow=Date.now();
  if(body.action==='permissionsRead'){
-  const result=await store.read(()=>run('(q)=>f4MemberPermissionsCommands_().read(p=>nodeTx.get(p).data(),{config:nodeConfig,identity:nodeActor,clock:Date.now},q)',body.request));
+  const result=await store.read(()=>run('(x)=>f4MemberPermissionsCommands_().read(p=>nodeTx.get(p).data(),{config:nodeConfig,identity:nodeActor,clock:()=>x.now},x.q)',{q:body.request,now:fixedNow}));
   return {result,metrics:{...store.metrics,totalMs:performance.now()-started}};
  }
  const result=await store.transaction(()=>{
   store.sealedWrites=null;
-  return run('(x)=>{const M=f4MemberPermissionsCommands_(),o={config:nodeConfig,identity:nodeActor,clock:Date.now,operationId:x.request.operationId,sealWrites:writes=>__io(JSON.stringify({kind:"permissionWrites",writes:writes.map(w=>({...w,data:f4Firestore_().encode(w.data)}))}))};if(x.action==="permissionsPreview"){f4Core_().exact(x.request,["operationId","input"]);f4Core_().need(f4Core_().op(x.request.operationId),"COMMAND_PAYLOAD_INVALID");const preview=M.preview(nodeTx,o,x.request.input),r={operationId:x.request.operationId,input:x.request.input,documentHash:preview.documentHash,epoch:preview.epoch,controlRevision:preview.controlRevision,validUntil:preview.validUntil};return {preview,request:{...r,digest:M.digest(nodeConfig,nodeActor.uid,r)}};}return M[x.action==="permissionsExecute"?"execute":"status"](nodeTx,o,x.request);}',body);
+  return run('(x)=>{const M=f4MemberPermissionsCommands_(),o={config:nodeConfig,identity:nodeActor,clock:()=>x.now,operationId:x.request.operationId,sealWrites:writes=>__io(JSON.stringify({kind:"permissionWrites",writes:writes.map(w=>({...w,data:f4Firestore_().encode(w.data)}))}))};if(x.action==="permissionsPreview"){f4Core_().exact(x.request,["operationId","input"]);f4Core_().need(f4Core_().op(x.request.operationId),"COMMAND_PAYLOAD_INVALID");const preview=M.preview(nodeTx,o,x.request.input),r={operationId:x.request.operationId,input:x.request.input,documentHash:preview.documentHash,epoch:preview.epoch,controlRevision:preview.controlRevision,validUntil:preview.validUntil};return {preview,request:{...r,digest:M.digest(nodeConfig,nodeActor.uid,r)}};}return M[x.action==="permissionsExecute"?"execute":"status"](nodeTx,o,x.request);}',{...body,now:fixedNow});
  });
  await hooks.afterCommit?.();
  await authenticate(auth,token);

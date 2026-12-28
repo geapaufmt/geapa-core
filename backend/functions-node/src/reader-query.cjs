@@ -13,14 +13,15 @@ const shapes={
  activityAttendance:[['ownerPersonRef'],['activityRef.id']],activityJustifications:[['state']],presentationArtifacts:[['activityRef']],
  activityRectificationProposals:[['activityRef.id']],
  memberCourseCatalog:[[]],
- memberEvidenceAttestations:[['holderId'],['effect']]
+ memberEvidenceAttestations:[['holderId'],['effect']],
+ memberPermissionHistoryEvents:[[],['areaScopeKey'],['action'],['areaScopeKey','action']]
 };
 for(const c of material)shapes[c]=[['presentationRef']];
 function readerQuery(db,p,decode){
  const members=require('./member-query.cjs').memberQuery(db,p,decode);if(members)return members;
  const configHistory=/^presentationCycles\/[A-Za-z0-9_-]{1,48}\/configRevisions$/.test(p?.collection||''),allowed=configHistory?[[]]:shapes[p?.collection];
  if(!p||Object.keys(p).some(k=>!['collection','filters','limit','order','cursor'].includes(k))||!allowed||
- !Number.isInteger(p.limit)||p.limit<1||p.limit>(configHistory?21:['canonicalActivities','presentationArtifacts','activityAttendance','memberCourseCatalog','memberEvidenceAttestations'].includes(p.collection)?100:p.collection==='presentationCycles'?50:['presentationUnitHeads','canonicalPresentations'].includes(p.collection)?26:20)||!Array.isArray(p.filters)||
+ !Number.isInteger(p.limit)||p.limit<1||p.limit>(configHistory?21:['canonicalActivities','presentationArtifacts','activityAttendance','memberCourseCatalog','memberEvidenceAttestations','memberPermissionHistoryEvents'].includes(p.collection)?100:p.collection==='presentationCycles'?50:['presentationUnitHeads','canonicalPresentations'].includes(p.collection)?26:20)||!Array.isArray(p.filters)||
  !allowed.some(shape=>JSON.stringify(shape)===JSON.stringify(p.filters.map(f=>f.field))))fail('QUERY_NOT_IN_PILOT');
  const calendar=p.collection==='calendarAssignments',cycleOrder=p.collection==='presentationCycles'&&!p.filters.length&&(JSON.stringify(p.order)===JSON.stringify([{field:'civilStart',direction:'DESCENDING'},{field:'__name__',direction:'DESCENDING'}])||JSON.stringify(p.order)===JSON.stringify([{field:'civilStart',direction:'ASCENDING'},{field:'__name__',direction:'ASCENDING'}]));
  const order=calendar?[{field:'createdAt',direction:'DESCENDING'},{field:'__name__',direction:'ASCENDING'}]:cycleOrder?p.order:[{field:'__name__',direction:'ASCENDING'}];
@@ -41,6 +42,8 @@ function readerQuery(db,p,decode){
   else if(f.field==='recordMode'){if(!['HISTORICAL_PARTIAL','HISTORICAL_RECOGNIZED'].includes(v))fail('QUERY_NOT_IN_PILOT');}
   else if(f.field==='holderId'){if(p.collection!=='memberEvidenceAttestations'||typeof v!=='string'||!/^[A-Za-z0-9_-]{1,48}$/.test(v)||p.limit>20)fail('QUERY_NOT_IN_PILOT');}
   else if(f.field==='effect'){if(p.collection!=='memberEvidenceAttestations'||v!=='REGULAR_ENROLLMENT_VERIFIED')fail('QUERY_NOT_IN_PILOT');}
+  else if(f.field==='areaScopeKey'){if(p.collection!=='memberPermissionHistoryEvents'||typeof v!=='string'||!/^[A-Z_]{2,40}$/.test(v))fail('QUERY_NOT_IN_PILOT');}
+  else if(f.field==='action'){if(p.collection!=='memberPermissionHistoryEvents'||typeof v!=='string'||!/^[A-Z_]{2,48}$/.test(v))fail('QUERY_NOT_IN_PILOT');}
   else if(f.field==='activityRef'){if(v?.resolution!=='RESOLVED'||v.ref?.kind!=='activity'||Object.keys(v).length!==2||Object.keys(v.ref).length!==2||!/^[A-Za-z0-9_-]{1,128}$/.test(v.ref.id))fail('QUERY_NOT_IN_PILOT');}
   else fail('QUERY_NOT_IN_PILOT');
   q=q.where(f.field,'==',v);
