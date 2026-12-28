@@ -662,9 +662,77 @@ function f4MemberPermissionsCommands_(){
   N(doc.schemaVersion===schemaVersion&&Array.isArray(doc.ids)&&doc.ids.length<=200,'SCHEMA_INVALID');
   return doc;
  }
- function computeEligibleCapabilities(get,caller,now){
+ function resolveResourceLabels(get,allowedResources){
+  const labels=[];
+  let govCache=null;
+  for(const resPath of (allowedResources||[])){
+   if(resPath==='canonicalEditorial/home')labels.push('Página Inicial (Área Pública)');
+   else if(resPath==='canonicalEditorial/about')labels.push('Página Sobre Nós (Área Pública)');
+   else if(resPath.startsWith('canonicalActivities/')){const act=get(resPath);labels.push(act?.title||'Atividade');}
+   else if(resPath.startsWith('institutionalGovernanceMinutes/')){
+    const rid=resPath.slice('institutionalGovernanceMinutes/'.length);
+    if(govCache===null)govCache=get('institutionalGovernanceDrafts/current')||{};
+    const rec=(govCache.records||[]).find(r=>r&&r.id===rid&&r.minutes&&r.minutes.access==='BOARD');
+    labels.push(rec?(rec.title||('Ata '+(rec.minutes.number||''))).trim():'Minuta de ata atribuída');
+   }else labels.push('Recurso institucional atribuído');
+  }
+  return labels;
+ }
+ function listEligibleResourcesForCapability(get,config,cap,boardId,requiresExplicitResource,activityCache){
+  if(!requiresExplicitResource)return [];
+  if(cap==='PUBLIC_CONTENT_DRAFT_EDIT'){
+   return [
+    {resource:'canonicalEditorial/home',title:'Página Inicial (Área Pública)',kind:'EDITORIAL',date:null},
+    {resource:'canonicalEditorial/about',title:'Página Sobre Nós (Área Pública)',kind:'EDITORIAL',date:null}
+   ];
+  }
+  if(cap==='INSTITUTIONAL_MINUTES_DRAFT_ASSIGNED'){
+   const gov=get('institutionalGovernanceDrafts/current');
+   const out=[];
+   for(const rec of (gov?.records||[])){
+    if(rec?.minutes&&rec.minutes.access==='BOARD'&&['DRAFT','CORRECTIONS_REQUESTED'].includes(rec.minutes.state)&&rec.minutes.boardId===boardId){
+     out.push({resource:'institutionalGovernanceMinutes/'+rec.id,title:rec.title||('Ata '+rec.minutes.number),kind:'MINUTE',date:rec.meetingDate||null});
+    }
+   }
+   return out;
+  }
+  if(cap==='ACTIVITY_EXTENSAO_LOGISTICS'||cap==='ACTIVITY_ATTENDANCE_ORDINARY_CALL'){
+   if(activityCache.loaded)return activityCache.items;
+   const out=[];
+   if(config){
+    const db=F.connect(config);
+    const root=typeof f4DevBoundary_==='function'?f4DevBoundary_().root:'';
+    const docPrefix='projects/'+config.projectId+'/databases/(default)/documents/'+(root?root+'/':'');
+    let actCursorId=null;
+    for(let page=0;page<4;page++){
+     const actRows=db.query({
+      collection:'canonicalActivities',
+      filters:[],
+      order:[{field:'__name__',direction:'ASCENDING'}],
+      limit:50,
+      ...(actCursorId?{cursor:[new F.DocumentReference(docPrefix+'canonicalActivities/'+actCursorId)]}:{})
+     });
+     if(!actRows.length)break;
+     for(const row of actRows){
+      const act=row.data;
+      if(!act||['CANCELLED','ARCHIVED'].includes(act.status))continue;
+      const aid=act.id||row.path.split('/')[1];
+      out.push({resource:'canonicalActivities/'+aid,title:act.title||aid,kind:'ACTIVITY',date:act.civilDate||null});
+     }
+     if(actRows.length<50)break;
+     actCursorId=actRows.at(-1).path.split('/')[1];
+    }
+   }
+   activityCache.loaded=true;
+   activityCache.items=out;
+   return out;
+  }
+  return [];
+ }
+ function computeEligibleCapabilities(get,caller,now,config){
   const out=[];
   const seen=new Set();
+  const activityCache={loaded:false,items:[]};
   for(const fn of caller.currentFunctions){
    if(!fn||fn.cancelled===true)continue;
    const role=fn.idCargo?get('memberRoleCatalog/'+fn.idCargo):null;
@@ -680,6 +748,7 @@ function f4MemberPermissionsCommands_(){
     const key=fn.idVigencia+'|'+cap;
     if(seen.has(key))continue;
     seen.add(key);
+    const reqRes=rule.requiresExplicitResource===true;
     out.push({
      capability:cap,
      permId:rule.permId,
@@ -690,7 +759,8 @@ function f4MemberPermissionsCommands_(){
      roleKey:fn.roleKey,
      allowedActions:rule.allowedActions.slice(),
      allowedFields:rule.allowedFields.slice(),
-     requiresExplicitResource:rule.requiresExplicitResource===true
+     requiresExplicitResource:reqRes,
+     eligibleResources:listEligibleResourcesForCapability(get,config,cap,fn.idDiretoria,reqRes,activityCache)
     });
    }
   }
@@ -1264,8 +1334,13 @@ function f4MemberPermissionsCommands_(){
    const idx=readIndex(get,GRANTEE_IDX,caller.personId);
    const grants=idx.grantIds.map(id=>get(GRANT_PREFIX+id)).filter(Boolean).map(g=>summarizeGrant(get,g,now));
    const reqIdx=readGenericIndex(get,REQ_BY_PERSON_IDX,caller.personId,'member-permission-request-index-v1');
-   const requests=reqIdx.ids.map(id=>get(REQUEST_PREFIX+id)).filter(Boolean).map(summarizeRequest);
-   const eligibleCapabilities=computeEligibleCapabilities(get,caller,now);
+   const requests=reqIdx.ids.map(id=>get(REQUEST_PREFIX+id)).filter(Boolean).map(req=>{
+    const summary=summarizeRequest(req);
+    const labels=resolveResourceLabels(get,req.targets?.allowedResources);
+    if(labels.length)summary.resourceLabels=labels;
+    return summary;
+   });
+   const eligibleCapabilities=computeEligibleCapabilities(get,caller,now,o.config);
    return {
     schemaVersion:'member-permissions-read-v1',
     view:'SELF',
@@ -1303,14 +1378,7 @@ function f4MemberPermissionsCommands_(){
       const person=get('memberIdentities/'+req.requesterPersonId);
       summary.requesterDisplayName=person?.displayName||req.requesterPersonId;
       summary.requesterInstitutionalCode=person?.institutionalCode||null;
-      const labels=[];
-      for(const resPath of (req.targets?.allowedResources||[])){
-       if(resPath==='canonicalEditorial/home')labels.push('Página Inicial (Área Pública)');
-       else if(resPath==='canonicalEditorial/about')labels.push('Página Sobre Nós (Área Pública)');
-       else if(resPath.startsWith('canonicalActivities/')){const a=get(resPath);labels.push(a?.title||'Atividade');}
-       else if(resPath.startsWith('institutionalGovernanceMinutes/'))labels.push('Minuta de ata atribuída');
-       else labels.push('Recurso institucional atribuído');
-      }
+      const labels=resolveResourceLabels(get,req.targets?.allowedResources);
       if(labels.length)summary.resourceLabels=labels;
       items.push(summary);
      }

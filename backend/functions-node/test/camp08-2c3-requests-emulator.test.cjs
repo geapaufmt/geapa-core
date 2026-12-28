@@ -107,6 +107,22 @@ test('CAMP-08 2C.3 emulator: PERM-22 permission request queue, self/queue/adviso
     windowEndsAtExclusive: now + 86400000 * 7,
     restoredPermissions: []
   };
+  // Seed open BOARD minute and restricted COMPOSITION minute to verify PERM-22 zero-leakage eligibleResources
+  d['institutionalGovernanceDrafts/current'] = {
+    schemaVersion: 'institutional-governance-drafts-v1', id: 'current', revision: 1,
+    records: [
+      {
+        id: 'GOV_OPEN_BOARD', kind: 'MINUTE', revision: 1,
+        title: 'Ata ordinária aberta para rascunho', meetingDate: '2026-12-20',
+        minutes: { access: 'BOARD', state: 'DRAFT', number: '051/2026', boardId: 'DIR-001', agenda: 'Pauta comum' }
+      },
+      {
+        id: 'GOV_RESTRICTED_COMP', kind: 'MINUTE', revision: 1,
+        title: 'Ata restrita de composição — NÃO EXPOR', meetingDate: '2026-12-21',
+        minutes: { access: 'COMPOSITION', state: 'DRAFT', number: '052/2026', boardId: 'DIR-001', agenda: 'Reservada' }
+      }
+    ]
+  };
   d['memberAdvisoryTransitionIndexes/DIR-001'] = {
     schemaVersion: 'member-advisory-transition-index-v1',
     id: 'DIR-001',
@@ -125,10 +141,21 @@ test('CAMP-08 2C.3 emulator: PERM-22 permission request queue, self/queue/adviso
     a.equal(plainSelf.requests.length, 0);
     await a.rejects(() => permCall('CF_MEM_PLAIN', 'Read', { view: 'QUEUE' }), /AUTHORIZATION_DENIED/);
 
-    // 2. Advisor sees PUBLIC_CONTENT_DRAFT_EDIT in eligibleCapabilities (scoped to COMUNICACAO)
+    // 2. Advisor sees PUBLIC_CONTENT_DRAFT_EDIT in eligibleCapabilities with human eligibleResources (zero DB path leakage in labels)
     const advSelf0 = (await permCall('CF_ADV_COM', 'Read', { view: 'SELF' })).result;
-    a.ok(advSelf0.eligibleCapabilities.some(c => c.capability === 'PUBLIC_CONTENT_DRAFT_EDIT' && c.grantKind === 'ADVISOR_DELEGATION'));
+    const pubCap = advSelf0.eligibleCapabilities.find(c => c.capability === 'PUBLIC_CONTENT_DRAFT_EDIT' && c.grantKind === 'ADVISOR_DELEGATION');
+    a.ok(pubCap);
+    a.ok(Array.isArray(pubCap.eligibleResources) && pubCap.eligibleResources.length === 2);
+    a.equal(pubCap.eligibleResources[0].title, 'Página Inicial (Área Pública)');
     a.equal(advSelf0.eligibleCapabilities.some(c => c.capability === 'FINANCE_OPERATIONAL_PREP'), false);
+
+    // 2b. Director sees INSTITUTIONAL_MINUTES_DRAFT_ASSIGNED with ONLY open BOARD minute (NEVER restricted COMPOSITION minute)
+    const dirSelf0 = (await permCall('CF_ADMIN', 'Read', { view: 'SELF' })).result;
+    const minCap = dirSelf0.eligibleCapabilities.find(c => c.capability === 'INSTITUTIONAL_MINUTES_DRAFT_ASSIGNED');
+    a.ok(minCap);
+    a.deepEqual(minCap.eligibleResources.map(r => r.resource), ['institutionalGovernanceMinutes/GOV_OPEN_BOARD']);
+    a.equal(minCap.eligibleResources[0].title, 'Ata ordinária aberta para rascunho');
+    a.equal(minCap.eligibleResources.some(r => r.resource.includes('GOV_RESTRICTED_COMP') || r.title.includes('COMPOSIÇÃO') || r.title.includes('NÃO EXPOR')), false);
 
     // 3. Reject reserved / wrong-area capability requests
     await a.rejects(() => permPrepare('CF_ADV_COM', {
@@ -158,6 +185,7 @@ test('CAMP-08 2C.3 emulator: PERM-22 permission request queue, self/queue/adviso
     a.equal(advSelf1.grants.length, 0);
     a.equal(advSelf1.requests.length, 1);
     a.equal(advSelf1.requests[0].status, 'PENDING');
+    a.deepEqual(advSelf1.requests[0].resourceLabels, ['Página Inicial (Área Pública)']);
 
     // 5. Reject duplicate PENDING request on same capability/resource
     await a.rejects(() => permPrepare('CF_ADV_COM', {
@@ -283,6 +311,15 @@ test('CAMP-08 2C.3 emulator: PERM-22 permission request queue, self/queue/adviso
       decision: 'APPROVE', decisionReason: 'Aprovando assessor ja desligado',
       grantId: 'GR_LOST', approvalRef: 'APV_LOST'
     }), /GRANTEE_FUNCTION_INACTIVE/);
+
+    // 16. REQUEST_CREATE fails with REQUEST_INELIGIBLE when requester's advisory function is ended
+    await a.rejects(() => permPrepare('CF_ADV_COM', {
+      action: 'REQUEST_CREATE', requestId: 'REQ_ENDED_FN', boardId: 'DIR-001', granteeFunctionId: 'FN_ADV_COM',
+      scopeKeys: ['COMUNICACAO'], targetAreaScopeKey: 'COMUNICACAO',
+      capabilities: ['PUBLIC_CONTENT_DRAFT_EDIT'], grantScopeMode: 'DOCUMENT',
+      targets: { allowedResources: ['canonicalEditorial/home'], allowedPersons: [], allowedBoards: ['DIR-001'], targetScopeKeys: ['COMUNICACAO'] },
+      requestedExpiresAt: reqExp, justification: 'Tentativa com funcao encerrada'
+    }), /REQUEST_INELIGIBLE/);
 
     t.diagnostic('2C.3 emulator passed: reads=' + createRes.metrics.reads + ', writes=' + createRes.metrics.writes + ', createMs=' + Math.round(createRes.metrics.totalMs));
   } finally {
