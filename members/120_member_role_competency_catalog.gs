@@ -87,6 +87,9 @@ function f4RoleCompetencyCatalog_() {
  function computeContentHash(doc){
   return K.digest(payloadWithoutHash(doc));
  }
+ function computeCatalogApprovalHash(roles,effectiveFrom,expiresAt){
+  return K.digest({roles,effectiveFrom:effectiveFrom??null,expiresAt:expiresAt??null});
+ }
  function validateRoleEntry(roleKey,entry){
   const isTemp=roleKey==='DIRETOR_TEMPORARIO';
   const isCouncil=roleKey==='CONSELHEIRO_CONSULTIVO';
@@ -487,6 +490,7 @@ function f4RoleCompetencyCatalog_() {
   DIRECTIVE_ROLES_9,
   POLICY_ROLES_7,
   computeContentHash,
+  computeCatalogApprovalHash,
   validateRoleEntry,
   validateCatalog,
   proposedReferenceCatalog,

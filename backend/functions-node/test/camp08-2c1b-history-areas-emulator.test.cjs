@@ -87,11 +87,36 @@ test('CAMP-08 2C.1-B phase 2 emulator: >500 history pagination, area isolation, 
     windowStartDate: '2026-12-20', windowEndDateExclusive: '2027-01-04',
     windowEndsAtExclusive: now + 86400000 * 7, restoredPermissions: []
   };
-  // Legacy single-doc history event for backward-compat read test
+  // Legacy single-doc history event for backward-compat read test (also seed a duplicate opId to verify dedupe)
   d['memberPermissionHistory/current'] = {
     schemaVersion: 'member-permission-history-v1',
-    events: [{ operationId: 'f'.repeat(32), action: 'GRANT_ISSUE', targetId: 'GR_LEGACY_1', actorPersonId: 'PES-000001', reason: 'Evento legado preservado', at: now - 900000 }]
+    events: [
+      { operationId: 'f'.repeat(32), action: 'GRANT_ISSUE', targetId: 'GR_LEGACY_1', actorPersonId: 'PES-000001', reason: 'Evento legado preservado', at: now - 900000 },
+      { operationId: (0).toString(16).padStart(32, '0'), action: 'GRANT_REVOKE', targetId: 'GR_HIST_0', actorPersonId: 'PES-000001', reason: 'Duplicado legado', at: now - 600000 }
+    ]
   };
+  // Seed 25 ended/cancelled memberFunctions alphabetically BEFORE an eligible recipient (#26)
+  for (let i = 0; i < 25; i++) {
+    const fid = 'FN_AA_ENDED_' + String(i).padStart(2, '0');
+    d['memberFunctions/' + fid] = {
+      schemaVersion: 'm1-memberFunctions-v4', id: fid, revision: 1, origin: 'FIX',
+      idPessoa: 'PES_ADV_ADM', idVinculo: 'L_PES_ADV_ADM', idCargo: 'C_ADV_ADM', scopeKey: 'ADMINISTRACAO',
+      idDiretoria: 'DIR-001', idTermo: null, startDate: '2026-06-01', endDatePlanned: '2026-09-01',
+      endDateReal: '2026-08-01', occupationId: fid, cancelled: false
+    };
+  }
+  d['memberFunctions/FN_ZZ_ACTIVE_TARGET'] = {
+    schemaVersion: 'm1-memberFunctions-v4', id: 'FN_ZZ_ACTIVE_TARGET', revision: 1, origin: 'FIX',
+    idPessoa: 'PES_ADV_ADM', idVinculo: 'L_PES_ADV_ADM', idCargo: 'C_ADV_ADM', scopeKey: 'ADMINISTRACAO',
+    idDiretoria: 'DIR-001', idTermo: null, startDate: '2026-06-01', endDatePlanned: '2027-05-31',
+    endDateReal: null, occupationId: 'FN_ZZ_ACTIVE_TARGET', cancelled: false
+  };
+  // Seed 25 CANCELLED/ARCHIVED canonicalActivities alphabetically BEFORE an active activity (#26)
+  for (let i = 0; i < 25; i++) {
+    const aid = 'ACT_AA_OLD_' + String(i).padStart(2, '0');
+    d['canonicalActivities/' + aid] = { id: aid, title: 'Atividade encerrada ' + i, status: i % 2 === 0 ? 'CANCELLED' : 'ARCHIVED', civilDate: '2026-07-01' };
+  }
+  d['canonicalActivities/ACT_ZZ_OPEN_26'] = { id: 'ACT_ZZ_OPEN_26', title: 'Oficina de Extensão Ativa #26', status: 'SCHEDULED', civilDate: '2027-02-15' };
 
   // Seed 510 synthetic events (260 ADMINISTRACAO, 250 COMUNICACAO) in batches!
   const seedDocs = Object.entries(d);
@@ -162,12 +187,37 @@ test('CAMP-08 2C.1-B phase 2 emulator: >500 history pagination, area isolation, 
     const revFilter = (await permCall('CF_ADMIN', 'Read', { view: 'HISTORY', limit: 50, action: 'GRANT_REVOKE' })).result;
     a.ok(revFilter.events.length > 0 && revFilter.events.every(e => e.action === 'GRANT_REVOKE'));
 
-    // 5. OPTIONS view returns boards, areas, recipients (no private fields), and PERM-08 unavailable
+    // 5. OPTIONS view finds eligible recipient & active activity BEYOND 25 ended/cancelled items!
     const opts = (await permCall('CF_ADMIN', 'Read', { view: 'OPTIONS' })).result;
     a.ok(opts.boards.some(b => b.id === 'DIR-001'));
-    a.ok(opts.recipients.some(r => r.personId === 'PES_ADV_ADM'));
+    a.ok(opts.recipients.some(r => r.functionId === 'FN_ZZ_ACTIVE_TARGET'), 'Recipient beyond 25 ended functions must be found');
+    a.ok(opts.resources.some(r => r.resource === 'canonicalActivities/ACT_ZZ_OPEN_26'), 'Activity beyond 25 cancelled/archived items must be found');
     a.equal(opts.capabilities.find(c => c.code === 'FINANCE_OPERATIONAL_PREP').operationalTargetAvailable, false);
     a.equal(opts.recipients.some(r => Object.hasOwn(r, 'contactEmail') || Object.hasOwn(r, 'cpf')), false);
+    const optsSearch = (await permCall('CF_ADMIN', 'Read', { view: 'OPTIONS', activitySearch: 'Oficina de Extensão' })).result;
+    a.ok(optsSearch.resources.some(r => r.resource === 'canonicalActivities/ACT_ZZ_OPEN_26'));
+    a.equal(optsSearch.resources.filter(r => r.kind === 'ACTIVITY' && r.resource.includes('ACT_AA_OLD_')).length, 0);
+
+    // 5b. HISTORY scan-ahead: filter areaScopeKey + action + targetId matching deep event #400 (beyond raw page 1, within bounded scan window)
+    const deepMatch = (await permCall('CF_ADMIN', 'Read', { view: 'HISTORY', limit: 10, areaScopeKey: 'ADMINISTRACAO', action: 'GRANT_REVOKE', targetId: 'GR_HIST_400' })).result;
+    a.equal(deepMatch.events.length, 1, 'Expected scan-ahead match for GR_HIST_400 without false empty state');
+    a.equal(deepMatch.events[0].targetId, 'GR_HIST_400');
+    // Verify very deep event #0 (beyond 250-row single call window) is NOT falsely declared absent: hasMore === true and paging finds it!
+    let deepCursor = null;
+    let foundHist0 = false;
+    for (let step = 0; step < 5; step++) {
+      const r0 = (await permCall('CF_ADMIN', 'Read', { view: 'HISTORY', limit: 10, areaScopeKey: 'ADMINISTRACAO', action: 'GRANT_REVOKE', targetId: 'GR_HIST_0', ...(deepCursor ? { cursor: deepCursor } : {}) })).result;
+      if (r0.events.some(e => e.targetId === 'GR_HIST_0')) { foundHist0 = true; break; }
+      a.equal(r0.hasMore, true, 'Must keep hasMore=true until raw collection is exhausted');
+      deepCursor = r0.nextCursor;
+    }
+    a.equal(foundHist0, true, 'Continuing cursor search must locate deep event GR_HIST_0');
+    // Ensure legacy filter respects areaScopeKey (GR_LEGACY_1 has GERAL, so ADMINISTRACAO filter excludes it)
+    const legacyNoLeak = (await permCall('CF_ADMIN', 'Read', { view: 'HISTORY', limit: 10, areaScopeKey: 'ADMINISTRACAO', targetId: 'GR_LEGACY_1' })).result;
+    a.equal(legacyNoLeak.events.length, 0);
+    // Ensure unfiltered dedupe does not emit duplicate GR_HIST_0 from legacy doc
+    const allHist0 = [...allIds].filter(id => id.endsWith((0).toString(16).padStart(32, '0')));
+    a.equal(allHist0.length, 1, 'Legacy duplicate opId must be deduplicated');
 
     // 6. PERM-07/19: RH advisor prepares pre-registration draft -> RH director reviews (zero link/approval/invite!)
     await permCall('CF_RH', 'Execute', await permPrepare('CF_RH', {
