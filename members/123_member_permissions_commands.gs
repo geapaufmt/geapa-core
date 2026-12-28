@@ -452,18 +452,32 @@ function f4MemberPermissionsCommands_(){
   const out=[];
   if(!changedRoleKeys.length)return out;
   const db=F.connect(config);
+  const root=typeof f4DevBoundary_==='function'?f4DevBoundary_().root:'';
+  const docPrefix='projects/'+config.projectId+'/databases/(default)/documents/'+(root?root+'/':'');
   const bRows=db.query({collection:'memberGovernanceBoards',filters:[],order:[{field:'__name__',direction:'ASCENDING'}],limit:10});
   for(const br of bRows){
    const bid=br.path.split('/')[1];
-   const fRows=db.query({collection:'memberFunctions',filters:[{field:'idDiretoria',op:'EQUAL',value:bid}],order:[{field:'__name__',direction:'ASCENDING'}],limit:20});
-   for(const fr of fRows){
-    const fn=fr.data;
-    if(!fn||fn.cancelled===true||fn.endDateReal!==null)continue;
-    if(allowedAreas&&!allowedAreas.includes(fn.scopeKey))continue;
-    const role=fn.idCargo?get('memberRoleCatalog/'+fn.idCargo):null;
-    if(!role||role.active!==true||!changedRoleKeys.includes(role.roleKey))continue;
-    const person=get('memberIdentities/'+fn.idPessoa);
-    out.push({roleKey:role.roleKey,personId:fn.idPessoa,displayName:person?.displayName||fn.idPessoa,scopeKey:fn.scopeKey,boardId:bid});
+   let fnCursorId=null;
+   for(let page=0;page<10;page++){
+    const fRows=db.query({
+     collection:'memberFunctions',
+     filters:[{field:'idDiretoria',op:'EQUAL',value:bid}],
+     order:[{field:'__name__',direction:'ASCENDING'}],
+     limit:20,
+     ...(fnCursorId?{cursor:[new F.DocumentReference(docPrefix+'memberFunctions/'+fnCursorId)]}:{})
+    });
+    if(!fRows.length)break;
+    for(const fr of fRows){
+     const fn=fr.data;
+     if(!fn||fn.cancelled===true||fn.endDateReal!==null)continue;
+     if(allowedAreas&&!allowedAreas.includes(fn.scopeKey))continue;
+     const role=fn.idCargo?get('memberRoleCatalog/'+fn.idCargo):null;
+     if(!role||role.active!==true||!changedRoleKeys.includes(role.roleKey))continue;
+     const person=get('memberIdentities/'+fn.idPessoa);
+     out.push({roleKey:role.roleKey,personId:fn.idPessoa,displayName:person?.displayName||fn.idPessoa,scopeKey:fn.scopeKey,boardId:bid});
+    }
+    if(fRows.length<20)break;
+    fnCursorId=fRows.at(-1).path.split('/')[1];
    }
   }
   return out;

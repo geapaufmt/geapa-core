@@ -458,7 +458,11 @@ test('CAMP-08 2C.1-C emulator suite', { skip: process.env.GEAPA_CAMP08_2C1C_EMUL
       a.ok(Array.isArray(opt.result.boards) && opt.result.boards.length >= 1);
       a.ok(Array.isArray(opt.result.recipients) && opt.result.recipients.length >= 1);
       a.equal('uid' in opt.result.recipients[0], false);
-      a.ok(Array.isArray(opt.result.institutionalActs) && opt.result.institutionalActs.length === 2);
+      a.ok(Array.isArray(opt.result.institutionalActs) && opt.result.institutionalActs.length === 5);
+      a.equal(opt.result.institutionalActs.some((x) => x.recordId === 'ATA_DRAFT_UNVERIFIED'), false);
+      const approvedStructured = opt.result.institutionalActs.filter((x) => x.decision !== null);
+      a.equal(approvedStructured.length, 2);
+      a.deepEqual(approvedStructured.map((x) => x.recordId).sort(), ['ATA_ARCHIVED_ENACT', 'PROC_APPROVED_RB']);
       const fin = opt.result.capabilities.find((c) => c.code === 'FINANCE_OPERATIONAL_PREP');
       a.equal(fin?.operationalTargetAvailable, false);
     });
