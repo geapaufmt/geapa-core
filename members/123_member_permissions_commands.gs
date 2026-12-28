@@ -384,7 +384,7 @@ function f4MemberPermissionsCommands_(){
   else if(input.action==='GRANT_RESTORE')prepared=prepareGrantRestore(get,caller,input,now);
   else if(input.action==='GRANT_REVOKE')prepared=prepareGrantRevoke(get,caller,input,now);
   else prepared=prepareAdvisoryTransition(get,caller,input,now);
-  const docHash=hash({control:{revision:c.revision,epoch:c.epoch},input,prepared:prepared.impact,oldRev:prepared.old?.revision||0});
+  const documentHash=hash({control:{revision:c.revision,epoch:c.epoch},input,prepared:prepared.impact,oldRev:prepared.old?.revision||0});
   return {
    action:input.action,
    impact:prepared.impact,

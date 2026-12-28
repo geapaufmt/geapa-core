@@ -108,8 +108,7 @@ test('CAMP-08 2C.1-B: real emulator vertical slice for assigned minute draft (in
         schemaVersion: 'm1-memberFunctions-v4', id: fnId, revision: 1, origin: 'FIX',
         idPessoa: pid, idVinculo: 'L_' + pid, idCargo: cargoId, scopeKey,
         idDiretoria: 'DIR-001', idTermo: null, startDate: '2026-06-01', endDatePlanned: '2027-05-31',
-        endDateReal: null, occupationId: fnId, cancelled: false,
-        ...(responsibleFunctionId ? { responsibleFunctionId } : {})
+        endDateReal: null, occupationId: fnId, cancelled: false
       };
       d['memberAggregateHeads/' + pid] = { schemaVersion: 'm11-head-v1', id: pid, kind: 'PERSON', revision: 1, paths: ['memberIdentities/' + pid, 'memberLinks/L_' + pid, 'memberFunctions/' + fnId] };
       d['memberCurrentStates/' + pid] = { ...d['memberCurrentStates/PES-000001'], idPessoa: pid, state, blocked: false };
@@ -167,8 +166,8 @@ test('CAMP-08 2C.1-B: real emulator vertical slice for assigned minute draft (in
 
     // 1. Director creates ATA-A (BOARD), ATA-B (BOARD), and ATA-REST (COMPOSITION)
     await govCall('CF_ADMIN', 'Execute', await govPrepare('CF_ADMIN', baseMinuteInput('DEV-A', 'BOARD')));
-    await govCall('CF_ADMIN', 'Execute', await govPrepare('CF_ADMIN', baseMinuteInput('DEV-B', 'BOARD')));
-    await govCall('CF_ADMIN', 'Execute', await govPrepare('CF_ADMIN', baseMinuteInput('DEV-R', 'COMPOSITION')));
+    await govCall('CF_ADMIN', 'Execute', await govPrepare('CF_ADMIN', baseMinuteInput('DEV-B', 'BOARD', { expectedRevision: (await govDoc()).revision })));
+    await govCall('CF_ADMIN', 'Execute', await govPrepare('CF_ADMIN', baseMinuteInput('DEV-R', 'COMPOSITION', { expectedRevision: (await govDoc()).revision })));
     const v0 = await govDoc();
     const ataA = v0.records.find((r) => r.minutes.number === 'DEV-A');
     const ataB = v0.records.find((r) => r.minutes.number === 'DEV-B');
