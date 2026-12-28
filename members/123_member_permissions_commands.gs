@@ -305,7 +305,9 @@ function f4MemberPermissionsCommands_(){
   if(old.suspended!==true)fail('OPERATION_CONFLICT');
   const authz=canManageGrant(get,caller,old,now,input.reason);
   if(!authz.ok)fail('AUTHORIZATION_DENIED');
-  const next={...copy(old),revision:old.revision+1,suspended:false,suspendedAt:null,suspendedByPersonId:null,suspendedReason:null,suspensionReturnConditions:null};
+  const currentSubject=get('memberAuthzSubjects/'+old.granteePersonId);
+  N(currentSubject&&currentSubject.active===true,'GRANTEE_FUNCTION_INACTIVE');
+  const next={...copy(old),revision:old.revision+1,granteeSubjectEpoch:currentSubject.authzEpoch,suspended:false,suspendedAt:null,suspendedByPersonId:null,suspendedReason:null,suspensionReturnConditions:null};
   // Full re-verification of grantor, grantee, board, parent, and epochs before restoring!
   const ev=G.evaluateEffectiveDelegation(p=>p===GRANT_PREFIX+next.id?next:get(p),next,now,{requireServerIdentity:true});
   if(ev.authorized!==true)fail(ev.reason||'GRANT_NOT_RESTORABLE');
