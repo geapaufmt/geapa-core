@@ -230,6 +230,21 @@ test('CAMP-08 2C.4 paired Core–Portal E2E emulator: all 8 minimum acceptance c
     schemaVersion: 'member-binding-admin-control-v1', projectId: PROJECT,
     revision: 1, enabled: true, grantIds: [], institutionalAdminRoleEnabled: true
   };
+  d['memberExecutorControl/current'] = {
+    schemaVersion: 'member-executor-control-v1', projectId: PROJECT, enabled: true, revision: 1,
+    actorUids: ['CF_ADMIN'], scopeIds: ['SYN_BINDING_SCOPE'], startsAt: now - 1000, expiresAt: now + 3600000,
+    browserEnabled: true, appCheck: { mode: 'REQUIRED', appIds: ['SYN_APP'] }
+  };
+  d['memberExecutorScopes/SYN_BINDING_SCOPE'] = {
+    schemaVersion: 'member-executor-scope-v1', id: 'SYN_BINDING_SCOPE', projectId: PROJECT,
+    synthetic: true, revision: 1, personIds: ['PES-000001', 'PES_TARGET_UNBOUND'], approvalRefs: []
+  };
+  d['commandExecutorRoutes/MEMBERS_BINDING_ASSOCIATE'] = {
+    schemaVersion: 'member-executor-route-v1', projectId: PROJECT, routeId: 'MEMBERS_BINDING_ASSOCIATE',
+    commandType: 'members.binding.associate', scopeId: 'SYN_BINDING_SCOPE', syntheticOnly: true,
+    executor: EXECUTOR, state: 'ACTIVE', epoch: 1, revision: 1, actorUids: ['CF_ADMIN'],
+    operationIds: [], maxOperations: 20, startsAt: now - 1000, expiresAt: now + 3600000
+  };
   d['memberIdentifiers/CPF_ADV'] = { schemaVersion: 'm1-memberIdentifiers-v1', id: 'CPF_ADV', idPessoa: 'PES_ADV_COM', kind: 'CPF', value: '12345678901', active: true, revision: 1, origin: 'FIX' };
   d['memberIdentifiers/RGA_ADV'] = { schemaVersion: 'm1-memberIdentifiers-v1', id: 'RGA_ADV', idPessoa: 'PES_ADV_COM', kind: 'RGA', value: '202500001234', active: true, revision: 1, origin: 'FIX' };
   d['memberAggregateHeads/PES_ADV_COM'].paths.push('memberIdentifiers/CPF_ADV', 'memberIdentifiers/RGA_ADV');
