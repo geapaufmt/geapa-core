@@ -198,10 +198,20 @@ test('CAMP-08 2C.1-B phase 2 emulator: >500 history pagination, area isolation, 
     a.ok(optsSearch.resources.some(r => r.resource === 'canonicalActivities/ACT_ZZ_OPEN_26'));
     a.equal(optsSearch.resources.filter(r => r.kind === 'ACTIVITY' && r.resource.includes('ACT_AA_OLD_')).length, 0);
 
-    // 5b. HISTORY scan-ahead: filter areaScopeKey + action + targetId matching ONLY deep event #0
-    const deepMatch = (await permCall('CF_ADMIN', 'Read', { view: 'HISTORY', limit: 10, areaScopeKey: 'ADMINISTRACAO', action: 'GRANT_REVOKE', targetId: 'GR_HIST_0' })).result;
-    a.equal(deepMatch.events.length, 1, 'Expected scan-ahead match for GR_HIST_0 without false empty state');
-    a.equal(deepMatch.events[0].targetId, 'GR_HIST_0');
+    // 5b. HISTORY scan-ahead: filter areaScopeKey + action + targetId matching deep event #400 (beyond raw page 1, within bounded scan window)
+    const deepMatch = (await permCall('CF_ADMIN', 'Read', { view: 'HISTORY', limit: 10, areaScopeKey: 'ADMINISTRACAO', action: 'GRANT_REVOKE', targetId: 'GR_HIST_400' })).result;
+    a.equal(deepMatch.events.length, 1, 'Expected scan-ahead match for GR_HIST_400 without false empty state');
+    a.equal(deepMatch.events[0].targetId, 'GR_HIST_400');
+    // Verify very deep event #0 (beyond 250-row single call window) is NOT falsely declared absent: hasMore === true and paging finds it!
+    let deepCursor = null;
+    let foundHist0 = false;
+    for (let step = 0; step < 5; step++) {
+      const r0 = (await permCall('CF_ADMIN', 'Read', { view: 'HISTORY', limit: 10, areaScopeKey: 'ADMINISTRACAO', action: 'GRANT_REVOKE', targetId: 'GR_HIST_0', ...(deepCursor ? { cursor: deepCursor } : {}) })).result;
+      if (r0.events.some(e => e.targetId === 'GR_HIST_0')) { foundHist0 = true; break; }
+      a.equal(r0.hasMore, true, 'Must keep hasMore=true until raw collection is exhausted');
+      deepCursor = r0.nextCursor;
+    }
+    a.equal(foundHist0, true, 'Continuing cursor search must locate deep event GR_HIST_0');
     // Ensure legacy filter respects areaScopeKey (GR_LEGACY_1 has GERAL, so ADMINISTRACAO filter excludes it)
     const legacyNoLeak = (await permCall('CF_ADMIN', 'Read', { view: 'HISTORY', limit: 10, areaScopeKey: 'ADMINISTRACAO', targetId: 'GR_LEGACY_1' })).result;
     a.equal(legacyNoLeak.events.length, 0);
