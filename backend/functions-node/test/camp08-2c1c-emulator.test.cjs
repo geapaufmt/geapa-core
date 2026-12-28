@@ -128,8 +128,8 @@ test('CAMP-08 2C.1-C emulator: PERM-01 editorial draft/approval, PERM-18 binding
     fieldMasks: { PEOPLE_DIRECTORY_READ: ['idPessoa', 'displayLabel', 'state', 'categories', 'functions', 'relations', 'history'] }
   };
   d['memberOperationalConfig/portal'] = {
-    schemaVersion: 'member-operational-config-v1', enabled: true, revision: 1,
-    policyIds: ['CAD_RH_18', 'DIR_RH_POL'],
+    schemaVersion: 'member-operational-portal-v1', enabled: true, approvalRef: 'APV_2C1C',
+    commands: [], policyIds: ['CAD_RH_18', 'DIR_RH_POL'],
     enforceDecisao14WhenControlAbsent: true
   };
   d['memberIdentifiers/CPF_ADV'] = {
@@ -143,7 +143,7 @@ test('CAMP-08 2C.1-C emulator: PERM-01 editorial draft/approval, PERM-18 binding
   d['memberAggregateHeads/PES_ADV_COM'].paths.push('memberIdentifiers/CPF_ADV', 'memberIdentifiers/RGA_ADV');
   d['memberPrivateProfiles/PES_ADV_COM'] = {
     schemaVersion: 'm1-memberPrivateProfiles-v1', id: 'PES_ADV_COM', idPessoa: 'PES_ADV_COM',
-    revision: 1, origin: 'FIX', contactEmail: 'adv@example.invalid', phone: '65999990000',
+    revision: 1, origin: 'FIX', contactEmail: 'adv@example.invalid',
     academicReference: 'REF_SENSITIVE'
   };
   d['memberAggregateHeads/PES_ADV_COM'].paths.push('memberPrivateProfiles/PES_ADV_COM');
