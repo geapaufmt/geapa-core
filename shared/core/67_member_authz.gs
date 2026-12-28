@@ -33,14 +33,18 @@ return {control,binding:b,actor,person,state,subject,derived};}
     const pl=target.command?.payload||{};
     if(cap==='ACTIVITY_MANAGE'&&ct==='ACT.ACTIVITY_SAVE'){
      effCap='ACTIVITY_EXTENSAO_LOGISTICS';effAction='LOGISTICS_PREP';delegatedActCap=effCap;
-     N(Array.isArray(target.resources)&&target.resources.length===1&&/^canonicalActivities\/[A-Za-z0-9_-]{1,48}$/.test(target.resources[0]),'RESOURCE_NOT_ASSIGNED');
+     const actPath=pl.activityRef?f4ActivitiesModel_().path(pl.activityRef):target.resources?.find(p=>p.startsWith('canonicalActivities/'));
+     N(actPath&&/^canonicalActivities\/[A-Za-z0-9_-]{1,48}$/.test(actPath),'RESOURCE_NOT_ASSIGNED');
+     N(get(actPath),'RESOURCE_NOT_ASSIGNED');
+     N(Array.isArray(target.resources)&&target.resources.filter(p=>p.startsWith('canonicalActivities/')).every(p=>p===actPath),'RESOURCE_NOT_ASSIGNED');
      N(!pl.rectificationRef&&!pl.presidentialDirectRectification&&!Object.hasOwn(pl,'countsAttendance')&&!Object.hasOwn(pl,'countsAbsence')&&!Object.hasOwn(pl,'allowsJustification')&&!['CANCELLED','ARCHIVED','OCCURRED','NOT_OCCURRED'].includes(pl.status),'AUTHORIZATION_DENIED');
-     effRes=target.resources[0];
+     effRes=actPath;
     }else if(cap==='ACTIVITY_ATTENDANCE_MANAGE'&&['ACT.ATTENDANCE_SAVE_DRAFT','ACT.ATTENDANCE_RECORD'].includes(ct)){
      effCap='ACTIVITY_ATTENDANCE_ORDINARY_CALL';effAction='ORDINARY_CALL';delegatedActCap=effCap;
      const actPath=pl.activityRef?f4ActivitiesModel_().path(pl.activityRef):target.resources?.find(p=>p.startsWith('canonicalActivities/'));
      N(actPath&&/^canonicalActivities\/[A-Za-z0-9_-]{1,48}$/.test(actPath),'RESOURCE_NOT_ASSIGNED');
      const actId=actPath.split('/')[1];
+     N(Array.isArray(target.resources)&&target.resources.filter(p=>p.startsWith('canonicalActivities/')).every(p=>p===actPath)&&target.resources.filter(p=>p.startsWith('activityAttendanceCollections/')).every(p=>p==='activityAttendanceCollections/'+actId),'RESOURCE_NOT_ASSIGNED');
      const col=get('activityAttendanceCollections/'+actId);
      if(col){N(col.extraordinaryAttendance?.status!=='ACTIVE'&&['DRAFT','OPEN'].includes(col.state),'AUTHORIZATION_DENIED');}
      effRes=actPath;

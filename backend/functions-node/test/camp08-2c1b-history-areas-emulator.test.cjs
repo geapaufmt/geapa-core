@@ -22,6 +22,8 @@ const crypto = require('node:crypto');
 const { Firestore } = require('@google-cloud/firestore');
 const { managePermissions } = require('../src/member-permissions.cjs');
 const { editGovernance } = require('../src/institutional-governance.cjs');
+const { readAct } = require('../src/act-readers.cjs');
+const { CONTROL: PRC_CONTROL } = require('../src/projection-recovery.cjs');
 const { PROJECT, DEMO, EXECUTOR, ROOT } = require('../src/environment.cjs');
 const { fixture } = require('./institutional-fixture.cjs');
 
@@ -262,8 +264,17 @@ test('CAMP-08 2C.1-B phase 2 emulator: >500 history pagination, area isolation, 
     const viceTasks = (await permCall('CF_VICE', 'Read', { view: 'PRESIDENCY_TASKS' })).result;
     a.ok(viceTasks.tasks.some(tk => tk.taskId === 'TK_PRES_1' && tk.status === 'ACKNOWLEDGED'));
 
-    // 7b. PERM-02 delegated minute read via real f4InstitutionalNormRead_ WITHOUT INSTITUTIONAL_DIRECTORY_READ
+    // 7b. PERM-02 delegated minute read via real readAct -> f4InstitutionalNormRead_ WITHOUT INSTITUTIONAL_DIRECTORY_READ
     const minuteId = 'GOV_' + 'a'.repeat(32);
+    await ref(PRC_CONTROL).set({
+      schemaVersion: 'activity-projection-recovery-v1', projectId: PROJECT, namespace: ROOT,
+      mode: 'DEV_READERS_OPERATIONAL', revision: 1, enabled: true, browserEnabled: true,
+      selfMembersEnabled: true, startsAt: now - 60000, expiresAt: now + 3600000,
+      actorUids: ['CF_ADMIN'],
+      appCheck: { mode: 'REQUIRED', appIds: ['SYN_APP'] }, readModelCommands: [],
+      policyIds: ['PEOPLE_POLICY'],
+      specializedReaders: { enabled: true, actorUids: ['CF_ADMIN'], routes: ['/admin/gestao-institucional'] }
+    });
     await ref('institutionalDirectoryControl/current').set({ schemaVersion: 'institutional-directory-control-v1', enabled: true, policyIds: ['PEOPLE_POLICY'] });
     await ref('institutionalGovernanceControl/current').set({
       schemaVersion: 'institutional-governance-control-v1', projectId: PROJECT,
@@ -289,14 +300,19 @@ test('CAMP-08 2C.1-B phase 2 emulator: >500 history pagination, area isolation, 
       targets: { allowedResources: ['institutionalGovernanceMinutes/' + minuteId], allowedPersons: [], allowedBoards: ['DIR-001'], targetScopeKeys: ['ADMINISTRACAO'] },
       expiresAt: now + 86400000 * 5
     }));
-    const normRead = JSON.parse(h.domain.run(
-      '(x) => f4InstitutionalNormRead_({ config: nodeConfig, identity: { uid: "CF_ADV_ADM", expiresAt: x.exp }, clock: () => x.now }, { section: "governance", view: "instruments", instrument: "", query: "", visibility: "ALL", page: 1 })',
-      { now, exp: now + 60000 }
-    ));
+    const normRes = await readAct({
+      db, auth, appCheck, token: 'CF_ADV_ADM', appCheckToken: 'synthetic', origin,
+      body: { action: 'actRead', request: { route: '/admin/gestao-institucional', params: { section: 'governance', view: 'instruments', instrument: '', query: '', visibility: 'ALL', page: 1 } } }
+    });
+    const normRead = normRes.result;
     a.equal(normRead.ok, true);
     a.equal(normRead.data.delegatedMinuteOnly, true);
     a.equal(normRead.data.items.length, 0, 'Delegated advisor must NOT see general institutional directory items');
     a.deepEqual(normRead.data.governance.records.map(r => r.id), [minuteId], 'Delegated advisor must see ONLY the assigned BOARD minute');
+    await a.rejects(() => readAct({
+      db, auth, appCheck, token: 'CF_ADV_ADM', appCheckToken: 'synthetic', origin,
+      body: { action: 'actRead', request: { route: '/admin/gestao-institucional', params: { section: 'norms', view: 'instruments', instrument: '', query: '', visibility: 'ALL', page: 1 } } }
+    }), /AUTHORIZATION_DENIED|ACCESS_REVOKED/);
 
     // 7c. OPTIONS exposes canIntervene, canAssignPresidencyTask, and subdelegableGrants
     const presOpts = (await permCall('CF_VICE', 'Read', { view: 'OPTIONS' })).result;

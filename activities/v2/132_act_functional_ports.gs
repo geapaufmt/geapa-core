@@ -38,7 +38,7 @@ function f4ActivitiesFunctionalPorts_(options){
   function batch(missing){for(let i=0;i<missing.length;i+=180){const part=missing.slice(i,i+180),values=db.getMany(part);part.forEach((p,j)=>snapshot.set(p,values[j]));}}
   batch(paths);
   const binding=get('memberAuthBindings/'+identity.uid);
-  if(binding?.idPessoa){batch(['memberAggregateHeads/'+binding.idPessoa,'memberCurrentStates/'+binding.idPessoa,'memberAuthzSubjects/'+binding.idPessoa].filter(p=>!snapshot.has(p)));const head=get('memberAggregateHeads/'+binding.idPessoa);if(Array.isArray(head?.paths)){batch(head.paths.filter(p=>!snapshot.has(p)));const functions=head.paths.filter(p=>p.startsWith('memberFunctions/')).map(get).filter(Boolean);batch([...new Set(functions.flatMap(f=>['memberBoardHeads/'+f.idDiretoria,'memberRoleCatalog/'+f.idCargo,'memberGovernanceTerms/'+f.idTermo]))].filter(p=>!snapshot.has(p)));batch([...new Set(functions.flatMap(f=>get('memberBoardHeads/'+f.idDiretoria)?.paths||[]))].filter(p=>!snapshot.has(p)));}}
+  if(binding?.idPessoa){batch(['memberAggregateHeads/'+binding.idPessoa,'memberCurrentStates/'+binding.idPessoa,'memberAuthzSubjects/'+binding.idPessoa,'memberExplicitGrantIndexes/'+binding.idPessoa].filter(p=>!snapshot.has(p)));const gIdx=get('memberExplicitGrantIndexes/'+binding.idPessoa);if(Array.isArray(gIdx?.grantIds)&&gIdx.grantIds.length){batch(gIdx.grantIds.map(gid=>'memberExplicitGrants/'+gid).filter(p=>!snapshot.has(p)));}const head=get('memberAggregateHeads/'+binding.idPessoa);if(Array.isArray(head?.paths)){batch(head.paths.filter(p=>!snapshot.has(p)));const functions=head.paths.filter(p=>p.startsWith('memberFunctions/')).map(get).filter(Boolean);batch([...new Set(functions.flatMap(f=>['memberBoardHeads/'+f.idDiretoria,'memberRoleCatalog/'+f.idCargo,'memberGovernanceTerms/'+f.idTermo]))].filter(p=>!snapshot.has(p)));batch([...new Set(functions.flatMap(f=>get('memberBoardHeads/'+f.idDiretoria)?.paths||[]))].filter(p=>!snapshot.has(p)));}}
   return fn();
  }finally{snapshot=prior;snapshotMemo=priorMemo;}}
  // One source snapshot for a list, followed by an independent fresh snapshot
@@ -85,6 +85,18 @@ function f4ActivitiesFunctionalPorts_(options){
    if(source.issuedAt)bounds.push(M.ms(source.issuedAt));if(source.expiresAt)bounds.push(M.ms(source.expiresAt));
    if(source.proofKind==='SELF')result.push({kind:'SELF',sourceId,functionId:null,actorScope:null});
    if(source.proofKind==='ROLE')for(const current of a.derived.currentFunctions){const f=a.actor.d['memberFunctions/'+current.idVigencia],role=f&&a.actor.d['memberRoleCatalog/'+f.idCargo];if(role?.roleKey===source.actorSelector.roleKey&&f.scopeKey===source.actorSelector.actorScope)result.push({kind:'ROLE',sourceId,functionId:f.id,actorScope:f.scopeKey});}
+  }
+  if(!roleKey){
+   const gIdx=get('memberExplicitGrantIndexes/'+a.binding.idPessoa);
+   if(Array.isArray(gIdx?.grantIds)){
+    for(const gid of gIdx.grantIds){
+     const g=get('memberExplicitGrants/'+gid);
+     if(!g||g.schemaVersion!=='member-explicit-grant-v14'||g.active!==true||g.revokedAt!==null||g.suspended===true||!Array.isArray(g.capabilities))continue;
+     if(!(g.capabilities.includes('ACTIVITY_EXTENSAO_LOGISTICS')||g.capabilities.includes('ACTIVITY_ATTENDANCE_ORDINARY_CALL')))continue;
+     if(g.expiresAt)bounds.push(M.ms(g.expiresAt));
+     result.push({kind:'EXPLICIT',sourceId:gid,functionId:null,actorScope:(Array.isArray(g.scopeKeys)&&g.scopeKeys[0])||g.targetAreaScopeKey||'EXTENSAO'});
+    }
+   }
   }
   if(snapshotMemo)snapshotMemo.selectors.set(roleKey,{at:now,until:nextTimeBound(now,bounds),value:result});
   return result.slice();
@@ -147,7 +159,7 @@ function f4ActivitiesFunctionalPorts_(options){
    const request={schemaVersion:'geapa-act-command-v13',...input,target:{scope:{targetRefs},expected:ownExpected,authorization},evidenceRefs:[],decisionRef:null};
    try{const q=f4ActivitiesPipeline_().authorization(get,request,identity,clock(),identity.expiresAt)[0];f4SharedAuthz_().authorize(get,q,clock());
     if(!quotaPrepared&&cmd!=='QUOTA_CONFIGURE'){let changed=false;for(const ref of expectedRefs.values())if(ref.kind==='bucket')changed=f4ActivitiesQuotaQueue_({db,config:options.config,clock}).refresh(ref,reader=>authorizePrepared(reader,request))||changed;if(changed)return prepare(input,true);}
-    return request;}catch(e){last=e;if(!['AUTH_BINDING_INVALID','ACCESS_REVOKED','AUTHORIZATION_DENIED','M13_AUTHZ_DENIED'].includes(e.code))throw e;}
+    return request;}catch(e){last=e;if(!['AUTH_BINDING_INVALID','ACCESS_REVOKED','AUTHORIZATION_DENIED','M13_AUTHZ_DENIED','RESOURCE_NOT_ASSIGNED','GRANT_REVOKED','GRANT_SUSPENDED'].includes(e.code))throw e;}
   }
   N(false,'AUTHORIZATION_DENIED',last?.reasonCode||'NO_CURRENT_AUTHORITY');
  }
@@ -160,7 +172,7 @@ function f4ActivitiesFunctionalPorts_(options){
    return {personId:a.binding.idPessoa,q,proof:d.authorize(get,q,now).proof};
   }
   const capability=readCapability||(self?'ACTIVITY_ATTENDANCE_READ_SELF':'ACTIVITY_BOARD_READ'),identified=identifyMember(now,['PRESENTATION_MATERIAL_READ_SELF','PRESENTATION_MATERIAL_NOTICE_SELF'].includes(capability)?'SUSP_MAT':'SUSP_NONE',state=>['PRESENTATION_MATERIAL_READ_SELF','PRESENTATION_MATERIAL_NOTICE_SELF'].includes(capability)&&state.state==='SUSPENSO'&&state.blocked),b=identified.binding,control=identified.control,subject=identified.subject;N(['ACTIVITY_ATTENDANCE_READ_SELF','ACTIVITY_AGENDA_READ_SELF','ACTIVITY_BOARD_READ','PRESENTATION_SELF_READ','PRESENTATION_MATERIAL_READ_SELF','PRESENTATION_MATERIAL_NOTICE_SELF','PRESENTATION_BOARD_READ'].includes(capability),'VALIDATION_ERROR');
-  for(const selector of selectors()){if((selector.kind==='SELF')!==self)continue;const source=get('memberAuthzPolicies/'+selector.sourceId);if(!source.capabilities.includes(capability))continue;
+  for(const selector of selectors()){if(selector.kind==='EXPLICIT'||(selector.kind==='SELF')!==self)continue;const source=get('memberAuthzPolicies/'+selector.sourceId);if(!source||!source.capabilities.includes(capability))continue;
    const q={schemaVersion:'act-authz-request-v13',uid:identity.uid,...selector,capability,expected:{authorityEpoch:control.epoch,policyEpoch:control.policyEpoch,readAuthzEpoch:control.readAuthzEpoch,subjectEpoch:subject.authzEpoch,bindingVersion:b.bindingVersion,personRevision:identified.actor.h.revision,authorizationRevision:source.revision},tokenExpiresAt:M.stamp(identity.expiresAt),admissionExpiresAt:M.stamp(identity.expiresAt),target:{personId:b.idPessoa,scopeKey:self?'SELF':scopeKey||'ACTIVITIES',boardId:null,roleKey:null,resources,fieldMask:[],command:null},evidenceRefs:[]};
    try{const proof=f4SharedAuthz_().authorize(get,q,now).proof;return {personId:b.idPessoa,q,proof};}catch(e){if(!['AUTH_BINDING_INVALID','ACCESS_REVOKED','AUTHORIZATION_DENIED','M13_AUTHZ_DENIED'].includes(e.code))throw e;}
   }N(false,'AUTHORIZATION_DENIED');
