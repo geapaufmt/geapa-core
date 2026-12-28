@@ -41,6 +41,8 @@ function f4InstitutionalMinutes_(){
    if(!Array.isArray(g.capabilities)||!g.capabilities.includes('INSTITUTIONAL_MINUTES_DRAFT_ASSIGNED'))continue;
    const resList=g.targets?.allowedResources||[];
    if(!resList.includes(targetRes))continue;
+   if(!g.active||g.revokedAt!==null){lastReason='GRANT_REVOKED';continue;}
+   if(g.suspended===true){lastReason='GRANT_SUSPENDED';continue;}
    if(g.granteeUid!==actor.binding.uid||g.granteePersonId!==pid||g.granteeBindingVersion!==actor.binding.bindingVersion||g.granteeSubjectEpoch!==actor.subject.authzEpoch){lastReason='GRANT_REVOKED';continue;}
    let ev;
    try{ev=G.evaluateEffectiveDelegation(get,g,now,{capability:'INSTITUTIONAL_MINUTES_DRAFT_ASSIGNED',resource:targetRes,action:'EDIT_DRAFT',operationId,requireServerIdentity:true});}
