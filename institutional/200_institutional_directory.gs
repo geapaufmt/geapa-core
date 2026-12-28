@@ -79,6 +79,17 @@ function f4InstitutionalBootstrapContext_({get,identity,now}){
     if(auth.mask.includes('summary')){authority=authority||auth;routes['institutional-'+section]=true;validUntil=Math.min(validUntil,auth.validUntil);}
    }catch(e){if(!['AUTHORIZATION_DENIED','M13_AUTHZ_DENIED'].includes(e.code))throw e;}
   }
+  if(!routes['institutional-governance']&&get('institutionalGovernanceControl/current')?.delegatedGrantsEnabled===true&&typeof f4InstitutionalGovernance_==='function'){
+   try{
+    const gv=f4InstitutionalGovernance_().read(get,{config:{projectId:f4ExecutionEnvironment_().project},identity,clock:()=>now});
+    if(gv?.delegatedMinuteView===true&&Array.isArray(gv.records)&&gv.records.length>0){
+     const dActor=f4MemberAuthz_().identify(get,identity.uid,now);
+     authority=authority||{actor:dActor};
+     routes['institutional-governance']=true;
+     validUntil=Math.min(validUntil,...gv.records.map(r=>r.delegatedReadOnlyGrant?.expiresAt||validUntil));
+    }
+   }catch(e){if(!['AUTHORIZATION_DENIED','M13_AUTHZ_DENIED','ACCESS_REVOKED','GRANT_REVOKED','GRANT_SUSPENDED','GRANT_EXPIRED','MINUTE_NOT_ASSIGNED'].includes(e.code))throw e;}
+  }
  }
  if(edEnabled){
   routes['admin-conteudo-publico']=false;
