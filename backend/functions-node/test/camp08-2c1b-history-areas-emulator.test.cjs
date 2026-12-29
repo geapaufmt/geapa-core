@@ -235,13 +235,59 @@ test('CAMP-08 2C.1-B phase 2 emulator: >500 history pagination, area isolation, 
     }));
     a.equal(drOut.result.createsMemberLink, false);
     a.equal(drOut.result.sendsInvitation, false);
-    const rvOut = await permCall('CF_RH', 'Execute', await permPrepare('CF_RH', {
+    // RH returns draft for adjustment -> advisor edits & resubmits SAME draftId -> RH confirms (no presidential approval!)
+    const retOut = await permCall('CF_RH', 'Execute', await permPrepare('CF_RH', {
       action: 'PREREG_DRAFT_REVIEW', draftId: 'DR_RH_1', expectedRevision: 1,
-      decision: 'CONFIRM_FOR_PRESIDENCY', reason: 'Conferido pelo RH; aguarda aprovação presidencial'
+      decision: 'RETURN_FOR_REVISION', reason: 'Revisar observação documental antes de confirmar'
     }));
-    a.equal(rvOut.result.status, 'CONFIRMED_AWAITING_PRESIDENCY');
+    a.equal(retOut.result.status, 'RETURNED_FOR_REVISION');
+    const advAfterRet = (await permCall('CF_ADV_RH', 'Read', { view: 'SELF' })).result.preregDrafts.find(dr => dr.draftId === 'DR_RH_1');
+    a.deepEqual(advAfterRet.allowedActions, ['UPDATE']);
+    const updOut = await permCall('CF_ADV_RH', 'Execute', await permPrepare('CF_ADV_RH', {
+      action: 'PREREG_DRAFT_UPDATE', draftId: 'DR_RH_1', expectedRevision: 2,
+      candidateDisplayName: 'Candidato Sintético Ajustado', candidateEmail: 'cand@example.invalid',
+      courseCode: 'AGRO', notes: 'Triagem documental ajustada e reenviada pelo assessor'
+    }));
+    a.equal(updOut.result.status, 'DRAFT_READY_FOR_RH');
+    a.equal(updOut.result.revision, 3);
+    const rvOut = await permCall('CF_RH', 'Execute', await permPrepare('CF_RH', {
+      action: 'PREREG_DRAFT_REVIEW', draftId: 'DR_RH_1', expectedRevision: 3,
+      decision: 'CONFIRM_FOR_ADMISSION', reason: 'Conferido pelo RH; apto para ingresso ordinário'
+    }));
+    a.equal(rvOut.result.status, 'CONFIRMED_BY_RH');
     const draftsRead = (await permCall('CF_RH', 'Read', { view: 'PREREG_DRAFTS' })).result;
-    a.ok(draftsRead.drafts.some(dr => dr.draftId === 'DR_RH_1' && dr.status === 'CONFIRMED_AWAITING_PRESIDENCY'));
+    const confirmedDraft = draftsRead.drafts.find(dr => dr.draftId === 'DR_RH_1');
+    a.equal(confirmedDraft?.status, 'CONFIRMED_BY_RH');
+    a.deepEqual(confirmedDraft?.allowedActions, ['LINK_ENROLLMENT']);
+    // Definitive rejection path
+    await permCall('CF_ADV_RH', 'Execute', await permPrepare('CF_ADV_RH', {
+      action: 'PREREG_DRAFT_CREATE', draftId: 'DR_RH_REJ', candidateDisplayName: 'Candidato Recusado',
+      candidateEmail: 'rej@example.invalid', courseCode: 'AGRO', notes: 'Triagem para recusa definitiva'
+    }));
+    const rejOut = await permCall('CF_RH', 'Execute', await permPrepare('CF_RH', {
+      action: 'PREREG_DRAFT_REVIEW', draftId: 'DR_RH_REJ', expectedRevision: 1,
+      decision: 'REJECT', reason: 'Documentação incompatível — recusa definitiva'
+    }));
+    a.equal(rejOut.result.status, 'REJECTED');
+    a.equal(rejOut.result.definitiveRejection, true);
+    // Legacy CONFIRMED_AWAITING_PRESIDENCY stays preserved & read-only (no auto-approve, no delete)
+    await ref('memberPreRegistrationDrafts/DR_LEGACY_OLD').set({
+      schemaVersion: 'member-prereg-draft-v1', draftId: 'DR_LEGACY_OLD', revision: 2,
+      status: 'CONFIRMED_AWAITING_PRESIDENCY', areaScopeKey: 'RECURSOS_HUMANOS', boardId: 'DIR-001',
+      candidateDisplayName: 'Legado Antigo', candidateEmail: 'legado@example.invalid', courseCode: 'AGRO',
+      notes: 'Registro legado preservado', preparedByPersonId: 'PES_ADV_RH', preparedVia: 'DELEGATION',
+      grantId: 'GR_RH_PREP', reviewedByPersonId: 'PES_RH', reviewDecision: 'CONFIRM_FOR_PRESIDENCY',
+      reviewReason: 'Legado anterior à retificação PERM-19', createsMemberLink: false, sendsInvitation: false,
+      createdAt: now - 86400000, reviewedAt: now - 3600000
+    });
+    const idxRef = ref('memberPreregDraftIndexes/DIR-001');
+    const curIdx = (await idxRef.get()).data();
+    await idxRef.set({ ...curIdx, revision: curIdx.revision + 1, ids: [...curIdx.ids, 'DR_LEGACY_OLD'] });
+    const legacyRead = (await permCall('CF_RH', 'Read', { view: 'PREREG_DRAFTS' })).result.drafts.find(dr => dr.draftId === 'DR_LEGACY_OLD');
+    a.equal(legacyRead?.legacyStatusIncompatible, true);
+    a.deepEqual(legacyRead?.allowedActions, []);
+    // Presidency does NOT have PREREG_DRAFTS approval access
+    await a.rejects(() => permCall('CF_PRES', 'Read', { view: 'PREREG_DRAFTS' }), /AUTHORIZATION_DENIED/);
     const advRhSelf = (await permCall('CF_ADV_RH', 'Read', { view: 'SELF' })).result;
     a.equal(advRhSelf.canCreatePreregDraft, true);
     a.equal(advRhSelf.canReviewPreregDraft, false);

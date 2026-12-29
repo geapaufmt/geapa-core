@@ -83,7 +83,8 @@ for(const category of ['MEMBRO_EFETIVO','MEMBRO_INGRESSANTE','DECLINE']){
   await assert.rejects(rh(route,registration),/OPERATION_CONFLICT/);
   const manage=(action,reason)=>rh('/admin/ingressos-membros/convite',{enrollmentId:id,revision:enrollment().revision,action,reason});
   await assert.rejects(manage('ACKNOWLEDGE','Teste'),/ACCESS_REVOKED|M13_AUTHZ_DENIED/);
-  assert.equal(docs['jobOutbox/'+id]?.event,'ENROLLMENT_REGISTERED');
+  // PERM-19: pre-registration emits NO presidential notice!
+  assert.equal(docs['jobOutbox/'+id],undefined);
   if(category==='MEMBRO_INGRESSANTE'){
    const policy='memberOperationalConfig/registration',role='memberRoleCatalog/CARGO-001',position='memberFunctions/VIG-001',grant='memberAuthzPolicies/FAST_MEMBER_ROLE';
    const original=Object.fromEntries([role,position,grant].map(path=>[path,docs[path]]));
@@ -529,4 +530,70 @@ test('accessBootstrap fails closed on malformed projectionRecoveryControl withou
  assert.equal(execRes.dto.receipt.state,'FAILED');
  assert.equal(execRes.dto.receipt.error?.code||execRes.dto.receipt.code,'DENIED');
  assert.equal(docs['memberAuthBindings/SYN_INVITEE'],undefined);
+});
+
+test('PERM-19 rectified: direct RH & delegated draft flow to active link with single informative post-activation notice, zero presidential approval, failure/retry & idempotency',async t=>{
+ const {docs,call,rh,submit,registration,set}=await fixture('MEMBRO_INGRESSANTE',t);
+ await set('memberOperationalConfig/notifications',{...docs['memberOperationalConfig/notifications'],mode:'DRY_RUN',presidencyEmail:'presidencia@geapa.example.invalid'});
+ await set('memberOperationalConfig/mailBrand',{schemaVersion:'member-mail-brand-v1',revision:1,approvalRef:'SYN_BRAND',values:{orgName:'GEAPA',shortName:'GEAPA',quote:'Apoio à produção agrícola.',officialEmail:'contato@geapa.example.invalid',universityName:'UFMT',universityShortName:'UFMT',instituteName:'ICAA',instituteShortName:'ICAA',courseName:'Agronomia',greenColor:'#1B5E3A',brownColor:'#6D4C41',blackColor:'#111111'}});
+ await set('memberOperationalConfig/registration',{...docs['memberOperationalConfig/registration'],presidencyReview:{required:false}});
+ const now=Date.now();
+ await set('memberPreRegistrationDrafts/DR_PERM19_1',{
+  schemaVersion:'member-prereg-draft-v1',draftId:'DR_PERM19_1',revision:3,
+  status:'CONFIRMED_BY_RH',areaScopeKey:'RECURSOS_HUMANOS',boardId:'DIR-001',
+  candidateDisplayName:registration.nomeCompleto,candidateEmail:registration.emailPrincipal.toLowerCase(),
+  courseCode:'AGRO',notes:'Conferido pelo RH após ajuste',preparedByPersonId:'PES_ADV_RH',
+  preparedVia:'DELEGATION',grantId:'GR_RH_PREP',reviewedByPersonId:'PES-000001',
+  reviewDecision:'CONFIRM_FOR_ADMISSION',reviewReason:'Conferência documental concluída',
+  linkedEnrollmentId:null,reviewHistory:[],createsMemberLink:false,sendsInvitation:false,
+  createdAt:now-10000,reviewedAt:now-5000
+ });
+ const reg=await rh('/admin/ingressos-membros/cadastrar',{...registration,sourcePreregDraftId:'DR_PERM19_1'});
+ const id=reg.request.operationId,person=reg.request.target.personId;
+ const enrollment=()=>docs['memberEnrollments/'+id];
+ assert.equal(enrollment().sourcePreregDraftId,'DR_PERM19_1');
+ assert.equal(Object.values(docs).filter(v=>v?.event==='ENROLLMENT_ACTIVATED_PRESIDENCY').length,0);
+ assert.equal(docs['jobOutbox/'+id],undefined);
+
+ await rh('/admin/ingressos-membros/convite',{enrollmentId:id,revision:enrollment().revision,action:'SEND',reason:'Convite ordinário sem aprovação presidencial'});
+ await call('SYN_INVITEE','memberEnrollmentOpen',{});
+ const candidate=(action,payload={})=>submit('SYN_INVITEE','memberEnrollmentPrepare',{revision:enrollment().revision,action,payload});
+ await candidate('ACCEPT');
+ await candidate('SAVE',{profile:{cpf:'52998224725',birthDate:'2001-05-01',countryCode:'BR',stateCode:'MT',city:'Sinop',courseId:'AGRONOMIA_UFMT_SINOP'}});
+ await assert.rejects(call('SYN_INVITEE','memberEnrollmentPrepare',{operationId:op(),revision:enrollment().revision,action:'COMPLETE',payload:{}}),err=>err.code==='NORM_ACKNOWLEDGEMENT_REQUIRED');
+ assert.equal(Object.values(docs).filter(v=>v?.event==='ENROLLMENT_ACTIVATED_PRESIDENCY').length,0);
+
+ const terms=(await call('SYN_INVITEE','memberEnrollmentRead',{})).result.data;
+ await candidate('ACKNOWLEDGE',{accepted:true,termVersion:terms.normTermVersion,documents:terms.norms.map(({id:docId,version})=>({id:docId,version}))});
+ const completePrep=await call('SYN_INVITEE','memberEnrollmentPrepare',{operationId:op(),revision:enrollment().revision,action:'COMPLETE',payload:{}});
+ await call('SYN_INVITEE','memberExecute',completePrep.request);
+ await call('SYN_INVITEE','memberExecute',completePrep.request);
+ assert.equal(enrollment().status,'COMPLETED');
+ assert.equal(Object.values(docs).filter(v=>v?.schemaVersion==='m1-memberLinks-v1'&&v.idPessoa===person).length,1);
+ const presNotices=Object.values(docs).filter(v=>v?.kind==='MEMBERS_NOTIFICATION'&&v.event==='ENROLLMENT_ACTIVATED_PRESIDENCY');
+ assert.equal(presNotices.length,1);
+ const pNotice=presNotices[0];
+ assert.equal(pNotice.linkId,'V_'+id);
+ assert.equal(pNotice.state,'PENDING');
+
+ const {encode,decode}=require('../src/firestore.cjs');
+ const memDb=createDomain(raw=>{const q=JSON.parse(raw);if(q.kind==='get')return JSON.stringify(docs[q.path]?encode(docs[q.path]):null);if(['guard','inspect','getAll'].includes(q.kind))return 'null';if(q.kind==='write'||q.kind==='set'){docs[q.path]=decode(q.data);return 'null';}if(q.kind==='query')return JSON.stringify(Object.entries(docs).filter(([p])=>p.startsWith(q.plan.collection+'/')&&docs[p]).map(([p,d])=>({id:p.split('/')[1],path:p,data:encode(d)})));throw Error('UNEXPECTED_'+q.kind);});
+ const rendered=JSON.parse(memDb.run('(x)=>f4MemberNotifications_().render(p=>nodeRead(p),x.id)',{id:pNotice.id}));
+ assert.equal(rendered.recipient,'presidencia@geapa.example.invalid');
+ assert.ok(!JSON.stringify(rendered.rendered).includes('52998224725'));
+ assert.ok(!JSON.stringify(rendered.rendered).includes(registration.rga));
+ assert.ok(!JSON.stringify(rendered.rendered).includes('999990000'));
+ assert.ok(JSON.stringify(rendered.rendered).includes('exclusivamente informativo'));
+
+ const failedOut=JSON.parse(memDb.run('(x)=>f4MemberNotifications_().consumer({config:nodeConfig,identity:{uid:"CF_ADMIN",expiresAt:x.now+60000},clock:()=>x.now}).run(x.id,{simulateFailure:true})',{id:pNotice.id,now:Date.now()}));
+ assert.equal(failedOut.state,'RECONCILIATION_REQUIRED');
+ assert.equal(docs['memberLinks/V_'+id].endDate,null);
+ const retryOut=JSON.parse(memDb.run('(x)=>f4MemberNotifications_().consumer({config:nodeConfig,identity:{uid:"CF_ADMIN",expiresAt:x.now+60000},clock:()=>x.now}).run(x.id,{retry:true})',{id:pNotice.id,now:Date.now()}));
+ assert.equal(retryOut.replay,false);
+ assert.equal(docs['jobOutbox/'+pNotice.id].state,'COMPLETED');
+ assert.equal(docs['commandReconciliation/'+pNotice.id].active,false);
+ const replayOut=JSON.parse(memDb.run('(x)=>f4MemberNotifications_().consumer({config:nodeConfig,identity:{uid:"CF_ADMIN",expiresAt:x.now+60000},clock:()=>x.now}).run(x.id)',{id:pNotice.id,now:Date.now()}));
+ assert.equal(replayOut.replay,true);
+ const reopened=(await call('SYN_INVITEE','memberEnrollmentRead',{})).result.data;
+ assert.equal(reopened.status,'COMPLETED');
 });
