@@ -52,7 +52,7 @@ async function fixture(category,t){
   const auth={verifyIdToken:async()=>({uid,sub:uid,aud:DEMO,iss:'https://securetoken.google.com/'+DEMO,exp:Math.floor(now/1000)+3600,iat:Math.floor(now/1000),auth_time:Math.floor(now/1000),email,email_verified:true,...opts.claims})};
   try{return await executeMember({db,auth,appCheck,token:'synthetic',appCheckToken:'synthetic',origin:profile.origin,body:{action,request},hooks:opts.hooks});}
   finally{
-   if(real)for(const collection of ['memberEnrollments','memberEnrollmentIndexes','memberLinks','memberAuthBindings','memberCurrentStates','portalUsers','jobOutbox','commandRequests','commandLedger','commandReconciliation','memberAdmissionApprovals','memberAdmissionApprovalIndexes','memberIdentifiers','memberIdentifierClaims','memberNotificationIndexes','memberNotifications','memberAudit','projectionRecoveryControl']){
+   if(real)for(const collection of ['memberEnrollments','memberEnrollmentIndexes','memberPreRegistrationDrafts','memberLinks','memberAuthBindings','memberCurrentStates','portalUsers','jobOutbox','commandRequests','commandLedger','commandReconciliation','memberAdmissionApprovals','memberAdmissionApprovalIndexes','memberIdentifiers','memberIdentifierClaims','memberNotificationIndexes','memberNotifications','memberAudit','projectionRecoveryControl']){
     const snap=await db.collection(collection).get();for(const row of snap.docs)docs[row.ref.path]=row.data();
    }
   }
@@ -94,13 +94,13 @@ for(const category of ['MEMBRO_EFETIVO','MEMBRO_INGRESSANTE','DECLINE']){
     await set(grant,on?{...original[grant],actorSelector:{...original[grant].actorSelector,roleKey:'PRESIDENTE',actorScope:'PRESIDENCIA'},targets:{...original[grant].targets,commandScopes:['ENROLLMENT_SUPERVISION']}}:original[grant]);
    }
    await set(policy,{...docs[policy],revision:2,presidencyReview:{required:true,decisionRef:'SYN_APPROVED_RULE'}});
-   await assert.rejects(manage('SEND','Teste'),/ADMISSION_APPROVAL_REQUIRED/);
-   await presidency(true);await manage('REQUEST_CORRECTION','Conferir telefone');
-   await assert.rejects(manage('SEND','Teste'));
+   // PERM-19 rectified: legacy presidencyReview.required=true must NOT block SEND or allow Presidency correction/ack
+   await presidency(true);
+   await assert.rejects(manage('REQUEST_CORRECTION','Conferir telefone'),/ACCESS_REVOKED|M13_AUTHZ_DENIED/);
+   await assert.rejects(manage('ACKNOWLEDGE','Conferido pela Presidência'),/ACCESS_REVOKED|M13_AUTHZ_DENIED/);
    await presidency(false);
    await rh('/admin/ingressos-membros/convite',{enrollmentId:id,revision:enrollment().revision,action:'AMEND',field:'phone',value:'66988880000',reason:'Contato corrigido pelo RH'});
    assert.equal(enrollment().registration.phone,'+5566988880000');
-   await presidency(true);await manage('ACKNOWLEDGE','Conferido pela Presidência');await presidency(false);
   }
   assert.equal(docs['memberNotificationIndexes/'+person],undefined);
   await manage('SEND','Convite sintético');
@@ -416,12 +416,12 @@ test('members_context exposes Core-derived admission and invitation capabilities
  assert.equal(bothCtx.presidencyReviewRequired,false);
  assert.equal(bothCtx.notificationMode,'DRY_RUN');
 
- // Case 2: Presidency review required disables immediate invitation dispatch
+ // Case 2: Legacy presidencyReview.required=true NEVER disables immediate invitation dispatch or reintroduces review gate
  await set('memberOperationalConfig/registration',{...docs['memberOperationalConfig/registration'],presidencyReview:{required:true,decisionRef:'SYN_PRES_REQ'}});
  const reviewCtx=readContext();
  assert.equal(reviewCtx.canConfirmAdmission,true);
- assert.equal(reviewCtx.canSendInvitation,false);
- assert.equal(reviewCtx.presidencyReviewRequired,true);
+ assert.equal(reviewCtx.canSendInvitation,true);
+ assert.equal(reviewCtx.presidencyReviewRequired,false);
  await set('memberOperationalConfig/registration',{...docs['memberOperationalConfig/registration'],presidencyReview:{required:false}});
 
  // Case 3: Admin WITHOUT RH cannot escalate to admission confirmation
@@ -536,7 +536,7 @@ test('PERM-19 rectified: direct RH & delegated draft flow to active link with si
  const {docs,call,rh,submit,registration,set}=await fixture('MEMBRO_INGRESSANTE',t);
  await set('memberOperationalConfig/notifications',{...docs['memberOperationalConfig/notifications'],mode:'DRY_RUN',presidencyEmail:'presidencia@geapa.example.invalid'});
  await set('memberOperationalConfig/mailBrand',{schemaVersion:'member-mail-brand-v1',revision:1,approvalRef:'SYN_BRAND',values:{orgName:'GEAPA',shortName:'GEAPA',quote:'Apoio à produção agrícola.',officialEmail:'contato@geapa.example.invalid',universityName:'UFMT',universityShortName:'UFMT',instituteName:'ICAA',instituteShortName:'ICAA',courseName:'Agronomia',greenColor:'#1B5E3A',brownColor:'#6D4C41',blackColor:'#111111'}});
- await set('memberOperationalConfig/registration',{...docs['memberOperationalConfig/registration'],presidencyReview:{required:false}});
+ await set('memberOperationalConfig/registration',{...docs['memberOperationalConfig/registration'],presidencyReview:{required:true,decisionRef:'SYN_LEGACY_RULE'}});
  const now=Date.now();
  await set('memberPreRegistrationDrafts/DR_PERM19_1',{
   schemaVersion:'member-prereg-draft-v1',draftId:'DR_PERM19_1',revision:3,
@@ -552,10 +552,19 @@ test('PERM-19 rectified: direct RH & delegated draft flow to active link with si
  const id=reg.request.operationId,person=reg.request.target.personId;
  const enrollment=()=>docs['memberEnrollments/'+id];
  assert.equal(enrollment().sourcePreregDraftId,'DR_PERM19_1');
+ // Atomic bidirectional link persisted in the exact same PRE_REGISTER transaction!
+ assert.equal(docs['memberPreRegistrationDrafts/DR_PERM19_1'].linkedEnrollmentId,id);
+ assert.equal(docs['memberPreRegistrationDrafts/DR_PERM19_1'].revision,4);
+ // Re-using the same sourcePreregDraftId is rejected (no duplicate linkage)
+ await assert.rejects(rh('/admin/ingressos-membros/cadastrar',{...registration,sourcePreregDraftId:'DR_PERM19_1'}),/DOMAIN_STATE_INVALID|OPERATION_CONFLICT/);
+ // Lost-response recovery returns the original COMPLETED receipt without creating a duplicate enrollment
+ const recovered=await call('CF_ADMIN','memberRecover',reg.key);
+ assert.equal(recovered.dto.receipt.state,'COMPLETED');
  assert.equal(Object.values(docs).filter(v=>v?.event==='ENROLLMENT_ACTIVATED_PRESIDENCY').length,0);
  assert.equal(docs['jobOutbox/'+id],undefined);
 
- await rh('/admin/ingressos-membros/convite',{enrollmentId:id,revision:enrollment().revision,action:'SEND',reason:'Convite ordinário sem aprovação presidencial'});
+ await rh('/admin/ingressos-membros/convite',{enrollmentId:id,revision:enrollment().revision,action:'SEND',reason:'Convite ordinário sem aprovação presidencial mesmo com presidencyReview legado ligado'});
+ assert.equal(enrollment().status,'INVITED');
  await call('SYN_INVITEE','memberEnrollmentOpen',{});
  const candidate=(action,payload={})=>submit('SYN_INVITEE','memberEnrollmentPrepare',{revision:enrollment().revision,action,payload});
  await candidate('ACCEPT');

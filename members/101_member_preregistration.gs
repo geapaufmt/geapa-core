@@ -57,9 +57,13 @@ function f4MemberPreRegistration_(){
   const indexPath='memberEnrollmentIndexes/'+id,index=get(indexPath);N(!index||index.schemaVersion==='member-enrollment-index-v1'&&index.personId===id&&index.activeEnrollmentId===null,'OPERATION_CONFLICT');
   const enrollment=E.create({id:r.operationId,personId:id,registration,approval:a?snapshot(a):null,actorUid:r.ownerUid,now,expiresAt:now+policy.invitationLifetimeHours*3600000});
   if(p.sourcePreregDraftId){
-   const draftDoc=get('memberPreRegistrationDrafts/'+p.sourcePreregDraftId);
+   const draftPath='memberPreRegistrationDrafts/'+p.sourcePreregDraftId,draftDoc=get(draftPath);
    N(draftDoc&&draftDoc.schemaVersion==='member-prereg-draft-v1'&&draftDoc.status==='CONFIRMED_BY_RH'&&draftDoc.candidateEmail===registration.email&&!draftDoc.linkedEnrollmentId,'DOMAIN_STATE_INVALID');
+   const actor=f4MemberAuthz_().identify(get,r.ownerUid,now);
+   const isRhDir=actor.derived.currentFunctions.some(f=>f.roleKey==='DIRETOR_RECURSOS_HUMANOS'&&f.group==='DIRETORIA'&&f.scopeKey==='RECURSOS_HUMANOS'&&f.idDiretoria===draftDoc.boardId);
+   N(isRhDir&&actor.binding.idPessoa!==id,'AUTHORIZATION_DENIED');
    enrollment.sourcePreregDraftId=p.sourcePreregDraftId;
+   add(draftPath,{...draftDoc,revision:draftDoc.revision+1,linkedEnrollmentId:r.operationId,linkedAt:now,linkedByPersonId:actor.binding.idPessoa});
   }
   if(a&&a.id!==key(registration))enrollment.approvalId=a.id;
   enrollment.profile=E.profile(p.profile,today);
@@ -93,7 +97,12 @@ function f4MemberPreRegistration_(){
   return {changes,target:f4MemberAuthz_().load(future,id,control),effect:'PRE_REGISTRATION',effectiveDate:today,expected};
  }
  function change(c,id){
-  const d=c.data;N(C.rev(c.expectedRevision)&&d.revision===c.expectedRevision+1&&d.personId===id,'REVISION_CONFLICT');
+  const d=c.data;
+  if(c.path.startsWith('memberPreRegistrationDrafts/')){
+   N(d&&d.schemaVersion==='member-prereg-draft-v1'&&c.path==='memberPreRegistrationDrafts/'+d.draftId&&C.rev(c.expectedRevision)&&c.expectedRevision>0&&d.revision===c.expectedRevision+1&&d.status==='CONFIRMED_BY_RH'&&C.op(d.linkedEnrollmentId),'REVISION_CONFLICT');
+   return true;
+  }
+  N(C.rev(c.expectedRevision)&&d.revision===c.expectedRevision+1&&d.personId===id,'REVISION_CONFLICT');
   if(c.path.startsWith('memberEnrollments/')){
    E.validate(d);N(c.path==='memberEnrollments/'+d.id,'COMMAND_PAYLOAD_INVALID');
    if(c.expectedRevision===0)N(d.status==='PRE_REGISTERED'&&d.revision===1&&d.uid===null&&d.invitedAt===null&&d.respondedAt===null&&d.completedAt===null&&d.normAcknowledgement===null&&d.imageManifestation===null,'COMMAND_PAYLOAD_INVALID');
