@@ -565,12 +565,30 @@ test('Presidency bell notice: reconcileInstitutionalPresidencyNotice recovers mi
     /ACCESS_REVOKED/
   );
 
-  // RH Director recovers missing notice
-  const rec1 = env.run('(x)=>f4MemberNotifications_().reconcileInstitutionalPresidencyNotice(nodeTx,nodeConfig,x.identity,x.enrollmentId,x.now)', {
+  // Enforce strict Firestore transaction rule: NO reads after first write during reconciliation!
+  let sawWrite = false;
+  const strictIo = (raw) => {
+    const x = JSON.parse(raw);
+    if (x.kind === 'get' && sawWrite) throw Error('FIRESTORE_READ_AFTER_WRITE:' + x.path);
+    if (x.kind === 'get') return JSON.stringify(env.docs[x.path] !== undefined ? encode(env.docs[x.path]) : null);
+    if (x.kind === 'write') {
+      sawWrite = true;
+      if (x.mode === 'delete') delete env.docs[x.path];
+      else env.docs[x.path] = decode(x.data);
+      return 'null';
+    }
+    if (x.kind === 'getAll') return 'null';
+    if (x.kind === 'inspect') return JSON.stringify({ environment: 'SYNTHETIC_LOCAL', readSet: [] });
+    if (x.kind === 'guard') return 'null';
+    if (x.kind === 'pilotConfig') return JSON.stringify({ root: '', shared: true, executor: 'EMULATOR', settings: { commands: [], policyIds: ['SELF_SYN'], jobs: [] } });
+    throw Error('UNEXPECTED_IO_' + x.kind);
+  };
+  const strictDomain = createDomain(strictIo);
+  const rec1 = JSON.parse(strictDomain.run('(x)=>f4MemberNotifications_().reconcileInstitutionalPresidencyNotice(nodeTx,nodeConfig,x.identity,x.enrollmentId,x.now)', {
     identity: { uid: 'UID_RH', expiresAt: now + 60000 },
     enrollmentId,
     now
-  });
+  }));
   a.equal(rec1.state, 'RECOVERED');
   a.equal(rec1.replay, false);
   a.ok(env.docs['institutionalEnrollmentNotices/' + rec1.noticeId]);
@@ -585,6 +603,26 @@ test('Presidency bell notice: reconcileInstitutionalPresidencyNotice recovers mi
   a.equal(rec2.state, 'ALREADY_PRESENT');
   a.equal(rec2.replay, true);
   a.equal(env.docs['institutionalEnrollmentNoticeIndex/active'].noticeIds.filter((x) => x === rec1.noticeId).length, 1);
+
+  // Codex P2 regression: 100 unread personal + 1 unread institutional MARK_ALL_READ = 102 writes passes validateWrites
+  const pId = 'PES_PRES';
+  const personalIds = Array.from({ length: 100 }, (_, i) => i.toString(16).padStart(32, 'a'));
+  const cache = new Map([
+    ['memberAuthBindings/UID_PRES', { encoded: encode(env.docs['memberAuthBindings/UID_PRES']) }],
+    ['institutionalEnrollmentNotices/' + rec1.noticeId, { encoded: encode(env.docs['institutionalEnrollmentNotices/' + rec1.noticeId]) }]
+  ]);
+  const oldIx = { schemaVersion: 'member-notification-index-v2', id: pId, personId: pId, revision: 1, unreadCount: 100, notificationIds: personalIds, updatedAt: now };
+  cache.set('memberNotificationIndexes/' + pId, { encoded: encode(oldIx) });
+  const batchWrites = personalIds.map((nid) => {
+    const row = { schemaVersion: 'member-notification-v1', id: nid, personId: pId, operationId: nid, revision: 1, event: 'SYNTHETIC_TEST', title: 'T', body: 'B', targetRoute: 'minha-situacao', category: 'OPERACIONAL', read: false, readAt: null, createdAt: now, metadata: {} };
+    cache.set('memberNotifications/' + nid, { encoded: encode(row) });
+    return { path: 'memberNotifications/' + nid, mode: 'set', data: encode({ ...row, revision: 2, read: true, readAt: now + 10 }) };
+  });
+  batchWrites.push({ path: 'memberNotificationIndexes/' + pId, mode: 'set', data: encode({ ...oldIx, revision: 2, updatedAt: now + 10, unreadCount: 0 }) });
+  const readId = 'b'.repeat(32);
+  batchWrites.push({ path: 'institutionalEnrollmentNoticeReads/' + readId, mode: 'set', data: encode({ schemaVersion: 'institutional-enrollment-notice-read-v1', id: readId, noticeId: rec1.noticeId, personId: pId, actorUid: 'UID_PRES', at: now + 10 }) });
+  a.equal(batchWrites.length, 102);
+  a.doesNotThrow(() => validateWrites({ writes: batchWrites, cache }, { route: '/meu-vinculo/notificacoes/leitura', params: { action: 'MARK_ALL_READ', expectedRevision: 1 } }, 'UID_PRES'));
 });
 
 test('Candidate write-isolation: MemberStore allows ONLY server-derived minimal notice on COMPLETE and blocks writes to another person inbox', () => {

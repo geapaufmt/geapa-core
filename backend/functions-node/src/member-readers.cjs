@@ -9,7 +9,7 @@ function validateNotificationWrites(s,params,uid){
  if(!s.writes.length)return;
  const before=path=>{const encoded=s.cache.get(path)?.encoded;need(encoded);return decode(encoded);};
  const binding=before('memberAuthBindings/'+uid),person=binding.idPessoa;
- need(binding.active===true&&binding.uid===uid&&s.writes.length<=101);
+ need(binding.active===true&&binding.uid===uid&&s.writes.length<=151);
  if(params.action==='ACKNOWLEDGE_NORM'){
   const notice=before('institutionalNormNotices/'+params.noticeId);
   need(notice.schemaVersion==='institutional-norm-notice-v1'&&notice.active===true&&notice.requiresAcknowledgment===true&&s.writes.length===1);
@@ -24,6 +24,7 @@ function validateNotificationWrites(s,params,uid){
  const isInstReadPath=p=>/^institutionalEnrollmentNoticeReads\/[a-f0-9]{32}$/.test(p);
  const instWrites=s.writes.filter(w=>isInstReadPath(w.path));
  const personalWrites=s.writes.filter(w=>!isInstReadPath(w.path));
+ need(instWrites.length<=50&&personalWrites.length<=101);
  for(const w of instWrites){
   need(w.mode==='set');
   const d=decode(w.data);

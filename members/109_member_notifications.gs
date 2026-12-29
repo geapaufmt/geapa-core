@@ -164,17 +164,17 @@ function f4MemberNotifications_(){
    return {noticeId,state:'ALREADY_PRESENT',replay:true,recovered:false};
   }
   const sourceOpId=existing?.sourceOperationId||C.hash({kind:'RECON_PRES_SOURCE',enrollmentId}).slice(0,32);
-  let notice=existing;
-  if(!notice){
-   const planned=buildInstitutionalPresidencyNotice(get,enrollmentId,enrollment.personId,sourceOpId,link,[],now);
-   notice=planned.notice;
+  const auditPath='memberAudit/RECON_PRES_'+noticeId;
+  const existingAudit=get(auditPath);
+  const planned=!existing?buildInstitutionalPresidencyNotice(get,enrollmentId,enrollment.personId,sourceOpId,link,[],now):null;
+  const nextIds=existing?[noticeId,...idx.noticeIds.filter(x=>x!==noticeId)].slice(0,50):null;
+  // Stage all reads before the first write to satisfy Firestore transaction ordering.
+  if(planned){
    for(const w of planned.writes)tx.set(w.path,w.data);
   }else{
-   const nextIds=[noticeId,...idx.noticeIds.filter(x=>x!==noticeId)].slice(0,50);
    tx.set('institutionalEnrollmentNoticeIndex/active',{schemaVersion:'institutional-enrollment-notice-index-v1',id:'active',revision:idx.revision+1,noticeIds:nextIds,updatedAt:now});
   }
-  const auditPath='memberAudit/RECON_PRES_'+noticeId;
-  if(!get(auditPath)){
+  if(!existingAudit){
    tx.set(auditPath,{schemaVersion:'institutional-enrollment-notice-reconciliation-v1',id:'RECON_PRES_'+noticeId,noticeId,enrollmentId,personId:enrollment.personId,actorUid:identity.uid,at:now,result:'RECOVERED'});
   }
   return {noticeId,state:'RECOVERED',replay:false,recovered:true};
