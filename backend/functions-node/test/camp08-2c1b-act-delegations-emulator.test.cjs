@@ -85,7 +85,7 @@ test('CAMP-08 2C.1-B: real emulator execution for PERM-03 (ACT.ACTIVITY_SAVE) an
   d['memberOperationalConfig/portal'] = { schemaVersion: 'member-operational-portal-v1', enabled: true, approvalRef: 'APV_ACT', commands: [], policyIds: [] };
 
   // Seed two synthetic activities + type + cycle + attendance collection + fact
-  const civilToday = new Date(now).toISOString().slice(0, 10);
+  const civilToday = new Date(now + 3600000 - 4 * 3600000).toISOString().slice(0, 10);
   const putAct = (col, id, more) => { d[col + '/' + id] = { id, revision: 1, schemaVersion: 'act-v2-candidate', recordMode: 'NEW_V2', ...more }; };
   putAct('presentationCycles', 'SYN_CYCLE', { status: 'OPEN', label: 'Ciclo 2026.2', civilStart: '2026-01-01', civilEnd: '2027-12-31', timezone: 'America/Cuiaba' });
   putAct('activityPolicies', 'SYN_POLICY', { approved: true, active: true, cycleRef: ref('cycle', 'SYN_CYCLE'), frequencyBasis: { unit: 'ACTIVITY', justifiedMode: 'COUNT_ABSENT', excusedMode: 'COUNT_PRESENT' } });

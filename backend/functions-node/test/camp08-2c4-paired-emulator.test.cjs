@@ -17,7 +17,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
-const { Firestore } = require('@google-cloud/firestore');
+const { Firestore, Timestamp } = require('@google-cloud/firestore');
 const { managePermissions } = require('../src/member-permissions.cjs');
 const { editGovernance } = require('../src/institutional-governance.cjs');
 const { manageEditorial } = require('../src/editorial-commands.cjs');
@@ -82,8 +82,14 @@ test(
         uid, sub: uid, aud: DEMO, iss: 'https://securetoken.google.com/' + DEMO,
         exp: Math.floor(Date.now() / 1000) + 3600, iat: Math.floor(now / 1000), auth_time: Math.floor(now / 1000)
       }),
-      getUserByEmail: async () => ({ uid: 'SYN_NEW', email: 'new@ufmt.example.invalid', emailVerified: true, disabled: false, providerData: [{ providerId: 'google.com', email: 'new@ufmt.example.invalid' }] }),
-      getUser: async (uid) => ({ uid, email: 'new@ufmt.example.invalid', emailVerified: true, disabled: false, providerData: [{ providerId: 'google.com', email: 'new@ufmt.example.invalid' }] })
+      getUserByEmail: async (email) => {
+        const uid = email === 'new@ufmt.example.invalid' ? 'SYN_NEW' : email.split('@')[0].toUpperCase();
+        return { uid, email, emailVerified: true, disabled: false, providerData: [{ providerId: 'google.com', email }] };
+      },
+      getUser: async (uid) => {
+        const email = uid === 'SYN_NEW' ? 'new@ufmt.example.invalid' : `${uid.toLowerCase()}@ufmt.example.invalid`;
+        return { uid, email, emailVerified: true, disabled: false, providerData: [{ providerId: 'google.com', email }] };
+      }
     };
     const opId = () => crypto.randomBytes(16).toString('hex');
 
@@ -246,7 +252,7 @@ test(
     };
     d['memberExecutorControl/current'] = {
       schemaVersion: 'member-executor-control-v1', projectId: PROJECT, enabled: true, revision: 1,
-      actorUids: ['CF_ADMIN'], scopeIds: ['SYN_BINDING_SCOPE'], startsAt: now - 1000, expiresAt: now + 3600000,
+      actorUids: ['CF_ADMIN', 'CF_ADMIN_2'], scopeIds: ['SYN_BINDING_SCOPE'], startsAt: now - 1000, expiresAt: now + 3600000,
       browserEnabled: true, appCheck: { mode: 'REQUIRED', appIds: ['SYN_APP'] }
     };
     d['memberExecutorScopes/SYN_BINDING_SCOPE'] = {
@@ -256,7 +262,7 @@ test(
     d['commandExecutorRoutes/MEMBERS_BINDING_ASSOCIATE'] = {
       schemaVersion: 'member-executor-route-v1', projectId: PROJECT, routeId: 'MEMBERS_BINDING_ASSOCIATE',
       commandType: 'members.binding.associate', scopeId: 'SYN_BINDING_SCOPE', syntheticOnly: true,
-      executor: EXECUTOR, state: 'ACTIVE', epoch: 1, revision: 1, actorUids: ['CF_ADMIN'],
+      executor: EXECUTOR, state: 'ACTIVE', epoch: 1, revision: 1, actorUids: ['CF_ADMIN', 'CF_ADMIN_2'],
       operationIds: [], maxOperations: 20, startsAt: now - 1000, expiresAt: now + 3600000
     };
     d['memberIdentifiers/CPF_ADV'] = { schemaVersion: 'm1-memberIdentifiers-v1', id: 'CPF_ADV', idPessoa: 'PES_ADV_COM', kind: 'CPF', value: '12345678901', active: true, revision: 1, origin: 'FIX' };
@@ -331,6 +337,7 @@ test(
             decisions: 'Nenhuma', outcomes: 'Nenhum',
             attendance: [
               { personId: 'PES-000001', presence: 'PRESENT' },
+              { personId: 'PES_ADMIN_2', presence: 'ABSENT' },
               { personId: 'PES_PRES', presence: 'ABSENT' },
               { personId: 'PES_VICE', presence: 'ABSENT' },
               { personId: 'PES_COM', presence: 'ABSENT' },
@@ -535,7 +542,7 @@ test(
 
         // 2. Permitted WITH valid active Presidential co-sign (while CF_ADMIN self-edit remains forbidden!)
         await ref('memberBindingPresidentialCoSigns/PES-000001').set({
-          active: true, presidentialPersonId: 'PES_PRES', expiresAt: now + 86400000
+          active: true, presidentialPersonId: 'PES_PRES', expiresAt: Timestamp.fromMillis(now + 86400000)
         });
         const coSignedRes = await bindingAdmin({
           db, auth, appCheck, token: 'CF_ADMIN_2', appCheckToken: 'synthetic', origin,
