@@ -323,6 +323,13 @@ test('classifyExtension distinguishes ORDINARY_EXTENSION, EXTRAORDINARY_EXTENSIO
   }
   h.docs['memberGovernanceBoards/DIR-001'].startDate = '2025-07-01';
   h.docs['memberGovernanceBoards/DIR-001'].endDate = '2027-12-31';
+  h.docs['memberLinks/VINC-002'].startDate = '2025-01-01';
+  h.docs['memberGovernanceTerms/TERM-001'].startDate = '2025-07-01';
+  h.docs['memberGovernanceTerms/TERM-001'].endDate = '2027-12-31';
+  if (h.docs['memberGovernanceBoardTerms/BT-001']) {
+    h.docs['memberGovernanceBoardTerms/BT-001'].startDate = '2025-07-01';
+    h.docs['memberGovernanceBoardTerms/BT-001'].endDate = '2027-12-31';
+  }
   h.docs['memberFunctions/VIG_EXT'] = {
     schemaVersion: 'm1-memberFunctions-v4', id: 'VIG_EXT', revision: 1, origin: 'FIX',
     occupationId: 'VIG_EXT', cancelled: false,
@@ -350,11 +357,12 @@ test('classifyExtension distinguishes ORDINARY_EXTENSION, EXTRAORDINARY_EXTENSIO
   h.docs['institutionalNormVersions/SYN_NORM'] = norm;
   h.docs['institutionalNormApprovals/SYN_APV'] = approval;
   h.docs['memberEvidenceContents/' + basisHash] = basis;
+  const Ts = h.docs['memberAuthzPolicies/PEOPLE_POLICY'].issuedAt.constructor;
   h.docs['memberEvidenceAttestations/EV_V4'] = {
     schemaVersion: 'member-evidence-attestation-v13', id: 'EV_V4', revision: 1, active: true,
     kind: 'BOARD_DECISION', holderId: 'DIR-001', linkId: null, targetResourceIds: ['memberGovernanceBoards/DIR-001'],
     effect: 'BOARD_PROCEDURE_BASIS', effectiveDate: '2026-11-26', issuerRef: 'SYN', approvalRef: 'SYN_APV',
-    contentHash: basisHash, verifiedAt: h.docs['memberAuthzPolicies/PEOPLE_POLICY'].issuedAt, expiresAt: h.docs['memberAuthzPolicies/PEOPLE_POLICY'].expiresAt
+    contentHash: basisHash, verifiedAt: Ts.fromMillis(h.now - 86400000), expiresAt: Ts.fromMillis(h.now + 86400000)
   };
   c.boardProcedures.effectEvidenceByType = { ORDINARY_EXTENSION: 'EV_V4', EXTRAORDINARY_EXTENSION: 'EV_V4' };
   const classify = (endDate) => run('(x)=>f4BoardProcedures_().classifyExtension(p=>nodeTx.get(p).data(),{config:nodeConfig,identity:{uid:"CF_ADMIN",expiresAt:x.now+60000},clock:()=>x.now},x.c,nodeTx.get("memberFunctions/VIG_EXT").data(),x.endDate)', { c, now: h.now, endDate });
