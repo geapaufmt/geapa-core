@@ -43,6 +43,151 @@ function f4MemberNotifications_(){
  function presidencyNoticeId(enrollmentId){
   return C.hash({kind:'ENROLLMENT_ACTIVATED_PRESIDENCY',linkId:'V_'+enrollmentId}).slice(0,32);
  }
+ function presidencyNoticeReadId(noticeId,personId){
+  return C.hash({kind:'INSTITUTIONAL_ENROLLMENT_NOTICE_READ',noticeId,personId}).slice(0,32);
+ }
+ function formatCivilDateBr(iso){
+  return typeof iso==='string'&&/^(\d{4})-(\d{2})-(\d{2})$/.test(iso)?iso.slice(8,10)+'/'+iso.slice(5,7)+'/'+iso.slice(0,4):String(iso||'');
+ }
+ function safeNoticeMemberLabel(get,personId,changes){
+  const fromChange=(changes||[]).find(c=>c.path==='memberIdentities/'+personId&&c.data)?.data;
+  const idDoc=fromChange||get('memberIdentities/'+personId);
+  const rawLabel=typeof f4MemberNames_==='function'&&idDoc?.displayName?f4MemberNames_().everydayLabel(get,personId,idDoc.displayName):(idDoc?.displayName||'Novo membro');
+  const label=String(rawLabel||'Novo membro').replace(/\s+/g,' ').trim().slice(0,80)||'Novo membro';
+  const code=typeof idDoc?.institutionalCode==='string'&&/^GEAPA-\d{6}$/.test(idDoc.institutionalCode)?idDoc.institutionalCode:null;
+  return {label,code};
+ }
+ function validateNoticeIndex(raw){
+  if(!raw)return {schemaVersion:'institutional-enrollment-notice-index-v1',id:'active',revision:0,noticeIds:[],updatedAt:0};
+  N(raw.schemaVersion==='institutional-enrollment-notice-index-v1'&&raw.id==='active'&&C.rev(raw.revision)&&Array.isArray(raw.noticeIds)&&raw.noticeIds.length<=50&&raw.noticeIds.every(C.op),'SCHEMA_INVALID');
+  return raw;
+ }
+ function buildInstitutionalPresidencyNotice(get,enrollmentId,personId,sourceOperationId,linkData,changes,now){
+  const noticeId=presidencyNoticeId(enrollmentId);
+  const existing=get('institutionalEnrollmentNotices/'+noticeId);
+  const idx=validateNoticeIndex(get('institutionalEnrollmentNoticeIndex/active'));
+  if(existing){
+   return {noticeId,replay:true,notice:existing,writes:[]};
+  }
+  const {label,code}=safeNoticeMemberLabel(get,personId,changes);
+  const categoryLabel=linkData?.type==='MEMBRO_EFETIVO'?'Membro Efetivo':'Membro Ingressante';
+  const dateBr=formatCivilDateBr(linkData?.startDate||'');
+  const body=(label+(code?' ('+code+')':'')+' · '+categoryLabel+(dateBr?' · vínculo ativo desde '+dateBr:'')+'. Aviso informativo.').slice(0,300);
+  const notice={
+   schemaVersion:'institutional-enrollment-notice-v1',
+   id:noticeId,
+   enrollmentId,
+   linkId:'V_'+enrollmentId,
+   personId,
+   sourceOperationId,
+   event:'ENROLLMENT_ACTIVATED_PRESIDENCY',
+   title:'Novo membro integrado ao GEAPA',
+   body,
+   targetRoute:'admin-membros',
+   createdAt:now,
+   active:true
+  };
+  const nextIds=[noticeId,...idx.noticeIds.filter(x=>x!==noticeId)].slice(0,50);
+  const nextIdx={
+   schemaVersion:'institutional-enrollment-notice-index-v1',
+   id:'active',
+   revision:idx.revision+1,
+   noticeIds:nextIds,
+   updatedAt:now
+  };
+  return {
+   noticeId,
+   replay:false,
+   notice,
+   writes:[
+    {path:'institutionalEnrollmentNotices/'+noticeId,data:notice,kind:'set'},
+    {path:'institutionalEnrollmentNoticeIndex/active',data:nextIdx,kind:'set'}
+   ]
+  };
+ }
+ function planInstitutionalPresidencyNotice(get,r,changes,now){
+  if(!f4MemberEnrollmentCommands_().is(r)||r.payload.action!=='COMPLETE')return null;
+  const linkPath='memberLinks/V_'+r.target.enrollmentId;
+  const linkWrite=(changes||[]).find(c=>c.path===linkPath&&c.data&&c.data.idPessoa===r.target.personId&&c.data.endDate===null);
+  if(!linkWrite)return null;
+  return buildInstitutionalPresidencyNotice(get,r.target.enrollmentId,r.target.personId,r.operationId,linkWrite.data,changes,now);
+ }
+ function isCurrentPresidencyHolder(get,personId,now,config){
+  if(typeof f4PresidentialAuthority_!=='function')return false;
+  const res=f4PresidentialAuthority_().resolve(get,personId,null,now,{config:config||null,allowQuery:Boolean(config)});
+  return Boolean(res&&res.authorized===true&&['PRESIDENTE','VICE_PRESIDENTE_SUBSTITUICAO','VICE_PRESIDENTE_VACANCIA'].includes(res.kind));
+ }
+ function presidencyEnrollmentNotices(get,personId,now,config){
+  if(!isCurrentPresidencyHolder(get,personId,now,config))return [];
+  const rawIdx=get('institutionalEnrollmentNoticeIndex/active');
+  if(!rawIdx||rawIdx.schemaVersion!=='institutional-enrollment-notice-index-v1'||!Array.isArray(rawIdx.noticeIds)||!rawIdx.noticeIds.length)return [];
+  const out=[];
+  for(const nid of rawIdx.noticeIds.slice(0,50)){
+   if(!C.op(nid))continue;
+   const notice=get('institutionalEnrollmentNotices/'+nid);
+   if(!notice||notice.schemaVersion!=='institutional-enrollment-notice-v1'||notice.active!==true||notice.id!==nid)continue;
+   const readDoc=get('institutionalEnrollmentNoticeReads/'+presidencyNoticeReadId(notice.id,personId));
+   const isRead=Boolean(readDoc&&readDoc.schemaVersion==='institutional-enrollment-notice-read-v1'&&readDoc.personId===personId&&readDoc.noticeId===notice.id);
+   out.push({
+    id:notice.id,
+    title:notice.title,
+    body:notice.body,
+    event:notice.event||'ENROLLMENT_ACTIVATED_PRESIDENCY',
+    read:isRead,
+    readAt:isRead&&Number.isSafeInteger(readDoc.at)?readDoc.at:null,
+    createdAt:notice.createdAt,
+    targetRoute:destination(notice.targetRoute||'/admin/membros')||'admin-membros',
+    metadata:null
+   });
+  }
+  return out;
+ }
+ function reconcileInstitutionalPresidencyNotice(tx,config,identity,enrollmentId,now){
+  C.destination(config);
+  N(C.op(enrollmentId)&&identity&&Number.isSafeInteger(now)&&now<identity.expiresAt,'COMMAND_PAYLOAD_INVALID');
+  const get=p=>tx.get(p).data();
+  const isDevAdmin=typeof f4DevAdmin_==='function'&&Boolean(f4DevAdmin_().profile(get,identity.uid,now));
+  let authorized=isDevAdmin;
+  if(!authorized&&typeof f4MemberAuthz_==='function'){
+   const a=f4MemberAuthz_().identify(get,identity.uid,now);
+   authorized=(a.derived.currentDirectors||[]).some(f=>['PRESIDENCIA','RECURSOS_HUMANOS'].includes(f.scopeKey));
+  }
+  N(authorized,'ACCESS_REVOKED');
+  const enrollment=get('memberEnrollments/'+enrollmentId);
+  N(enrollment&&enrollment.status==='COMPLETED'&&C.id(enrollment.personId),'RESOURCE_NOT_FOUND');
+  const link=get('memberLinks/V_'+enrollmentId);
+  N(link&&link.idPessoa===enrollment.personId&&link.endDate===null,'RECONCILIATION_REQUIRED');
+  const noticeId=presidencyNoticeId(enrollmentId);
+  const existing=get('institutionalEnrollmentNotices/'+noticeId);
+  const idx=validateNoticeIndex(get('institutionalEnrollmentNoticeIndex/active'));
+  if(existing&&idx.noticeIds.includes(noticeId)){
+   return {noticeId,state:'ALREADY_PRESENT',replay:true,recovered:false};
+  }
+  const sourceOpId=existing?.sourceOperationId||C.hash({kind:'RECON_PRES_SOURCE',enrollmentId}).slice(0,32);
+  let notice=existing;
+  if(!notice){
+   const planned=buildInstitutionalPresidencyNotice(get,enrollmentId,enrollment.personId,sourceOpId,link,[],now);
+   notice=planned.notice;
+   for(const w of planned.writes)tx.set(w.path,w.data);
+  }else{
+   const nextIds=[noticeId,...idx.noticeIds.filter(x=>x!==noticeId)].slice(0,50);
+   tx.set('institutionalEnrollmentNoticeIndex/active',{schemaVersion:'institutional-enrollment-notice-index-v1',id:'active',revision:idx.revision+1,noticeIds:nextIds,updatedAt:now});
+  }
+  const auditPath='memberAudit/RECON_PRES_'+noticeId;
+  if(!get(auditPath)){
+   tx.set(auditPath,{schemaVersion:'institutional-enrollment-notice-reconciliation-v1',id:'RECON_PRES_'+noticeId,noticeId,enrollmentId,personId:enrollment.personId,actorUid:identity.uid,at:now,result:'RECOVERED'});
+  }
+  return {noticeId,state:'RECOVERED',replay:false,recovered:true};
+ }
+ function mergeNotificationItems(personalItems,presItems){
+  const seen=new Set(),merged=[];
+  for(const item of [...personalItems,...presItems]){
+   if(!item||seen.has(item.id))continue;
+   seen.add(item.id);merged.push(item);
+  }
+  merged.sort((a,b)=>(b.createdAt||0)-(a.createdAt||0)||String(a.id).localeCompare(String(b.id)));
+  return merged.slice(0,capacity);
+ }
  function event(r,changes){
   if(f4MemberEnrollmentCommands_().is(r))return {ACCEPT:'ENROLLMENT_ACCEPTED',DECLINE:'ENROLLMENT_DECLINED',COMPLETE:'ENROLLMENT_COMPLETED'}[r.payload.action]||null;
   if(r.commandType==='members.voluntary.submit')return 'VOLUNTARY_RECEIVED';
@@ -430,14 +575,17 @@ function f4MemberNotifications_(){
    ...(notices.length?{pendingNormNotices:notices}:{}),
    ...(minuteNotices.length?{pendingMinuteNotices:minuteNotices}:{})};
  }
- function readAuthorized(get,identity,now){
+ function readAuthorized(get,identity,now,config=null){
   const person=ownPerson(get,identity,now);
   const {items,ix}=inbox(get,person);
-  return view(items,person,now,ix.revision,pendingNormNotices(get,person),pendingMinuteNotices(get,identity,now));
+  const presItems=presidencyEnrollmentNotices(get,person,now,config);
+  const merged=mergeNotificationItems(items,presItems);
+  return view(merged,person,now,ix.revision,pendingNormNotices(get,person),pendingMinuteNotices(get,identity,now));
  }
- function mark(tx,identity,params,now){
+ function mark(tx,identity,params,now,config=null){
   const get=p=>tx.get(p).data(),person=ownPerson(get,identity,now);
   const minuteNotices=pendingMinuteNotices(get,identity,now);
+  const presItems=presidencyEnrollmentNotices(get,person,now,config);
   if(params?.action==='ACKNOWLEDGE_NORM'){
    C.exact(params,['action','noticeId']);
    N(C.op(params.noticeId)||C.id(params.noticeId),'COMMAND_PAYLOAD_INVALID');
@@ -449,17 +597,27 @@ function f4MemberNotifications_(){
    if(!existing){
     tx.set(ackPath,{schemaVersion:'institutional-norm-acknowledgment-v1',id:ackId,noticeId:notice.id,instrumentId:notice.instrumentId,versionId:notice.versionId,personId:person,actorUid:identity.uid,at:now,meaning:'ACKNOWLEDGMENT_NOT_APPROVAL_OR_WAIVER'});
    }
-   return {...view(items,person,now,ix.revision,remaining,minuteNotices),acknowledgedNotice:{noticeId:notice.id,ackId,at:existing?existing.at:now,replay:!!existing,meaning:'ACKNOWLEDGMENT_NOT_APPROVAL_OR_WAIVER'}};
+   return {...view(mergeNotificationItems(items,presItems),person,now,ix.revision,remaining,minuteNotices),acknowledgedNotice:{noticeId:notice.id,ackId,at:existing?existing.at:now,replay:!!existing,meaning:'ACKNOWLEDGMENT_NOT_APPROVAL_OR_WAIVER'}};
   }
   const all=params?.action==='MARK_ALL_READ';
   C.exact(params,all?['action','expectedRevision']:['action','notificationId']);
   N(all||params.action==='MARK_READ'&&C.op(params.notificationId),'COMMAND_PAYLOAD_INVALID');
   const {ix,items,unreadCount}=inbox(get,person);
   const notices=pendingNormNotices(get,person);
-  N(all||ix.notificationIds.includes(params.notificationId),'RESOURCE_NOT_FOUND');
+  const inPersonal=!all&&ix.notificationIds.includes(params.notificationId);
+  const presTarget=!all&&!inPersonal?presItems.find(x=>x.id===params.notificationId):null;
+  N(all||inPersonal||Boolean(presTarget),'RESOURCE_NOT_FOUND');
   if(all){
    N(C.rev(params.expectedRevision),'COMMAND_PAYLOAD_INVALID');
-   N(params.expectedRevision===ix.revision||!unreadCount,'REVISION_CONFLICT');
+   N(params.expectedRevision===ix.revision||(!unreadCount&&!presItems.some(x=>!x.read)),'REVISION_CONFLICT');
+  }
+  if(!all&&presTarget){
+   if(!presTarget.read){
+    const readId=presidencyNoticeReadId(presTarget.id,person);
+    tx.set('institutionalEnrollmentNoticeReads/'+readId,{schemaVersion:'institutional-enrollment-notice-read-v1',id:readId,noticeId:presTarget.id,personId:person,actorUid:identity.uid,at:now});
+   }
+   const updatedPres=presItems.map(item=>item.id===presTarget.id&&!item.read?{...item,read:true,readAt:now}:item);
+   return view(mergeNotificationItems(items,updatedPres),person,now,ix.revision,notices,minuteNotices);
   }
   let count=0;
   const updated=items.map(item=>{
@@ -470,7 +628,16 @@ function f4MemberNotifications_(){
   });
   const changed=count>0||ix.unreadCount!==unreadCount;
   if(changed)tx.set('memberNotificationIndexes/'+person,{...ix,revision:ix.revision+1,updatedAt:now,unreadCount:unreadCount-count});
-  return view(updated,person,now,ix.revision+(changed?1:0),notices,minuteNotices);
+  let updatedPres=presItems;
+  if(all){
+   updatedPres=presItems.map(item=>{
+    if(item.read)return item;
+    const readId=presidencyNoticeReadId(item.id,person);
+    tx.set('institutionalEnrollmentNoticeReads/'+readId,{schemaVersion:'institutional-enrollment-notice-read-v1',id:readId,noticeId:item.id,personId:person,actorUid:identity.uid,at:now});
+    return {...item,read:true,readAt:now};
+   });
+  }
+  return view(mergeNotificationItems(updated,updatedPres),person,now,ix.revision+(changed?1:0),notices,minuteNotices);
  }
- return {plan,planPresidencyNotice,presidencyNoticeId,source,render,consumer,delivery,emit,emitWithOverlay,notificationIdFor,resolveByIds,resolveMatching,readAuthorized,mark,normAckId,brand,message,welcomeContext,pendingMinuteNotices};
+ return {plan,planPresidencyNotice,planInstitutionalPresidencyNotice,presidencyNoticeId,presidencyNoticeReadId,reconcileInstitutionalPresidencyNotice,isCurrentPresidencyHolder,source,render,consumer,delivery,emit,emitWithOverlay,notificationIdFor,resolveByIds,resolveMatching,readAuthorized,mark,normAckId,brand,message,welcomeContext,pendingMinuteNotices};
 }

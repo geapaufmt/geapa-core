@@ -102,9 +102,9 @@ function f4MemberOperationalReader_({config,identity,clock=Date.now}){
   if(route==='/meu-vinculo/acompanhamento')return tracking(params);
   if(route==='/meu-vinculo/notificacoes'){
    C.exact(params,[]);
-   return db.transaction(tx=>({ok:true,data:f4MemberNotifications_().readAuthorized(p=>tx.get(p).data(),identity,clock())}));
+   return db.transaction(tx=>({ok:true,data:f4MemberNotifications_().readAuthorized(p=>tx.get(p).data(),identity,clock(),config)}));
   }
-  if(route==='/meu-vinculo/notificacoes/leitura')return db.transaction(tx=>({ok:true,data:f4MemberNotifications_().mark(tx,identity,params,clock())}));
+  if(route==='/meu-vinculo/notificacoes/leitura')return db.transaction(tx=>({ok:true,data:f4MemberNotifications_().mark(tx,identity,params,clock(),config)}));
   if(route==='/admin/membros')return directory(params);
   if(route==='/admin/ingressos-membros')return enrollments(params);
   if(route==='/admin/ingressos-membros/cursos'){

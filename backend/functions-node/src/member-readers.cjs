@@ -19,16 +19,36 @@ function validateNotificationWrites(s,params,uid){
   need(d.schemaVersion==='institutional-norm-acknowledgment-v1'&&d.noticeId===notice.id&&d.instrumentId===notice.instrumentId&&d.versionId===notice.versionId&&d.personId===person&&d.actorUid===uid&&Number.isSafeInteger(d.at)&&d.meaning==='ACKNOWLEDGMENT_NOT_APPROVAL_OR_WAIVER'&&w.path==='institutionalNormAcknowledgments/'+d.id);
   return;
  }
- const path='memberNotificationIndexes/'+person,old=before(path);
+ const path='memberNotificationIndexes/'+person,oldRaw=s.cache.get(path)?.encoded?decode(s.cache.get(path).encoded):null;
+ const all=params.action==='MARK_ALL_READ';
+ const isInstReadPath=p=>/^institutionalEnrollmentNoticeReads\/[a-f0-9]{32}$/.test(p);
+ const instWrites=s.writes.filter(w=>isInstReadPath(w.path));
+ const personalWrites=s.writes.filter(w=>!isInstReadPath(w.path));
+ for(const w of instWrites){
+  need(w.mode==='set');
+  const d=decode(w.data);
+  need(d.schemaVersion==='institutional-enrollment-notice-read-v1'&&w.path==='institutionalEnrollmentNoticeReads/'+d.id&&/^[a-f0-9]{32}$/.test(d.id)&&/^[a-f0-9]{32}$/.test(d.noticeId)&&d.personId===person&&d.actorUid===uid&&Number.isSafeInteger(d.at));
+  const notice=before('institutionalEnrollmentNotices/'+d.noticeId);
+  need(notice.schemaVersion==='institutional-enrollment-notice-v1'&&notice.active===true&&notice.id===d.noticeId);
+  if(!all)need(params.action==='MARK_READ'&&d.noticeId===params.notificationId);
+ }
+ if(!all&&instWrites.length>0){
+  need(personalWrites.length===0&&instWrites.length===1);
+  return;
+ }
+ if(all&&personalWrites.length===0){
+  need(instWrites.length>0);
+  return;
+ }
+ const old=oldRaw||before(path);
  need(old.personId===person&&old.id===person&&old.notificationIds.length<=100);
  const rows=old.notificationIds.map(id=>before('memberNotifications/'+id));
  need(rows.every((row,i)=>row.id===old.notificationIds[i]&&row.personId===person));
- const all=params.action==='MARK_ALL_READ';
  need(all||params.action==='MARK_READ'&&old.notificationIds.includes(params.notificationId));
  const pending=rows.filter(row=>!row.read),selected=pending.filter(row=>all||row.id===params.notificationId);
- const writes=new Map(s.writes.map(w=>[w.path,w]));
+ const writes=new Map(personalWrites.map(w=>[w.path,w]));
  const after=path=>{const w=writes.get(path);need(w?.mode==='set');return decode(w.data);};
- need(writes.size===selected.length+1&&writes.size===s.writes.length);
+ need(writes.size===selected.length+1&&writes.size===personalWrites.length);
  const ix=after(path),now=ix.updatedAt;
  need(Number.isSafeInteger(now)&&equal(ix,{...old,revision:old.revision+1,updatedAt:now,unreadCount:pending.length-selected.length}));
  for(const row of selected)need(equal(after('memberNotifications/'+row.id),{...row,revision:row.revision+1,read:true,readAt:now}));
