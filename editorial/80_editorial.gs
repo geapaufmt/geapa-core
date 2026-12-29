@@ -784,7 +784,28 @@ function f4EditorialCommands_(){
   });
  }
 
- return {control,controlAnyEditorial,preview,execute,status,digest,readView,completeMediaUpload,authorizeMediaAsset,CONTROL,TYPE,CAP,PAGE_IDS,ACTIONS};
+ function delegatedRouteAccess(get,identity,now){
+  const c=get(CONTROL);
+  if(!(c?.schemaVersion==='editorial-control-v1'&&c.enabled===true&&c.projectId===f4ExecutionEnvironment_().project&&f4ServiceAvailability_().live(c,now)&&c.delegatedGrantsEnabled===true))return {allowed:false};
+  let actor;
+  try{actor=f4MemberAuthz_().identify(get,identity.uid,now);}catch{return {allowed:false};}
+  const assignedPageIds=[];
+  let minExp=Infinity;
+  for(const id of PAGE_IDS){
+   try{
+    const dg=resolveDelegatedEditorialGrant(get,actor,'canonicalEditorial/'+id,now);
+    if(dg&&dg.eval?.authorized===true){
+     assignedPageIds.push(id);
+     minExp=Math.min(minExp,dg.eval.expiresAt||Infinity);
+    }
+   }catch{}
+  }
+  if(!assignedPageIds.length)return {allowed:false};
+  const validUntil=Math.min(f4ServiceAvailability_().bound(c,now+60000),identity.expiresAt,minExp);
+  return {allowed:true,actor,assignedPageIds,validUntil};
+ }
+
+ return {control,controlAnyEditorial,delegatedRouteAccess,preview,execute,status,digest,readView,completeMediaUpload,authorizeMediaAsset,CONTROL,TYPE,CAP,PAGE_IDS,ACTIONS};
 }
 
 function f4EditorialRead_(options,params){

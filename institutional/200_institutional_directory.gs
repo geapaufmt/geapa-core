@@ -68,8 +68,9 @@ function f4InstitutionalBootstrapContext_({get,identity,now}){
  const N=f4MemberAuthzContracts_().need,control=get('institutionalDirectoryControl/current'),edControl=get('editorialControl/current');
  const dirEnabled=control?.schemaVersion==='institutional-directory-control-v1'&&control.enabled===true;
  const edEnabled=edControl?.schemaVersion==='editorial-control-v1'&&edControl.enabled===true&&f4ServiceAvailability_().live(edControl,now)&&edControl.actorUids?.includes(identity.uid);
+ const edDelegated=edControl?.schemaVersion==='editorial-control-v1'&&edControl.enabled===true&&f4ServiceAvailability_().live(edControl,now)&&edControl.delegatedGrantsEnabled===true;
  const pg=typeof f4PrivacyGovernance_==='function'?f4PrivacyGovernance_().canAccessAdmin(get,identity,now,null):{allowed:false};
- N(dirEnabled||edEnabled||pg.allowed,'AUTHORIZATION_DENIED');
+ N(dirEnabled||edEnabled||edDelegated||pg.allowed,'AUTHORIZATION_DENIED');
  const routes={'admin-atividades':false,'admin-justificativas':false,'admin-eixos-tematicos':false,'diretoria-competencias':false,'perfis-permissoes':false,'admin-apresentacoes':false};
  let authority=null,validUntil=Math.min(identity.expiresAt,now+60000);
  if(dirEnabled){
@@ -97,6 +98,14 @@ function f4InstitutionalBootstrapContext_({get,identity,now}){
    try{const auth=f4InstitutionalPolicies_(get,identity,now,edControl.policyIds,'PUBLIC_CONTENT_MANAGE',resPath);
     if(auth.mask.includes(resPath==='canonicalEditorial/timeline'?'timeline':'pages')){authority=authority||auth;routes['admin-conteudo-publico']=true;validUntil=Math.min(validUntil,auth.validUntil,f4ServiceAvailability_().bound(edControl,now+60000));}
    }catch(e){if(!['AUTHORIZATION_DENIED','M13_AUTHZ_DENIED'].includes(e.code))throw e;}
+  }
+ }
+ if(!routes['admin-conteudo-publico']&&edDelegated&&typeof f4EditorialCommands_==='function'){
+  const dg=f4EditorialCommands_().delegatedRouteAccess(get,identity,now);
+  if(dg?.allowed===true){
+   authority=authority||{actor:dg.actor};
+   routes['admin-conteudo-publico']=true;
+   validUntil=Math.min(validUntil,dg.validUntil);
   }
  }
  if(pg.allowed){
