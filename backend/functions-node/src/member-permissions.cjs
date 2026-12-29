@@ -5,11 +5,26 @@ const {authenticate,appCheckGate}=require('./auth.cjs');
 const {fence,fail,PROJECT,EXECUTOR,ROOT}=require('./environment.cjs');
 const CONTROL='memberPermissionsControl/current';
 const ACTIONS=Object.freeze(['permissionsPreview','permissionsExecute','permissionsStatus','permissionsRead']);
+const availabilityDomain=createDomain(()=>{throw Error('AVAILABILITY_UNEXPECTED_IO');});
+const serviceLive=(value,now)=>JSON.parse(availabilityDomain.run('(x)=>f4ServiceAvailability_().live(x.value,x.now)',{value,now}));
+
+function validPilotScope(ps){
+ if(!ps||typeof ps!=='object'||Array.isArray(ps))return false;
+ const keys=Object.keys(ps).sort().join(',');
+ if(keys!=='actorUids,allowedActions,allowedBoardIds,allowedCapabilities,allowedResources,pilotId,targetPersonIds')return false;
+ const idOk=x=>typeof x==='string'&&/^[A-Za-z0-9_-]{1,64}$/.test(x);
+ const uniq=(arr,pred,min,max)=>Array.isArray(arr)&&arr.length>=min&&arr.length<=max&&new Set(arr).size===arr.length&&arr.every(pred);
+ return idOk(ps.pilotId)&&uniq(ps.actorUids,idOk,1,16)&&uniq(ps.targetPersonIds,idOk,1,16)&&uniq(ps.allowedActions,x=>typeof x==='string'&&/^[A-Z_]{2,48}$/.test(x),1,30)&&uniq(ps.allowedCapabilities,x=>typeof x==='string'&&/^[A-Z_]{2,64}$/.test(x),1,20)&&uniq(ps.allowedResources,x=>typeof x==='string'&&/^[A-Za-z][A-Za-z0-9]*\/[A-Za-z0-9_-]{1,48}$/.test(x),0,32)&&uniq(ps.allowedBoardIds,idOk,0,4);
+}
 
 class PermissionsStore extends Store{
  guard(){
   const c=this.hostRead(CONTROL);
   if(c?.projectId!==PROJECT||c.schemaVersion!=='member-permissions-control-v1'||c.executor!==EXECUTOR||c.appCheck?.mode!=='REQUIRED')fail('PILOT_DISABLED');
+  if(this.action!=='permissionsStatus'&&(c.enabled!==true||!serviceLive(c,Date.now())))fail('PILOT_DISABLED');
+  if(c.pilotScope!==undefined&&c.pilotScope!==null){
+   if(!validPilotScope(c.pilotScope)||!c.pilotScope.actorUids.includes(this.identity?.uid))fail('PILOT_DISABLED');
+  }
   if(this.pinned&&JSON.stringify(c)!==this.pinned)fail('ACCESS_REVOKED');
   this.pinned=JSON.stringify(c);this.control=c;return c;
  }
