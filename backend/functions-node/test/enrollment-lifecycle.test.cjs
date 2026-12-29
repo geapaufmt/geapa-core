@@ -52,7 +52,7 @@ async function fixture(category,t){
   const auth={verifyIdToken:async()=>({uid,sub:uid,aud:DEMO,iss:'https://securetoken.google.com/'+DEMO,exp:Math.floor(now/1000)+3600,iat:Math.floor(now/1000),auth_time:Math.floor(now/1000),email,email_verified:true,...opts.claims})};
   try{return await executeMember({db,auth,appCheck,token:'synthetic',appCheckToken:'synthetic',origin:profile.origin,body:{action,request},hooks:opts.hooks});}
   finally{
-   if(real)for(const collection of ['memberEnrollments','memberEnrollmentIndexes','memberLinks','memberAuthBindings','memberCurrentStates','portalUsers','jobOutbox','memberAdmissionApprovals','memberAdmissionApprovalIndexes','memberIdentifiers','memberIdentifierClaims','memberNotificationIndexes','memberNotifications','memberAudit','projectionRecoveryControl']){
+   if(real)for(const collection of ['memberEnrollments','memberEnrollmentIndexes','memberLinks','memberAuthBindings','memberCurrentStates','portalUsers','jobOutbox','commandRequests','commandLedger','commandReconciliation','memberAdmissionApprovals','memberAdmissionApprovalIndexes','memberIdentifiers','memberIdentifierClaims','memberNotificationIndexes','memberNotifications','memberAudit','projectionRecoveryControl']){
     const snap=await db.collection(collection).get();for(const row of snap.docs)docs[row.ref.path]=row.data();
    }
   }
@@ -577,6 +577,7 @@ test('PERM-19 rectified: direct RH & delegated draft flow to active link with si
  assert.equal(pNotice.state,'PENDING');
 
  const {encode,decode}=require('../src/firestore.cjs');
+ docs['coreDevAdmins/CF_ADMIN']={schemaVersion:'core-dev-admin-v1',projectId:'geapa-convergencia-dev',environment:'DEV',uid:'CF_ADMIN',active:true,revision:1,issuedAt:Timestamp.fromMillis(now-1000),expiresAt:Timestamp.fromMillis(now+3600000),permissions:'FUNCTIONAL_ALL',exportable:false};
  const memDb=createDomain(raw=>{const q=JSON.parse(raw);if(q.kind==='get')return JSON.stringify(docs[q.path]?encode(docs[q.path]):null);if(['guard','inspect','getAll'].includes(q.kind))return 'null';if(q.kind==='write'||q.kind==='set'){docs[q.path]=decode(q.data);return 'null';}if(q.kind==='query')return JSON.stringify(Object.entries(docs).filter(([p])=>p.startsWith(q.plan.collection+'/')&&docs[p]).map(([p,d])=>({id:p.split('/')[1],path:p,data:encode(d)})));throw Error('UNEXPECTED_'+q.kind);});
  const rendered=JSON.parse(memDb.run('(x)=>f4MemberNotifications_().render(p=>nodeRead(p),x.id)',{id:pNotice.id}));
  assert.equal(rendered.recipient,'presidencia@geapa.example.invalid');
