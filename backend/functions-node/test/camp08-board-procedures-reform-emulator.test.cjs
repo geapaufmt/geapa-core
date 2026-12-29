@@ -85,8 +85,8 @@ test('CAMP-08 board procedures reform transactional emulator suite', { skip: !EN
     d['memberGovernanceBoards/DIR-001'].endDate = '2027-12-31';
     d['memberGovernanceTerms/TERM-001'].startDate = '2025-09-01';
     d['memberGovernanceTerms/TERM-001'].endDate = '2027-12-31';
-    d['memberGovernanceBoardTerms/BT-001'].startDate = '2025-09-01';
-    d['memberGovernanceBoardTerms/BT-001'].endDate = '2027-12-31';
+    d['memberGovernanceBoardTerms/REL-001'].startDate = '2025-09-01';
+    d['memberGovernanceBoardTerms/REL-001'].endDate = '2027-12-31';
 
     // Roles
     d['memberRoleCatalog/CARGO-001'].roleKey = 'PRESIDENTE';

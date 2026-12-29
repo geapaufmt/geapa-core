@@ -37,7 +37,9 @@ function f4MemberNotifications_(){
   MINUTE_CORRECTION_REQUESTED:['Correção solicitada em ata','Uma solicitação de correção suspendeu a conferência da ata até revisão do texto.','/admin/gestao-institucional/governance'],
   MINUTE_MANIFESTATIONS_COMPLETE:['Manifestações da ata concluídas','Todas as assinaturas e ciências exigidas para esta versão foram registradas. A ata está pronta para arquivamento.','/admin/gestao-institucional/governance'],
   MINUTE_AUTO_ARCHIVED:['Ata arquivada automaticamente','O prazo operacional de ciência foi encerrado e a ata foi arquivada automaticamente pelo sistema.','/admin/gestao-institucional/governance'],
-  MINUTE_AUTO_ARCHIVE_FAILED:['Falha no arquivamento automático de ata','O sistema encontrou um impedimento operacional ao arquivar automaticamente uma ata vencida. Verifique a composição e as pendências.','/admin/gestao-institucional/governance']
+  MINUTE_AUTO_ARCHIVE_FAILED:['Falha no arquivamento automático de ata','O sistema encontrou um impedimento operacional ao arquivar automaticamente uma ata vencida. Verifique a composição e as pendências.','/admin/gestao-institucional/governance'],
+  BOARD_VOLUNTARY_EXIT_NOTICE:['Renúncia voluntária comunicada','Uma renúncia voluntária de cargo diretivo foi comunicada na gestão. Consulte Procedimentos.','/admin/gestao-institucional/governance'],
+  BOARD_CONFIDENTIAL_NOTICE:['Comunicação institucional restrita','Há uma comunicação institucional restrita aguardando sua ciência em Procedimentos.','/admin/gestao-institucional/governance']
  };
  function policy(get){const p=get('memberOperationalConfig/notifications');N(p?.schemaVersion==='member-notification-policy-v1'&&p.enabled===true&&p.mode==='DRY_RUN'&&p.projectId===f4ExecutionEnvironment_().project&&p.environment===f4ExecutionEnvironment_().environment&&C.rev(p.revision)&&p.revision>0&&C.id(p.approvalRef),'ACCESS_REVOKED');return p;}
  function presidencyNoticeId(enrollmentId){
