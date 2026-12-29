@@ -87,6 +87,9 @@ function f4RoleCompetencyCatalog_() {
  function computeContentHash(doc){
   return K.digest(payloadWithoutHash(doc));
  }
+ function computeCatalogApprovalHash(roles,effectiveFrom,expiresAt){
+  return K.digest({roles,effectiveFrom:effectiveFrom??null,expiresAt:expiresAt??null});
+ }
  function validateRoleEntry(roleKey,entry){
   const isTemp=roleKey==='DIRETOR_TEMPORARIO';
   const isCouncil=roleKey==='CONSELHEIRO_CONSULTIVO';
@@ -343,6 +346,134 @@ function f4RoleCompetencyCatalog_() {
   };
  }
 
+ // PERM-13: Pure collegial versioning, before/after diff, enactment, and traceable rollback.
+ // Administrative proposals NEVER enter into force on their own. Rollback produces a new
+ // traceable revision and NEVER reactivates expired or revoked delegations.
+ function diffCatalogs(beforeDoc,afterDoc){
+  const bRoles=(beforeDoc&&beforeDoc.roles)||{};
+  const aRoles=(afterDoc&&afterDoc.roles)||{};
+  const allKeys=[...new Set([...Object.keys(bRoles),...Object.keys(aRoles)])].sort();
+  const addedRoles=[],removedRoles=[],changedRoles=[];
+  for(const rk of allKeys){
+   const b=bRoles[rk],a=aRoles[rk];
+   if(!b&&a){addedRoles.push({roleKey:rk,after:a});continue;}
+   if(b&&!a){removedRoles.push({roleKey:rk,before:b});continue;}
+   const fields={};
+   for(const f of ['directoryActiveEnabled','p7aAllowed','historicalMinimumEnabled','requiresPresidentialSubstitution','exclusivePresidentialActsAllowed']){
+    if(b[f]!==a[f])fields[f]={before:b[f],after:a[f]};
+   }
+   for(const f of ['scopes','directoryActiveMask','historicalMinimumMask','allowedTemporaryRoleIds']){
+    if(K.digest(b[f])!==K.digest(a[f]))fields[f]={before:b[f],after:a[f]};
+   }
+   if(Object.keys(fields).length>0)changedRoles.push({roleKey:rk,fields});
+  }
+  return {
+   hasChanges:addedRoles.length>0||removedRoles.length>0||changedRoles.length>0,
+   beforeVersionId:beforeDoc?.versionId||null,
+   afterVersionId:afterDoc?.versionId||null,
+   addedRoles,removedRoles,changedRoles
+  };
+ }
+
+ function validateCollegialProposal(proposal,currentCatalog,now){
+  N(proposal&&typeof proposal==='object'&&Object.getPrototypeOf(proposal)===Object.prototype,'COMMAND_PAYLOAD_INVALID');
+  C.exact(proposal,['schemaVersion','proposalId','status','proposedByPersonId','boardDecisionRef','normativeBasis','effectiveFrom','reason','targetVersionId','proposedRoles','expiresAt']);
+  N(proposal.schemaVersion==='role-competency-proposal-v1'&&C.id(proposal.proposalId)&&['PROPOSED','APPROVED_BY_BOARD','ENACTED','REJECTED'].includes(proposal.status),'COMMAND_PAYLOAD_INVALID');
+  N(C.id(proposal.proposedByPersonId)&&C.id(proposal.targetVersionId),'COMMAND_PAYLOAD_INVALID');
+  N(proposal.boardDecisionRef===null||C.id(proposal.boardDecisionRef),'COMMAND_PAYLOAD_INVALID');
+  N(typeof proposal.normativeBasis==='string'&&proposal.normativeBasis.trim().length>=5&&proposal.normativeBasis.length<=200,'COMMAND_PAYLOAD_INVALID');
+  N(typeof proposal.reason==='string'&&proposal.reason.trim().length>=10&&proposal.reason.length<=500,'COMMAND_PAYLOAD_INVALID');
+  C.civilStart(proposal.effectiveFrom);
+  const expMs=toMillis(proposal.expiresAt);
+  const issuedMs=C.civilStart(proposal.effectiveFrom);
+  N(issuedMs<expMs,'COMMAND_PAYLOAD_INVALID');
+  N(proposal.proposedRoles&&typeof proposal.proposedRoles==='object'&&Object.getPrototypeOf(proposal.proposedRoles)===Object.prototype,'COMMAND_PAYLOAD_INVALID');
+  const roleKeys=Object.keys(proposal.proposedRoles);
+  N(roleKeys.length>0&&roleKeys.length<=40,'COMMAND_PAYLOAD_INVALID');
+  for(const rk of roleKeys)validateRoleEntry(rk,proposal.proposedRoles[rk]);
+  const diff=diffCatalogs(currentCatalog,{versionId:proposal.targetVersionId,roles:proposal.proposedRoles});
+  return {
+   valid:true,
+   entersIntoForceAlone:false,
+   requiresBoardDecision:proposal.boardDecisionRef===null||proposal.status!=='APPROVED_BY_BOARD',
+   diff,
+   impactSummary:{
+    addedCount:diff.addedRoles.length,
+    removedCount:diff.removedRoles.length,
+    changedCount:diff.changedRoles.length,
+    effectiveFrom:proposal.effectiveFrom,
+    reactivatesExpiredDelegations:false
+   }
+  };
+ }
+
+ function buildEnactedCatalogVersion(proposal,currentCatalog,enactmentAct,now){
+  const check=validateCollegialProposal(proposal,currentCatalog,now);
+  N(proposal.status==='APPROVED_BY_BOARD'&&proposal.boardDecisionRef&&C.id(proposal.boardDecisionRef),'PROCEDURE_NOT_APPROVED');
+  N(enactmentAct&&C.id(enactmentAct.enactedByPersonId)&&C.id(enactmentAct.approvalRef)&&C.id(enactmentAct.normativeRef),'AUTHORIZATION_DENIED');
+  const issuedMs=C.civilStart(proposal.effectiveFrom);
+  const expMs=toMillis(proposal.expiresAt);
+  N(issuedMs<expMs,'COMMAND_PAYLOAD_INVALID');
+  const base={
+   schemaVersion:SCHEMA_VERSION,
+   versionId:proposal.targetVersionId,
+   revision:(currentCatalog?.revision||0)+1,
+   active:true,
+   approvalRef:enactmentAct.approvalRef,
+   normativeRef:enactmentAct.normativeRef,
+   issuedAt:issuedMs,
+   expiresAt:expMs,
+   roles:JSON.parse(JSON.stringify(proposal.proposedRoles))
+  };
+  const enacted={...base,contentHash:computeContentHash(base)};
+  validateCatalog(enacted);
+  return {
+   catalog:enacted,
+   audit:{
+    previousVersionId:currentCatalog?.versionId||null,
+    boardDecisionRef:proposal.boardDecisionRef,
+    enactedByPersonId:enactmentAct.enactedByPersonId,
+    effectiveFrom:proposal.effectiveFrom,
+    enactedAt:now,
+    diff:check.diff,
+    reactivatesExpiredDelegations:false
+   }
+  };
+ }
+
+ function buildRollbackCatalogVersion(targetPriorCatalog,currentCatalog,rollbackAct,now){
+  N(targetPriorCatalog&&currentCatalog&&rollbackAct,'COMMAND_PAYLOAD_INVALID');
+  N(C.id(rollbackAct.newVersionId)&&C.id(rollbackAct.enactedByPersonId)&&C.id(rollbackAct.boardDecisionRef)&&C.id(rollbackAct.normativeRef),'AUTHORIZATION_DENIED');
+  N(typeof rollbackAct.reason==='string'&&rollbackAct.reason.trim().length>=10&&rollbackAct.reason.length<=500,'COMMAND_PAYLOAD_INVALID');
+  const validPrior=validateCatalog(targetPriorCatalog);
+  const base={
+   schemaVersion:SCHEMA_VERSION,
+   versionId:rollbackAct.newVersionId,
+   revision:(currentCatalog.revision||0)+1,
+   active:true,
+   approvalRef:rollbackAct.boardDecisionRef,
+   normativeRef:rollbackAct.normativeRef,
+   issuedAt:now,
+   expiresAt:Math.max(validPrior._expiresMs,now+86400000),
+   roles:JSON.parse(JSON.stringify(validPrior.roles))
+  };
+  const rolled={...base,contentHash:computeContentHash(base)};
+  validateCatalog(rolled);
+  return {
+   catalog:rolled,
+   rollbackMetadata:{
+    rolledBackFromVersionId:currentCatalog.versionId,
+    rolledBackToVersionId:validPrior.versionId,
+    boardDecisionRef:rollbackAct.boardDecisionRef,
+    enactedByPersonId:rollbackAct.enactedByPersonId,
+    reason:rollbackAct.reason.trim(),
+    at:now,
+    reactivatesExpiredDelegations:false,
+    diff:diffCatalogs(currentCatalog,rolled)
+   }
+  };
+ }
+
  return {
   CATALOG_COLLECTION,
   SCHEMA_VERSION,
@@ -359,9 +490,14 @@ function f4RoleCompetencyCatalog_() {
   DIRECTIVE_ROLES_9,
   POLICY_ROLES_7,
   computeContentHash,
+  computeCatalogApprovalHash,
   validateRoleEntry,
   validateCatalog,
   proposedReferenceCatalog,
-  resolveActorRoleDirectoryEntry
+  resolveActorRoleDirectoryEntry,
+  diffCatalogs,
+  validateCollegialProposal,
+  buildEnactedCatalogVersion,
+  buildRollbackCatalogVersion
  };
 }

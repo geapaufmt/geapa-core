@@ -7,13 +7,24 @@ const CONTROL='editorialControl/current';
 class EditorialStore extends Store{
  guard(){
   const c=this.hostRead(CONTROL);
-  if(c?.projectId!==PROJECT||c.schemaVersion!=='editorial-control-v1'||c.executor!==EXECUTOR||!c.actorUids?.includes(this.identity.uid)||c.appCheck?.mode!=='REQUIRED')fail('PILOT_DISABLED');
+  if(c?.projectId!==PROJECT||c.schemaVersion!=='editorial-control-v1'||c.executor!==EXECUTOR||c.appCheck?.mode!=='REQUIRED')fail('PILOT_DISABLED');
+  const inActors=Array.isArray(c.actorUids)&&c.actorUids.includes(this.identity.uid);
+  if(!inActors){
+   let delegatedCandidate=false;
+   if(c.delegatedGrantsEnabled===true&&['editorialPreview','editorialExecute','editorialStatus'].includes(this.action)){
+    const b=this.hostRead('memberAuthBindings/'+this.identity.uid);
+    const idx=b?.active===true&&b.idPessoa?this.hostRead('memberExplicitGrantIndexes/'+b.idPessoa):null;
+    delegatedCandidate=Boolean(Array.isArray(idx?.grantIds)&&idx.grantIds.length>0);
+   }
+   if(!delegatedCandidate)fail('PILOT_DISABLED');
+  }
   if(this.pinned&&JSON.stringify(c)!==this.pinned)fail('ACCESS_REVOKED');
   this.pinned=JSON.stringify(c);this.control=c;return c;
  }
  io(raw){
   const parsed=JSON.parse(raw);
   if(parsed.kind==='pilotConfig')return JSON.stringify({root:ROOT,shared:true,executor:EXECUTOR,settings:{commands:[],policyIds:[],jobs:[]}});
+  if(parsed.kind==='grantConsumeWrite'){if(this.action!=='editorialExecute')fail('PILOT_WRITE_DENIED');this.grantConsumeWrite=parsed.write;return 'null';}
   if(parsed.kind==='editorialPublicStage'){this.stagedPublicMedia.push(parsed.item);return 'null';}
   if(parsed.kind==='editorialPublicUnpublish'){this.unpublishedPublicMedia.push(parsed.item);return 'null';}
   return super.io(raw);
@@ -25,6 +36,7 @@ class EditorialStore extends Store{
   const fixed=new Set([ratePath,'commandExecutorOwners/'+this.operationId,'editorialReceipts/'+this.operationId,'editorialAudit/'+this.operationId]);
   let hasReceipt=false,hasOwner=false,hasAudit=false;
   for(const w of s.writes){
+   if(this.grantConsumeWrite&&w.path===this.grantConsumeWrite.path){if(w.mode!=='set'||!/^memberExplicitGrants\/[A-Za-z0-9_-]{1,48}$/.test(w.path)||JSON.stringify(w.data)!==JSON.stringify(this.grantConsumeWrite.data))fail('PILOT_WRITE_DENIED');continue;}
    const isPublicDelete=w.mode==='delete'&&(/^(publicPages\/(home|about)|publicTimeline\/[A-Za-z0-9_-]{1,48}|publicEditorialMedia\/edm_[a-f0-9]{28})$/.test(w.path));
    if(!isPublicDelete&&w.mode!=='set')fail('PILOT_WRITE_DENIED');
    const isCanonical=/^canonicalEditorial\/(home|about|timeline|timeline_[A-Za-z0-9_-]{1,48})$/.test(w.path)||/^canonicalEditorialMedia\/edm_[a-f0-9]{28}$/.test(w.path)||w.path==='canonicalEditorialMediaIndex/current'||/^canonicalEditorialMediaOutbox\/[a-f0-9]{32}$/.test(w.path);
@@ -80,8 +92,8 @@ async function manageEditorial({db,auth,appCheck,token,appCheckToken,origin,body
   }
  };
  const result=await store.transaction(()=>{
-  store.stagedPublicMedia=[];store.unpublishedPublicMedia=[];
-  return run('(x)=>{const M=f4EditorialCommands_(),o={config:nodeConfig,identity:nodeActor,clock:Date.now,stagePublicMedia:item=>__io(JSON.stringify({kind:"editorialPublicStage",item})),unpublishPublicMedia:item=>__io(JSON.stringify({kind:"editorialPublicUnpublish",item}))};if(x.action==="editorialPreview"){f4Core_().exact(x.request,["operationId","input"]);f4Core_().need(f4Core_().op(x.request.operationId),"COMMAND_PAYLOAD_INVALID");const preview=M.preview(nodeTx,o,x.request.input,x.request.operationId),r={operationId:x.request.operationId,input:x.request.input,documentHash:preview.documentHash,epoch:preview.epoch,controlRevision:preview.controlRevision,validUntil:preview.validUntil};return {preview,request:{...r,digest:M.digest(nodeConfig,nodeActor.uid,r)}};}return M[x.action==="editorialExecute"?"execute":"status"](nodeTx,o,x.request);}',body);
+  store.stagedPublicMedia=[];store.unpublishedPublicMedia=[];store.grantConsumeWrite=null;
+  return run('(x)=>{const M=f4EditorialCommands_(),o={config:nodeConfig,identity:nodeActor,clock:Date.now,sealGrantConsumeWrite:w=>__io(JSON.stringify({kind:"grantConsumeWrite",write:{...w,data:f4Firestore_().encode(w.data)}})),stagePublicMedia:item=>__io(JSON.stringify({kind:"editorialPublicStage",item})),unpublishPublicMedia:item=>__io(JSON.stringify({kind:"editorialPublicUnpublish",item}))};if(x.action==="editorialPreview"){f4Core_().exact(x.request,["operationId","input"]);f4Core_().need(f4Core_().op(x.request.operationId),"COMMAND_PAYLOAD_INVALID");const preview=M.preview(nodeTx,o,x.request.input,x.request.operationId),r={operationId:x.request.operationId,input:x.request.input,documentHash:preview.documentHash,epoch:preview.epoch,controlRevision:preview.controlRevision,validUntil:preview.validUntil};return {preview,request:{...r,digest:M.digest(nodeConfig,nodeActor.uid,r)}};}return M[x.action==="editorialExecute"?"execute":"status"](nodeTx,o,x.request);}',body);
  });
  // publicEditorialMedia/{id} in Firestore is the authoritative public gate
  // (removed atomically on unpublish). Preserve public bytes in Storage so a

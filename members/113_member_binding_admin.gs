@@ -11,7 +11,41 @@ function f4MemberBindingAdmin_({config,identity,clock=Date.now}){
   for(const id of c.grantIds){const g=get('memberExplicitGrants/'+id);if(!g||g.uid!==identity.uid||!g.capabilities?.includes(cap)||!(g.targets?.allowedPersons?.includes(personId)||g.targets?.commandScopes?.includes('ACCOUNT_BINDING_CURRENT_MEMBERS'))||!g.actorScopes?.includes('ADMINISTRACAO'))continue;
    const q={schemaVersion:'member-authz-request-v13',uid:identity.uid,kind:'EXPLICIT',sourceId:id,functionId:null,actorScope:'ADMINISTRACAO',capability:cap,expected:{authorityEpoch:a.control.epoch,policyEpoch:a.control.policyEpoch,readAuthzEpoch:a.control.readAuthzEpoch,subjectEpoch:a.subject.authzEpoch,bindingVersion:a.binding.bindingVersion,personRevision:a.actor.h.revision,authorizationRevision:g.revision},tokenExpiresAt:T(identity.expiresAt),admissionExpiresAt:T(Math.min(now+300000,identity.expiresAt)),target:{personId,scopeKey:'ADMINISTRACAO',boardId:null,roleKey:null,resources:uid?resources(uid):['memberIdentities/'+personId],caseId:operationId||'ACCOUNT_LOOKUP',purpose:'ACCOUNT_BINDING',fieldMask:[],linkId:null,effect:null,effectiveDate:null},evidenceRefs:[]};
    const auth=A.authorize(get,q,now);return {q,auth,control:c};
-  }N(false,'ACCESS_REVOKED');
+  }
+  // PERM-18: Institutional DIRETOR_ADMINISTRATIVO account binding (non-delegable).
+  // Preserves nominal v13 grants above until validated migration.
+  // Adjusting the director's OWN account strictly requires another authorized executor
+  // plus recorded Presidency participation (presidentialCoSignRef).
+  if(c.institutionalAdminRoleEnabled===true){
+   N(a.binding.idPessoa!==personId,'SELF_GRANT_FORBIDDEN');
+   const adminFn=a.derived.currentDirectors.find(f=>f.roleKey==='DIRETOR_ADMINISTRATIVO'&&f.group==='DIRETORIA'&&f.scopeKey==='ADMINISTRACAO');
+   N(adminFn,'AUTHORIZATION_DENIED');
+   const targetHead=get('memberAggregateHeads/'+personId);
+   let targetIsAdminDir=false;
+   if(Array.isArray(targetHead?.paths)){
+    for(const fp of targetHead.paths){
+     if(!fp.startsWith('memberFunctions/'))continue;
+     const fn=get(fp);
+     if(!fn||fn.cancelled===true||fn.endDateReal)continue;
+     const role=fn.idCargo&&get('memberRoleCatalog/'+fn.idCargo);
+     if(role?.roleKey==='DIRETOR_ADMINISTRATIVO'&&role.group==='DIRETORIA')targetIsAdminDir=true;
+    }
+   }
+   if(targetIsAdminDir){
+    const coSign=get('memberBindingPresidentialCoSigns/'+personId);
+    N(coSign&&coSign.active===true&&C.id(coSign.presidentialPersonId)&&coSign.presidentialPersonId!==personId&&coSign.presidentialPersonId!==a.binding.idPessoa&&now<C.ms(coSign.expiresAt),'PRESIDENT_REQUIRED');
+   }
+   if(Array.isArray(c.policyIds)&&c.policyIds.length<=16&&c.policyIds.every(C.id)){
+    for(const id of c.policyIds){
+     const p=get('memberAuthzPolicies/'+id);
+     if(!p||p.active!==true||p.proofKind!=='ROLE'||!p.capabilities?.includes(cap)||p.actorSelector?.kind!=='ROLE'||p.actorSelector.roleKey!=='DIRETOR_ADMINISTRATIVO'||p.actorSelector.group!=='DIRETORIA'||p.actorSelector.actorScope!=='ADMINISTRACAO')continue;
+     const q={schemaVersion:'member-authz-request-v13',uid:identity.uid,kind:'ROLE',sourceId:id,functionId:adminFn.idVigencia,actorScope:'ADMINISTRACAO',capability:cap,expected:{authorityEpoch:a.control.epoch,policyEpoch:a.control.policyEpoch,readAuthzEpoch:a.control.readAuthzEpoch,subjectEpoch:a.subject.authzEpoch,bindingVersion:a.binding.bindingVersion,personRevision:a.actor.h.revision,authorizationRevision:p.revision},tokenExpiresAt:T(identity.expiresAt),admissionExpiresAt:T(Math.min(now+300000,identity.expiresAt)),target:{personId,scopeKey:'ADMINISTRACAO',boardId:null,roleKey:null,resources:uid?resources(uid):['memberIdentities/'+personId],caseId:operationId||'ACCOUNT_LOOKUP',purpose:'ACCOUNT_BINDING',fieldMask:[],linkId:null,effect:null,effectiveDate:null},evidenceRefs:[]};
+     const auth=A.authorize(get,q,now);return {q,auth,control:c,institutionalRole:true,executorRoleKey:'DIRETOR_ADMINISTRATIVO'};
+    }
+   }
+   N(false,'ACCESS_REVOKED');
+  }
+  N(false,'ACCESS_REVOKED');
  }
  function bindings(personId){return db.query({collection:'memberAuthBindings',filters:[{field:'idPessoa',op:'EQUAL',value:personId}],order:[{field:'__name__',direction:'ASCENDING'}],limit:2}).map(v=>v.data);}
  function eligible(get,personId){const control=f4MemberAuthority_().validate(get('memberAuthorityControl/MEMBERS')),l=A.load(get,personId,control),p=l.d['memberIdentities/'+personId],state=l.M.derive(l.d,personId,l.h.revision,clock()).state;N(p.active&&!p.technicalAccount&&!state.blocked&&['MEMBRO_EFETIVO','MEMBRO_INGRESSANTE','EGRESSO'].includes(state.state),'MEMBER_NOT_ELIGIBLE');return l;}

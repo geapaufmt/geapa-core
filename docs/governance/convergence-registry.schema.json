@@ -384,7 +384,7 @@
           "lastVerifiedAt", "verificationSource", "provenance"
         ],
         "properties": {
-          "id": { "type": "string", "pattern": "^DEC-SIS-[0-9]{2,}$" },
+          "id": { "type": "string", "pattern": "^(DEC-SIS-[0-9]{2,}|PERM-[0-9]{2})$" },
           "tema": { "type": "string", "minLength": 1 },
           "status": { "$ref": "#/$defs/decisionStatus" },
           "owner": { "type": "string", "minLength": 1 },

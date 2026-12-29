@@ -14,8 +14,8 @@ function f4MemberOperationalScope_(get,q,limits,actorPerson,command,now){
  }
  if(scopes.includes('ACCOUNT_BINDING')&&q.capability==='MEMBERS_BINDING_MANAGE'){
   const named=limits.allowedPersons.includes(t.personId),dynamic=scopes.includes('ACCOUNT_BINDING_CURRENT_MEMBERS');
-  if(!named){N(dynamic);const actor=f4MemberAuthz_().identify(get,q.uid,now);N(actor.derived.currentFunctions.some(f=>f.roleKey==='DIRETOR_ADMINISTRATIVO'&&f.group==='DIRETORIA'&&f.scopeKey==='ADMINISTRACAO'));N(f4MemberBindingTargetEligible_(get,t.personId,now));}
-  N(q.kind==='EXPLICIT'&&!limits.ownPerson&&(named||dynamic)&&limits.allowedTargetScopes.includes('ADMINISTRACAO')&&t.scopeKey==='ADMINISTRACAO'&&t.purpose==='ACCOUNT_BINDING'&&t.fieldMask.length===0);
+  if(!named||q.kind==='ROLE'){if(!named)N(dynamic);const actor=f4MemberAuthz_().identify(get,q.uid,now);N(actor.derived.currentFunctions.some(f=>f.roleKey==='DIRETOR_ADMINISTRATIVO'&&f.group==='DIRETORIA'&&f.scopeKey==='ADMINISTRACAO'));if(!named)N(f4MemberBindingTargetEligible_(get,t.personId,now));}
+  N((q.kind==='EXPLICIT'||(q.kind==='ROLE'&&actorPerson!==t.personId))&&!limits.ownPerson&&(named||dynamic)&&limits.allowedTargetScopes.includes('ADMINISTRACAO')&&t.scopeKey==='ADMINISTRACAO'&&t.purpose==='ACCOUNT_BINDING'&&t.fieldMask.length===0);
   if(t.resources.length===1&&t.resources[0]==='memberIdentities/'+t.personId)return true;
   const v=get('memberBindingVerifications/'+t.caseId);N(v?.schemaVersion==='member-binding-verification-v1'&&v.ownerUid===q.uid&&v.personId===t.personId);
   N(K.digest([...t.resources].sort())===K.digest(['memberAuthBindings/'+v.account.uid,'portalUsers/'+v.account.uid,'portalAccessStatus/'+v.account.uid].sort()));return true;
