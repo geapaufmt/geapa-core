@@ -20,7 +20,7 @@ function f4MemberGrantDelegationInterface_() {
   'suspended','suspendedAt','suspendedByPersonId','suspendedReason','suspensionReturnConditions',
   'singleUse','singleUseConsumedAt','singleUseOperationId',
   'presidentialIntervention','subdelegationDepth','temporaryBoardActRef','reauthorizedFromGrantId',
-  'scopeRef'
+  'scopeRef','pilotFence'
  ]);
  const ALL_V14_KEYS=new Set([...BASE_V14_KEYS,...OPTIONAL_V14_KEYS]);
 
@@ -169,6 +169,11 @@ function f4MemberGrantDelegationInterface_() {
   }
   if(Object.hasOwn(g,'scopeRef')&&g.scopeRef!==null){
    N(safeText(g.scopeRef,1,80),'M13_AUTHZ_DENIED');
+  }
+  if(Object.hasOwn(g,'pilotFence')&&g.pilotFence!==null){
+   N(isPlainObject(g.pilotFence),'M13_AUTHZ_DENIED');
+   C.exact(g.pilotFence,['pilotId','controlEpoch','controlRevision','expiresAt']);
+   N(K.id(g.pilotFence.pilotId)&&K.positive(g.pilotFence.controlEpoch)&&K.positive(g.pilotFence.controlRevision)&&Number.isSafeInteger(g.pilotFence.expiresAt)&&g.pilotFence.expiresAt>0,'M13_AUTHZ_DENIED');
   }
   if(Object.hasOwn(g,'targetAreaScopeKey')&&g.targetAreaScopeKey!==null){
    N(K.scopes.includes(g.targetAreaScopeKey),'M13_AUTHZ_DENIED');
@@ -353,6 +358,25 @@ function f4MemberGrantDelegationInterface_() {
   }
   const issuedMs=toMillis(g.issuedAt),expiresMs=toMillis(g.expiresAt);
   if(!(issuedMs<=now&&now<expiresMs))return {authorized:false,reason:'GRANT_EXPIRED',origin};
+  let pilotExpiresAt=expiresMs;
+  if(g.pilotFence){
+   const pCtrl=get('memberPermissionsControl/current');
+   const ps=pCtrl?.pilotScope;
+   const winOk=pCtrl&&pCtrl.schemaVersion==='member-permissions-control-v1'&&pCtrl.enabled===true&&typeof f4ServiceAvailability_==='function'&&f4ServiceAvailability_().live(pCtrl,now);
+   const fenceOk=Boolean(
+    winOk&&
+    pCtrl.epoch===g.pilotFence.controlEpoch&&
+    ps&&isPlainObject(ps)&&ps.pilotId===g.pilotFence.pilotId&&
+    now<g.pilotFence.expiresAt&&
+    Array.isArray(ps.actorUids)&&ps.actorUids.includes(g.granteeUid)&&
+    Array.isArray(ps.targetPersonIds)&&ps.targetPersonIds.includes(g.granteePersonId)&&
+    Array.isArray(ps.allowedCapabilities)&&g.capabilities.every(cap=>ps.allowedCapabilities.includes(cap))&&
+    (!Array.isArray(ps.allowedBoardIds)||ps.allowedBoardIds.length===0||ps.allowedBoardIds.includes(g.boardId))&&
+    (!Array.isArray(ps.allowedResources)||ps.allowedResources.length===0||(g.targets?.allowedResources?.length>0&&g.targets.allowedResources.every(res=>ps.allowedResources.includes(res))&&(!opts.resource||ps.allowedResources.includes(opts.resource))))
+   );
+   if(!fenceOk)return {authorized:false,reason:'PILOT_DISABLED',effectiveImmediately:true,origin};
+   pilotExpiresAt=f4ServiceAvailability_().bound(pCtrl,g.pilotFence.expiresAt);
+  }
   // Simple confirmation of advisor link on board transition NEVER restores old delegations (PERM-21).
   if(g.grantKind==='ADVISOR_DELEGATION'&&g.advisorConfirmationState==='CONFIRMED'&&opts.newlyReauthorizedByDirector!==true){
    return {authorized:false,reason:'ADVISORY_DELEGATION_NOT_RESTORED',restoredPermissions:[],origin};
@@ -546,7 +570,7 @@ function f4MemberGrantDelegationInterface_() {
    grantKind:g.grantKind,
    effectiveCapabilities:g.capabilities.slice(),
    effectiveScopes:g.targets?.targetScopeKeys?.length?g.targets.targetScopeKeys.slice():[effectiveAreaScope],
-   expiresAt:Math.min(expiresMs,grantorEndExcl,granteeEndExcl,boardEndExcl,parentExpiresAt)
+   expiresAt:Math.min(expiresMs,pilotExpiresAt,grantorEndExcl,granteeEndExcl,boardEndExcl,parentExpiresAt)
   };
  }
 

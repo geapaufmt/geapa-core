@@ -44,6 +44,43 @@ function f4MemberPermissionsCommands_(){
  const fail=code=>{const e=new Error(code);e.code=code;throw e;};
  const safeText=(v,min,max)=>typeof v==='string'&&v===v.trim()&&v.length>=min&&v.length<=max&&!/[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(v);
 
+ function validatePilotScope(ps){
+  N(ps&&typeof ps==='object'&&Object.getPrototypeOf(ps)===Object.prototype,'ACCESS_REVOKED');
+  C.exact(ps,['pilotId','actorUids','targetPersonIds','allowedActions','allowedCapabilities','allowedResources','allowedBoardIds']);
+  N(K.id(ps.pilotId),'ACCESS_REVOKED');
+  N(Array.isArray(ps.actorUids)&&ps.actorUids.length>0&&ps.actorUids.length<=16&&new Set(ps.actorUids).size===ps.actorUids.length&&ps.actorUids.every(K.id),'ACCESS_REVOKED');
+  N(Array.isArray(ps.targetPersonIds)&&ps.targetPersonIds.length>0&&ps.targetPersonIds.length<=16&&new Set(ps.targetPersonIds).size===ps.targetPersonIds.length&&ps.targetPersonIds.every(K.id),'ACCESS_REVOKED');
+  N(Array.isArray(ps.allowedActions)&&ps.allowedActions.length>0&&new Set(ps.allowedActions).size===ps.allowedActions.length&&ps.allowedActions.every(a=>ACTIONS.includes(a)),'ACCESS_REVOKED');
+  N(Array.isArray(ps.allowedCapabilities)&&ps.allowedCapabilities.length>0&&new Set(ps.allowedCapabilities).size===ps.allowedCapabilities.length&&ps.allowedCapabilities.every(cap=>G.DELEGABLE_CAPABILITIES_ACTIVE.includes(cap)),'ACCESS_REVOKED');
+  const resOk=r=>typeof r==='string'&&/^[A-Za-z][A-Za-z0-9]*\/[A-Za-z0-9_-]{1,48}$/.test(r);
+  N(Array.isArray(ps.allowedResources)&&ps.allowedResources.length<=32&&new Set(ps.allowedResources).size===ps.allowedResources.length&&ps.allowedResources.every(resOk),'ACCESS_REVOKED');
+  N(Array.isArray(ps.allowedBoardIds)&&ps.allowedBoardIds.length<=4&&new Set(ps.allowedBoardIds).size===ps.allowedBoardIds.length&&ps.allowedBoardIds.every(K.id),'ACCESS_REVOKED');
+  return ps;
+ }
+ function enforcePilotScopeForInput(get,ps,input){
+  N(ps.allowedActions.includes(input.action),'PILOT_RESOURCE_DENIED');
+  if(input.action==='GRANT_ISSUE'){
+   N(ps.targetPersonIds.includes(input.granteePersonId),'PILOT_RESOURCE_DENIED');
+   if(input.granteeUid)N(ps.actorUids.includes(input.granteeUid),'PILOT_RESOURCE_DENIED');
+   if(ps.allowedBoardIds.length>0)N(ps.allowedBoardIds.includes(input.boardId),'PILOT_RESOURCE_DENIED');
+   N(Array.isArray(input.capabilities)&&input.capabilities.every(cap=>ps.allowedCapabilities.includes(cap)),'PILOT_RESOURCE_DENIED');
+   if(ps.allowedResources.length>0){
+    N(Array.isArray(input.targets?.allowedResources)&&input.targets.allowedResources.length>0&&input.targets.allowedResources.every(r=>ps.allowedResources.includes(r)),'PILOT_RESOURCE_DENIED');
+   }
+  }else if(['GRANT_SUSPEND','GRANT_RESTORE','GRANT_REVOKE'].includes(input.action)){
+   const ex=get(GRANT_PREFIX+input.grantId);
+   if(ex)N(ps.targetPersonIds.includes(ex.granteePersonId)&&(!ex.pilotFence||ex.pilotFence.pilotId===ps.pilotId),'PILOT_RESOURCE_DENIED');
+  }else if(input.action==='REQUEST_CREATE'){
+   if(ps.allowedBoardIds.length>0)N(ps.allowedBoardIds.includes(input.boardId),'PILOT_RESOURCE_DENIED');
+   N(Array.isArray(input.capabilities)&&input.capabilities.every(cap=>ps.allowedCapabilities.includes(cap)),'PILOT_RESOURCE_DENIED');
+   if(ps.allowedResources.length>0){
+    N(Array.isArray(input.targets?.allowedResources)&&input.targets.allowedResources.length>0&&input.targets.allowedResources.every(r=>ps.allowedResources.includes(r)),'PILOT_RESOURCE_DENIED');
+   }
+  }else if(input.action==='REQUEST_DECIDE'){
+   const req=get(REQUEST_PREFIX+input.requestId);
+   if(req)N(ps.targetPersonIds.includes(req.requesterPersonId),'PILOT_RESOURCE_DENIED');
+  }
+ }
  function control(get,config,identity,now,admit=true,inspection=false){
   C.destination(config);
   const c=get(CONTROL),actual=f4CommandExecutorId_();
@@ -52,6 +89,10 @@ function f4MemberPermissionsCommands_(){
   if(admit)N(c.enabled===true&&f4ServiceAvailability_().live(c,now),'PILOT_DISABLED');
   N(c.rateLimit?.windowMs===3600000&&Number.isInteger(c.rateLimit.maxAdmissions)&&c.rateLimit.maxAdmissions>0&&c.rateLimit.maxAdmissions<=120,'ACCESS_REVOKED');
   N(now<identity.expiresAt,'ACCESS_REVOKED');
+  if(c.pilotScope!==undefined&&c.pilotScope!==null){
+   validatePilotScope(c.pilotScope);
+   N(c.pilotScope.actorUids.includes(identity.uid),'PILOT_DISABLED');
+  }
   return c;
  }
 
@@ -183,7 +224,7 @@ function f4MemberPermissionsCommands_(){
   return null;
  }
 
- function prepareGrantIssue(get,caller,input,now,opId,o){
+ function prepareGrantIssue(get,caller,input,now,opId,o,pilotCtrl=null){
   const allowedKeys=['action','grantId','grantKind','approvalRef','grantorFunctionId','boardId','granteeUid','granteePersonId','granteeFunctionId','scopeKeys','targetAreaScopeKey','capabilities','subdelegable','sourceGrantId','grantScopeMode','scopeRef','targets','allowedActions','fieldMasks','expiresAt','singleUse','presidentialIntervention','temporaryBoardActRef','reauthorizedFromGrantId','reason'];
   const optionalSet=new Set(['grantorFunctionId','granteeUid','targetAreaScopeKey','sourceGrantId','grantScopeMode','scopeRef','targets','allowedActions','fieldMasks','singleUse','presidentialIntervention','temporaryBoardActRef','reauthorizedFromGrantId','reason']);
   for(const k of Object.keys(input))N(allowedKeys.includes(k),'COMMAND_PAYLOAD_INVALID');
@@ -220,6 +261,10 @@ function f4MemberPermissionsCommands_(){
   }
   const granteeBinding=get('memberAuthBindings/'+resolvedGranteeUid);
   N(granteeBinding&&granteeBinding.active===true&&granteeBinding.idPessoa===input.granteePersonId,'GRANTEE_FUNCTION_INACTIVE');
+  if(pilotCtrl?.pilotScope){
+   N(pilotCtrl.pilotScope.actorUids.includes(resolvedGranteeUid),'PILOT_RESOURCE_DENIED');
+   N(pilotCtrl.pilotScope.targetPersonIds.includes(input.granteePersonId),'PILOT_RESOURCE_DENIED');
+  }
   const granteeSubject=get('memberAuthzSubjects/'+input.granteePersonId);
   N(granteeSubject&&granteeSubject.active===true,'GRANTEE_FUNCTION_INACTIVE');
 
@@ -272,7 +317,8 @@ function f4MemberPermissionsCommands_(){
    presidentialIntervention:input.presidentialIntervention||null,
    subdelegationDepth:sourceGrantId?1:0,
    temporaryBoardActRef:input.temporaryBoardActRef||null,
-   reauthorizedFromGrantId:input.reauthorizedFromGrantId||null
+   reauthorizedFromGrantId:input.reauthorizedFromGrantId||null,
+   ...(pilotCtrl?.pilotScope?{pilotFence:{pilotId:pilotCtrl.pilotScope.pilotId,controlEpoch:pilotCtrl.epoch,controlRevision:pilotCtrl.revision,expiresAt:f4ServiceAvailability_().bound(pilotCtrl,expiresMs)}}:{})
   };
   G.validateV14Contract(doc);
   // Check real-time server-side eligibility using the canonical evaluator!
@@ -1140,7 +1186,7 @@ function f4MemberPermissionsCommands_(){
   if(effActions)grantInput.allowedActions=effActions;
   if(effMasks)grantInput.fieldMasks=effMasks;
   if(input.presidentialIntervention)grantInput.presidentialIntervention=input.presidentialIntervention;
-  const grantPrepared=prepareGrantIssue(get,caller,grantInput,now,opId);
+  const grantPrepared=prepareGrantIssue(get,caller,grantInput,now,opId,o,pilotCtrl);
   const next={...copy(old),revision:old.revision+1,status:'APPROVED',decidedAt:now,decidedByPersonId:caller.personId,decision:'APPROVE',decisionReason:input.decisionReason,resultingGrantId:input.grantId};
   const narrowed=Boolean(input.narrowedScopeKeys||input.narrowedTargets||input.narrowedAllowedActions||input.narrowedFieldMasks||input.narrowedExpiresAt!==undefined);
   return {
@@ -1163,9 +1209,10 @@ function f4MemberPermissionsCommands_(){
   N(input&&typeof input==='object'&&ACTIONS.includes(input.action),'COMMAND_PAYLOAD_INVALID');
   const get=p=>tx.get(p).data(),now=o.clock();
   const c=control(get,o.config,o.identity,now,true,false);
+  if(c.pilotScope)enforcePilotScopeForInput(get,c.pilotScope,input);
   const caller=identifyCaller(get,o.identity,now);
   let prepared;
-  if(input.action==='GRANT_ISSUE')prepared=prepareGrantIssue(get,caller,input,now,o.operationId||null,o);
+  if(input.action==='GRANT_ISSUE')prepared=prepareGrantIssue(get,caller,input,now,o.operationId||null,o,c);
   else if(input.action==='GRANT_SUSPEND')prepared=prepareGrantSuspend(get,caller,input,now);
   else if(input.action==='GRANT_RESTORE')prepared=prepareGrantRestore(get,caller,input,now);
   else if(input.action==='GRANT_REVOKE')prepared=prepareGrantRevoke(get,caller,input,now);
@@ -1174,7 +1221,7 @@ function f4MemberPermissionsCommands_(){
   else if(input.action==='CATALOG_ROLLBACK')prepared=prepareCatalogRollback(get,caller,input,now);
   else if(input.action==='REQUEST_CREATE')prepared=prepareRequestCreate(get,caller,input,now);
   else if(input.action==='REQUEST_CANCEL')prepared=prepareRequestCancel(get,caller,input,now);
-  else if(input.action==='REQUEST_DECIDE')prepared=prepareRequestDecide(get,caller,input,now,o.operationId||null);
+  else if(input.action==='REQUEST_DECIDE')prepared=prepareRequestDecide(get,caller,input,now,o.operationId||null,o,c);
   else if(input.action==='PREREG_DRAFT_CREATE')prepared=preparePreregDraftCreate(get,caller,input,now);
   else if(input.action==='PREREG_DRAFT_UPDATE')prepared=preparePreregDraftUpdate(get,caller,input,now);
   else if(input.action==='PREREG_DRAFT_REVIEW')prepared=preparePreregDraftReview(get,caller,input,now);
@@ -1231,7 +1278,7 @@ function f4MemberPermissionsCommands_(){
   let targetId=null,touchedSubjects=new Set(),resultExtra={},beforeDoc=null,afterDoc=null,eventAreaScopeKey='GERAL',eventGranteePersonId=null;
 
   if(r.input.action==='GRANT_ISSUE'){
-   const p=prepareGrantIssue(get,caller,r.input,now,r.operationId,o);
+   const p=prepareGrantIssue(get,caller,r.input,now,r.operationId,o,c);
    targetId=p.doc.id;afterDoc=p.doc;eventAreaScopeKey=p.doc.targetAreaScopeKey||p.doc.scopeKeys?.[0]||'GERAL';eventGranteePersonId=p.doc.granteePersonId;
    const subjWrite=bumpSubject(get,p.doc.granteePersonId,now);
    p.doc.granteeSubjectEpoch=subjWrite.data.authzEpoch;
@@ -1301,7 +1348,7 @@ function f4MemberPermissionsCommands_(){
    sourceWrites.push({path:REQUEST_PREFIX+targetId,kind:'set',data:p.next});
    resultExtra={requestId:targetId,status:'CANCELLED',revision:p.next.revision};
   }else if(r.input.action==='REQUEST_DECIDE'){
-   const p=prepareRequestDecide(get,caller,r.input,now,r.operationId);
+   const p=prepareRequestDecide(get,caller,r.input,now,r.operationId,o,c);
    targetId=p.next.requestId;beforeDoc=p.old;afterDoc=p.next;eventAreaScopeKey=p.next.targetAreaScopeKey||'GERAL';eventGranteePersonId=p.next.requesterPersonId;
    sourceWrites.push({path:REQUEST_PREFIX+targetId,kind:'set',data:p.next});
    if(p.grantPrepared){
@@ -1443,7 +1490,8 @@ function f4MemberPermissionsCommands_(){
  function read(get,o,query){
   N(query&&typeof query==='object'&&['SELF','PERSON','HISTORY','QUEUE','ADVISORIES','OPTIONS','CATALOG','PREREG_DRAFTS','PRESIDENCY_TASKS'].includes(query.view),'COMMAND_PAYLOAD_INVALID');
   const now=o.clock();
-  control(get,o.config,o.identity,now,true,true);
+  const c=control(get,o.config,o.identity,now,true,true);
+  const ps=c.pilotScope||null;
   const caller=identifyCaller(get,o.identity,now);
   if(query.view==='CATALOG'){
    N(caller.currentDirectors.length>0,'AUTHORIZATION_DENIED');
@@ -1597,7 +1645,8 @@ function f4MemberPermissionsCommands_(){
     }
    }
    items.sort((a,b)=>(b.createdAt||0)-(a.createdAt||0));
-   return {schemaVersion:'member-permissions-read-v1',view:'QUEUE',statusFilter,items};
+   const scopedItems=ps?items.filter(it=>ps.targetPersonIds.includes(it.requesterPersonId)&&(!ps.allowedBoardIds.length||ps.allowedBoardIds.includes(it.boardId))):items;
+   return {schemaVersion:'member-permissions-read-v1',view:'QUEUE',statusFilter,items:scopedItems};
   }
   if(query.view==='ADVISORIES'){
    N(caller.currentDirectors.length>0,'AUTHORIZATION_DENIED');
@@ -1636,7 +1685,8 @@ function f4MemberPermissionsCommands_(){
      restoredPermissions:[]
     });
    }
-   return {schemaVersion:'member-permissions-read-v1',view:'ADVISORIES',transitions};
+   const scopedTransitions=ps?transitions.filter(tr=>ps.targetPersonIds.includes(tr.personId)&&(!ps.allowedBoardIds.length||ps.allowedBoardIds.includes(tr.boardId))):transitions;
+   return {schemaVersion:'member-permissions-read-v1',view:'ADVISORIES',transitions:scopedTransitions};
   }
   if(query.view==='OPTIONS'){
    N(canInspectAll||caller.currentDirectors.length>0,'AUTHORIZATION_DENIED');
@@ -1781,24 +1831,28 @@ function f4MemberPermissionsCommands_(){
      }
     }catch(_err){}
    }
+   const scopedBoards=ps&&ps.allowedBoardIds.length?boards.filter(b=>ps.allowedBoardIds.includes(b.id)):boards;
+   const scopedRecipients=ps?recipients.filter(rec=>ps.targetPersonIds.includes(rec.personId)):recipients;
+   const scopedResources=ps&&ps.allowedResources.length?resources.filter(res=>ps.allowedResources.includes(res.resource)):resources;
+   const scopedCapabilities=Object.entries(OPERATIONAL_CAPABILITY_AVAILABILITY)
+     .filter(([code,meta])=>areas.includes(meta.areaScopeKey)&&(!ps||ps.allowedCapabilities.includes(code)))
+     .map(([code,meta])=>({code,...meta}));
    return {
     schemaVersion:'member-permissions-options-v1',
     view:'OPTIONS',
     selectedBoardId:selectedBoard||null,
-    boards,
+    boards:scopedBoards,
     areas,
-    recipients,
+    recipients:scopedRecipients,
     nextRecipientCursor,
     hasMoreRecipients,
-    resources,
+    resources:scopedResources,
     nextActivityCursor,
     hasMoreActivities,
     canIntervene,
     canAssignPresidencyTask,
     subdelegableGrants,
-    capabilities:Object.entries(OPERATIONAL_CAPABILITY_AVAILABILITY)
-     .filter(([,meta])=>areas.includes(meta.areaScopeKey))
-     .map(([code,meta])=>({code,...meta})),
+    capabilities:scopedCapabilities,
     institutionalActs:listCanonicalInstitutionalActs(get),
     availableModes:[
      {code:'DATE',label:'Data de vencimento',requiresScopeRef:false,requiresResource:false},
@@ -1814,6 +1868,7 @@ function f4MemberPermissionsCommands_(){
   }
   if(query.view==='PERSON'){
    N(K.id(query.personId),'COMMAND_PAYLOAD_INVALID');
+   if(ps)N(ps.targetPersonIds.includes(query.personId),'PILOT_RESOURCE_DENIED');
    const callerAreas=new Set(caller.currentDirectors.map(f=>f.scopeKey));
    N(canInspectAll||callerAreas.size>0,'AUTHORIZATION_DENIED');
    const idx=readIndex(get,GRANTEE_IDX,query.personId);
@@ -1914,7 +1969,8 @@ function f4MemberPermissionsCommands_(){
    }
   }
   const nextCursor=hasMoreRaw&&lastScannedId?lastScannedId:null;
-  return {schemaVersion:'member-permissions-read-v1',view:'HISTORY',events,nextCursor,hasMore:hasMoreRaw};
+  const scopedEvents=ps?events.filter(ev=>ps.allowedActions.includes(ev.action)):events;
+  return {schemaVersion:'member-permissions-read-v1',view:'HISTORY',events:scopedEvents,nextCursor,hasMore:hasMoreRaw};
  }
 
  return {CONTROL,TYPE,GRANT_PREFIX,GRANTEE_IDX,GRANTOR_IDX,CHILD_IDX,HISTORY_PATH,HISTORY_EVENT_PREFIX,PREREG_DRAFT_PREFIX,PRESIDENCY_TASK_PREFIX,ADVISORY_WIN_PREFIX,ADVISORY_IDX_PREFIX,REQUEST_PREFIX,REQ_BY_PERSON_IDX,REQ_QUEUE_IDX,ACTIONS,OPERATIONAL_CAPABILITY_AVAILABILITY,control,preview,digest,status,execute,read,readIndex,summarizeGrant,summarizeRequest};
