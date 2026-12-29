@@ -677,8 +677,9 @@ function f4EditorialCommands_(){
     return {ok:true,data:{schemaVersion:'editorial-media-library-v1',indexRevision:idx.revision,items:filtered.slice(start,start+canonicalPageSize),total,page,pages,pageSize:canonicalPageSize,statusFilter,query:params.query||'',mediaConfig:cfg,validUntil:auth.validUntil}};
    }
    let authPages=null,authTimeline=null,c=null;
-   try{const r=control(get,options.config,options.identity,now,true,'canonicalEditorial/pages',true);authPages=r.auth;c=r.c;}catch(e){if(!['AUTHORIZATION_DENIED','M13_AUTHZ_DENIED'].includes(e.code))throw e;}
-   try{const r=control(get,options.config,options.identity,now,true,'canonicalEditorial/timeline',true);authTimeline=r.auth;c=c||r.c;}catch(e){if(!['AUTHORIZATION_DENIED','M13_AUTHZ_DENIED'].includes(e.code))throw e;}
+   const allowDelegatedFallback=get(CONTROL)?.delegatedGrantsEnabled===true;
+   try{const r=control(get,options.config,options.identity,now,true,'canonicalEditorial/pages',true);authPages=r.auth;c=r.c;}catch(e){if(!['AUTHORIZATION_DENIED','M13_AUTHZ_DENIED',...(allowDelegatedFallback?['ACCESS_REVOKED']:[])].includes(e.code))throw e;}
+   try{const r=control(get,options.config,options.identity,now,true,'canonicalEditorial/timeline',true);authTimeline=r.auth;c=c||r.c;}catch(e){if(!['AUTHORIZATION_DENIED','M13_AUTHZ_DENIED',...(allowDelegatedFallback?['ACCESS_REVOKED']:[])].includes(e.code))throw e;}
    // PERM-01: Delegated advisor draft-only view — returns ONLY assigned page(s), never timeline/unassigned/publish.
    if(!authPages&&!authTimeline){
     const rawCtrl=get(CONTROL);
