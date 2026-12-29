@@ -3358,7 +3358,8 @@
       "deploymentAndEnablement": {
         "dev": "OPERATIONAL",
         "prod": "OPERATIONAL",
-        "enabledInProd": true
+        "enabledInProd": true,
+        "note": "CAMP-08 (pendente de deploy DEV/PROD): feed institucional ENROLLMENT_ACTIVATED_PRESIDENCY (institutionalEnrollmentNotices/Index/Reads) com recibos individuais por titular e reconciliação idempotente adicionado em código; centro de notificações pessoal e DRY_RUN existentes permanecem inalterados em PROD."
       },
       "axes": {
         "codeMaturity": {
@@ -3386,6 +3387,7 @@
       },
       "evidence": [
         "members/109_member_notifications.gs",
+        "backend/functions-node/test/camp08-presidency-bell-notice.test.cjs",
         "PROD geapacommand-00072-wox"
       ],
       "lastVerifiedAt": "2026-12-15",

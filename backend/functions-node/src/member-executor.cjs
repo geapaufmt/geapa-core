@@ -63,6 +63,22 @@ class MemberStore extends Store{
    if(personCollections.includes(col)){const owner=d.idPessoa||d.personId||(id===person?person:null),prior=old&&(old.idPessoa||old.personId||(id===person?person:null));if(owner!==person||old&&prior!==person)fail('PILOT_RESOURCE_DENIED');continue;}
    if(['memberAuthBindings','portalUsers','portalAccessStatus'].includes(col)){if(d.idPessoa!==person||old&&old.idPessoa!==person||!(this.bindingUid===id||this.candidate&&id===this.identity.uid||this.control.actorUids.includes(id)))fail('PILOT_RESOURCE_DENIED');continue;}
    if(col==='jobOutbox'&&d.kind==='MEMBERS_NOTIFICATION'&&d.mode==='DRY_RUN'&&d.projectId===PROJECT&&d.environment===profile.environment&&d.personId===person&&(id===op||(d.event==='ENROLLMENT_ACTIVATED_PRESIDENCY'&&d.sourceOperationId===op)))continue;
+   if(col==='institutionalEnrollmentNotices'&&!this.preparation&&this.prepared?.commandType==='members.onboarding.complete'&&this.prepared?.payload?.action==='COMPLETE'){
+    const enrollmentId=this.prepared.target?.enrollmentId;
+    const hasLinkWrite=s.writes.some(xw=>xw.mode!=='delete'&&xw.path==='memberLinks/V_'+enrollmentId&&(()=>{const ld=decode(xw.data);return ld?.idPessoa===person&&ld.endDate===null;})());
+    const textSafe=t=>typeof t==='string'&&t.length>0&&t.length<=300&&!/[^\s@]+@[^\s@]+\.[^\s@]+/.test(t)&&!/\b\d{11,14}\b/.test(t)&&!/\d{3}\.\d{3}\.\d{3}-\d{2}/.test(t);
+    if(/^[a-f0-9]{32}$/.test(id)&&hasLinkWrite&&d.schemaVersion==='institutional-enrollment-notice-v1'&&d.id===id&&d.enrollmentId===enrollmentId&&d.linkId==='V_'+enrollmentId&&d.personId===person&&d.sourceOperationId===op&&d.event==='ENROLLMENT_ACTIVATED_PRESIDENCY'&&d.targetRoute==='admin-membros'&&d.active===true&&Number.isSafeInteger(d.createdAt)&&textSafe(d.title)&&textSafe(d.body))continue;
+    fail('PILOT_WRITE_DENIED');
+   }
+   if(w.path==='institutionalEnrollmentNoticeIndex/active'&&!this.preparation&&this.prepared?.commandType==='members.onboarding.complete'&&this.prepared?.payload?.action==='COMPLETE'){
+    const enrollmentId=this.prepared.target?.enrollmentId;
+    const noticeWrite=s.writes.find(xw=>xw.mode!=='delete'&&xw.path.startsWith('institutionalEnrollmentNotices/')&&(()=>{const nd=decode(xw.data);return nd?.enrollmentId===enrollmentId&&nd.personId===person&&nd.sourceOperationId===op;})());
+    const noticeId=noticeWrite?noticeWrite.path.split('/')[1]:null;
+    const prevIds=Array.isArray(old?.noticeIds)?old.noticeIds:[];
+    const expectedIds=noticeId?[noticeId,...prevIds.filter(x=>x!==noticeId)].slice(0,50):null;
+    if(noticeId&&d.schemaVersion==='institutional-enrollment-notice-index-v1'&&d.id==='active'&&d.revision===(old?.revision||0)+1&&Number.isSafeInteger(d.updatedAt)&&Array.isArray(d.noticeIds)&&JSON.stringify(d.noticeIds)===JSON.stringify(expectedIds))continue;
+    fail('PILOT_WRITE_DENIED');
+   }
    if(col==='memberPreRegistrationDrafts'&&this.prepared?.commandType==='members.ingress.execute'&&this.prepared?.payload?.operation==='PRE_REGISTER'&&this.prepared?.payload?.sourcePreregDraftId===id&&old&&old.schemaVersion==='member-prereg-draft-v1'&&old.status==='CONFIRMED_BY_RH'&&!old.linkedEnrollmentId&&d.revision===old.revision+1&&d.linkedEnrollmentId===op)continue;
    if(w.path==='portalReaderControl/current'){if(!old||d.generation!==old.generation+1)fail('PILOT_WRITE_DENIED');for(const k of Object.keys(old))if(k!=='generation'&&JSON.stringify(encode(old[k]))!==JSON.stringify(encode(d[k])))fail('PILOT_WRITE_DENIED');continue;}
    if(w.path==='portalReaderResourceFences/members_operations'){if(d.revision!==(old?.revision||0)+1)fail('PILOT_WRITE_DENIED');continue;}
