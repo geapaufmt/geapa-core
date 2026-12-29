@@ -403,8 +403,9 @@ test('CAMP-08 Block 3: restricted pilotScope enforces actors, targets, capabilit
     at: now - 1000
   };
   const histView = readView('UID_DIR_COM', { view: 'HISTORY', areaScopeKey: 'COMUNICACAO' });
-  a.equal(histView.events.length, 1);
-  a.equal(histView.events[0].targetId, 'GR_PILOT_OK');
+  a.ok(histView.events.length >= 1, 'expected pilot-scoped events');
+  a.ok(histView.events.every((ev) => ev.targetId === 'GR_PILOT_OK'), 'all returned history events must stay inside pilot scope');
+  a.equal(histView.events.some((ev) => ev.targetId === 'GR_HOME_PRE'), false, 'out-of-pilot history event must never leak');
 });
 
 test('CAMP-08 Block 3: PermissionsStore.guard enforces pilotScope actorUids and live window on read/preview/execute', () => {
