@@ -5433,15 +5433,16 @@
       "tema": "Etapas separadas do fluxo de ingresso (ref. D-09)",
       "status": "APPROVED",
       "owner": "CAMP-08 / Governança de Permissões",
-      "resumo": "Pré-cadastro, conferência RH, aprovação Presidência, convite e ativação pelo sistema; conferência cadastral não substitui prova de matrícula regular. (Decisão confirmada para desenvolvimento em 27/12/2026; não substitui ato da Diretoria, norma, investidura ou concessão real.)",
+      "resumo": "Retificado em 28/12/2026: ingresso ordinário pelo RH (direto ou via rascunho delegado conferido/devolvido/recusado pelo RH e vinculado ao mesmo ingresso), convite, aceite, complementação e ativação pelo sistema, sem etapa de aprovação, despacho, ciência ou login da Presidência. A Presidência recebe um único aviso informativo mínimo (ENROLLMENT_ACTIVATED_PRESIDENCY) somente após vínculo ativo; falha de entrega admite retry e nunca desfaz a ativação. Registros legados CONFIRMED_AWAITING_PRESIDENCY permanecem preservados em somente leitura. (Não substitui ato da Diretoria, norma, investidura ou concessão real.)",
       "evidence": [
         "CAMP-08 Ondas 2C.1-B a 2C.4",
         "Core DRAFT PR #150",
+        "Core DRAFT PR #151",
         "members/124_member_permissions_catalog_audit.gs"
       ],
-      "lastVerifiedAt": "2026-12-28",
+      "lastVerifiedAt": "2026-12-29",
       "verificationSource": "DIRECT_VERIFICATION",
-      "provenance": "Confirmação de desenvolvimento CAMP-08 (27/12/2026)"
+      "provenance": "Retificação PERM-19 CAMP-08 (28/12/2026)"
     },
     {
       "id": "PERM-20",

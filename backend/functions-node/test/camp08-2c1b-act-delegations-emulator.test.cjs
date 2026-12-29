@@ -85,7 +85,7 @@ test('CAMP-08 2C.1-B: real emulator execution for PERM-03 (ACT.ACTIVITY_SAVE) an
   d['memberOperationalConfig/portal'] = { schemaVersion: 'member-operational-portal-v1', enabled: true, approvalRef: 'APV_ACT', commands: [], policyIds: [] };
 
   // Seed two synthetic activities + type + cycle + attendance collection + fact
-  const civilToday = new Date(now).toISOString().slice(0, 10);
+  const civilToday = new Date(now + 3600000 - 4 * 3600000).toISOString().slice(0, 10);
   const putAct = (col, id, more) => { d[col + '/' + id] = { id, revision: 1, schemaVersion: 'act-v2-candidate', recordMode: 'NEW_V2', ...more }; };
   putAct('presentationCycles', 'SYN_CYCLE', { status: 'OPEN', label: 'Ciclo 2026.2', civilStart: '2026-01-01', civilEnd: '2027-12-31', timezone: 'America/Cuiaba' });
   putAct('activityPolicies', 'SYN_POLICY', { approved: true, active: true, cycleRef: ref('cycle', 'SYN_CYCLE'), frequencyBasis: { unit: 'ACTIVITY', justifiedMode: 'COUNT_ABSENT', excusedMode: 'COUNT_PRESENT' } });
@@ -236,7 +236,10 @@ test('CAMP-08 2C.1-B: real emulator execution for PERM-03 (ACT.ACTIVITY_SAVE) an
     const rereadCol = (await docRef('activityAttendanceCollections/ACT_ASSIGNED').get()).data();
     a.equal(rereadCol.revision > colBefore.revision, true);
 
-    // 2b. NEGATIVES for PERM-17: correct, reopen, extraordinary, unassigned, active extraordinary collection
+    // 2b. NEGATIVES for PERM-17: finalize, correct, reopen, extraordinary, unassigned, active extraordinary collection
+    await a.rejects(() => runActCommand('CF_ADV_RH', 'ATTENDANCE_FINALIZE', {
+      activityRef: ref('activity', 'ACT_ASSIGNED'), collectionRevision: rereadCol.revision, records: {}
+    }, ['ATTENDANCE_FINALIZE']), /CAPABILITY_DENIED|AUTHORIZATION_DENIED/);
     await a.rejects(() => runActCommand('CF_ADV_RH', 'ATTENDANCE_CORRECT', {
       attendanceRef: ref('attendance', 'SYN_FACT_0'), status: 'ABSENT', reason: 'Tentativa indevida de correção'
     }, ['ATTENDANCE_CORRECT']), /CAPABILITY_DENIED|AUTHORIZATION_DENIED/);
