@@ -633,6 +633,8 @@ function f4MemberPermissionsCommands_(){
   C.exact(input,['action','draftId','candidateDisplayName','candidateEmail','courseCode','notes']);
   N(K.id(input.draftId)&&safeText(input.candidateDisplayName,3,160)&&safeText(input.candidateEmail,5,160)&&/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(input.candidateEmail)&&safeText(input.courseCode,2,40)&&safeText(input.notes,5,500),'COMMAND_PAYLOAD_INVALID');
   N(!get(PREREG_DRAFT_PREFIX+input.draftId),'OPERATION_CONFLICT');
+  const isRhDir=caller.currentDirectors.some(f=>f.roleKey==='DIRETOR_RECURSOS_HUMANOS');
+  N(!isRhDir,'DOMAIN_STATE_INVALID');
   const authz=resolveDelegatedOrDirectorCap(get,caller,'MEMBERS_RH_PREREGISTRATION_PREP','RECURSOS_HUMANOS',now);
   if(!authz.ok)fail('AUTHORIZATION_DENIED');
   const doc={
@@ -729,7 +731,7 @@ function f4MemberPermissionsCommands_(){
   };
  }
 
- function projectPreregDraft(dd,caller,canEditPrep,isRhDir){
+ function projectPreregDraft(get,dd,caller,canEditPrep,isRhDir){
   if(!dd)return null;
   if(dd.status==='CONFIRMED_AWAITING_PRESIDENCY'){
    return {...dd,legacyStatusIncompatible:true,allowedActions:[]};
@@ -743,7 +745,19 @@ function f4MemberPermissionsCommands_(){
   }else if(dd.status==='CONFIRMED_BY_RH'&&sameBoardRhDir&&!dd.linkedEnrollmentId){
    allowedActions.push('LINK_ENROLLMENT');
   }
-  return {...dd,linkedEnrollmentId:dd.linkedEnrollmentId||null,legacyStatusIncompatible:false,allowedActions};
+  const linkedId=dd.linkedEnrollmentId||null;
+  const enr=linkedId?get('memberEnrollments/'+linkedId):null;
+  const link=linkedId&&enr?get('memberLinks/V_'+linkedId):null;
+  return {
+   ...dd,
+   linkedEnrollmentId:linkedId,
+   linkedEnrollmentStatus:enr?.status||null,
+   linkedAdmissionConfirmed:Boolean(enr?.approval),
+   linkedInvitationSent:Boolean(enr&&(enr.invitedAt||['INVITED','ACCEPTED','COMPLETED','DECLINED'].includes(enr.status))),
+   linkedMemberActive:Boolean(enr?.status==='COMPLETED'&&link&&link.endDate===null),
+   legacyStatusIncompatible:false,
+   allowedActions
+  };
  }
 
  function preparePresidencyTaskAssign(get,caller,input,now){
@@ -1491,7 +1505,7 @@ function f4MemberPermissionsCommands_(){
      for(const did of dIdx.ids){
       if(seenD.has(did))continue;seenD.add(did);
       const dd=get(PREREG_DRAFT_PREFIX+did);
-      if(dd&&(isRhDir||dd.preparedByPersonId===caller.personId))preregDrafts.push(projectPreregDraft(dd,caller,isRhDir||hasRhPrep,isRhDir));
+      if(dd&&(isRhDir||dd.preparedByPersonId===caller.personId))preregDrafts.push(projectPreregDraft(get,dd,caller,isRhDir||hasRhPrep,isRhDir));
      }
     }
    }
@@ -1507,8 +1521,9 @@ function f4MemberPermissionsCommands_(){
     eligibleCapabilities,
     assignedPresidencyTasks,
     preregDrafts,
-    canCreatePreregDraft:isRhDir||hasRhPrep,
-    canReviewPreregDraft:isRhDir
+    canCreatePreregDraft:!isRhDir&&hasRhPrep,
+    canReviewPreregDraft:isRhDir,
+    canDirectRegisterAdmission:isRhDir
    };
   }
   if(query.view==='PREREG_DRAFTS'){
@@ -1523,10 +1538,10 @@ function f4MemberPermissionsCommands_(){
      if(seen.has(did))continue;seen.add(did);
      const dd=get(PREREG_DRAFT_PREFIX+did);
      if(!dd)continue;
-     if(isRhDir||dd.preparedByPersonId===caller.personId)drafts.push(projectPreregDraft(dd,caller,isRhDir||rhAuth.ok,isRhDir));
+     if(isRhDir||dd.preparedByPersonId===caller.personId)drafts.push(projectPreregDraft(get,dd,caller,isRhDir||rhAuth.ok,isRhDir));
     }
    }
-   return {schemaVersion:'member-permissions-read-v1',view:'PREREG_DRAFTS',drafts,canCreate:isRhDir||rhAuth.ok,canReview:isRhDir};
+   return {schemaVersion:'member-permissions-read-v1',view:'PREREG_DRAFTS',drafts,canCreate:!isRhDir&&rhAuth.ok,canReview:isRhDir,canDirectRegisterAdmission:isRhDir};
   }
   if(query.view==='PRESIDENCY_TASKS'){
    const isPV=caller.currentDirectors.some(f=>['PRESIDENTE','VICE_PRESIDENTE'].includes(f.roleKey));

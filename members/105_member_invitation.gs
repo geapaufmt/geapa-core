@@ -9,10 +9,9 @@ function f4MemberInvitation_(){
   const rules=policy?.presidencyReview;
   return actor?.derived?.currentFunctions?.some(f=>f.roleKey==='PRESIDENTE'||f.roleKey==='VICE_PRESIDENTE'&&rules?.viceAuthorized===true&&C.id(rules.decisionRef))===true;
  }
- function requiresReview(policy){
-  const rules=policy?.presidencyReview;
-  if(rules?.required!==true)return false;
-  N(C.id(rules.decisionRef),'ADMISSION_APPROVAL_REQUIRED');return true;
+ function requiresReview(){
+  // PERM-19 rectified (28/12/2026): ordinary admission never blocks on legacy presidencyReview.required.
+  return false;
  }
  function validate(r){
   C.exact(r.target,['personId','linkId']);N(C.id(r.target.personId)&&r.target.linkId===null&&(r.decisionRef===null||C.id(r.decisionRef))&&r.evidenceRefs.length>0,'COMMAND_PAYLOAD_INVALID');
@@ -110,13 +109,12 @@ function f4MemberInvitation_(){
   }
   const reviewing=reviewActions.includes(p.action),resolving=p.action==='RESOLVE_CORRECTION';
   if(reviewing){
-   const actor=f4MemberAuthz_().identify(get,r.ownerUid,now);
-   N(reviewer(actor,policy)&&actor.binding.idPessoa!==id,'ACCESS_REVOKED');
-   N(p.action!=='ACKNOWLEDGE'||old.review?.state!=='CORRECTION_REQUESTED','DOMAIN_STATE_INVALID');
+   // PERM-19 rectified: Presidency receives an informative post-activation notice only;
+   // cannot block or request correction on ordinary admissions even when legacy presidencyReview is set.
+   N(false,'ACCESS_REVOKED');
   }
   if(resolving)N(old.review?.state==='CORRECTION_REQUESTED','DOMAIN_STATE_INVALID');
   if(['SEND','RESEND'].includes(p.action)){
-   if(requiresReview(policy))N(old.review?.state==='ACKNOWLEDGED','ADMISSION_APPROVAL_REQUIRED');
    if(old.profile?.courseId)E.eligibleCourse(get,policy,old.profile.courseId);
    if(typeof f4MemberRga_==='function'){
     const today=Utilities.formatDate(new Date(now),'America/Cuiaba','yyyy-MM-dd');
