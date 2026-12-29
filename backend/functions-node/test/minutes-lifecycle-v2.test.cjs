@@ -12,6 +12,10 @@ const EXEC='CANONICAL_READ_ONLY';
 function setupMinutes({withParam=true,paramHours=72,autoArchiveFlag=true}={}){
  const h=fixture('DIRETOR_ADMINISTRATIVO');
  const d=h.docs,p=h.policy,now=h.now;
+ d['memberGovernanceBoards/DIR-001'].endDate='2027-05-31';
+ d['memberGovernanceTerms/TERM-001'].endDate='2027-05-31';
+ d['memberGovernanceBoardTerms/REL-001'].endDate='2027-05-31';
+ d['memberFunctions/VIG-001'].endDatePlanned='2027-05-31';
  const readSet=new Map();
  const domain=createDomain(raw=>{
   const x=JSON.parse(raw);
