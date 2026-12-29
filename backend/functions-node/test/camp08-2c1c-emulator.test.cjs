@@ -109,11 +109,17 @@ test('CAMP-08 2C.1-C emulator suite', { skip: process.env.GEAPA_CAMP08_2C1C_EMUL
     targets: { ...p.targets, allowedPersons: ['PES_ADV_LEG'], allowedResources: ['canonicalEditorial/pages'] },
     fieldMasks: { PUBLIC_CONTENT_MANAGE: ['pages'] }
   };
+  d['memberAuthzPolicies/ED_DIR_ADM'] = {
+    ...p, id: 'ED_DIR_ADM', capabilities: ['PUBLIC_CONTENT_MANAGE'],
+    actorSelector: { kind: 'ROLE', roleKey: 'DIRETOR_ADMINISTRATIVO', group: 'DIRETORIA', actorScope: 'ADMINISTRACAO' },
+    targets: { ...p.targets, allowedPersons: ['PES_DIR_ADM'], allowedResources: ['canonicalEditorial/pages', 'canonicalEditorial/timeline'] },
+    fieldMasks: { PUBLIC_CONTENT_MANAGE: ['pages', 'timeline'] }
+  };
   d['editorialControl/current'] = {
     schemaVersion: 'editorial-control-v1', projectId: PROJECT, executor: EXECUTOR,
     commandType: 'editorial.public.manage', enabled: true, browserEnabled: true,
     delegatedGrantsEnabled: true, blockAdvisorDirectPublish: true, requireDraftApprovalForDelegated: true,
-    epoch: 1, revision: 1, actorUids: ['CF_ADMIN', 'CF_ADV_LEG'], policyIds: ['ED_DIR', 'ED_LEG_ADV'],
+    epoch: 1, revision: 1, actorUids: ['CF_ADMIN', 'CF_DIR_ADM', 'CF_ADV_LEG'], policyIds: ['ED_DIR', 'ED_DIR_ADM', 'ED_LEG_ADV'],
     availabilityMode: 'TIMEBOXED', startsAt: now - 1000, expiresAt: now + 3600000,
     rateLimit: { windowMs: 3600000, maxAdmissions: 50 }, appCheck: { mode: 'REQUIRED', appIds: ['SYN_APP'] }
   };
@@ -265,16 +271,67 @@ test('CAMP-08 2C.1-C emulator suite', { skip: process.env.GEAPA_CAMP08_2C1C_EMUL
       const storedGrant = (await ref('memberExplicitGrants/GR_ED_HOME').get()).data();
       a.equal(storedGrant.granteeUid, 'CF_ADV_COM');
 
+      const edRead = (uid) => readAct({
+        db, auth, appCheck, token: uid, appCheckToken: 'synthetic', origin,
+        body: { action: 'actRead', request: { route: '/admin/conteudo-publico', params: {} } }
+      });
+      await ref(PRC_CONTROL).set({
+        schemaVersion: 'activity-projection-recovery-v1', projectId: PROJECT, namespace: ROOT,
+        mode: 'DEV_READERS_OPERATIONAL', revision: 1, enabled: true, browserEnabled: true,
+        startsAt: now - 60000, expiresAt: now + 3600000, actorUids: ['CF_ADMIN', 'CF_DIR_ADM', 'CF_ADV_COM'],
+        appCheck: { mode: 'REQUIRED', appIds: ['SYN_APP'] }, readModelCommands: [],
+        policyIds: ['ED_DIR', 'ED_DIR_ADM'],
+        specializedReaders: { enabled: true, actorUids: ['CF_ADMIN', 'CF_DIR_ADM', 'CF_ADV_COM'], routes: ['/admin/conteudo-publico'] }
+      });
+
       const draftContent = (text) => ({
         title: 'Início GEAPA', subtitle: 'Subtítulo sintético',
         sections: [{ id: 'sec_1', type: 'TEXT', title: 'Seção', subtitle: '', text, imageUrl: '', buttonText: '', buttonUrl: '', order: 1, published: true }]
       });
+
+      // Case 1: Controls OFF -> authorized titular without canApproveDrafts publishes directly
+      await ref('editorialControl/current').update({ requireDraftApprovalForDelegated: false, revision: 2 });
+      await edCall('CF_DIR_ADM', 'Execute', await edPrepare('CF_DIR_ADM', { action: 'PAGE_SAVE_DRAFT', pageId: 'about', expectedRevision: 0, content: draftContent('Ordinário OFF') }));
+      const viewOff = (await edRead('CF_DIR_ADM')).result.data;
+      a.equal(viewOff.requireDraftApprovalForDelegated, false);
+      a.equal(viewOff.canApproveDrafts, false);
+      a.equal(viewOff.pageActions.about.requiresDraftApproval, false);
+      a.equal(viewOff.pageActions.about.canApproveDraft, false);
+      a.equal(viewOff.pageActions.about.canPublish, true);
+      const pubOff = await edCall('CF_DIR_ADM', 'Execute', await edPrepare('CF_DIR_ADM', { action: 'PAGE_PUBLISH', pageId: 'about', expectedRevision: 1 }));
+      a.equal(pubOff.result.published, true);
+
+      // Case 2: Controls ON -> authorized titular without canApproveDrafts STILL publishes OWN draft directly
+      await ref('editorialControl/current').update({ requireDraftApprovalForDelegated: true, revision: 3 });
+      await edCall('CF_DIR_ADM', 'Execute', await edPrepare('CF_DIR_ADM', { action: 'PAGE_SAVE_DRAFT', pageId: 'about', expectedRevision: 2, content: draftContent('Ordinário ON sem canApproveDrafts') }));
+      const viewOnOwn = (await edRead('CF_DIR_ADM')).result.data;
+      a.equal(viewOnOwn.requireDraftApprovalForDelegated, true);
+      a.equal(viewOnOwn.canApproveDrafts, false);
+      a.equal(viewOnOwn.pageActions.about.requiresDraftApproval, false);
+      a.equal(viewOnOwn.pageActions.about.canApproveDraft, false);
+      a.equal(viewOnOwn.pageActions.about.canPublish, true);
+      const pubOnOwn = await edCall('CF_DIR_ADM', 'Execute', await edPrepare('CF_DIR_ADM', { action: 'PAGE_PUBLISH', pageId: 'about', expectedRevision: 3 }));
+      a.equal(pubOnOwn.result.published, true);
+
+      // Case 3: Delegated edit with controls ON -> approval required, invalidation on re-edit, exact version publish
       await edCall('CF_ADV_COM', 'Execute', await edPrepare('CF_ADV_COM', { action: 'PAGE_SAVE_DRAFT', pageId: 'home', expectedRevision: 0, content: draftContent('Texto v1 do assessor') }));
-      await a.rejects(() => edPrepare('CF_ADV_COM', { action: 'PAGE_SAVE_DRAFT', pageId: 'about', expectedRevision: 0, content: draftContent('Negado') }), /RESOURCE_NOT_ASSIGNED|AUTHORIZATION_DENIED/);
+      const viewAdv = (await edRead('CF_ADV_COM')).result.data;
+      a.equal(viewAdv.pageActions.home.canPublish, false);
+      a.equal(viewAdv.pageActions.home.canApproveDraft, false);
+      const viewDirNoApp = (await edRead('CF_DIR_ADM')).result.data;
+      a.equal(viewDirNoApp.pageActions.home.requiresDraftApproval, true);
+      a.equal(viewDirNoApp.pageActions.home.canApproveDraft, false);
+      a.equal(viewDirNoApp.pageActions.home.canPublish, false);
+      const viewComDir = (await edRead('CF_ADMIN')).result.data;
+      a.equal(viewComDir.pageActions.home.requiresDraftApproval, true);
+      a.equal(viewComDir.pageActions.home.canApproveDraft, true);
+      a.equal(viewComDir.pageActions.home.canPublish, false);
+      await a.rejects(() => edPrepare('CF_ADV_COM', { action: 'PAGE_SAVE_DRAFT', pageId: 'about', expectedRevision: 4, content: draftContent('Negado') }), /RESOURCE_NOT_ASSIGNED|AUTHORIZATION_DENIED/);
       await a.rejects(() => edPrepare('CF_ADV_COM', { action: 'PAGE_PUBLISH', pageId: 'home', expectedRevision: 1 }), /ACCESS_REVOKED|AUTHORIZATION_DENIED/);
       await a.rejects(() => edPrepare('CF_ADV_LEG', { action: 'PAGE_PUBLISH', pageId: 'home', expectedRevision: 1 }), /AUTHORIZATION_DENIED/);
 
       await a.rejects(() => edPrepare('CF_ADMIN', { action: 'PAGE_PUBLISH', pageId: 'home', expectedRevision: 1 }), /PROCEDURE_NOT_APPROVED/);
+      await a.rejects(() => edPrepare('CF_DIR_ADM', { action: 'PAGE_PUBLISH', pageId: 'home', expectedRevision: 1 }), /PROCEDURE_NOT_APPROVED/);
       const pageV1 = (await ref('canonicalEditorial/home').get()).data();
       await edCall('CF_ADMIN', 'Execute', await edPrepare('CF_ADMIN', { action: 'PAGE_APPROVE_DRAFT', pageId: 'home', expectedRevision: 1, expectedDraftSourceHash: pageV1.draft.sourceHash }));
       await edCall('CF_ADV_COM', 'Execute', await edPrepare('CF_ADV_COM', { action: 'PAGE_SAVE_DRAFT', pageId: 'home', expectedRevision: 2, content: draftContent('Texto v2 alterado apos aprovacao') }));
@@ -283,7 +340,10 @@ test('CAMP-08 2C.1-C emulator suite', { skip: process.env.GEAPA_CAMP08_2C1C_EMUL
       await a.rejects(() => edPrepare('CF_ADMIN', { action: 'PAGE_PUBLISH', pageId: 'home', expectedRevision: 3 }), /PROCEDURE_NOT_APPROVED/);
 
       await edCall('CF_ADMIN', 'Execute', await edPrepare('CF_ADMIN', { action: 'PAGE_APPROVE_DRAFT', pageId: 'home', expectedRevision: 3, expectedDraftSourceHash: pageV3.draft.sourceHash }));
-      const pub = await edCall('CF_ADMIN', 'Execute', await edPrepare('CF_ADMIN', { action: 'PAGE_PUBLISH', pageId: 'home', expectedRevision: 4 }));
+      const viewDirAfterApp = (await edRead('CF_DIR_ADM')).result.data;
+      a.equal(viewDirAfterApp.pageActions.home.isDraftApproved, true);
+      a.equal(viewDirAfterApp.pageActions.home.canPublish, true);
+      const pub = await edCall('CF_DIR_ADM', 'Execute', await edPrepare('CF_DIR_ADM', { action: 'PAGE_PUBLISH', pageId: 'home', expectedRevision: 4 }));
       a.equal(pub.result.published, true);
 
       // Coexistence: revoking delegated advisor does NOT remove Director's or legacy advisor's draft access
@@ -291,7 +351,7 @@ test('CAMP-08 2C.1-C emulator suite', { skip: process.env.GEAPA_CAMP08_2C1C_EMUL
         action: 'GRANT_REVOKE', grantId: 'GR_ED_HOME', expectedRevision: 1, reason: 'Fim do ensaio editorial'
       }));
       await a.rejects(() => edPrepare('CF_ADV_COM', { action: 'PAGE_SAVE_DRAFT', pageId: 'home', expectedRevision: 5, content: draftContent('Apos revogacao') }), /GRANT_REVOKED|ACCESS_REVOKED|AUTHORIZATION_DENIED/);
-      const legSave = await edCall('CF_ADV_LEG', 'Execute', await edPrepare('CF_ADV_LEG', { action: 'PAGE_SAVE_DRAFT', pageId: 'about', expectedRevision: 0, content: draftContent('Legado preservado') }));
+      const legSave = await edCall('CF_ADV_LEG', 'Execute', await edPrepare('CF_ADV_LEG', { action: 'PAGE_SAVE_DRAFT', pageId: 'about', expectedRevision: 4, content: draftContent('Legado preservado') }));
       a.equal(legSave.result.state, 'COMPLETED');
     });
 

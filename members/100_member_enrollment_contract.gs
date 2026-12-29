@@ -140,8 +140,9 @@ function f4MemberEnrollmentContract_(){
    N(v.entrySemester===null||(typeof v.entrySemester==='string'&&/^\d{4}\/[12]$/.test(v.entrySemester)),'SCHEMA_INVALID');
    return v;
   }
-  C.exact(v,['schemaVersion','id','personId','revision','registration','approval','createdBy','createdAt','updatedAt','expiresAt','uid','status','invitedAt','respondedAt','completedAt','profile','normAcknowledgement','imageManifestation',...(Object.hasOwn(v,'academicContext')?['academicContext']:[]),...(Object.hasOwn(v,'review')?['review']:[]),...(Object.hasOwn(v,'approvalId')?['approvalId']:[]),...(Object.hasOwn(v,'draft')?['draft']:[])]);
+  C.exact(v,['schemaVersion','id','personId','revision','registration','approval','createdBy','createdAt','updatedAt','expiresAt','uid','status','invitedAt','respondedAt','completedAt','profile','normAcknowledgement','imageManifestation',...(Object.hasOwn(v,'academicContext')?['academicContext']:[]),...(Object.hasOwn(v,'review')?['review']:[]),...(Object.hasOwn(v,'approvalId')?['approvalId']:[]),...(Object.hasOwn(v,'draft')?['draft']:[]),...(Object.hasOwn(v,'sourcePreregDraftId')?['sourcePreregDraftId']:[])]);
   if(Object.hasOwn(v,'academicContext'))validateAcademicContext(v.academicContext);
+  if(Object.hasOwn(v,'sourcePreregDraftId'))N(C.id(v.sourcePreregDraftId),'SCHEMA_INVALID');
   if(Object.hasOwn(v,'draft'))N(v.draft===true,'SCHEMA_INVALID');
   if(Object.hasOwn(v,'approvalId'))N(v.approval!==null&&C.id(v.approvalId),'SCHEMA_INVALID');
   if(v.review){C.exact(v.review,['state','at','actorUid','note']);N(['ACKNOWLEDGED','CORRECTION_REQUESTED','RESOLVED'].includes(v.review.state)&&C.id(v.review.actorUid)&&Number.isSafeInteger(v.review.at)&&v.review.at>=v.createdAt&&v.review.at<=v.updatedAt,'SCHEMA_INVALID');text(v.review.note,500,false);}

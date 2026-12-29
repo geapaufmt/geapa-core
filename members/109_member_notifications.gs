@@ -9,6 +9,7 @@ function f4MemberNotifications_(){
   ENROLLMENT_ACCEPTED:['Convite aceito — cadastro pendente','Seu aceite foi registrado. Complete os dados obrigatórios e registre a ciência das normas para confirmar o ingresso.','/ingresso'],
   ENROLLMENT_DECLINED:['Recusa de convite registrada','Sua decisão foi registrada. Nenhum vínculo foi ativado.','/ingresso'],
   ENROLLMENT_COMPLETED:['Ingresso confirmado','Seu cadastro foi concluído e o vínculo foi ativado. Consulte sua situação no Portal.','/app/minha-situacao'],
+  ENROLLMENT_ACTIVATED_PRESIDENCY:['Novo membro integrado ao GEAPA','Um novo membro concluiu o ingresso e teve o vínculo institucional ativado no Portal.','/admin/membros'],
   VOLUNTARY_RECEIVED:['Solicitação recebida','Sua solicitação foi registrada e aguarda análise humana. O protocolo não altera seu vínculo.','/app/meu-vinculo'],
   VOLUNTARY_DECIDED:['Solicitação atualizada','A análise de sua solicitação foi registrada. Consulte a decisão e as datas aplicáveis no Portal.','/app/meu-vinculo'],
   VOLUNTARY_EXIT:['Desligamento voluntário registrado','A decisão humana sobre o desligamento foi registrada. Consulte a data de efeito e o histórico da solicitação no Portal.','/app/meu-vinculo'],
@@ -39,8 +40,10 @@ function f4MemberNotifications_(){
   MINUTE_AUTO_ARCHIVE_FAILED:['Falha no arquivamento automático de ata','O sistema encontrou um impedimento operacional ao arquivar automaticamente uma ata vencida. Verifique a composição e as pendências.','/admin/gestao-institucional/governance']
  };
  function policy(get){const p=get('memberOperationalConfig/notifications');N(p?.schemaVersion==='member-notification-policy-v1'&&p.enabled===true&&p.mode==='DRY_RUN'&&p.projectId===f4ExecutionEnvironment_().project&&p.environment===f4ExecutionEnvironment_().environment&&C.rev(p.revision)&&p.revision>0&&C.id(p.approvalRef),'ACCESS_REVOKED');return p;}
+ function presidencyNoticeId(enrollmentId){
+  return C.hash({kind:'ENROLLMENT_ACTIVATED_PRESIDENCY',linkId:'V_'+enrollmentId}).slice(0,32);
+ }
  function event(r,changes){
-  if(r.commandType==='members.ingress.execute'&&r.payload.operation==='PRE_REGISTER')return 'ENROLLMENT_REGISTERED';
   if(f4MemberEnrollmentCommands_().is(r))return {ACCEPT:'ENROLLMENT_ACCEPTED',DECLINE:'ENROLLMENT_DECLINED',COMPLETE:'ENROLLMENT_COMPLETED'}[r.payload.action]||null;
   if(r.commandType==='members.voluntary.submit')return 'VOLUNTARY_RECEIVED';
   if(r.commandType==='members.membership.voluntaryExit')return 'VOLUNTARY_EXIT';
@@ -59,10 +62,27 @@ function f4MemberNotifications_(){
   const p=policy(get),request=changes.find(c=>c.path.startsWith('memberVoluntaryRequests/')||c.path.startsWith('memberProfileCorrections/'))?.data;
   return {schemaVersion:'member-notification-outbox-v1',operationId:r.operationId,commandType:r.commandType,kind:'MEMBERS_NOTIFICATION',event:kind,state:'PENDING',idempotencyKey:r.operationId,attempts:0,personId:r.target.personId,enrollmentId:r.target.enrollmentId||null,requestId:request?.id||null,policyRevision:p.revision,projectId:p.projectId,environment:p.environment,mode:p.mode,sourceDigest:r.digest};
  }
+ function planPresidencyNotice(get,r,changes){
+  if(!f4MemberEnrollmentCommands_().is(r)||r.payload.action!=='COMPLETE')return null;
+  const linkPath='memberLinks/V_'+r.target.enrollmentId;
+  const linkWrite=(changes||[]).find(c=>c.path===linkPath&&c.data&&c.data.idPessoa===r.target.personId&&c.data.endDate===null);
+  if(!linkWrite)return null;
+  const configured=get('memberOperationalConfig/notifications');if(!configured||configured.enabled===false)return null;
+  const p=policy(get),noticeId=presidencyNoticeId(r.target.enrollmentId);
+  return {schemaVersion:'member-notification-outbox-v1',id:noticeId,operationId:noticeId,sourceOperationId:r.operationId,linkId:'V_'+r.target.enrollmentId,commandType:r.commandType,kind:'MEMBERS_NOTIFICATION',event:'ENROLLMENT_ACTIVATED_PRESIDENCY',state:'PENDING',idempotencyKey:noticeId,attempts:0,personId:r.target.personId,enrollmentId:r.target.enrollmentId,policyRevision:p.revision,projectId:p.projectId,environment:p.environment,mode:p.mode,sourceDigest:r.digest};
+ }
  function source(get,id){
-  const o=get('jobOutbox/'+id),r=get('commandRequests/'+id),l=get('commandLedger/'+id),audit=get('memberAudit/'+id);
+  const o=get('jobOutbox/'+id),srcId=o?.sourceOperationId||id,r=get('commandRequests/'+srcId),l=get('commandLedger/'+srcId),audit=get('memberAudit/'+srcId);
   N(o?.kind==='MEMBERS_NOTIFICATION'&&o.schemaVersion==='member-notification-outbox-v1'&&o.operationId===id&&o.idempotencyKey===id&&o.environment===f4ExecutionEnvironment_().environment&&o.projectId===f4ExecutionEnvironment_().project&&o.mode==='DRY_RUN'&&messages[o.event],'COMMAND_PAYLOAD_INVALID');
-  N(r?.operationId===id&&r.digest===o.sourceDigest&&r.target.personId===o.personId&&l?.state==='COMPLETED'&&l.digest===r.digest&&audit?.digest===r.digest,'RECONCILIATION_REQUIRED');
+  N(r?.operationId===srcId&&r.digest===o.sourceDigest&&r.target.personId===o.personId&&l?.state==='COMPLETED'&&l.digest===r.digest&&audit?.digest===r.digest,'RECONCILIATION_REQUIRED');
+  if(o.event==='ENROLLMENT_ACTIVATED_PRESIDENCY'){
+   N(f4MemberEnrollmentCommands_().is(r)&&r.payload.action==='COMPLETE'&&o.enrollmentId===r.target.enrollmentId&&o.linkId==='V_'+o.enrollmentId&&id===presidencyNoticeId(o.enrollmentId),'RECONCILIATION_REQUIRED');
+   const link=get('memberLinks/'+o.linkId);
+   N(link&&link.idPessoa===o.personId&&link.endDate===null,'RECONCILIATION_REQUIRED');
+   const recipient=policy(get).presidencyEmail;
+   N(typeof recipient==='string'&&/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipient),'UNRESOLVED_DEPENDENCY');
+   return {outbox:o,recipient};
+  }
   if(o.event==='ENROLLMENT_INVITATION')N(r.commandType==='members.ingress.execute'&&r.payload.operation==='MANAGE_INVITATION'&&['SEND','RESEND'].includes(r.payload.action)&&r.payload.enrollmentId===o.enrollmentId,'RECONCILIATION_REQUIRED');
   else N(event(r,[])===o.event,'RECONCILIATION_REQUIRED');
   if(o.event==='ENROLLMENT_REGISTERED'){
@@ -110,7 +130,27 @@ function f4MemberNotifications_(){
   const mailBrand=brand(get),b=mailBrand.values;
   const [subject,text,route]=messages[o.event],url='https://geapa-convergencia-dev.web.app/#'+route;
   let rendered;
-  if(o.event==='ENROLLMENT_COMPLETED'&&o.enrollmentId){
+  if(o.event==='ENROLLMENT_ACTIVATED_PRESIDENCY'&&o.enrollmentId){
+   const link=get('memberLinks/'+o.linkId);
+   const identityDoc=get('memberIdentities/'+o.personId);
+   const safeLabel=typeof f4MemberNames_==='function'&&identityDoc?.displayName?f4MemberNames_().everydayLabel(get,o.personId,identityDoc.displayName):(identityDoc?.displayName||'Novo membro');
+   const code=identityDoc?.institutionalCode||null;
+   const categoryLabel=link?.type==='MEMBRO_EFETIVO'?'Membro Efetivo':'Membro Ingressante';
+   const items=[
+    {label:'Membro',value:safeLabel+(code?' ('+code+')':'')},
+    {label:'Categoria',value:categoryLabel},
+    {label:'Início do vínculo ativo',value:link?.startDate||''}
+   ];
+   rendered=coreMailRenderEmailTemplate_('GEAPA_OPERACIONAL','[DEV — SIMULAÇÃO] '+subject,{
+    eyebrow:'Aviso informativo — sem pendência de ação',
+    title:'Novo membro integrado ao GEAPA',
+    subtitle:'Ingresso ordinário concluído com vínculo ativo',
+    introText:'Este é um aviso exclusivamente informativo. Nenhuma aprovação, despacho, ciência formal ou resposta da Presidência é exigida.',
+    blocks:[{title:'Resumo mínimo do vínculo',items}],
+    cta:{label:'Consultar membros no Portal DEV',url},
+    footerNote:'Mensagem informativa de teste. Nenhum e-mail foi enviado. Sem dados privados, documentos, CPF ou código acadêmico.'
+   },b);
+  }else if(o.event==='ENROLLMENT_COMPLETED'&&o.enrollmentId){
    const enrollment=f4MemberEnrollmentContract_().validate(get('memberEnrollments/'+o.enrollmentId));
    N(enrollment.personId===o.personId&&enrollment.status==='COMPLETED','ENROLLMENT_NOT_COMPLETED');
    const membershipType=enrollment.approval?.membershipType||'MEMBRO_INGRESSANTE';
@@ -162,7 +202,7 @@ function f4MemberNotifications_(){
      const {outbox:o}=source(get,id);policy(get);
      if(o.state==='COMPLETED'&&o.resolution==='LOCAL_SIMULATION_CONFIRMED_NO_RESEND'&&o.lastError?.mode==='DRY_RUN'&&o.lastError.sent===false){return {...o.lastError,state:'COMPLETED',resolution:o.resolution,replay:true};}
      if(o.state==='COMPLETED'){N(o.notificationReceipt?.mode==='DRY_RUN'&&o.notificationReceipt.sent===false,'RECONCILIATION_REQUIRED');return {...o.notificationReceipt,replay:true};}
-     N(o.state==='PENDING','RECONCILIATION_REQUIRED');
+     N(o.state==='PENDING'||(o.state==='RECONCILIATION_REQUIRED'&&options&&options.retry===true),'RECONCILIATION_REQUIRED');
      if(options&&options.simulateFailure){
       const failureReceipt={mode:'DRY_RUN',sent:false,operationId:id,event:o.event,actorUid:identity.uid,failedAt:now,channel:'SIMULATED_EMAIL',error:options.failureCode||'EXTERNAL_CHANNEL_FAILED',errorMessage:options.failureMessage||'Falha simulada no canal de entrega externa.'};
       tx.set('jobOutbox/'+id,{...o,state:'RECONCILIATION_REQUIRED',attempts:o.attempts+1,lastError:failureReceipt});
@@ -170,7 +210,10 @@ function f4MemberNotifications_(){
       return {...failureReceipt,state:'RECONCILIATION_REQUIRED',replay:false};
      }
      const v=render(get,id),receipt={mode:'DRY_RUN',sent:false,operationId:id,event:o.event,policyRevision:v.policyRevision,brandRevision:v.brandRevision||null,contentDigest:v.suppressed?null:C.hash(v.rendered),recipientDigest:C.hash({email:v.recipient}),actorUid:identity.uid,completedAt:now,channel:'SIMULATED_EMAIL',...(v.suppressed?{suppressed:true,reason:v.reason}:{})};
-     tx.set('jobOutbox/'+id,{...o,state:'COMPLETED',attempts:o.attempts+1,notificationReceipt:receipt});return {...receipt,replay:false};
+     tx.set('jobOutbox/'+id,{...o,state:'COMPLETED',attempts:o.attempts+1,notificationReceipt:receipt});
+     const recon=get('commandReconciliation/'+id);
+     if(recon&&recon.active===true)tx.set('commandReconciliation/'+id,{...recon,active:false,resolvedAt:now,resolvedByUid:identity.uid});
+     return {...receipt,replay:false};
     });
    }
   };
@@ -429,5 +472,5 @@ function f4MemberNotifications_(){
   if(changed)tx.set('memberNotificationIndexes/'+person,{...ix,revision:ix.revision+1,updatedAt:now,unreadCount:unreadCount-count});
   return view(updated,person,now,ix.revision+(changed?1:0),notices,minuteNotices);
  }
- return {plan,source,render,consumer,delivery,emit,emitWithOverlay,notificationIdFor,resolveByIds,resolveMatching,readAuthorized,mark,normAckId,brand,message,welcomeContext,pendingMinuteNotices};
+ return {plan,planPresidencyNotice,presidencyNoticeId,source,render,consumer,delivery,emit,emitWithOverlay,notificationIdFor,resolveByIds,resolveMatching,readAuthorized,mark,normAckId,brand,message,welcomeContext,pendingMinuteNotices};
 }
