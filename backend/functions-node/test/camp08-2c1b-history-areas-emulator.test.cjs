@@ -256,6 +256,15 @@ test('CAMP-08 2C.1-B phase 2 emulator: >500 history pagination, area isolation, 
     }));
     a.equal(rvOut.result.status, 'CONFIRMED_BY_RH');
     const draftsRead = (await permCall('CF_RH', 'Read', { view: 'PREREG_DRAFTS' })).result;
+    a.equal(draftsRead.canCreate, false);
+    a.equal(draftsRead.canDirectRegisterAdmission, true);
+    const rhSelf = (await permCall('CF_RH', 'Read', { view: 'SELF' })).result;
+    a.equal(rhSelf.canCreatePreregDraft, false);
+    a.equal(rhSelf.canDirectRegisterAdmission, true);
+    await a.rejects(() => permPrepare('CF_RH', {
+      action: 'PREREG_DRAFT_CREATE', draftId: 'DR_RH_BLOCK', candidateDisplayName: 'Diretor Bloqueado',
+      candidateEmail: 'dir@example.invalid', courseCode: 'AGRO', notes: 'Diretor deve usar ingresso direto'
+    }), /DOMAIN_STATE_INVALID/);
     const confirmedDraft = draftsRead.drafts.find(dr => dr.draftId === 'DR_RH_1');
     a.equal(confirmedDraft?.status, 'CONFIRMED_BY_RH');
     a.deepEqual(confirmedDraft?.allowedActions, ['LINK_ENROLLMENT']);

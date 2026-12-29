@@ -80,11 +80,18 @@ function f4MemberPortalPrepare_({config,identity,clock=Date.now}){
      }
     }
     const resolution=f4MemberRegistrationIdentity_().resolve(get,{email:registration.email,rga:registration.rga}),personId=resolution.personId||'P_'+op;
+    if(draftKeys.length){
+     const draftDoc=get('memberPreRegistrationDrafts/'+p.sourcePreregDraftId);
+     N(draftDoc&&draftDoc.schemaVersion==='member-prereg-draft-v1'&&draftDoc.status==='CONFIRMED_BY_RH'&&draftDoc.candidateEmail===registration.email&&!draftDoc.linkedEnrollmentId,'DOMAIN_STATE_INVALID');
+     const actor=f4MemberAuthz_().identify(get,identity.uid,now);
+     const isRhDir=actor.derived.currentFunctions.some(f=>f.roleKey==='DIRETOR_RECURSOS_HUMANOS'&&f.group==='DIRETORIA'&&f.scopeKey==='RECURSOS_HUMANOS'&&f.idDiretoria===draftDoc.boardId);
+     N(isRhDir&&actor.binding.idPessoa!==personId,'AUTHORIZATION_DENIED');
+    }
     const identifiers=resolution.identifiers.filter(v=>!get('memberIdentifierClaims/'+C.hash(v))).map((v,i)=>({id:'I'+i+'_'+op,...v}));
     const academicContext=academicKeys.length?{institution:p.instituicaoAcademica||'',campus:p.campusAcademico||'',identificationMethod:p.metodoIdentificacaoCurso||'MASK',documentaryReference:p.comprovanteVinculoCurso||''}:null;
     r.commandType='members.ingress.execute';r.target={personId,linkId:null};r.payload={operation:'PRE_REGISTER',identity:resolution.personId?null:{displayName:registration.fullName,...(Object.hasOwn(registration,'givenNames')?{givenNames:registration.givenNames,familyNames:registration.familyNames}:{})},identifiers,registration,profile:p.dadosComplementares||{},approvalRef,...(academicContext?{academicContext}:{}),...(draftKeys.length?{sourcePreregDraftId:p.sourcePreregDraftId}:{})};r.decisionRef=approval?.reference||null;cap='MEMBERS_INGRESS_EXECUTE';
     facts={schemaVersion:'member-preregistration-v1',personId,approvalRef,approvalRevision:approval?.revision||0,policyRevision:policy.revision};
-    paths=['memberEnrollments/'+op,'memberEnrollmentIndexes/'+personId,...identifiers.map(v=>'memberIdentifiers/'+v.id)];if(!resolution.personId)paths.push('memberIdentities/'+personId);resources=paths.slice();
+    paths=['memberEnrollments/'+op,'memberEnrollmentIndexes/'+personId,...(draftKeys.length?['memberPreRegistrationDrafts/'+p.sourcePreregDraftId]:[]),...identifiers.map(v=>'memberIdentifiers/'+v.id)];if(!resolution.personId)paths.push('memberIdentities/'+personId);resources=paths.slice();
    }else if(input.route==='/admin/ingressos-membros/convite'){
     C.exact(p,['enrollmentId','revision','action','reason',...(p.action==='AMEND'?['field','value']:p.action==='CONFIRM_ADMISSION'?f4MemberInvitation_().admissionFields:[])]);N(C.op(p.enrollmentId)&&C.rev(p.revision),'COMMAND_PAYLOAD_INVALID');
     const old=f4MemberEnrollmentContract_().validate(get('memberEnrollments/'+p.enrollmentId)),policy=get('memberOperationalConfig/registration');N(old.revision===p.revision,'REVISION_CONFLICT');
