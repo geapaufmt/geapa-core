@@ -238,7 +238,7 @@ test('CAMP-08 2C.1-B: real emulator execution for PERM-03 (ACT.ACTIVITY_SAVE) an
 
     // 2b. NEGATIVES for PERM-17: finalize, correct, reopen, extraordinary, unassigned, active extraordinary collection
     await a.rejects(() => runActCommand('CF_ADV_RH', 'ATTENDANCE_FINALIZE', {
-      activityRef: ref('activity', 'ACT_ASSIGNED'), collectionRevision: rereadCol.revision, confirmed: true
+      activityRef: ref('activity', 'ACT_ASSIGNED'), collectionRevision: rereadCol.revision, records: {}
     }, ['ATTENDANCE_FINALIZE']), /CAPABILITY_DENIED|AUTHORIZATION_DENIED/);
     await a.rejects(() => runActCommand('CF_ADV_RH', 'ATTENDANCE_CORRECT', {
       attendanceRef: ref('attendance', 'SYN_FACT_0'), status: 'ABSENT', reason: 'Tentativa indevida de correção'

@@ -287,7 +287,7 @@ test('CAMP-08 2C.1-B phase 2 emulator: >500 history pagination, area isolation, 
     a.equal(legacyRead?.legacyStatusIncompatible, true);
     a.deepEqual(legacyRead?.allowedActions, []);
     // Presidency does NOT have PREREG_DRAFTS approval access
-    await a.rejects(() => permCall('CF_PRES', 'Read', { view: 'PREREG_DRAFTS' }), /AUTHORIZATION_DENIED/);
+    await a.rejects(() => permCall('CF_PRES', 'Read', { view: 'PREREG_DRAFTS' }), /M13_AUTHZ_DENIED|AUTHORIZATION_DENIED/);
     const advRhSelf = (await permCall('CF_ADV_RH', 'Read', { view: 'SELF' })).result;
     a.equal(advRhSelf.canCreatePreregDraft, true);
     a.equal(advRhSelf.canReviewPreregDraft, false);

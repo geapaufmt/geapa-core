@@ -87,7 +87,7 @@ function f4MemberCommandRecovery_(){
    const a=principal(tx,s,key);K.selector(key);const get=p=>tx.get(p).data();
    // Historical outcome takes precedence over expired admission and old source revisions.
    const prior=L.recover(get,key,a.uid,now());if(prior){ownAccess(get,a,now(),key);return clone(prior)}
-   const x=admitted(tx,a,key,handle);let plan,d,outbox,saga,proofs=[];const deadline=Math.min(a.expiresAt,C.ms(x.t.expiresAt),C.ms(x.h.deadline));
+   const x=admitted(tx,a,key,handle);let plan,d,outbox,pNotice,saga,proofs=[];const deadline=Math.min(a.expiresAt,C.ms(x.t.expiresAt),C.ms(x.h.deadline));
    try{
     if(K.act(x.r.commandType)){proofs=recheck(x);const domain=f4ActivitiesPipeline_().plan(tx,x.r,x.p.authRequests[0],x.t.authProofs[0],now,deadline,config);plan=domain.plan;d=L.decision(domain.decision);}
     else {
@@ -101,6 +101,7 @@ function f4MemberCommandRecovery_(){
     N(proofs.length===1,'COMMAND_TYPE_INVALID');const attemptTime=now(),ctx=x.producer.resolve(get,clone(x.r),attemptTime);N(ctx.mode==='M13'&&ctx.now===attemptTime&&K.equal(ctx.authorization.request,x.p.authRequests[0])&&K.equal(ctx.authorization.proof,x.t.authProofs[0]),'AUTH_BINDING_INVALID');
     if(Object.hasOwn(ctx,'outbox')){N(governance?f4MemberBoardCommands_().outbox(ctx.outbox,x.r):x.r.commandType==='members.ingress.execute'&&x.r.payload.operation==='MANAGE_INVITATION'&&f4MemberInvitation_().outbox(ctx.outbox,x.r),'COMMAND_PAYLOAD_INVALID');outbox=ctx.outbox;delete ctx.outbox;}
     if(!outbox&&!governance)outbox=f4MemberNotifications_().plan(get,x.r,ctx.changes);
+    if(!governance&&f4MemberEnrollmentCommands_().is(x.r)&&x.r.payload.action==='COMPLETE')pNotice=f4MemberNotifications_().planPresidencyNotice(get,x.r,ctx.changes);
     if(ctx.authorization.command)N(K.equal(ctx.authorization.command,x.r),'AUTH_BINDING_INVALID');
     const headType=governance?'memberBoardHeads':'memberAggregateHeads';N(ctx.expected===x.r.expectedRevisions.find(v=>v.resourceType===headType&&v.id===ctx.id)?.revision,'REVISION_CONFLICT');
     for(const c of ctx.changes){const [col,id]=c.path.split('/');N(c.expectedRevision===x.r.expectedRevisions.find(v=>v.resourceType===col&&v.id===id)?.revision,'REVISION_CONFLICT');}
@@ -119,10 +120,7 @@ function f4MemberCommandRecovery_(){
    const data={'commandLedger':l,'commandReceipts':r,'memberAudit':audit,'commandLeases':x.h.schemaVersion==='member-command-lease-v13-g1'?f4MemberClaim_().finish(x.h,n):{...x.h,deadline:T(n)}};if(t)data.commandTombstones=t;if(outbox&&d.state==='COMPLETED')data.jobOutbox=outbox;if(saga?.terminal)data.memberOnboardingRuns=saga.run;
    const writes=Object.entries(data).map(([col,value])=>({path:col+'/'+key.operationId,data:value,kind:'set'}));
    // PERM-19: emit exactly one informative Presidency notice ONLY when a new active membership link is created.
-   if(d.state==='COMPLETED'&&f4MemberEnrollmentCommands_().is(x.r)&&x.r.payload.action==='COMPLETE'){
-    const pNotice=f4MemberNotifications_().planPresidencyNotice(get,x.r,ctx.changes);
-    if(pNotice&&!get('jobOutbox/'+pNotice.id))writes.push({path:'jobOutbox/'+pNotice.id,data:pNotice,kind:'set'});
-   }
+   if(d.state==='COMPLETED'&&pNotice&&!get('jobOutbox/'+pNotice.id))writes.push({path:'jobOutbox/'+pNotice.id,data:pNotice,kind:'set'});
    // Registration targets the Presidency mailbox. It is not a personal delivery to the applicant.
    if(data.jobOutbox?.kind==='MEMBERS_NOTIFICATION'&&outbox.event!=='ENROLLMENT_REGISTERED'){
     const delivery=f4MemberNotifications_().delivery(get,{personId:outbox.personId,operationId:key.operationId,event:outbox.event},n);
