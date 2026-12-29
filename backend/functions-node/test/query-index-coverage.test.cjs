@@ -218,6 +218,8 @@ function sampleFilterValue(collection, field) {
   if (field === 'idPessoa') return encode('PES-000001');
   if (field === 'holderId') return encode('PES-000001');
   if (field === 'effect') return encode('REGULAR_ENROLLMENT_VERIFIED');
+  if (field === 'areaScopeKey') return encode('ADMINISTRACAO');
+  if (field === 'action') return encode('GRANT_ISSUE');
   throw new Error(`NO_SAMPLE_FILTER_VALUE_FOR ${collection}.${field}`);
 }
 

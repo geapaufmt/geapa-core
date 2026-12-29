@@ -24,15 +24,38 @@ function f4AdvisoryTransition_(){
   const windowEndDateExclusive=shiftDays(windowStartDate,CONFIRMATION_WINDOW_DAYS);
   const windowEndsAtExclusive=C.civilStart(windowEndDateExclusive);
 
-  // Immediately revoke ALL delegations granted by the outgoing titular director.
+  // Immediately revoke ALL delegations granted by the outgoing titular director function
+  // AND any dependent subdelegations linked via sourceGrantId (PERM-15 / PERM-21).
+  // Under role accumulation, match grantorFunctionId strictly when present so
+  // delegations from another still-active function held by the same person are preserved.
   const rawDelegations=Array.isArray(input.delegations)?input.delegations:[];
+  const revokedIds=new Set();
+  for(const d of rawDelegations){
+   if(!d||d.active===false)continue;
+   const matches=C.id(d.grantorFunctionId)
+    ? d.grantorFunctionId===outgoing.functionId
+    : (d.grantedByPersonId===outgoing.personId||d.grantorPersonId===outgoing.personId);
+   if(matches&&C.id(d.id))revokedIds.add(d.id);
+  }
+  let added=true;
+  while(added){
+   added=false;
+   for(const d of rawDelegations){
+    if(!d||d.active===false||!C.id(d.id)||revokedIds.has(d.id))continue;
+    if(C.id(d.sourceGrantId)&&revokedIds.has(d.sourceGrantId)){
+     revokedIds.add(d.id);
+     added=true;
+    }
+   }
+  }
   const revokedDelegations=rawDelegations
-   .filter(d=>d&&d.grantedByPersonId===outgoing.personId&&d.active!==false)
+   .filter(d=>d&&d.active!==false&&revokedIds.has(d.id))
    .map(d=>({
     delegationId:d.id,
-    granteePersonId:d.granteePersonId,
-    scopeKey:d.scopeKey||null,
-    capability:d.capability||null,
+    granteePersonId:d.granteePersonId||d.idPessoa||null,
+    grantorFunctionId:d.grantorFunctionId||outgoing.functionId,
+    scopeKey:d.scopeKey||(Array.isArray(d.scopeKeys)?d.scopeKeys[0]:null)||null,
+    capability:d.capability||(Array.isArray(d.capabilities)?d.capabilities[0]:null)||null,
     previousState:'ACTIVE',
     nextState:'REVOKED_ON_TITULAR_EXIT',
     revokedAt:now,
@@ -174,8 +197,8 @@ function f4AdvisoryTransition_(){
     const nextG={...copy(g),revision:(g.revision||0)+1,active:false,revokedAt:now,revokedReason:'TITULAR_EXIT'};
     writes.push({path:gPath,expectedRevision:g.revision||0,data:nextG});
     revokedGrantIds.push(del.delegationId);
-    if(C.id(g.idPessoa))touchedSubjects.add(g.idPessoa);
-    else if(C.id(del.granteePersonId))touchedSubjects.add(del.granteePersonId);
+    const granteePid=C.id(g.granteePersonId)?g.granteePersonId:(C.id(g.idPessoa)?g.idPessoa:(C.id(del.granteePersonId)?del.granteePersonId:null));
+    if(granteePid)touchedSubjects.add(granteePid);
    }else if(p){
     const nextP={...copy(p),revision:(p.revision||0)+1,active:false,revokedAt:now,revokedReason:'TITULAR_EXIT'};
     writes.push({path:pPath,expectedRevision:p.revision||0,data:nextP});
@@ -203,5 +226,85 @@ function f4AdvisoryTransition_(){
   return {planningOnly:true,writes,revokedGrantIds,revokedPolicyIds,bumpedSubjectIds,authorityControlBumped};
  }
 
- return {CONFIRMATION_WINDOW_DAYS,planBoardChangeTransition,resolveAdvisorConfirmation,planDelegationRevocationWrites};
+ function collectCanonicalDependentGrants(get,grantorFunctionId){
+  N(typeof get==='function'&&C.id(grantorFunctionId),'COMMAND_PAYLOAD_INVALID');
+  const idx=get('memberExplicitGrantGrantorIndexes/'+grantorFunctionId);
+  const rootIds=Array.isArray(idx?.grantIds)?idx.grantIds:[];
+  const seen=new Set(),out=[];
+  const enqueue=(gid)=>{
+   if(!C.id(gid)||seen.has(gid))return;
+   seen.add(gid);
+   const g=get('memberExplicitGrants/'+gid);
+   if(g&&g.active!==false)out.push(g);
+   const children=get('memberExplicitGrantChildIndexes/'+gid);
+   if(Array.isArray(children?.grantIds)){
+    for(const cid of children.grantIds){
+     if(C.id(cid)&&!seen.has(cid)){
+      seen.add(cid);
+      const cg=get('memberExplicitGrants/'+cid);
+      if(cg&&cg.active!==false)out.push(cg);
+     }
+    }
+   }
+  };
+  for(const gid of rootIds)enqueue(gid);
+  return out;
+ }
+
+ function planBoardChangeTransitionCanonical(get,input){
+  N(typeof get==='function'&&input&&typeof input==='object'&&input.outgoingDirector&&C.id(input.outgoingDirector.functionId),'COMMAND_PAYLOAD_INVALID');
+  const canonicalDelegations=collectCanonicalDependentGrants(get,input.outgoingDirector.functionId);
+  // Canonical source takes absolute precedence over any caller-supplied delegation list.
+  const mergedDelegations=[...canonicalDelegations];
+  const seen=new Set(mergedDelegations.map(d=>d.id));
+  for(const d of (Array.isArray(input.delegations)?input.delegations:[])){
+   if(d&&C.id(d.id)&&!seen.has(d.id)){
+    const stored=get('memberExplicitGrants/'+d.id);
+    if(stored&&stored.active!==false){
+     mergedDelegations.push(stored);
+     seen.add(d.id);
+    }
+   }
+  }
+  return planBoardChangeTransition({...input,delegations:mergedDelegations});
+ }
+
+ // PERM-21: Record successor investiture during an active AWAITING_SUCCESSOR wait.
+ // Preserves the original running window without restarting on mere re-execution,
+ // and refuses to reactivate ended or expired advisory links.
+ function recordSuccessorInvestiture(windowRecord,successor,now){
+  N(windowRecord&&typeof windowRecord==='object'&&successor&&typeof successor==='object'&&Number.isSafeInteger(now),'COMMAND_PAYLOAD_INVALID');
+  N(C.id(successor.personId)&&C.id(successor.functionId)&&typeof successor.investitureDate==='string','COMMAND_PAYLOAD_INVALID');
+  C.civilStart(successor.investitureDate);
+  if(['ENDED_NOT_REACTIVATED','DECLINED_ENDED','EXPIRED_UNCONFIRMED'].includes(windowRecord.state)){
+   C.fail('TARGET_FUNCTION_EXPIRED');
+  }
+  if(windowRecord.endDateReal!==null)C.fail('TARGET_FUNCTION_EXPIRED');
+  if(windowRecord.endDatePlanned&&C.civilStart(C.nextDay(windowRecord.endDatePlanned))<=now)C.fail('TARGET_FUNCTION_EXPIRED');
+  if(now>=windowRecord.windowEndsAtExclusive)C.fail('ADVISORY_CONFIRMATION_EXPIRED');
+  // Idempotent re-execution for the same successor preserves the exact window without restarting it.
+  if(windowRecord.state==='CONFIRMATION_PENDING'&&windowRecord.successorDirectorPersonId===successor.personId){
+   return {...windowRecord};
+  }
+  N(windowRecord.state==='AWAITING_SUCCESSOR','PROCEDURE_STATE_INVALID');
+  return {
+   ...windowRecord,
+   state:'CONFIRMATION_PENDING',
+   successorAbsent:false,
+   successorDirectorPersonId:successor.personId,
+   successorDirectorFunctionId:successor.functionId,
+   successorInvestitureDate:successor.investitureDate,
+   requiresPresidentialInterventionOrSuccessor:false,
+   // Do NOT extend/restart an already-running deadline; keep the earlier bound (America/Cuiaba civil convention).
+   windowStartDate:windowRecord.windowStartDate,
+   windowEndDateExclusive:windowRecord.windowEndDateExclusive,
+   windowEndsAtExclusive:windowRecord.windowEndsAtExclusive,
+   activeDelegatedPermissions:[],
+   grantsNewPermissionsDuringWindow:false,
+   restoredPermissions:[],
+   reactivatesExpiredLink:false
+  };
+ }
+
+ return {CONFIRMATION_WINDOW_DAYS,planBoardChangeTransition,planBoardChangeTransitionCanonical,collectCanonicalDependentGrants,recordSuccessorInvestiture,resolveAdvisorConfirmation,planDelegationRevocationWrites};
 }

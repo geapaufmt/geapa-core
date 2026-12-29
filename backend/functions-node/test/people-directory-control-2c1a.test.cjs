@@ -474,8 +474,10 @@ test('2C.1-A: memberExplicitGrants v14 interface enforces assessor rules, no sub
   // Subdelegation forbidden
   a.throws(() => h.run('(x)=>f4MemberGrantDelegationInterface_().validateV14Contract(x.g)', { g: { ...baseGrant, subdelegable: true } }), /ADVISOR_SUBDELEGATION_FORBIDDEN/);
 
-  // Undecided capability rejected (no new grants!)
-  a.throws(() => h.run('(x)=>f4MemberGrantDelegationInterface_().validateV14Contract(x.g)', { g: { ...baseGrant, capabilities: ['PUBLIC_CONTENT_MANAGE'] } }), /CAPABILITY_NOT_DELEGABLE_YET/);
+  // Broad director publish capability (PUBLIC_CONTENT_MANAGE) is explicitly forbidden for advisors (PERM-01)
+  a.throws(() => h.run('(x)=>f4MemberGrantDelegationInterface_().validateV14Contract(x.g)', { g: { ...baseGrant, capabilities: ['PUBLIC_CONTENT_MANAGE'] } }), /M13_AUTHZ_DENIED/);
+  // Unknown non-listed capability rejected by closed allowlist
+  a.throws(() => h.run('(x)=>f4MemberGrantDelegationInterface_().validateV14Contract(x.g)', { g: { ...baseGrant, capabilities: ['UNLISTED_FUTURE_CAP'] } }), /CAPABILITY_NOT_DELEGABLE_YET/);
 
   // Reserved / delegation-admin capability rejected
   a.throws(() => h.run('(x)=>f4MemberGrantDelegationInterface_().validateV14Contract(x.g)', { g: { ...baseGrant, capabilities: ['PEOPLE_CADASTRAL_READ'] } }), /M13_AUTHZ_DENIED/);
