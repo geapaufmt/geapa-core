@@ -46,17 +46,6 @@ function f4MemberNotifications_(){
  function presidencyNoticeReadId(noticeId,personId){
   return C.hash({kind:'INSTITUTIONAL_ENROLLMENT_NOTICE_READ',noticeId,personId}).slice(0,32);
  }
- function formatCivilDateBr(iso){
-  return typeof iso==='string'&&/^(\d{4})-(\d{2})-(\d{2})$/.test(iso)?iso.slice(8,10)+'/'+iso.slice(5,7)+'/'+iso.slice(0,4):String(iso||'');
- }
- function safeNoticeMemberLabel(get,personId,changes){
-  const fromChange=(changes||[]).find(c=>c.path==='memberIdentities/'+personId&&c.data)?.data;
-  const idDoc=fromChange||get('memberIdentities/'+personId);
-  const rawLabel=typeof f4MemberNames_==='function'&&idDoc?.displayName?f4MemberNames_().everydayLabel(get,personId,idDoc.displayName):(idDoc?.displayName||'Novo membro');
-  const label=String(rawLabel||'Novo membro').replace(/\s+/g,' ').trim().slice(0,80)||'Novo membro';
-  const code=typeof idDoc?.institutionalCode==='string'&&/^GEAPA-\d{6}$/.test(idDoc.institutionalCode)?idDoc.institutionalCode:null;
-  return {label,code};
- }
  function validateNoticeIndex(raw){
   if(!raw)return {schemaVersion:'institutional-enrollment-notice-index-v1',id:'active',revision:0,noticeIds:[],updatedAt:0};
   N(raw.schemaVersion==='institutional-enrollment-notice-index-v1'&&raw.id==='active'&&C.rev(raw.revision)&&Array.isArray(raw.noticeIds)&&raw.noticeIds.length<=50&&raw.noticeIds.every(C.op),'SCHEMA_INVALID');
@@ -69,10 +58,6 @@ function f4MemberNotifications_(){
   if(existing){
    return {noticeId,replay:true,notice:existing,writes:[]};
   }
-  const {label,code}=safeNoticeMemberLabel(get,personId,changes);
-  const categoryLabel=linkData?.type==='MEMBRO_EFETIVO'?'Membro Efetivo':'Membro Ingressante';
-  const dateBr=formatCivilDateBr(linkData?.startDate||'');
-  const body=(label+(code?' ('+code+')':'')+' · '+categoryLabel+(dateBr?' · vínculo ativo desde '+dateBr:'')+'. Aviso informativo.').slice(0,300);
   const notice={
    schemaVersion:'institutional-enrollment-notice-v1',
    id:noticeId,
@@ -82,7 +67,7 @@ function f4MemberNotifications_(){
    sourceOperationId,
    event:'ENROLLMENT_ACTIVATED_PRESIDENCY',
    title:'Novo membro integrado ao GEAPA',
-   body,
+   body:'Um novo membro concluiu o ingresso no grupo. Consulte o Diretório de Pessoas para mais informações.',
    targetRoute:'admin-membros',
    createdAt:now,
    active:true
