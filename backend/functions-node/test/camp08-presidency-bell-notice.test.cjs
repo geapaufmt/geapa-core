@@ -49,7 +49,7 @@ function createInMemoryEnv(initialDocs = {}) {
       return JSON.stringify(matches);
     }
     if (x.kind === 'pilotConfig') {
-      return JSON.stringify({ root: '', shared: true, executor: 'EMULATOR', settings: { commands: [], policyIds: [], jobs: [] } });
+      return JSON.stringify({ root: '', shared: true, executor: 'EMULATOR', settings: { commands: [], policyIds: ['SELF_SYN'], jobs: [] } });
     }
     throw Error('UNEXPECTED_IO_' + x.kind);
   };
@@ -67,14 +67,13 @@ function seedPerson(docs, { uid, personId, displayName, code, roleKey, scopeKey,
     const roleId = 'ROLE_' + roleKey;
     const fnId = 'FN_' + personId + '_' + roleKey;
     docs['memberRoleCatalog/' + roleId] = {
-      schemaVersion: 'm1-memberRoleCatalog-v2',
+      schemaVersion: 'm1-memberRoleCatalog-v1',
       id: roleId,
       revision: 1,
       origin: 'SYN',
       roleKey,
       group: roleKey.startsWith('ASSESSOR') ? 'ASSESSORIA' : 'DIRETORIA',
-      active: true,
-      name: roleKey
+      active: true
     };
     docs['memberFunctions/' + fnId] = {
       schemaVersion: 'm1-memberFunctions-v2',
@@ -89,8 +88,7 @@ function seedPerson(docs, { uid, personId, displayName, code, roleKey, scopeKey,
       idTermo: 'TERM_2026',
       startDate,
       endDatePlanned,
-      endDateReal: null,
-      cancelled: false
+      endDateReal: null
     };
     fnPaths.push('memberFunctions/' + fnId);
   }
@@ -136,16 +134,6 @@ function seedPerson(docs, { uid, personId, displayName, code, roleKey, scopeKey,
     revision: 1,
     paths
   };
-  docs['memberCurrentStates/' + personId] = {
-    schemaVersion: 'm1-memberCurrentStates-v1',
-    id: personId,
-    idPessoa: personId,
-    revision: 1,
-    personRevision: 1,
-    state: 'MEMBRO_EFETIVO',
-    blocked: false,
-    activeLinkId: linkId
-  };
   docs['memberAuthBindings/' + uid] = {
     schemaVersion: 'binding-v1',
     id: uid,
@@ -160,6 +148,31 @@ function seedPerson(docs, { uid, personId, displayName, code, roleKey, scopeKey,
     createdAt: now,
     updatedAt: now,
     domainVersion: 'm11'
+  };
+  docs['portalUsers/' + uid] = {
+    schemaVersion: 'portal-binding-v11',
+    uid,
+    idPessoa: personId,
+    active: true,
+    bindingVersion: 1,
+    sourceRevision: 1,
+    policyVersion: 1,
+    technicalAccount: false
+  };
+  docs['memberCurrentStates/' + personId] = {
+    schemaVersion: 'member-state-v1',
+    idPessoa: personId,
+    state: 'MEMBRO_EFETIVO',
+    blocked: false,
+    stale: false,
+    sourceRevision: 1,
+    accessEpoch: 1,
+    policyVersion: 1,
+    asOf: Timestamp.fromMillis(now),
+    startsAt: Timestamp.fromMillis(Date.parse('2026-01-01T04:00:00Z')),
+    validUntil: Timestamp.fromMillis(Date.parse('2028-01-01T04:00:00Z')),
+    egressEndsAtExclusive: null,
+    technicalAccount: false
   };
   docs['memberAuthzSubjects/' + personId] = {
     schemaVersion: 'member-authz-subject-v13',
@@ -177,13 +190,40 @@ function makeBaseDocs(now) {
   const docs = {
     'memberAuthorityControl/MEMBERS': {
       schemaVersion: 'member-authority-control-v13',
-      domain: 'MEMBERS',
+      id: 'MEMBERS',
       mode: 'CANONICAL',
       activeWriterVersion: 'M13',
       revision: 1,
       epoch: 1,
+      policyEpoch: 1,
       readAuthzEpoch: 1,
-      updatedAt: Timestamp.fromMillis(now)
+      approvalRef: 'APV_SYN',
+      updatedAt: Timestamp.fromMillis(now),
+      nullableFunctionApprovals: {},
+      selfReadPolicy: {
+        policyId: 'SELF_SYN',
+        policyRevision: 1,
+        capability: 'MEMBERS_SELF_READ',
+        eligibleStates: ['MEMBRO_EFETIVO', 'MEMBRO_INGRESSANTE', 'EGRESSO'],
+        fieldMasks: { MEMBERS_SELF_READ: ['idPessoa', 'displayLabel', 'state', 'egressEndsAtExclusive'] },
+        issuedAt: Timestamp.fromMillis(now - DAY),
+        expiresAt: Timestamp.fromMillis(now + 30 * DAY)
+      }
+    },
+    'memberAuthzPolicies/SELF_SYN': {
+      schemaVersion: 'member-authz-policy-v13',
+      id: 'SELF_SYN',
+      revision: 1,
+      active: true,
+      origin: 'F4_M621_INSTITUTIONAL',
+      approvalRef: 'APV_SYN',
+      issuedAt: Timestamp.fromMillis(now - DAY),
+      expiresAt: Timestamp.fromMillis(now + 30 * DAY),
+      proofKind: 'SELF',
+      capabilities: ['MEMBERS_SELF_READ'],
+      actorSelector: { kind: 'SELF' },
+      targets: { ownPerson: true, allowedTargetScopes: [], allowedBoards: [], allowedRoles: [], allowedPersons: [], allowedResources: [], commandScopes: ['OWN_MEMBER_RESOURCES'] },
+      fieldMasks: { MEMBERS_SELF_READ: ['idPessoa', 'displayLabel', 'state', 'egressEndsAtExclusive'] }
     },
     ['memberGovernanceBoards/' + boardId]: {
       schemaVersion: 'm1-memberGovernanceBoards-v1',
@@ -199,7 +239,17 @@ function makeBaseDocs(now) {
       id: 'TERM_2026',
       revision: 1,
       origin: 'SYN',
-      name: '2026',
+      name: 'Termo 2026',
+      startDate: '2026-01-01',
+      endDate: '2027-12-31'
+    },
+    'memberGovernanceBoardTerms/BT_2026': {
+      schemaVersion: 'm1-memberGovernanceBoardTerms-v1',
+      id: 'BT_2026',
+      revision: 1,
+      origin: 'SYN',
+      idDiretoria: boardId,
+      idTermo: 'TERM_2026',
       startDate: '2026-01-01',
       endDate: '2027-12-31'
     },
@@ -208,7 +258,7 @@ function makeBaseDocs(now) {
       id: boardId,
       kind: 'BOARD',
       revision: 1,
-      paths: ['memberGovernanceBoards/' + boardId]
+      paths: ['memberGovernanceBoards/' + boardId, 'memberGovernanceBoardTerms/BT_2026']
     }
   };
   seedPerson(docs, { uid: 'UID_PRES', personId: 'PES_PRES', displayName: 'Ana Presidente', code: 'GEAPA-000001', roleKey: 'PRESIDENTE', scopeKey: 'PRESIDENCIA', boardId, now });
@@ -445,6 +495,7 @@ test('Presidency bell notice: formal Vice-President substitution resolves recipi
   a.equal(viceView.items[0].id, realNoticeId);
 
   // MARK_ALL_READ marks institutional notice read even with empty personal inbox
+  const viceMarkStart = env.writes.length;
   const markAllRes = env.run('(x)=>f4MemberNotifications_().mark(nodeTx,x.identity,x.params,x.now,nodeConfig)', {
     identity: { uid: 'UID_VICE', expiresAt: now + 60000 },
     params: { action: 'MARK_ALL_READ', expectedRevision: 0 },
@@ -452,6 +503,12 @@ test('Presidency bell notice: formal Vice-President substitution resolves recipi
   });
   a.equal(markAllRes.unreadCount, 0);
   a.equal(markAllRes.items[0].read, true);
+  const viceMarkWrites = env.writes.slice(viceMarkStart).map((w) => ({ path: w.path, mode: 'set', data: w.data }));
+  const viceCache = new Map([
+    ['memberAuthBindings/UID_VICE', { encoded: encode(env.docs['memberAuthBindings/UID_VICE']) }],
+    ['institutionalEnrollmentNotices/' + realNoticeId, { encoded: encode(env.docs['institutionalEnrollmentNotices/' + realNoticeId]) }]
+  ]);
+  a.doesNotThrow(() => validateWrites({ writes: viceMarkWrites, cache: viceCache }, { route: '/meu-vinculo/notificacoes/leitura', params: { action: 'MARK_ALL_READ', expectedRevision: 0 } }, 'UID_VICE'));
 
   // Expired substitution stops showing notice to Vice-President
   env.docs['institutionalPresidentialSubstitutions/current'].endsAt = now - 1;
@@ -544,12 +601,12 @@ test('Candidate write-isolation: MemberStore allows ONLY server-derived minimal 
       personIds: [personId],
       approvalRefs: []
     },
-    'memberEnrollments/' + enrollmentId: {
+    ['memberEnrollments/' + enrollmentId]: {
       personId,
       approval: null
     }
   };
-  const store = new MemberStore({}, { uid: 'UID_CAND', expiresAt: now + 60000 });
+  const store = new MemberStore({ projectId: 'demo-geapa-functions-local' }, { uid: 'UID_CAND', expiresAt: now + 60000 });
   store.control = { scopeIds: ['SC_1'], actorUids: ['UID_ADMIN'] };
   store.candidate = true;
   store.preparation = false;
@@ -557,6 +614,7 @@ test('Candidate write-isolation: MemberStore allows ONLY server-derived minimal 
   store.personId = personId;
   store.prepared = makeEnrollmentRequest('COMPLETE', enrollmentId, personId, opId);
   store.hostRead = (p) => mockDocs[p];
+  store.inEnrollmentScope = () => true;
 
   // 1. Cross-user write to President's personal inbox MUST be denied
   a.throws(() => {
@@ -656,4 +714,69 @@ test('Candidate write-isolation: MemberStore allows ONLY server-derived minimal 
       ]
     });
   }, /PILOT_WRITE_DENIED/);
+});
+
+test('Presidency bell notice: fails safe on missing President/presidencyEmail/disabled notifications; corrupted index throws inside isolated planner', () => {
+  const now = Date.parse('2026-12-29T18:00:00Z');
+  const enrollmentId = '9'.repeat(32);
+  const personId = 'P_' + enrollmentId;
+  const opId = '8'.repeat(32);
+  const docs = {
+    ['memberIdentities/' + personId]: {
+      schemaVersion: 'm1-memberIdentities-v1',
+      id: personId,
+      revision: 1,
+      origin: 'M13_COMMAND',
+      idPessoa: personId,
+      displayName: 'Sem Presidente Sintético',
+      technicalAccount: false,
+      active: true
+    }
+  };
+  const env = createInMemoryEnv(docs);
+  const req = makeEnrollmentRequest('COMPLETE', enrollmentId, personId, opId);
+  const linkWrite = {
+    path: 'memberLinks/V_' + enrollmentId,
+    expectedRevision: 0,
+    data: {
+      schemaVersion: 'm1-memberLinks-v1',
+      id: 'V_' + enrollmentId,
+      idPessoa: personId,
+      revision: 1,
+      origin: 'M13_COMMAND',
+      type: 'MEMBRO_INGRESSANTE',
+      startDate: '2026-12-29',
+      endDate: null,
+      exitDate: null
+    }
+  };
+  // Even with ZERO notifications policy, ZERO presidencyEmail, and ZERO President in DB, planning succeeds cleanly.
+  const planned = env.run('(x)=>f4MemberNotifications_().planInstitutionalPresidencyNotice(p=>nodeTx.get(p).data(),x.req,x.changes,x.now)', {
+    req,
+    changes: [linkWrite],
+    now
+  });
+  a.equal(planned.replay, false);
+  a.equal(planned.writes.length, 2);
+
+  // Corrupted index throws SCHEMA_INVALID (which coordinator 73_member_command_coordinator.gs catches cleanly).
+  env.docs['institutionalEnrollmentNoticeIndex/active'] = { schemaVersion: 'broken', id: 'active', revision: 'bad', noticeIds: 'nope' };
+  a.throws(
+    () => env.run('(x)=>f4MemberNotifications_().planInstitutionalPresidencyNotice(p=>nodeTx.get(p).data(),x.req,x.changes,x.now)', {
+      req,
+      changes: [linkWrite],
+      now
+    }),
+    /SCHEMA_INVALID/
+  );
+  // And reading with corrupted index returns [] without breaking the notification bell!
+  const { docs: baseDocs } = makeBaseDocs(now);
+  baseDocs['institutionalEnrollmentNoticeIndex/active'] = { schemaVersion: 'broken', id: 'active', revision: 'bad', noticeIds: 'nope' };
+  const readEnv = createInMemoryEnv(baseDocs);
+  const presView = readEnv.run('(x)=>f4MemberNotifications_().readAuthorized(p=>nodeTx.get(p).data(),x.identity,x.now,nodeConfig)', {
+    identity: { uid: 'UID_PRES', expiresAt: now + 60000 },
+    now
+  });
+  a.equal(presView.totalCount, 0);
+  a.equal(presView.unreadCount, 0);
 });
