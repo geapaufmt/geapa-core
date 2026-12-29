@@ -521,7 +521,31 @@ test(
         a.equal((await advAdm2Portal.execute(pCanc.request)).status, 'CANCELLED');
       });
 
-      await t.test('C6 PERM-18: self-binding blocked, ordinary binding allowed, and own-director binding requires second executor + Presidential co-sign', async () => {
+      await t.test('C6 PERM-18: absent policy fails closed, self-binding blocked, ordinary binding allowed, and own-director binding requires second executor + Presidential co-sign', async () => {
+        // 1. Without policyIds on institutionalAdminRoleEnabled -> fail closed (ACCESS_REVOKED)
+        await a.rejects(() => bindingAdmin({
+          db, auth, appCheck, token: 'CF_ADMIN', appCheckToken: 'synthetic', origin,
+          body: { action: 'memberBindingContext', request: { personId: 'PES_TARGET_UNBOUND' } }
+        }), /ACCESS_REVOKED/);
+
+        // 2. Seed valid ROLE policy restricted strictly to ACCOUNT_BINDING
+        await ref('memberAuthzPolicies/P_BIND_ADMIN').set({
+          ...p, id: 'P_BIND_ADMIN', active: true, proofKind: 'ROLE',
+          capabilities: ['MEMBERS_BINDING_MANAGE'],
+          actorSelector: { kind: 'ROLE', roleKey: 'DIRETOR_ADMINISTRATIVO', group: 'DIRETORIA', actorScope: 'ADMINISTRACAO' },
+          targets: {
+            ownPerson: false,
+            allowedTargetScopes: ['ADMINISTRACAO'],
+            allowedBoards: [],
+            allowedRoles: [],
+            allowedPersons: ['PES-000001', 'PES_TARGET_UNBOUND'],
+            allowedResources: ['memberIdentities/PES-000001', 'memberIdentities/PES_TARGET_UNBOUND'],
+            commandScopes: ['ACCOUNT_BINDING']
+          },
+          fieldMasks: { MEMBERS_BINDING_MANAGE: [] }
+        });
+        await ref('memberBindingAdminControl/current').update({ policyIds: ['P_BIND_ADMIN'], revision: 2 });
+
         await a.rejects(() => bindingAdmin({
           db, auth, appCheck, token: 'CF_ADMIN', appCheckToken: 'synthetic', origin,
           body: { action: 'memberBindingContext', request: { personId: 'PES-000001' } }
@@ -533,14 +557,14 @@ test(
         a.equal(otherRes.result.canManage, true);
 
         // Adjusting the Admin Director's OWN account (PES-000001) by another Admin Director (CF_ADMIN_2):
-        // 1. Blocked WITHOUT Presidential co-sign -> PRESIDENT_REQUIRED
+        // 3. Blocked WITHOUT Presidential co-sign -> PRESIDENT_REQUIRED
         await ref('memberBindingPresidentialCoSigns/PES-000001').delete().catch(() => {});
         await a.rejects(() => bindingAdmin({
           db, auth, appCheck, token: 'CF_ADMIN_2', appCheckToken: 'synthetic', origin,
           body: { action: 'memberBindingContext', request: { personId: 'PES-000001' } }
         }), /PRESIDENT_REQUIRED/);
 
-        // 2. Permitted WITH valid active Presidential co-sign (while CF_ADMIN self-edit remains forbidden!)
+        // 4. Permitted WITH valid active Presidential co-sign (while CF_ADMIN self-edit remains forbidden!)
         await ref('memberBindingPresidentialCoSigns/PES-000001').set({
           active: true, presidentialPersonId: 'PES_PRES', expiresAt: Timestamp.fromMillis(now + 86400000)
         });
