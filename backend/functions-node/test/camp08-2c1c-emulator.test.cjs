@@ -758,6 +758,48 @@ test('CAMP-08 2C.1-C emulator suite', { skip: process.env.GEAPA_CAMP08_2C1C_EMUL
       a.equal(auditRow.requiresSeparation, true);
       a.deepEqual(auditRow.operations, ['ACT.THEME_REGULARIZE_ADMIN']);
     });
+
+    await t.test('Codex regression: singleUse editorial grant consumed atomically & TIMELINE_APPROVE_DRAFT rejected', async () => {
+      const issued = await permCall('CF_ADMIN', 'Execute', await permPrepare('CF_ADMIN', {
+        action: 'GRANT_ISSUE', grantId: 'GR_ED_SINGLE', grantKind: 'ADVISOR_DELEGATION',
+        approvalRef: 'APV_ED_SINGLE', boardId: 'DIR-001',
+        granteePersonId: 'PES_ADV_COM', granteeFunctionId: 'FN_ADV_COM',
+        scopeKeys: ['COMUNICACAO'], targetAreaScopeKey: 'COMUNICACAO',
+        capabilities: ['PUBLIC_CONTENT_DRAFT_EDIT'], subdelegable: false, singleUse: true,
+        grantScopeMode: 'DOCUMENT',
+        targets: { allowedResources: ['canonicalEditorial/home'], allowedPersons: [], allowedBoards: ['DIR-001'], targetScopeKeys: ['COMUNICACAO'] },
+        allowedActions: ['SAVE_DRAFT'], fieldMasks: { PUBLIC_CONTENT_DRAFT_EDIT: ['pages'] },
+        expiresAt: now + 86400000 * 7
+      }));
+      a.equal(issued.result.grantId, 'GR_ED_SINGLE');
+
+      const draftContent = (text) => ({
+        title: 'Início Single Use', subtitle: 'Subtítulo sintético',
+        sections: [{ id: 'sec_1', type: 'TEXT', title: 'Seção', subtitle: '', text, imageUrl: '', buttonText: '', buttonUrl: '', order: 1, published: true }]
+      });
+      const homeBefore = (await ref('canonicalEditorial/home').get()).data();
+      const op1Prep = await edPrepare('CF_ADV_COM', { action: 'PAGE_SAVE_DRAFT', pageId: 'home', expectedRevision: homeBefore.revision, content: draftContent('Primeira gravacao singleUse') });
+      const op1Exec = await edCall('CF_ADV_COM', 'Execute', op1Prep);
+      a.equal(op1Exec.result.state, 'COMPLETED');
+
+      const grantAfter = (await ref('memberExplicitGrants/GR_ED_SINGLE').get()).data();
+      a.equal(grantAfter.revision, 2);
+      a.ok(grantAfter.singleUseConsumedAt !== null);
+      a.equal(grantAfter.singleUseOperationId, op1Prep.operationId);
+
+      // Second distinct save MUST be rejected because the single-use grant was atomically consumed
+      const homeAfter = (await ref('canonicalEditorial/home').get()).data();
+      await a.rejects(
+        () => edPrepare('CF_ADV_COM', { action: 'PAGE_SAVE_DRAFT', pageId: 'home', expectedRevision: homeAfter.revision, content: draftContent('Segunda gravacao proibida') }),
+        /GRANT_SINGLE_USE_CONSUMED/
+      );
+
+      // TIMELINE_APPROVE_DRAFT MUST be rejected with COMMAND_PAYLOAD_INVALID (never fall through to unpublish)
+      await a.rejects(
+        () => edPrepare('CF_ADMIN', { action: 'TIMELINE_APPROVE_DRAFT', itemId: 'tl_syn', expectedRevision: 1 }),
+        /COMMAND_PAYLOAD_INVALID/
+      );
+    });
   } finally {
     await db.terminate();
   }

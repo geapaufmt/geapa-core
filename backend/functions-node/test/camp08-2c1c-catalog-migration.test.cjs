@@ -33,6 +33,7 @@ function makeHarness(mutator) {
       else docs[x.path] = decode(x.data);
       return 'null';
     }
+    if (x.kind === 'query') return '[]';
     return 'null';
   };
   const domain = createDomain(io);
@@ -184,4 +185,93 @@ test('2C.1-C: PERM-01..PERM-22 matrix complete, legacy audit flags ASSESSOR_COMU
   a.deepEqual(pkg.diffs[1].removesForbidden3.sort(), ['academicReference', 'rga']);
   a.equal(pkg.diffs[0].valuesInspected, false);
   a.equal(pkg.diffs[0].cpfMaskedOnly, true);
+});
+
+test('2C.1-C PERM-18: institutionalAdminRoleEnabled returns real ROLE auth request for prepare(), fails closed without policyIds, blocks self-binding and requires Presidency co-sign for director target', () => {
+  const testNow = Date.now();
+  const h = makeHarness((docs) => {
+    docs['memberRoleCatalog/CARGO-001'].roleKey = 'DIRETOR_ADMINISTRATIVO';
+    docs['memberFunctions/VIG-001'].scopeKey = 'ADMINISTRACAO';
+    docs['memberBindingAdminControl/current'] = {
+      schemaVersion: 'member-binding-admin-control-v1',
+      enabled: true,
+      projectId: 'geapa-convergencia-dev',
+      revision: 1,
+      grantIds: [],
+      institutionalAdminRoleEnabled: true,
+      policyIds: ['BIND_ROLE_POL']
+    };
+    docs['memberAuthzPolicies/BIND_ROLE_POL'] = {
+      schemaVersion: 'member-authz-policy-v13',
+      id: 'BIND_ROLE_POL',
+      revision: 1,
+      active: true,
+      origin: 'F4_M621_INSTITUTIONAL',
+      approvalRef: 'SYN_BIND_ROLE',
+      issuedAt: Timestamp.fromMillis(testNow - 60000),
+      expiresAt: Timestamp.fromMillis(testNow + 3600000),
+      proofKind: 'ROLE',
+      capabilities: ['MEMBERS_BINDING_MANAGE'],
+      actorSelector: { kind: 'ROLE', roleKey: 'DIRETOR_ADMINISTRATIVO', group: 'DIRETORIA', actorScope: 'ADMINISTRACAO' },
+      targets: {
+        ownPerson: false,
+        allowedTargetScopes: ['ADMINISTRACAO'],
+        allowedBoards: [],
+        allowedRoles: [],
+        allowedPersons: ['PES-000002'],
+        allowedResources: [],
+        commandScopes: ['ACCOUNT_BINDING']
+      },
+      fieldMasks: { MEMBERS_BINDING_MANAGE: [] }
+    };
+  });
+
+  const op = 'a'.repeat(32);
+  h.docs['memberBindingVerifications/' + op] = {
+    schemaVersion: 'member-binding-verification-v1',
+    operationId: op,
+    ownerUid: 'CF_ADMIN',
+    projectId: 'geapa-convergencia-dev',
+    personId: 'PES-000002',
+    personRevision: h.docs['memberAggregateHeads/PES-000002'].revision,
+    account: { uid: 'SYN_TARGET_UID', email: 'target@example.invalid', emailVerified: true, provider: 'google.com' },
+    evidence: { kind: 'RGA', identifierId: 'I_SYN', identifierRevision: 1, reference: 'REF_SYN', confirmedBy: 'CF_ADMIN' },
+    createdAt: Timestamp.fromMillis(testNow - 1000),
+    expiresAt: Timestamp.fromMillis(testNow + 300000)
+  };
+  const res = h.run('(x)=>f4MemberBindingAdmin_({config:nodeConfig,identity:{uid:"CF_ADMIN",expiresAt:x.now+600000},clock:()=>x.now}).access(nodeRead,"PES-000002",x.op,"SYN_TARGET_UID")', { now: testNow, op });
+  a.ok(res.q !== null, 'Institutional binding must return a real auth request, never null');
+  a.equal(res.q.kind, 'ROLE');
+  a.equal(res.q.sourceId, 'BIND_ROLE_POL');
+  a.equal(res.q.capability, 'MEMBERS_BINDING_MANAGE');
+  a.equal(res.institutionalRole, true);
+  a.equal(res.executorRoleKey, 'DIRETOR_ADMINISTRATIVO');
+
+  // Verify prepare() succeeds with the returned ROLE auth request (does not throw reading q.admissionExpiresAt)
+  const prepared = h.run('(x)=>f4MemberBindingAdmin_({config:nodeConfig,identity:{uid:"CF_ADMIN",expiresAt:x.now+600000},clock:()=>x.now}).prepare(nodeTx,{operationId:x.op,personId:"PES-000002",confirmed:true})', { now: testNow, op });
+  a.equal(prepared.commandType, 'members.binding.associate');
+  a.equal(h.docs['devProtectedInputs/' + op].authRequests[0].kind, 'ROLE');
+
+  // Self-binding forbidden
+  a.throws(
+    () => h.run('(x)=>f4MemberBindingAdmin_({config:nodeConfig,identity:{uid:"CF_ADMIN",expiresAt:x.now+600000},clock:()=>x.now}).access(nodeRead,"PES-000001",x.op,"SYN_SELF_UID")', { now: testNow, op }),
+    /SELF_GRANT_FORBIDDEN/
+  );
+
+  // Target DIRETOR_ADMINISTRATIVO without Presidential co-sign fails closed
+  h.docs['memberRoleCatalog/C_DIR_2'] = { schemaVersion: 'm1-memberRoleCatalog-v1', id: 'C_DIR_2', revision: 1, origin: 'FIX', roleKey: 'DIRETOR_ADMINISTRATIVO', group: 'DIRETORIA', active: true };
+  h.docs['memberFunctions/FN_DIR_2'] = { ...h.docs['memberFunctions/VIG-001'], id: 'FN_DIR_2', idPessoa: 'PES-000002', idVinculo: 'VINC-002', idCargo: 'C_DIR_2', cancelled: false, endDateReal: null };
+  h.docs['memberAggregateHeads/PES-000002'] = { ...h.docs['memberAggregateHeads/PES-000002'], paths: [...h.docs['memberAggregateHeads/PES-000002'].paths, 'memberFunctions/FN_DIR_2'] };
+  a.throws(
+    () => h.run('(x)=>f4MemberBindingAdmin_({config:nodeConfig,identity:{uid:"CF_ADMIN",expiresAt:x.now+600000},clock:()=>x.now}).access(nodeRead,"PES-000002",x.op,"SYN_TARGET_UID")', { now: testNow, op }),
+    /PRESIDENT_REQUIRED/
+  );
+
+  // Missing matching ROLE policy fails closed (ACCESS_REVOKED), never returning q: null
+  h.docs['memberBindingAdminControl/current'] = { ...h.docs['memberBindingAdminControl/current'], policyIds: [] };
+  h.docs['memberAggregateHeads/PES-000002'].paths = h.docs['memberAggregateHeads/PES-000002'].paths.filter((p) => p !== 'memberFunctions/FN_DIR_2');
+  a.throws(
+    () => h.run('(x)=>f4MemberBindingAdmin_({config:nodeConfig,identity:{uid:"CF_ADMIN",expiresAt:x.now+600000},clock:()=>x.now}).access(nodeRead,"PES-000002",x.op,"SYN_TARGET_UID")', { now: testNow, op }),
+    /ACCESS_REVOKED/
+  );
 });
