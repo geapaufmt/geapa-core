@@ -211,9 +211,9 @@ function makeFixture(now) {
     }
   };
   seedActor(docs, { uid: 'UID_DIR_COM', personId: 'PES_DIR_COM', displayName: 'Diretor Comunicação', roleId: 'C_DIR_COM', roleKey: 'DIRETOR_COMUNICACAO', group: 'DIRETORIA', scopeKey: 'COMUNICACAO', boardId, now });
-  seedActor(docs, { uid: 'UID_ADV_COM', personId: 'PES_ADV_COM', displayName: 'Assessor Comunicação', roleId: 'C_ADV_COM', roleKey: 'ASSESSOR_COMUNICACAO', group: 'ASSESSORIA', scopeKey: 'COMUNICACAO', boardId, now, extraFn: { responsibleFunctionId: 'FN_PES_DIR_COM' } });
+  seedActor(docs, { uid: 'UID_ADV_COM', personId: 'PES_ADV_COM', displayName: 'Assessor Comunicação', roleId: 'C_ADV_COM', roleKey: 'ASSESSOR_COMUNICACAO', group: 'ASSESSORIA', scopeKey: 'COMUNICACAO', boardId, now });
   seedActor(docs, { uid: 'UID_OUTSIDER', personId: 'PES_OUTSIDER', displayName: 'Diretor Externo', roleId: 'C_DIR_EXT', roleKey: 'DIRETOR_EXTENSAO', group: 'DIRETORIA', scopeKey: 'EXTENSAO', boardId, now });
-  seedActor(docs, { uid: 'UID_OUT_TARGET', personId: 'PES_OUT_TARGET', displayName: 'Assessor Fora Escopo', roleId: 'C_ADV_COM2', roleKey: 'ASSESSOR_COMUNICACAO', group: 'ASSESSORIA', scopeKey: 'COMUNICACAO', boardId, now, extraFn: { responsibleFunctionId: 'FN_PES_DIR_COM' } });
+  seedActor(docs, { uid: 'UID_OUT_TARGET', personId: 'PES_OUT_TARGET', displayName: 'Assessor Fora Escopo', roleId: 'C_ADV_COM2', roleKey: 'ASSESSOR_COMUNICACAO', group: 'ASSESSORIA', scopeKey: 'COMUNICACAO', boardId, now });
 
   docs['memberPermissionsControl/current'] = {
     schemaVersion: 'member-permissions-control-v1',
@@ -366,7 +366,7 @@ test('CAMP-08 Block 3: PermissionsStore.guard enforces pilotScope actorUids and 
   const now = Date.now();
   const { docs } = makeFixture(now);
   const makeStore = (uid, action) => {
-    const s = new PermissionsStore({ projectId: PROJECT }, { uid, expiresAt: now + 60000 });
+    const s = new PermissionsStore({ projectId: 'demo-geapa-functions-local' }, { uid, expiresAt: now + 60000 });
     s.action = action;
     s.hostRead = (p) => docs[p];
     return s;
