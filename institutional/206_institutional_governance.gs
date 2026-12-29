@@ -166,7 +166,7 @@ function f4InstitutionalGovernance_(){
   if((!r.input.action||r.input.action==='NORM_FILES_SAVE')&&p.attachments.length)record.attachments=f4InstitutionalDocumentFiles_().materialize(p.attachments,o,id,record.revision,auth.actor.actor.h.id);
   if(record.kind==='BOARD_PROCEDURE'&&c.boardProcedures?.pdfStorage===true&&['APPROVED','REJECTED','INSUFFICIENT_MANIFESTATIONS','CANCELLED','SUSPENDED_COMPOSITION','RECORDED'].includes(record.procedure.state)){
    N(typeof o.renderProcedureDocument==='function','CONFIG_CAPABILITY_DISABLED');
-   const d=o.renderProcedureDocument(record);N(['GEAPA_BOARD_PROCEDURE_PDF_1','GEAPA_BOARD_PROCEDURE_PDF_2','GEAPA_BOARD_PROCEDURE_PDF_3'].includes(d.renderer)&&hex(d.sourceHash)&&hex(d.sha256)&&Number.isSafeInteger(d.size)&&d.size>0&&d.size<=4194304&&d.storage==='PRIVATE_STORAGE','SCHEMA_INVALID');
+   const d=o.renderProcedureDocument(record);N(['GEAPA_BOARD_PROCEDURE_PDF_1','GEAPA_BOARD_PROCEDURE_PDF_2','GEAPA_BOARD_PROCEDURE_PDF_3','GEAPA_BOARD_PROCEDURE_PDF_4'].includes(d.renderer)&&hex(d.sourceHash)&&hex(d.sha256)&&Number.isSafeInteger(d.size)&&d.size>0&&d.size<=4194304&&d.storage==='PRIVATE_STORAGE','SCHEMA_INVALID');
    record.procedure.documentHistory=[...(p.old?.procedure.documentHistory||[]),...(p.old?.procedure.document?[{recordRevision:p.old.revision,descriptor:p.old.procedure.document}]:[])];N(record.procedure.documentHistory.length<=20,'SCOPE_TOO_LARGE');record.procedure.document=d;
   }
   if(record.versions)N(record.versions.length<=20,'SCOPE_TOO_LARGE');
@@ -193,16 +193,72 @@ function f4InstitutionalGovernance_(){
   }
   if(r.input.action==='ARCHIVE'&&record.minutes.fullText){N(typeof o.renderDocument==='function','CONFIG_CAPABILITY_DISABLED');const d=o.renderDocument(record,c.minutesPdfStorage===true);N(d.renderer===record.minutes.documentLayoutVersion&&d.sourceHash===record.minutes.archive.contentHash&&hex(d.sha256)&&Number.isSafeInteger(d.size)&&d.size>0&&d.size<=4194304,'SCHEMA_INVALID');record.minutes.archive.document=d;}
   const notifWrites=record.minutes?minuteNotificationWrites(get,o,r.input.action,p.old,record,submitAfterSave):[];
+  if(record.kind==='BOARD_PROCEDURE'&&typeof f4MemberNotifications_==='function'){
+   const NMod=f4MemberNotifications_(),ov=new Map(),touchedN=new Map();
+   const emitProc=(pid,event,salt,body,meta={})=>{
+    const opId=C.hash({kind:'PROC_NOTIF',opId:r.operationId,pid,event,salt}).slice(0,32);
+    for(const w of NMod.emitWithOverlay(get,ov,{personId:pid,operationId:opId,event,body,targetRoute:'/admin/gestao-institucional/governance',category:'GOVERNANCA',metadata:{procedureId:id,procedureType:record.procedure.type,...meta}},now))touchedN.set(w.path,w);
+   };
+   if(r.input.action==='BP_CREATE'&&record.procedure.type==='VOLUNTARY_EXIT'){
+    const comp=f4BoardProcedures_().composition(get,o,record.procedure.boardId);
+    for(const pres of comp.people.filter(x=>x.functions.some(f=>f.roleKey==='PRESIDENTE'))){
+     emitProc(pres.personId,'BOARD_VOLUNTARY_EXIT_NOTICE','ve_'+id,'Renúncia voluntária comunicada na gestão '+record.procedure.boardId+'. Consulte Procedimentos.');
+    }
+   }else if(r.input.action==='BP_CREATE'&&f4BoardProcedures_().isDisciplinary(record.procedure.type)){
+    emitProc(record.procedure.target.personId,'BOARD_CONFIDENTIAL_NOTICE','disc_'+id,'Há uma comunicação institucional restrita aguardando sua ciência.');
+   }
+   for(const w of touchedN.values())notifWrites.push(w);
+  }
   if(notifWrites.length&&typeof o.sealNotificationWrites==='function')o.sealNotificationWrites(notifWrites);
   N(p.old||v.records.length<100,'SCOPE_TOO_LARGE');const next={...v,revision:v.revision+1,records:p.old?v.records.map(x=>x.id===id?record:x):[...v.records,record]};N(JSON.stringify(next).length<500000,'SCOPE_TOO_LARGE');
-  const effect=r.input.action==='BP_ENACT'?f4MemberMutationPlan_().planBoardProcedure(tx,{...o,validUntil:r.validUntil},p.old):null;
+  const effect=r.input.action==='BP_ENACT'?f4MemberMutationPlan_().planBoardProcedure(tx,{...o,validUntil:r.validUntil},p.old):(r.input.action==='BP_ADVISOR_UPDATE'&&p.advisorUpdate?.endDateChanged?f4MemberMutationPlan_().planAdvisorUpdate(tx,{...o,validUntil:r.validUntil},p.advisorUpdate):null);
+  const grantRevWrites=[];
+  if(r.input.action==='BP_ADVISOR_UPDATE'&&p.advisorUpdate?.affectedGrants?.length){
+   const touchedSubj=new Set();
+   for(const g of p.advisorUpdate.affectedGrants){
+    const curG=get('memberExplicitGrants/'+g.id);
+    if(!curG||curG.active===false)continue;
+    if(g.updateAction==='REVOKE_ATTR_REMOVED'){
+     grantRevWrites.push({path:'memberExplicitGrants/'+g.id,kind:'set',data:{...F.decode(F.encode(curG)),revision:(curG.revision||0)+1,active:false,revokedAt:now,revokedReason:'ATTRIBUTION_REMOVED'}});
+    }else if(g.updateAction==='CLAMP_EXPIRY'){
+     grantRevWrites.push({path:'memberExplicitGrants/'+g.id,kind:'set',data:{...F.decode(F.encode(curG)),revision:(curG.revision||0)+1,expiresAt:F.Timestamp.fromMillis(g.clampedExpiresAt)}});
+    }
+    if(C.id(g.granteePersonId))touchedSubj.add(g.granteePersonId);
+   }
+   for(const pid of [...touchedSubj].sort()){
+    const s=get('memberAuthzSubjects/'+pid);
+    if(s)grantRevWrites.push({path:'memberAuthzSubjects/'+pid,kind:'set',data:{...F.decode(F.encode(s)),revision:(s.revision||0)+1,authzEpoch:(s.authzEpoch||0)+1}});
+   }
+  }else if(r.input.action==='BP_ENACT'&&record.procedure.type==='ADVISOR_END'&&record.procedure.target?.functionId){
+   const gIdx=get('memberExplicitGrantIndexes/'+record.procedure.target.personId);
+   let revokedAny=false;
+   for(const gid of (Array.isArray(gIdx?.grantIds)?gIdx.grantIds:[])){
+    const curG=get('memberExplicitGrants/'+gid);
+    if(curG&&curG.active!==false&&curG.granteeFunctionId===record.procedure.target.functionId){
+     grantRevWrites.push({path:'memberExplicitGrants/'+gid,kind:'set',data:{...F.decode(F.encode(curG)),revision:(curG.revision||0)+1,active:false,revokedAt:now,revokedReason:'ADVISOR_ENDED'}});
+     revokedAny=true;
+    }
+   }
+   if(revokedAny){
+    const s=get('memberAuthzSubjects/'+record.procedure.target.personId);
+    if(s)grantRevWrites.push({path:'memberAuthzSubjects/'+record.procedure.target.personId,kind:'set',data:{...F.decode(F.encode(s)),revision:(s.revision||0)+1,authzEpoch:(s.authzEpoch||0)+1}});
+   }
+  }else if(r.input.action==='BP_ENACT'&&['ADMINISTRATIVE_DISMISSAL','DIRECTOR_DISMISSAL','VOLUNTARY_EXIT'].includes(record.procedure.type)&&record.procedure.target?.functionId&&typeof f4AdvisoryTransition_==='function'){
+   const tr=f4AdvisoryTransition_().planBoardChangeTransitionCanonical(get,{boardId:record.procedure.boardId,boardTransitionDate:record.procedure.target.endDate||new Date(now-4*3600000).toISOString().slice(0,10),outgoingDirector:{personId:record.procedure.target.personId,functionId:record.procedure.target.functionId},advisors:[],now});
+   const rev=f4AdvisoryTransition_().planDelegationRevocationWrites(get,tr,now);
+   for(const w of rev.writes){
+    if(w.path==='memberAuthorityControl/MEMBERS')continue; // Already bumped by member mutation plan!
+    grantRevWrites.push({path:w.path,kind:'set',data:w.data});
+   }
+  }
+  if(grantRevWrites.length&&typeof o.sealGrantRevocationWrites==='function')o.sealGrantRevocationWrites(grantRevWrites);
   const effectiveAction=r.input.action||(submitAfterSave?'MINUTE_SAVE_AND_SUBMIT':r.input.minutes?'MINUTE_SAVE':'DRAFT_SAVE');
   const grantRef=auth.delegatedMinuteGrant?{id:auth.delegatedMinuteGrant.grant.id,revision:auth.delegatedMinuteGrant.grant.revision,grantKind:auth.delegatedMinuteGrant.grant.grantKind,grantorPersonId:auth.delegatedMinuteGrant.grant.grantorPersonId,grantorFunctionId:auth.delegatedMinuteGrant.grant.grantorFunctionId}:null;
   const grantConsumeWrite=auth.delegatedMinuteGrant?.grant.singleUse===true?{path:'memberExplicitGrants/'+auth.delegatedMinuteGrant.grant.id,kind:'set',data:{...F.decode(F.encode(auth.delegatedMinuteGrant.grant)),revision:auth.delegatedMinuteGrant.grant.revision+1,singleUseConsumedAt:now,singleUseOperationId:r.operationId}}:null;
   if(grantConsumeWrite&&typeof o.sealGrantConsumeWrite==='function')o.sealGrantConsumeWrite(grantConsumeWrite);
   const result={state:'COMPLETED',operationId:r.operationId,recordId:id,action:effectiveAction,revision:next.revision,recordRevision:record.revision,contentRevision:record.minutes?.contentRevision??null,minuteState:record.minutes?.state||null,at:now,publicUpdate:false,formalApproval:false},receipt={schemaVersion:'institutional-governance-receipt-v1',projectId:o.config.projectId,executor:c.executor,ownerUid:o.identity.uid,operationId:r.operationId,digest:r.digest,epoch:c.epoch,commandType:TYPE,capability:cap,action:effectiveAction,state:'COMPLETED',result,at:now,...(grantRef?{grantRef}:{})},event={operationId:r.operationId,recordId:id,actorPersonId:record.actorPersonId,revision:record.revision,reason:f4BoardProcedures_().reason(r.input),at:now};
   const writes=[{path:PATH,data:next},{path:hp,data:{...history,events:[...history.events,event]}},{path:bucket,data:{windowStart:start,count:count+1}},{path:'commandExecutorOwners/'+r.operationId,data:{schemaVersion:'institutional-command-owner-v1',routeId:'INSTITUTIONAL_GOVERNANCE_DRAFT',operationId:r.operationId,commandType:TYPE,activityId:PATH,ownerUid:o.identity.uid,digest:r.digest,executor:c.executor,epoch:c.epoch,createdAt:F.Timestamp.fromMillis(now)}},{path:'institutionalGovernanceReceipts/'+r.operationId,data:receipt},{path:'institutionalGovernanceAudit/'+r.operationId,data:{...receipt,...event,before:p.old||null,after:record,policyRefs:auth.policies.map(x=>({id:x.id,revision:x.revision})),...(grantRef?{grantRef}:{})}}];
-  const P=f4TransactionPlans_(),plan={kind:'INSTITUTIONAL_GOVERNANCE',aggregateId:'current',sourceWrites:writes.slice(0,2).map(w=>({...w,kind:'set'})),headWrites:[],claimWrites:[],projectionWrites:[],technicalWrites:[...writes.slice(2).map(w=>({...w,kind:'set'})),...notifWrites,...(grantConsumeWrite?[grantConsumeWrite]:[])],deletes:[]};if(effect){for(const key of ['sourceWrites','headWrites','claimWrites','projectionWrites','technicalWrites','deletes'])plan[key].push(...effect.plan[key]);N(typeof o.sealMemberPlan==='function','CONFIG_CAPABILITY_DISABLED');o.sealMemberPlan(effect.plan);result.enactment=record.procedure.enactment;}
+  const P=f4TransactionPlans_(),plan={kind:'INSTITUTIONAL_GOVERNANCE',aggregateId:'current',sourceWrites:writes.slice(0,2).map(w=>({...w,kind:'set'})),headWrites:[],claimWrites:[],projectionWrites:[],technicalWrites:[...writes.slice(2).map(w=>({...w,kind:'set'})),...notifWrites,...grantRevWrites,...(grantConsumeWrite?[grantConsumeWrite]:[])],deletes:[]};if(effect){for(const key of ['sourceWrites','headWrites','claimWrites','projectionWrites','technicalWrites','deletes'])plan[key].push(...effect.plan[key]);N(typeof o.sealMemberPlan==='function','CONFIG_CAPABILITY_DISABLED');o.sealMemberPlan(effect.plan);result.enactment=record.procedure.enactment;}
   return P.applyMutationPlan(tx,P.finalize(tx,plan,result,now,Math.min(auth.validUntil,r.validUntil)),o.clock());
  }
  function read(get,o){const now=o.clock(),c=get(CONTROL);let auth;try{auth=f4InstitutionalPolicies_(get,o.identity,now,get('institutionalDirectoryControl/current').policyIds,'INSTITUTIONAL_DIRECTORY_READ','institutionalDirectory/governance');N(auth.mask.includes('summary')&&auth.mask.includes('fields'),'AUTHORIZATION_DENIED');}catch(e){
