@@ -449,6 +449,7 @@ function f4BoardProcedures_(){
    }
    if(p.type==='VOLUNTARY_EXIT')N(p.target.personId===actor,'SELF_REQUIRED');
    if(isDisciplinary(p.type))N(p.target.defenseDeadline>=now+7*DAY,'DEFENSE_PERIOD_REQUIRED');
+   const targetSnapshot=target(get,o,p.type,p.boardId,p.target);N(Array.isArray(p.documents)&&p.documents.length<=10,'COMMAND_PAYLOAD_INVALID');
    if(p.type==='ORDINARY_EXTENSION'||p.type==='EXTRAORDINARY_EXTENSION'){
     const extFn=get('memberFunctions/'+p.target.functionId);
     if(extFn){
@@ -458,7 +459,6 @@ function f4BoardProcedures_(){
      if(p.type==='EXTRAORDINARY_EXTENSION'&&cls.modality==='ORDINARY_EXTENSION')N(false,'ORDINARY_EXTENSION_SUFFICIENT');
     }
    }
-   const targetSnapshot=target(get,o,p.type,p.boardId,p.target);N(Array.isArray(p.documents)&&p.documents.length<=10,'COMMAND_PAYLOAD_INVALID');
    for(const ref of p.documents){C.exact(ref,['recordId','revision','sha256']);const r=v.records.find(r=>r.id===ref.recordId);N(r&&r.revision===ref.revision&&r.attachments?.some(f=>f.sha256===ref.sha256)&&f4InstitutionalDocumentManagement_().readable(get,o,r,auth),'DOCUMENT_FILE_SCOPE_INVALID');}
    const state=isDisciplinary(p.type)?'DEFENSE_PENDING':['ORDINARY_EXTENSION','EXTRAORDINARY_EXTENSION'].includes(p.type)?'CONSENT_PENDING':collective({type:p.type})?'DRAFT':'RECORDED';
    const procedure={...copy(p),schemaVersion:'board-procedure-v1',reason:input.reason||'',proposer:actor,createdAt:now,state,contentVersion:1,targetSnapshot,electorate:null,rule:types[p.type].rule,openedAt:null,deadline:null,closedAt:null,votes:[],consent:null,defense:null,clearance:p.type==='VOLUNTARY_EXIT'&&p.target.pendingDuties?{at:now,personId:actor,pendingDuties:p.target.pendingDuties,meaning:'DUTIES_RECORD_NOT_RESIGNATION_VETO'}:null,allowEarlyClose:false,enactment:{state:'NOT_ENACTED'}};

@@ -256,3 +256,112 @@ test('PDF_4 renders Art. 25 and vacant temporary office cleanly without altering
   a.equal(pdf.renderer, 'GEAPA_BOARD_PROCEDURE_PDF_4');
   a.ok(pdf.bytes.length > 500);
 });
+
+test('options() separates callerOwnResponsibleFunctions from Presidential otherResponsibleFunctions and excludes VICE_PRESIDENTE', () => {
+  const { h, auth, c, run } = makeHarness('PRESIDENTE');
+  h.docs['memberRoleCatalog/CARGO_VP'] = { schemaVersion: 'm1-memberRoleCatalog-v1', id: 'CARGO_VP', revision: 1, origin: 'FIX', roleKey: 'VICE_PRESIDENTE', group: 'DIRETORIA', active: true };
+  h.docs['memberRoleCatalog/CARGO_DIR_ADM'] = { schemaVersion: 'm1-memberRoleCatalog-v1', id: 'CARGO_DIR_ADM', revision: 1, origin: 'FIX', roleKey: 'DIRETOR_ADMINISTRATIVO', group: 'DIRETORIA', active: true };
+  h.docs['memberFunctions/VIG_VP'] = { schemaVersion: 'm1-memberFunctions-v4', id: 'VIG_VP', revision: 1, origin: 'FIX', occupationId: 'VIG_VP', cancelled: false, idPessoa: 'PES-000002', idVinculo: 'VINC-002', idCargo: 'CARGO_VP', scopeKey: 'VICE_PRESIDENCIA', idDiretoria: 'DIR-001', idTermo: null, startDate: '2026-06-01', endDatePlanned: '2027-05-31', endDateReal: null };
+  h.docs['memberFunctions/VIG_ADM'] = { schemaVersion: 'm1-memberFunctions-v4', id: 'VIG_ADM', revision: 1, origin: 'FIX', occupationId: 'VIG_ADM', cancelled: false, idPessoa: 'PES-000002', idVinculo: 'VINC-002', idCargo: 'CARGO_DIR_ADM', scopeKey: 'ADMINISTRACAO', idDiretoria: 'DIR-001', idTermo: null, startDate: '2026-06-01', endDatePlanned: '2027-05-31', endDateReal: null };
+  h.docs['memberAggregateHeads/PES-000002'].paths = [...new Set([...h.docs['memberAggregateHeads/PES-000002'].paths, 'memberFunctions/VIG_VP', 'memberFunctions/VIG_ADM'])];
+  // Stub f4InstitutionalMinutes_().composition so options() runs deterministically in unit harness
+  vm.runInContext(`
+    function f4InstitutionalMinutes_(){
+      return { composition: () => ({ people: [
+        { personId: 'PES-000001', name: 'Presidente', functions: [{ id: 'VIG-001', roleKey: 'PRESIDENTE', scopeKey: 'PRESIDENCIA', endDate: '2027-05-31' }] },
+        { personId: 'PES-000002', name: 'Diretor', functions: [
+          { id: 'VIG_VP', roleKey: 'VICE_PRESIDENTE', scopeKey: 'VICE_PRESIDENCIA', endDate: '2027-05-31' },
+          { id: 'VIG_ADM', roleKey: 'DIRETOR_ADMINISTRATIVO', scopeKey: 'ADMINISTRACAO', endDate: '2027-05-31' }
+        ] }
+      ] }) };
+    }
+  `, h.domain.context);
+  const opts = run('(x)=>f4BoardProcedures_().options(p=>nodeTx.get(p).data(),{config:nodeConfig,identity:{uid:"CF_ADMIN",expiresAt:x.now+60000},clock:()=>x.now},x.auth,x.c)', { auth, c, now: h.now });
+  a.equal(opts.callerOwnResponsibleFunctions.length, 1);
+  a.equal(opts.callerOwnResponsibleFunctions[0].id, 'VIG-001');
+  a.equal(opts.otherResponsibleFunctions.length, 1);
+  a.equal(opts.otherResponsibleFunctions[0].id, 'VIG_ADM');
+  a.equal(opts.responsibleFunctions.some((r) => r.roleKey === 'VICE_PRESIDENTE'), false);
+  a.equal(opts.boardsMeta[0].endDate, '2027-05-31');
+});
+
+test('advisorsView() returns maxEndDate and activeGrants summaries for dependent revocation preview', () => {
+  const { h, auth, run } = makeHarness('PRESIDENTE');
+  const Ts = h.docs['memberAuthzPolicies/PEOPLE_POLICY'].issuedAt.constructor;
+  const expMs = Date.parse('2027-05-31T23:59:59Z');
+  h.docs['memberExplicitGrantIndexes/PES-000002'] = { grantIds: ['GR_ADV_1'] };
+  h.docs['memberExplicitGrants/GR_ADV_1'] = {
+    id: 'GR_ADV_1', revision: 1, active: true, granteePersonId: 'PES-000002', granteeFunctionId: 'VIG_ADV_1',
+    capabilities: ['INSTITUTIONAL_MINUTES_DRAFT_ASSIGNED'], expiresAt: Ts.fromMillis(expMs), targets: { allowedResources: ['GOV_MIN_1'] }
+  };
+  h.docs['institutionalGovernanceDrafts/current'] = {
+    schemaVersion: 'institutional-governance-drafts-v1', revision: 1,
+    records: [{
+      id: 'GOV_' + '2'.repeat(32), revision: 1, kind: 'BOARD_PROCEDURE',
+      procedure: {
+        type: 'ADVISOR_APPOINTMENT', boardId: 'DIR-001',
+        target: { responsibleFunctionId: 'VIG-001', attributions: ['ADM_MINUTES_DRAFT'], purpose: 'Apoiar', duties: 'Atas' },
+        enactment: { state: 'ENACTED', functionId: 'VIG_ADV_1' }
+      }
+    }]
+  };
+  const caller = { actor: auth.actor.actor, derived: auth.actor.derived };
+  const list = run('(x)=>f4BoardProcedures_().advisorsView(p=>nodeTx.get(p).data(),{config:nodeConfig,identity:{uid:"CF_ADMIN",expiresAt:x.now+60000},clock:()=>x.now},["DIR-001"],["PES-000002"],x.caller)', { caller, now: h.now });
+  a.equal(list.length, 1);
+  a.equal(list[0].maxEndDate, '2027-05-31');
+  a.equal(list[0].activeGrantsCount, 1);
+  a.equal(list[0].activeGrants[0].id, 'GR_ADV_1');
+  a.equal(list[0].activeGrants[0].expiresAt, expMs);
+  a.deepEqual(list[0].activeGrants[0].capabilities, ['INSTITUTIONAL_MINUTES_DRAFT_ASSIGNED']);
+});
+
+test('classifyExtension distinguishes ORDINARY_EXTENSION, EXTRAORDINARY_EXTENSION, and BLOCKED under v4 basis', () => {
+  const { h, c, run } = makeHarness('PRESIDENTE', Date.parse('2026-12-29T12:00:00-04:00'));
+  // Load member board effects + institutional norm management so classifyExtension exercises real calendarBalance
+  for (const file of ['members/108_member_board_effects.gs']) {
+    vm.runInContext(fs.readFileSync(path.join(root, file), 'utf8'), h.domain.context);
+  }
+  h.docs['memberGovernanceBoards/DIR-001'].startDate = '2025-07-01';
+  h.docs['memberGovernanceBoards/DIR-001'].endDate = '2027-12-31';
+  h.docs['memberFunctions/VIG_EXT'] = {
+    schemaVersion: 'm1-memberFunctions-v4', id: 'VIG_EXT', revision: 1, origin: 'FIX',
+    occupationId: 'VIG_EXT', cancelled: false,
+    idPessoa: 'PES-000002', idVinculo: 'VINC-002', idCargo: 'CARGO_DIR_COM', scopeKey: 'COMUNICACAO',
+    idDiretoria: 'DIR-001', idTermo: null, startDate: '2025-07-01', endDatePlanned: '2026-12-31', endDateReal: null
+  };
+  h.docs['memberAggregateHeads/PES-000002'].paths = [...new Set([...h.docs['memberAggregateHeads/PES-000002'].paths, 'memberFunctions/VIG_EXT'])];
+  // 2025-07-01 -> 2026-12-31 is exactly 18 calendar months. Let's move startDate to 2025-09-01 (16m used, 2m ordinary left -> ordinaryCeiling ~2027-02-28)
+  h.docs['memberFunctions/VIG_EXT'].startDate = '2025-09-01';
+  const norm = { schemaVersion: 'institutional-norm-version-v1', id: 'SYN_NORM', status: 'CURRENT', effectiveFrom: '2026-11-26', approvalRef: 'SYN_APV', immutableVersionRef: 'IMM_1' };
+  const approval = { active: true, normId: 'SYN_NORM', immutableVersionRef: 'IMM_1' };
+  const hash = (x) => JSON.parse(h.domain.run('(x)=>f4Core_().hash(f4Firestore_().encode(x))', x));
+  const basis = {
+    schemaVersion: 'member-board-effect-basis-v4', boardId: 'DIR-001',
+    types: ['ORDINARY_EXTENSION', 'EXTRAORDINARY_EXTENSION'],
+    normativeReferences: [{ path: 'institutionalNormVersions/SYN_NORM', sha256: hash(norm), approvalHash: hash(approval) }],
+    termUnits: [], allowedRoleIds: ['CARGO_DIR_COM'], advisorRoleByScope: {},
+    electronicProcedureEnabled: true, exceptionProcedureHashes: [], communicationProcedureHashes: [], sourceHash: 'a'.repeat(64),
+    procedureRequirements: {}, defenseProcess: { allowProceedWithoutStatement: false, minimumDays: 7, verifiedNoticeOperationIds: [] },
+    individualException: { mode: 'EXPRESS_SEALED_DELIBERATION', articles: ['ART_25'], approvalRule: 'ABSOLUTE_MAJORITY', automaticEffect: true, interpretationSourceHash: 'b'.repeat(64) },
+    normativeRegime: 'REGIMENTO_2026_11_26', decoupledFromTerms: true, agronomyCourseIds: ['AGRO'],
+    freeDesignationRoleKeys: ['DIRETOR_COMUNICACAO'], transitionalPolicy: { pauseOnSuspension: true, countTransitionalDaysInLimit: false }
+  };
+  const basisHash = JSON.parse(h.domain.run('(x)=>f4Core_().hash(x)', basis));
+  h.docs['institutionalNormVersions/SYN_NORM'] = norm;
+  h.docs['institutionalNormApprovals/SYN_APV'] = approval;
+  h.docs['memberEvidenceContents/' + basisHash] = basis;
+  h.docs['memberEvidenceAttestations/EV_V4'] = {
+    schemaVersion: 'member-evidence-attestation-v13', id: 'EV_V4', revision: 1, active: true,
+    kind: 'BOARD_DECISION', holderId: 'DIR-001', linkId: null, targetResourceIds: ['memberGovernanceBoards/DIR-001'],
+    effect: 'BOARD_PROCEDURE_BASIS', effectiveDate: '2026-11-26', issuerRef: 'SYN', approvalRef: 'SYN_APV',
+    contentHash: basisHash, verifiedAt: h.docs['memberAuthzPolicies/PEOPLE_POLICY'].issuedAt, expiresAt: h.docs['memberAuthzPolicies/PEOPLE_POLICY'].expiresAt
+  };
+  c.boardProcedures.effectEvidenceByType = { ORDINARY_EXTENSION: 'EV_V4', EXTRAORDINARY_EXTENSION: 'EV_V4' };
+  const classify = (endDate) => run('(x)=>f4BoardProcedures_().classifyExtension(p=>nodeTx.get(p).data(),{config:nodeConfig,identity:{uid:"CF_ADMIN",expiresAt:x.now+60000},clock:()=>x.now},x.c,nodeTx.get("memberFunctions/VIG_EXT").data(),x.endDate)', { c, now: h.now, endDate });
+  a.equal(classify('2027-02-28').modality, 'ORDINARY_EXTENSION');
+  a.equal(classify('2027-03-15').modality, 'EXTRAORDINARY_EXTENSION');
+  a.equal(classify('2027-09-15').modality, 'BLOCKED');
+  a.equal(classify('2027-09-15').code, 'TENURE_LIMIT_EXCEEDED');
+  a.equal(classify('2026-12-30').code, 'EXTENSION_INVALID');
+  a.equal(classify('2028-01-01').code, 'TERM_OUTSIDE_BOARD');
+});
