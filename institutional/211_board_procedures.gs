@@ -546,7 +546,7 @@ function f4BoardProcedures_(){
   }
   const fn=p.target.functionId&&get('memberFunctions/'+p.target.functionId),role=fn&&get('memberRoleCatalog/'+fn.idCargo),people=p.electorate?.people||[],quorumCount=Number.isInteger(p.electorate?.quorumCount)?p.electorate.quorumCount:people.length,votersCount=people.filter(x=>!excludedIds.includes(x.personId)).length,required=quorumCount?(p.rule==='UNANIMITY'?quorumCount:Math.floor(quorumCount/2)+1):null;
   let regularEnrollment=null;
-  if(['DIRECTOR_APPOINTMENT','TEMPORARY_OFFICE'].includes(p.type)&&!p.target.functionId&&p.enactment?.state!=='ENACTED'){
+  if(['DIRECTOR_APPOINTMENT','TEMPORARY_OFFICE'].includes(p.type)&&p.target?.personId&&!p.target.functionId&&p.enactment?.state!=='ENACTED'){
    try{
     const E=f4MemberBoardEffects_(),basisDoc=E.basis(get,c,{boardId:p.boardId,type:p.type,rule:types[p.type].rule},o.clock()).basis;
     if(basisDoc.schemaVersion==='member-board-effect-basis-v4'&&basisDoc.normativeRegime==='REGIMENTO_2026_11_26'){

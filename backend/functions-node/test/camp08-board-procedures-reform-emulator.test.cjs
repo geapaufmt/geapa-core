@@ -56,8 +56,13 @@ test('CAMP-08 board procedures reform transactional emulator suite', { skip: !EN
   const readViaAct = (uid, govQuery = {}) => readAct({
     db, auth, appCheck, token: uid, appCheckToken: 'synthetic',
     origin: 'https://geapa-convergencia-dev.web.app',
-    route: '/admin/gestao-institucional',
-    params: { section: 'governance', view: 'instruments', instrument: '', query: '', visibility: 'VISIBLE', page: '1', ...(Object.keys(govQuery).length ? { governanceQuery: JSON.stringify(govQuery) } : {}) }
+    body: {
+      action: 'actRead',
+      request: {
+        route: '/admin/gestao-institucional',
+        params: { section: 'governance', view: 'instruments', instrument: '', query: '', visibility: 'VISIBLE', page: 1, ...(Object.keys(govQuery).length ? { governanceQuery: JSON.stringify(govQuery) } : {}) }
+      }
+    }
   });
 
   async function seedV4() {
@@ -77,7 +82,6 @@ test('CAMP-08 board procedures reform transactional emulator suite', { skip: !EN
     for (const k of Object.keys(d)) {
       if (k.startsWith('memberAuthzPolicies/')) { d[k].issuedAt = validFrom; d[k].expiresAt = validUntil; }
       if (k.startsWith('memberCurrentStates/')) { d[k].asOf = validFrom; d[k].validUntil = validUntil; }
-      if (k.startsWith('memberAuthBindings/')) { d[k].verifiedAt = validFrom; }
     }
 
     // Board spans 2025-09-01 to 2027-12-31 so 18m/24m tests fit neatly inside board
@@ -90,11 +94,11 @@ test('CAMP-08 board procedures reform transactional emulator suite', { skip: !EN
 
     // Roles
     d['memberRoleCatalog/CARGO-001'].roleKey = 'PRESIDENTE';
-    d['memberRoleCatalog/CARGO-002'] = { ...d['memberRoleCatalog/CARGO-001'], id: 'CARGO-002', roleKey: 'DIRETOR_ADMINISTRATIVO', name: 'Diretor Administrativo', group: 'DIRETORIA', active: true };
-    d['memberRoleCatalog/CARGO-003'] = { ...d['memberRoleCatalog/CARGO-001'], id: 'CARGO-003', roleKey: 'DIRETOR_COMUNICACAO', name: 'Diretor de Comunicação', group: 'DIRETORIA', active: true };
-    d['memberRoleCatalog/CARGO_EXT'] = { ...d['memberRoleCatalog/CARGO-001'], id: 'CARGO_EXT', roleKey: 'DIRETOR_EXTENSAO', name: 'Diretor de Extensão', group: 'DIRETORIA', active: true };
-    d['memberRoleCatalog/ADV_ADM'] = { ...d['memberRoleCatalog/CARGO-001'], id: 'ADV_ADM', roleKey: 'ASSESSOR_ADMINISTRATIVO', name: 'Assessor Administrativo', group: 'ASSESSORIA', active: true };
-    d['memberRoleCatalog/ADV_COM'] = { ...d['memberRoleCatalog/CARGO-001'], id: 'ADV_COM', roleKey: 'ASSESSOR_COMUNICACAO', name: 'Assessor de Comunicação', group: 'ASSESSORIA', active: true };
+    d['memberRoleCatalog/CARGO-002'] = { ...d['memberRoleCatalog/CARGO-001'], id: 'CARGO-002', roleKey: 'DIRETOR_ADMINISTRATIVO', group: 'DIRETORIA', active: true };
+    d['memberRoleCatalog/CARGO-003'] = { ...d['memberRoleCatalog/CARGO-001'], id: 'CARGO-003', roleKey: 'DIRETOR_COMUNICACAO', group: 'DIRETORIA', active: true };
+    d['memberRoleCatalog/CARGO_EXT'] = { ...d['memberRoleCatalog/CARGO-001'], id: 'CARGO_EXT', roleKey: 'DIRETOR_EXTENSAO', group: 'DIRETORIA', active: true };
+    d['memberRoleCatalog/ADV_ADM'] = { ...d['memberRoleCatalog/CARGO-001'], id: 'ADV_ADM', roleKey: 'ASSESSOR_ADMINISTRATIVO', group: 'ASSESSORIA', active: true };
+    d['memberRoleCatalog/ADV_COM'] = { ...d['memberRoleCatalog/CARGO-001'], id: 'ADV_COM', roleKey: 'ASSESSOR_COMUNICACAO', group: 'ASSESSORIA', active: true };
 
     // Director 1 (President): PES-000001 / CF_ADMIN
     d['memberFunctions/VIG-001'].startDate = '2026-06-01';
@@ -107,23 +111,25 @@ test('CAMP-08 board procedures reform transactional emulator suite', { skip: !EN
     d['memberFunctions/VIG-002'] = { ...d['memberFunctions/VIG-001'], id: 'VIG-002', idPessoa: 'PES-000002', idVinculo: 'VINC-002', idCargo: 'CARGO-002', scopeKey: 'ADMINISTRACAO', startDate: '2025-09-01', endDatePlanned: '2026-12-31', endDateReal: null };
     d['memberAggregateHeads/PES-000002'].paths = [...new Set([...d['memberAggregateHeads/PES-000002'].paths, 'memberFunctions/VIG-002'])];
     d['memberAuthBindings/CF_ADM'] = { ...d['memberAuthBindings/CF_ADMIN'], id: 'CF_ADM', uid: 'CF_ADM', idPessoa: 'PES-000002' };
+    d['portalUsers/CF_ADM'] = { ...d['portalUsers/CF_ADMIN'], uid: 'CF_ADM', idPessoa: 'PES-000002' };
     d['memberAuthzSubjects/PES-000002'] = { ...d['memberAuthzSubjects/PES-000001'], idPessoa: 'PES-000002' };
     d['memberCurrentStates/PES-000002'] = { ...d['memberCurrentStates/PES-000001'], idPessoa: 'PES-000002', asOf: validFrom, validUntil };
 
     // Director 3 (Com): PES-000003 / CF_COM
     d['memberIdentities/PES-000003'] = { ...d['memberIdentities/PES-000002'], id: 'PES-000003', idPessoa: 'PES-000003', displayName: 'Diretor Comunicação Sintético' };
     d['memberLinks/VINC-003'] = { ...d['memberLinks/VINC-002'], id: 'VINC-003', idPessoa: 'PES-000003' };
-    d['memberPrivateProfiles/PES-000003'] = { ...d['memberPrivateProfiles/PES-000002'], id: 'PES-000003', idPessoa: 'PES-000003', courseId: 'AGRO', contactEmail: 'com@example.invalid' };
+    d['memberPrivateProfiles/PES-000003'] = { ...d['memberPrivateProfiles/PES-000002'], schemaVersion: 'm1-memberPrivateProfiles-v2', id: 'PES-000003', idPessoa: 'PES-000003', courseId: 'AGRO', contactEmail: 'com@example.invalid' };
     d['memberFunctions/VIG-003'] = { ...d['memberFunctions/VIG-001'], id: 'VIG-003', idPessoa: 'PES-000003', idVinculo: 'VINC-003', idCargo: 'CARGO-003', scopeKey: 'COMUNICACAO', startDate: '2026-06-01', endDatePlanned: '2027-05-31', endDateReal: null };
     d['memberAggregateHeads/PES-000003'] = { schemaVersion: 'm11-head-v1', id: 'PES-000003', kind: 'PERSON', revision: 1, paths: ['memberIdentities/PES-000003', 'memberLinks/VINC-003', 'memberPrivateProfiles/PES-000003', 'memberFunctions/VIG-003'] };
     d['memberAuthBindings/CF_COM'] = { ...d['memberAuthBindings/CF_ADMIN'], id: 'CF_COM', uid: 'CF_COM', idPessoa: 'PES-000003' };
+    d['portalUsers/CF_COM'] = { ...d['portalUsers/CF_ADMIN'], uid: 'CF_COM', idPessoa: 'PES-000003' };
     d['memberAuthzSubjects/PES-000003'] = { ...d['memberAuthzSubjects/PES-000001'], idPessoa: 'PES-000003' };
     d['memberCurrentStates/PES-000003'] = { ...d['memberCurrentStates/PES-000001'], idPessoa: 'PES-000003', asOf: validFrom, validUntil };
 
     // Effective member candidate (PES-EFF) with valid Agronomia enrollment attestation
     d['memberIdentities/PES-EFF'] = { ...d['memberIdentities/PES-000002'], id: 'PES-EFF', idPessoa: 'PES-EFF', displayName: 'Efetivo Candidato Sintético' };
     d['memberLinks/LNK_EFF'] = { ...d['memberLinks/VINC-002'], id: 'LNK_EFF', idPessoa: 'PES-EFF', startDate: '2026-01-01', endDate: '2027-12-31' };
-    d['memberPrivateProfiles/PES-EFF'] = { ...d['memberPrivateProfiles/PES-000002'], id: 'PES-EFF', idPessoa: 'PES-EFF', courseId: 'AGRO', contactEmail: 'eff@example.invalid' };
+    d['memberPrivateProfiles/PES-EFF'] = { ...d['memberPrivateProfiles/PES-000002'], schemaVersion: 'm1-memberPrivateProfiles-v2', id: 'PES-EFF', idPessoa: 'PES-EFF', courseId: 'AGRO', contactEmail: 'eff@example.invalid' };
     d['memberAggregateHeads/PES-EFF'] = { schemaVersion: 'm11-head-v1', id: 'PES-EFF', kind: 'PERSON', revision: 1, paths: ['memberIdentities/PES-EFF', 'memberLinks/LNK_EFF', 'memberPrivateProfiles/PES-EFF'] };
     d['memberCurrentStates/PES-EFF'] = { ...d['memberCurrentStates/PES-000001'], idPessoa: 'PES-EFF', state: 'MEMBRO_EFETIVO', blocked: false, asOf: validFrom, validUntil };
     d['memberAuthzSubjects/PES-EFF'] = { ...d['memberAuthzSubjects/PES-000001'], idPessoa: 'PES-EFF' };
@@ -131,19 +137,19 @@ test('CAMP-08 board procedures reform transactional emulator suite', { skip: !EN
     // Ingressante member candidate (PES-ING) for advisor eligibility
     d['memberIdentities/PES-ING'] = { ...d['memberIdentities/PES-000002'], id: 'PES-ING', idPessoa: 'PES-ING', displayName: 'Ingressante Candidato Sintético' };
     d['memberLinks/LNK_ING'] = { ...d['memberLinks/VINC-002'], id: 'LNK_ING', idPessoa: 'PES-ING', type: 'MEMBRO_INGRESSANTE', startDate: '2026-10-01', endDate: '2027-04-30' };
-    d['memberPrivateProfiles/PES-ING'] = { ...d['memberPrivateProfiles/PES-000002'], id: 'PES-ING', idPessoa: 'PES-ING', courseId: 'AGRO', contactEmail: 'ing@example.invalid' };
+    d['memberPrivateProfiles/PES-ING'] = { ...d['memberPrivateProfiles/PES-000002'], schemaVersion: 'm1-memberPrivateProfiles-v2', id: 'PES-ING', idPessoa: 'PES-ING', courseId: 'AGRO', contactEmail: 'ing@example.invalid' };
     d['memberAggregateHeads/PES-ING'] = { schemaVersion: 'm11-head-v1', id: 'PES-ING', kind: 'PERSON', revision: 1, paths: ['memberIdentities/PES-ING', 'memberLinks/LNK_ING', 'memberPrivateProfiles/PES-ING'] };
     d['memberCurrentStates/PES-ING'] = { ...d['memberCurrentStates/PES-000001'], idPessoa: 'PES-ING', state: 'MEMBRO_INGRESSANTE', blocked: false, asOf: validFrom, validUntil };
     d['memberAuthzSubjects/PES-ING'] = { ...d['memberAuthzSubjects/PES-000001'], idPessoa: 'PES-ING' };
 
     // Regular enrollment attestation for PES-EFF
-    const enrollContent = { schemaVersion: 'member-regular-enrollment-v1', courseId: 'AGRO', semester: '2026/2', verified: true };
+    const enrollContent = { schemaVersion: 'regular-enrollment-content-v1', holderId: 'PES-EFF', courseId: 'AGRO', referencePeriod: '2026/2', verifiedBy: 'SYNTHETIC_RH' };
     const enrollHash = hashObj(enrollContent);
     d['memberEvidenceContents/' + enrollHash] = enrollContent;
     d['memberEvidenceAttestations/EV_ENROLL_EFF'] = {
       schemaVersion: 'member-evidence-attestation-v13', id: 'EV_ENROLL_EFF', revision: 1, active: true,
-      kind: 'DOCUMENT', holderId: 'PES-EFF', linkId: 'LNK_EFF', targetResourceIds: ['memberIdentities/PES-EFF'],
-      effect: 'REGULAR_ENROLLMENT_VERIFIED', effectiveDate: '2026-08-01', issuerRef: 'SYN_UFMT', approvalRef: 'SYN_APV',
+      kind: 'CADASTRAL_EVIDENCE', holderId: 'PES-EFF', linkId: null, targetResourceIds: ['memberIdentities/PES-EFF'],
+      effect: 'REGULAR_ENROLLMENT_VERIFIED', effectiveDate: today, issuerRef: 'SYN_UFMT', approvalRef: 'SYN_APV',
       contentHash: enrollHash, verifiedAt: validFrom, expiresAt: validUntil
     };
 
@@ -178,13 +184,13 @@ test('CAMP-08 board procedures reform transactional emulator suite', { skip: !EN
     };
     const allTypes = ['TEMPORARY_OFFICE', 'DIRECTOR_APPOINTMENT', 'ADVISOR_APPOINTMENT', 'ORDINARY_EXTENSION', 'EXTRAORDINARY_EXTENSION', 'VOLUNTARY_EXIT', 'ADMINISTRATIVE_DISMISSAL', 'DIRECTOR_WARNING', 'DIRECTOR_SUSPENSION', 'DIRECTOR_DISMISSAL', 'ADVISOR_END'];
     const minuteHash = hash(minute);
-    const req = { category: 'ADDITIONAL_EXCEPTION', conventionalMinuteId: minuteId, conventionalMinuteHash: minuteHash, authorizedTypes: ['TEMPORARY_OFFICE', 'EXTRAORDINARY_EXTENSION', 'DIRECTOR_WARNING', 'DIRECTOR_SUSPENSION', 'DIRECTOR_DISMISSAL'], authorizesAsynchronous: true };
+    const req = { category: 'MINUTES_REQUIRED', conventionalMinuteId: minuteId, conventionalMinuteHash: minuteHash, authorizedTypes: ['TEMPORARY_OFFICE', 'EXTRAORDINARY_EXTENSION', 'DIRECTOR_WARNING', 'DIRECTOR_SUSPENSION', 'DIRECTOR_DISMISSAL'], authorizesAsynchronous: true };
     const basis = {
       schemaVersion: 'member-board-effect-basis-v4', boardId: 'DIR-001', types: allTypes,
       normativeReferences: [{ path: 'institutionalNormVersions/NORM_V4', sha256: hash(norm), approvalHash: hash(approval) }],
       termUnits: [{ termId: 'TERM-001', semesterUnits: 2 }],
       allowedRoleIds: ['CARGO-002', 'CARGO-003', 'CARGO_EXT', 'ADV_ADM', 'ADV_COM'],
-      advisorRoleByScope: { ADMINISTRACAO: 'ADV_ADM', COMUNICACAO: 'ADV_COM' },
+      advisorRoleByScope: { ADMINISTRACAO: 'ADV_ADM', COMUNICACAO: 'ADV_COM', TEMPORARY_SCOPE: 'EVENTOS' },
       electronicProcedureEnabled: true, exceptionProcedureHashes: [], communicationProcedureHashes: [], sourceHash: 'a'.repeat(64),
       procedureRequirements: Object.fromEntries(req.authorizedTypes.map((t2) => [t2, req])),
       defenseProcess: { allowProceedWithoutStatement: false, minimumDays: 7, verifiedNoticeOperationIds: [] },
@@ -206,6 +212,19 @@ test('CAMP-08 board procedures reform transactional emulator suite', { skip: !EN
 
     d['institutionalDirectoryControl/current'] = {
       ...d['institutionalDirectoryControl/current'], enabled: true, policyIds: ['DIR_BP_PRES', 'DIR_BP_ADM', 'DIR_BP_COM']
+    };
+    d['institutionalDirectory/governance'] = {
+      schemaVersion: 'institutional-directory-v1', id: 'governance', revision: 1, section: 'governance', nature: 'DOCUMENTARY_ONLY', records: [], sourceHash: 'a'.repeat(64)
+    };
+    d['portalReaderControl/current'] = {
+      schemaVersion: 'portal-reader-control-v1', id: 'current', enabled: true, generation: 1, operationalWrites: false
+    };
+    d['projectionRecoveryControl/current'] = {
+      schemaVersion: 'activity-projection-recovery-v1', projectId: PROJECT, namespace: ROOT,
+      enabled: true, revision: 1, startsAt: now - 3600000, expiresAt: now + 3600000,
+      readModelCommands: [], policyIds: ['DIR_BP_PRES', 'DIR_BP_ADM', 'DIR_BP_COM'],
+      browserEnabled: true, appCheck: { mode: 'REQUIRED', appIds: ['SYN_APP'] },
+      specializedReaders: { enabled: true, actorUids: ['CF_ADMIN', 'CF_ADM', 'CF_COM'], routes: ['/admin/gestao-institucional'] }
     };
     d['institutionalGovernanceControl/current'] = {
       schemaVersion: 'institutional-governance-control-v1', projectId: PROJECT, resource: 'institutionalGovernanceDrafts/current',
@@ -323,6 +342,7 @@ test('CAMP-08 board procedures reform transactional emulator suite', { skip: !EN
 
   await t.test('advisor appointment (2 distinct: ingressante + efetivo), area restriction, BP_ADVISOR_UPDATE revokes only dependent grants, and ADVISOR_END', async () => {
     await seedV4();
+    await ref('memberFunctions/VIG-002').update({ endDatePlanned: '2027-05-31' });
     let st = await readGovState();
     // Admin director appoints ingressante advisor
     const a1 = await exec('CF_ADM', {

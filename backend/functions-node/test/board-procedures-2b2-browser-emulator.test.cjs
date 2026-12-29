@@ -487,16 +487,20 @@ test('2B.2 browser+emulator E2E: full UI flows for permanent/temporary appointme
       await page.evaluate(() => window.__ready);
       await page.waitForSelector('[data-board-procedures]');
     };
-    const createProposal = async ({ type, personId, fill }) => {
+    const createProposal = async ({ type, personId, fill, expectEnactFail = false }) => {
       await page.click('[data-procedure-new]');
       await page.waitForSelector('[data-procedure-form]');
       await page.selectOption('[data-procedure-form] select[name="type"]', type);
-      await page.selectOption('[data-procedure-form] select[name="boardId"]', boardId);
-      await page.fill('[data-procedure-form] input[name="title"]', 'Proc E2E ' + type + ' ' + personId);
-      await page.fill('[data-procedure-form] input[name="object"]', 'Objeto sintético E2E pela interface.');
-      await page.fill('[data-procedure-form] textarea[name="basis"]', 'Regimento Interno 26/11/2026.');
-      await page.fill('[data-procedure-form] textarea[name="reason"]', 'Teste integrado E2E via navegador real.');
-      await page.selectOption('[data-procedure-form] select[name="personId"]', personId);
+      const fillIfVisible = async (sel, val) => { const loc = page.locator(sel); if (await loc.isVisible().catch(() => false)) await loc.fill(val); };
+      const boardLoc = page.locator('[data-procedure-form] select[name="boardId"]');
+      if (await boardLoc.isVisible().catch(() => false)) await boardLoc.selectOption(boardId);
+      await fillIfVisible('[data-procedure-form] input[name="title"]', 'Proc E2E ' + type + ' ' + (personId || 'VACANT'));
+      await fillIfVisible('[data-procedure-form] input[name="object"]', 'Objeto sintético E2E pela interface.');
+      await fillIfVisible('[data-procedure-form] textarea[name="basis"]', 'Regimento Interno 26/11/2026.');
+      await fillIfVisible('[data-procedure-form] textarea[name="reason"]', 'Teste integrado E2E via navegador real.');
+      if (personId) {
+        await page.selectOption('[data-procedure-form] select[name="personId"]', personId);
+      }
       // Verify NO internal ID input or self-attestation checkbox exists!
       a.equal(await page.locator('[data-procedure-form] input[name="enrollmentEvidenceRef"]').count(), 0);
       await fill();
@@ -504,7 +508,12 @@ test('2B.2 browser+emulator E2E: full UI flows for permanent/temporary appointme
       await page.click('[data-procedure-form] button[type="submit"]');
       await page.waitForSelector('[data-procedure-confirm]', { timeout: 15000 });
       await page.click('[data-procedure-confirm]');
-      await page.waitForSelector('[data-procedure-form]', { state: 'detached', timeout: 15000 });
+      if (expectEnactFail) {
+        await page.waitForSelector('[data-procedure-retry-enact], [data-procedure-feedback] [data-procedure-recover]', { timeout: 15000 });
+        await reloadUi();
+      } else {
+        await page.waitForSelector('[data-procedure-form]', { state: 'detached', timeout: 15000 });
+      }
       return badge;
     };
     const openDetailByTitleSub = async (substr) => {
@@ -518,16 +527,22 @@ test('2B.2 browser+emulator E2E: full UI flows for permanent/temporary appointme
       await page.locator(`[role="dialog"] [data-procedure-action="${action}"]`).click();
       await page.waitForSelector(`[data-procedure-action-form][data-action="${action}"]`);
       await extra();
-      await page.fill('[data-procedure-action-form] textarea[name="reason"]', 'Ação E2E autenticada via interface.');
+      const reasonLoc = page.locator('[data-procedure-action-form] textarea[name="reason"]');
+      if (await reasonLoc.isVisible().catch(() => false)) {
+        await reasonLoc.fill('Ação E2E autenticada via interface.');
+      }
       await page.click('[data-procedure-action-form] button[type="submit"]');
       await page.waitForSelector('[data-procedure-confirm]', { timeout: 15000 });
       await page.click('[data-procedure-confirm]');
       await page.waitForSelector('[data-procedure-action-form]', { state: 'detached', timeout: 15000 });
     };
+    const voteYesOnTemp = async () => {
+      await page.check('[data-procedure-action-form] input[name="choice"][value="YES"]');
+    };
 
     await reloadUi();
 
-    // SCENARIO 1: Permanent director, 8th semester, VALID regular enrollment -> full BP_CREATE -> reload -> BP_ENACT -> reload -> v4 created!
+    // SCENARIO 1: Permanent director, 8th semester, VALID regular enrollment -> chained BP_CREATE + BP_ENACT in 1 confirmation!
     const badge8 = await createProposal({
       type: 'DIRECTOR_APPOINTMENT',
       personId: p8Ok,
@@ -538,11 +553,7 @@ test('2B.2 browser+emulator E2E: full UI flows for permanent/temporary appointme
       }
     });
     a.equal(badge8, 'VALID');
-    const detail1 = await openDetailByTitleSub('DIRECTOR_APPOINTMENT ' + p8Ok);
-    a.ok(detail1.includes('Matrícula regular válida'));
-    a.ok(detail1.includes('Pronta para conferência e efetivação'));
-    await runDialogAction('BP_ENACT');
-    const detail1After = await openDetailByTitleSub('DIRECTOR_APPOINTMENT ' + p8Ok);
+    const detail1After = await openDetailByTitleSub('Cand 8º Sem Válida');
     a.ok(detail1After.includes('Efetivada no cadastro canônico'));
 
     const govSnap1 = (await db.doc('institutionalGovernanceDrafts/current').get()).data();
@@ -553,15 +564,16 @@ test('2B.2 browser+emulator E2E: full UI flows for permanent/temporary appointme
     a.equal(fn1.schemaVersion, 'm1-memberFunctions-v4');
     a.equal(fn1.idTermo, null);
 
-    // SCENARIO 5, 6, 7: MISSING, EXPIRED, WRONG_HOLDER -> UI shows exact status, NO BP_ENACT button!
-    for (const [pid, expectedBadge, expectedText] of [
-      [pMiss, 'MISSING', 'Comprovação ausente'],
-      [pExp, 'EXPIRED', 'Comprovação expirada'],
-      [pOther, 'MISSING', 'Comprovação ausente']
+    // SCENARIO 5, 6, 7: MISSING, EXPIRED, WRONG_HOLDER -> chained enact fails closed, UI shows exact status, NO BP_ENACT button!
+    for (const [pid, label, expectedBadge, expectedText] of [
+      [pMiss, 'Cand Sem Comprovante', 'MISSING', 'Comprovação ausente'],
+      [pExp, 'Cand Comprovante Expirado', 'EXPIRED', 'Comprovação expirada'],
+      [pOther, 'Cand Outro Titular', 'MISSING', 'Comprovação ausente']
     ]) {
       const b = await createProposal({
         type: 'DIRECTOR_APPOINTMENT',
         personId: pid,
+        expectEnactFail: true,
         fill: async () => {
           await page.selectOption('[data-procedure-form] select[name="roleId"]', 'CARGO_EXT_' + tag);
           await page.fill('[data-procedure-form] input[name="startDate"]', startDate);
@@ -569,45 +581,55 @@ test('2B.2 browser+emulator E2E: full UI flows for permanent/temporary appointme
         }
       });
       a.equal(b, expectedBadge, pid);
-      const det = await openDetailByTitleSub('DIRECTOR_APPOINTMENT ' + pid);
+      const det = await openDetailByTitleSub(label);
       a.ok(det.includes(expectedText), pid);
       a.ok(det.includes('matrícula regular no curso de Agronomia'), pid);
       a.equal(await page.locator('[role="dialog"] [data-procedure-action="BP_ENACT"]').count(), 0, pid + ' must NOT expose BP_ENACT');
     }
 
     // SCENARIO 8: VALID at BP_CREATE, EXPIRED before BP_ENACT -> reload blocks with AGRONOMY_COURSE_REQUIRED!
-    const bExLat = await createProposal({
-      type: 'DIRECTOR_APPOINTMENT',
-      personId: pExpireLater,
-      fill: async () => {
-        await page.selectOption('[data-procedure-form] select[name="roleId"]', 'CARGO_EXT_' + tag);
-        await page.fill('[data-procedure-form] input[name="startDate"]', startDate);
-        await page.fill('[data-procedure-form] input[name="endDate"]', endDate);
-      }
+    // Expire directly after creating record via API to deterministically test the race window.
+    const govPre8 = (await db.doc('institutionalGovernanceDrafts/current').get()).data();
+    const create8Prev = await editGovernance({
+      db, auth, appCheck, token: idToken, appCheckToken: 'emu-app-check', origin: ORIGIN,
+      body: { action: 'institutionalGovernancePreview', request: { operationId: crypto.randomBytes(16).toString('hex'), input: { action: 'BP_CREATE', id: '', expectedRevision: govPre8.revision, expectedRecordRevision: 0, reason: '', proposal: { type: 'DIRECTOR_APPOINTMENT', boardId, documents: [], target: { personId: pExpireLater, linkId: 'L_' + pExpireLater, roleId: 'CARGO_EXT_' + tag, startDate, endDate } } } } }
     });
-    a.equal(bExLat, 'VALID');
+    await editGovernance({ db, auth, appCheck, token: idToken, appCheckToken: 'emu-app-check', origin: ORIGIN, body: { action: 'institutionalGovernanceExecute', request: create8Prev.result.request } });
     await db.doc('memberEvidenceAttestations/EV_ENR_EXLAT_' + tag).update({ expiresAt: Ts.fromMillis(Date.now() - 5000) });
-    const detExLat = await openDetailByTitleSub('DIRECTOR_APPOINTMENT ' + pExpireLater);
+    const detExLat = await openDetailByTitleSub('Cand Expira Antes Efetivar');
     a.ok(detExLat.includes('Comprovação expirada'));
     a.ok(detExLat.includes('matrícula regular no curso de Agronomia'));
     a.equal(await page.locator('[role="dialog"] [data-procedure-action="BP_ENACT"]').count(), 0);
-    // Also assert direct BP_ENACT call fails closed with AGRONOMY_COURSE_REQUIRED and zero mutation
     const exLatRec = (await db.doc('institutionalGovernanceDrafts/current').get()).data().records.find((r) => r.procedure?.target?.personId === pExpireLater);
     const govRevBefore = (await db.doc('institutionalGovernanceDrafts/current').get()).data().revision;
     const directRes = await page.evaluate(async ({ id, rev, recRev }) => {
-      const p = await window.PortalGeapaApi.apiPost('/admin/gestao-institucional/governanca/editar', {
+      return await window.PortalGeapaApi.apiPost('/admin/gestao-institucional/governanca/editar', {
         payload: JSON.stringify({ phase: 'preview', payload: { action: 'BP_ENACT', id, expectedRevision: rev, expectedRecordRevision: recRev, reason: 'Tentativa direta após expiração da matrícula.' } })
       });
-      return p;
     }, { id: exLatRec.id, rev: govRevBefore, recRev: exLatRec.revision });
     a.equal(directRes.ok, false);
     a.equal(directRes.message, 'AGRONOMY_COURSE_REQUIRED');
     a.equal((await db.doc('institutionalGovernanceDrafts/current').get()).data().revision, govRevBefore);
 
-    // SCENARIO 2: TEMPORARY_OFFICE WITHOUT freeDismissalAllowed -> vote -> enact -> ADMINISTRATIVE_DISMISSAL blocked!
+    // Helper for voting on autonomous vacant TEMPORARY_OFFICE
+    const castTempVotes = async (roleName, otherTokens) => {
+      for (const tok of otherTokens) {
+        const gov = (await db.doc('institutionalGovernanceDrafts/current').get()).data();
+        const rec = gov.records.find((r) => r.procedure?.type === 'TEMPORARY_OFFICE' && r.procedure?.target?.roleName === roleName);
+        const pv = await editGovernance({
+          db, auth, appCheck, token: tok, appCheckToken: 'emu-app-check', origin: ORIGIN,
+          body: { action: 'institutionalGovernancePreview', request: { operationId: crypto.randomBytes(16).toString('hex'), input: { action: 'BP_VOTE', id: rec.id, expectedRevision: gov.revision, expectedRecordRevision: rec.revision, reason: '', choice: 'YES', contentHash: rec.procedure.contentHash } } }
+        });
+        await editGovernance({
+          db, auth, appCheck, token: tok, appCheckToken: 'emu-app-check', origin: ORIGIN,
+          body: { action: 'institutionalGovernanceExecute', request: pv.result.request }
+        });
+      }
+    };
+
+    // SCENARIO 2: Autonomous vacant TEMPORARY_OFFICE WITHOUT freeDismissalAllowed -> vote -> enact -> appoint pTmpNo -> ADMINISTRATIVE_DISMISSAL blocked!
     await createProposal({
       type: 'TEMPORARY_OFFICE',
-      personId: pTmpNo,
       fill: async () => {
         await page.fill('[data-procedure-form] input[name="roleName"]', 'Temp Sem Dispensa');
         await page.fill('[data-procedure-form] input[name="purpose"]', 'Projeto temporário sintético protegido.');
@@ -617,47 +639,64 @@ test('2B.2 browser+emulator E2E: full UI flows for permanent/temporary appointme
         a.equal(await page.locator('[data-procedure-form] input[name="freeDismissalAllowed"]').isChecked(), false);
       }
     });
-    await openDetailByTitleSub('TEMPORARY_OFFICE ' + pTmpNo);
+    await openDetailByTitleSub('Temp Sem Dispensa');
     await runDialogAction('BP_OPEN');
-    await openDetailByTitleSub('TEMPORARY_OFFICE ' + pTmpNo);
-    await runDialogAction('BP_VOTE', async () => { await page.selectOption('[data-procedure-action-form] select[name="choice"]', 'YES'); });
-    await castOtherDirectorVotes(pTmpNo, [p8Token, dismToken]);
-    await openDetailByTitleSub('TEMPORARY_OFFICE ' + pTmpNo);
+    await openDetailByTitleSub('Temp Sem Dispensa');
+    await runDialogAction('BP_VOTE', voteYesOnTemp);
+    await castTempVotes('Temp Sem Dispensa', [p8Token, dismToken]);
+    await openDetailByTitleSub('Temp Sem Dispensa');
     await runDialogAction('BP_CLOSE');
-    await openDetailByTitleSub('TEMPORARY_OFFICE ' + pTmpNo);
+    await openDetailByTitleSub('Temp Sem Dispensa');
     await runDialogAction('BP_ENACT');
-    const tmpNoRec = (await db.doc('institutionalGovernanceDrafts/current').get()).data().records.find((r) => r.procedure?.target?.personId === pTmpNo);
-    const tmpNoRole = (await db.doc('memberRoleCatalog/CARGO_' + tmpNoRec.id.slice(4)).get()).data();
-    a.equal(tmpNoRole.freeDismissalAllowed, false);
+    const tmpNoRec = (await db.doc('institutionalGovernanceDrafts/current').get()).data().records.find((r) => r.procedure?.target?.roleName === 'Temp Sem Dispensa');
+    const tmpNoRoleId = tmpNoRec.procedure.enactment.roleId;
+    a.equal(tmpNoRec.procedure.enactment.vacantRoleOnly, true);
+    a.equal((await db.doc('memberRoleCatalog/' + tmpNoRoleId).get()).data().freeDismissalAllowed, false);
+
+    // Appoint pTmpNo into the vacant temporary role
+    await createProposal({
+      type: 'DIRECTOR_APPOINTMENT',
+      personId: pTmpNo,
+      fill: async () => {
+        await page.selectOption('[data-procedure-form] select[name="roleId"]', tmpNoRoleId);
+        await page.fill('[data-procedure-form] input[name="startDate"]', startDate);
+        await page.fill('[data-procedure-form] input[name="endDate"]', endDate);
+      }
+    });
+    const tmpNoAppt = (await db.doc('institutionalGovernanceDrafts/current').get()).data().records.find((r) => r.procedure?.type === 'DIRECTOR_APPOINTMENT' && r.procedure?.target?.personId === pTmpNo);
+    const tmpNoFnId = tmpNoAppt.procedure.enactment.functionId;
 
     // Attempt ADMINISTRATIVE_DISMISSAL via Portal -> blocked with ADMINISTRATIVE_DISMISSAL_NOT_ALLOWED!
     await createProposal({
       type: 'ADMINISTRATIVE_DISMISSAL',
       personId: pTmpNo,
+      expectEnactFail: true,
       fill: async () => {
-        await page.selectOption('[data-procedure-form] select[name="functionId"]', tmpNoRec.procedure.enactment.functionId);
+        await page.selectOption('[data-procedure-form] select[name="functionId"]', tmpNoFnId);
         await page.fill('[data-procedure-form] input[name="endDate"]', endDate);
         await page.fill('[data-procedure-form] input[name="reason"]', 'Tentativa de dispensa em cargo sem autorização.');
       }
     });
-    const detDismNo = await openDetailByTitleSub('ADMINISTRATIVE_DISMISSAL ' + pTmpNo);
+    const detDismNo = await openDetailByTitleSub('Dispensa administrativa');
     a.ok(detDismNo.includes('apenas a cargos de livre designação'));
     a.equal(await page.locator('[role="dialog"] [data-procedure-action="BP_ENACT"]').count(), 0);
 
-    // Clean up Scenario 2 temporary office so Scenario 3 can create a fresh TEMPORARY_OFFICE seat without overlap
-    const tmpNoFnId = tmpNoRec.procedure.enactment.functionId;
+    // Clean up Scenario 2 temporary office before Scenario 3
     const tmpNoHead = (await db.doc('memberAggregateHeads/' + pTmpNo).get()).data();
     await db.doc('memberAggregateHeads/' + pTmpNo).update({
       revision: tmpNoHead.revision + 1,
       paths: tmpNoHead.paths.filter((p) => p !== 'memberFunctions/' + tmpNoFnId)
     });
     await db.doc('memberFunctions/' + tmpNoFnId).delete();
-    await db.doc('memberRoleCatalog/CARGO_' + tmpNoRec.id.slice(4)).delete();
+    await db.doc('memberRoleCatalog/' + tmpNoRoleId).delete();
 
-    // SCENARIO 3: TEMPORARY_OFFICE WITH freeDismissalAllowed checked -> vote -> enact -> ADMINISTRATIVE_DISMISSAL succeeds!
+    // Reset synthetic hourly rate-limit bucket before Scenario 3 & 4
+    const presRateKey = crypto.createHash('sha256').update(JSON.stringify(presUid)).digest('hex').slice(0, 32);
+    await db.doc('institutionalGovernanceRate/' + presRateKey).delete();
+
+    // SCENARIO 3: Autonomous vacant TEMPORARY_OFFICE WITH freeDismissalAllowed checked -> vote -> enact -> appoint pTmpYes -> ADMINISTRATIVE_DISMISSAL succeeds!
     await createProposal({
       type: 'TEMPORARY_OFFICE',
-      personId: pTmpYes,
       fill: async () => {
         await page.fill('[data-procedure-form] input[name="roleName"]', 'Temp Livre Dispensa');
         await page.fill('[data-procedure-form] input[name="purpose"]', 'Projeto temporário de livre designação.');
@@ -667,38 +706,44 @@ test('2B.2 browser+emulator E2E: full UI flows for permanent/temporary appointme
         await page.check('[data-procedure-form] input[name="freeDismissalAllowed"]');
       }
     });
-    await openDetailByTitleSub('TEMPORARY_OFFICE ' + pTmpYes);
+    await openDetailByTitleSub('Temp Livre Dispensa');
     await runDialogAction('BP_OPEN');
-    await openDetailByTitleSub('TEMPORARY_OFFICE ' + pTmpYes);
-    await runDialogAction('BP_VOTE', async () => { await page.selectOption('[data-procedure-action-form] select[name="choice"]', 'YES'); });
-    await castOtherDirectorVotes(pTmpYes, [p8Token, dismToken]);
-    await openDetailByTitleSub('TEMPORARY_OFFICE ' + pTmpYes);
+    await openDetailByTitleSub('Temp Livre Dispensa');
+    await runDialogAction('BP_VOTE', voteYesOnTemp);
+    await castTempVotes('Temp Livre Dispensa', [p8Token, dismToken]);
+    await openDetailByTitleSub('Temp Livre Dispensa');
     await runDialogAction('BP_CLOSE');
-    await openDetailByTitleSub('TEMPORARY_OFFICE ' + pTmpYes);
+    await openDetailByTitleSub('Temp Livre Dispensa');
     await runDialogAction('BP_ENACT');
-    const tmpYesRec = (await db.doc('institutionalGovernanceDrafts/current').get()).data().records.find((r) => r.procedure?.target?.personId === pTmpYes);
-    const tmpYesRole = (await db.doc('memberRoleCatalog/CARGO_' + tmpYesRec.id.slice(4)).get()).data();
-    a.equal(tmpYesRole.freeDismissalAllowed, true);
+    const tmpYesRec = (await db.doc('institutionalGovernanceDrafts/current').get()).data().records.find((r) => r.procedure?.target?.roleName === 'Temp Livre Dispensa');
+    const tmpYesRoleId = tmpYesRec.procedure.enactment.roleId;
+    a.equal((await db.doc('memberRoleCatalog/' + tmpYesRoleId).get()).data().freeDismissalAllowed, true);
+
+    await createProposal({
+      type: 'DIRECTOR_APPOINTMENT',
+      personId: pTmpYes,
+      fill: async () => {
+        await page.selectOption('[data-procedure-form] select[name="roleId"]', tmpYesRoleId);
+        await page.fill('[data-procedure-form] input[name="startDate"]', startDate);
+        await page.fill('[data-procedure-form] input[name="endDate"]', endDate);
+      }
+    });
+    const tmpYesAppt = (await db.doc('institutionalGovernanceDrafts/current').get()).data().records.find((r) => r.procedure?.type === 'DIRECTOR_APPOINTMENT' && r.procedure?.target?.personId === pTmpYes);
+    const tmpYesFnId = tmpYesAppt.procedure.enactment.functionId;
 
     await createProposal({
       type: 'ADMINISTRATIVE_DISMISSAL',
       personId: pTmpYes,
       fill: async () => {
-        await page.selectOption('[data-procedure-form] select[name="functionId"]', tmpYesRec.procedure.enactment.functionId);
+        await page.selectOption('[data-procedure-form] select[name="functionId"]', tmpYesFnId);
         await page.fill('[data-procedure-form] input[name="endDate"]', today);
         await page.fill('[data-procedure-form] input[name="reason"]', 'Dispensa administrativa autorizada no ato de criação.');
       }
     });
-    await openDetailByTitleSub('ADMINISTRATIVE_DISMISSAL ' + pTmpYes);
-    await runDialogAction('BP_ENACT');
-    const tmpYesFnAfter = (await db.doc('memberFunctions/' + tmpYesRec.procedure.enactment.functionId).get()).data();
-    a.equal(tmpYesFnAfter.endDateReal, today);
-    const tmpYesState = (await db.doc('memberCurrentStates/' + pTmpYes).get()).data();
-    a.equal(tmpYesState.state, 'MEMBRO_EFETIVO');
+    a.equal((await db.doc('memberFunctions/' + tmpYesFnId).get()).data().endDateReal, today);
+    a.equal((await db.doc('memberCurrentStates/' + pTmpYes).get()).data().state, 'MEMBRO_EFETIVO');
 
     // SCENARIO 4: Permanent free-designation director ADMINISTRATIVE_DISMISSAL via Portal!
-    // Reset synthetic hourly rate-limit bucket (20 admissions/hr cap reached across Scenarios 1-3, 5-8)
-    const presRateKey = crypto.createHash('sha256').update(JSON.stringify(presUid)).digest('hex').slice(0, 32);
     await db.doc('institutionalGovernanceRate/' + presRateKey).delete();
     await createProposal({
       type: 'ADMINISTRATIVE_DISMISSAL',
@@ -709,8 +754,6 @@ test('2B.2 browser+emulator E2E: full UI flows for permanent/temporary appointme
         await page.fill('[data-procedure-form] input[name="reason"]', 'Dispensa administrativa de cargo permanente livre.');
       }
     });
-    await openDetailByTitleSub('ADMINISTRATIVE_DISMISSAL ' + pPermDism);
-    await runDialogAction('BP_ENACT');
     a.equal((await db.doc('memberFunctions/VIG_DISM_' + tag).get()).data().endDateReal, today);
     a.equal((await db.doc('memberCurrentStates/' + pPermDism).get()).data().state, 'MEMBRO_EFETIVO');
 
