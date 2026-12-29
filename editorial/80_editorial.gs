@@ -15,8 +15,8 @@ function f4EditorialCommands_(){
  const C=f4Core_(),F=f4Firestore_(),N=f4MemberAuthzContracts_().need,P=f4Projections_(),A=f4Public_(),T=f4TransactionPlans_(),PM=f4InstitutionalParameters_();
  const CONTROL='editorialControl/current',TYPE='editorial.public.manage',CAP='PUBLIC_CONTENT_MANAGE';
  const PAGE_IDS=['home','about'],SECTION_TYPES=['TEXT','HERO','CTA','IMAGE_TEXT','DOCUMENT_LIST'];
- const ACTIONS=['PAGE_SAVE_DRAFT','PAGE_APPROVE_DRAFT','PAGE_PUBLISH','PAGE_UNPUBLISH','TIMELINE_SAVE_DRAFT','TIMELINE_APPROVE_DRAFT','TIMELINE_PUBLISH','TIMELINE_UNPUBLISH','TIMELINE_REORDER','MEDIA_UPLOAD_PREPARE','MEDIA_ARCHIVE'];
- const ADVISOR_BLOCKED_ACTIONS=new Set(['PAGE_PUBLISH','PAGE_UNPUBLISH','PAGE_APPROVE_DRAFT','TIMELINE_PUBLISH','TIMELINE_UNPUBLISH','TIMELINE_APPROVE_DRAFT','TIMELINE_REORDER','MEDIA_ARCHIVE']);
+ const ACTIONS=['PAGE_SAVE_DRAFT','PAGE_APPROVE_DRAFT','PAGE_PUBLISH','PAGE_UNPUBLISH','TIMELINE_SAVE_DRAFT','TIMELINE_PUBLISH','TIMELINE_UNPUBLISH','TIMELINE_REORDER','MEDIA_UPLOAD_PREPARE','MEDIA_ARCHIVE'];
+ const ADVISOR_BLOCKED_ACTIONS=new Set(['PAGE_PUBLISH','PAGE_UNPUBLISH','PAGE_APPROVE_DRAFT','TIMELINE_PUBLISH','TIMELINE_UNPUBLISH','TIMELINE_REORDER','MEDIA_ARCHIVE']);
  const ALLOWED_MEDIA_MIMES=['image/jpeg','image/png','image/webp'];
  const hash=v=>C.hash(F.encode(v)),hex=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
  const mediaIdOk=v=>typeof v==='string'&&/^edm_[a-f0-9]{28}$/.test(v);
@@ -359,9 +359,11 @@ function f4EditorialCommands_(){
    const nextRev=oldItem.revision+1,ts=F.Timestamp.fromMillis(now);
    P.publicTimeline({sourceRevision:nextRev,data:{id:targetId,schemaVersion:'geapa-public-v2.1',published:true,sanitized:true,year:resolved.year,date:resolved.date||'',title:resolved.title,description:resolved.description,imageUrl:resolved.imageUrl||'',imageMediaId:resolved.imageMediaId||'',imageAlt:resolved.imageAlt||'',order:resolved.order,sourceHash:hash(candidate),updatedAt:ts,revision:nextRev}});
    summary='Publicação do marco histórico '+candidate.year+' — '+candidate.title+'.';
-  }else{
+  }else if(input.action==='TIMELINE_UNPUBLISH'){
    N(oldItem.published===true,'DOMAIN_STATE_INVALID');
    summary='Despublicação do marco histórico '+targetId+'.';
+  }else{
+   N(false,'COMMAND_PAYLOAD_INVALID');
   }
   return {action:input.action,targetId,creating,resourcePath,beforeRevision:currentRev,afterRevision:currentRev+1,summary,draft,documentHash:hash({control:{revision:c.revision,epoch:c.epoch},idx,item:oldItem}),epoch:c.epoch,controlRevision:c.revision,validUntil,publicUpdate:input.action!=='TIMELINE_SAVE_DRAFT'};
  }
@@ -557,12 +559,14 @@ function f4EditorialCommands_(){
     afterPubIds=collectMediaIdsFromTimelineItem(pubSnapshot);
     projectionWrites.push({path:'publicTimeline/'+q.targetId,kind:'set',data:proj.dto});
     resultPublished=true;resultHasDraft=false;snapshotForHistory=pubSnapshot;
-   }else{
+   }else if(q.action==='TIMELINE_UNPUBLISH'){
     nextDoc={schemaVersion:'canonical-editorial-timeline-item-v1',id:q.targetId,revision:nextRev,draftRevision:old.draftRevision||old.revision,publishedRevision:0,hasDraft:true,published:false,draft:old.draft||old.publishedSnapshot,publishedSnapshot:null,updatedAt:now,updatedByPersonId:actorPersonId};
     deletes.push({path:'publicTimeline/'+q.targetId,kind:'delete',data:null});
     afterDraftIds=collectMediaIdsFromTimelineItem(nextDoc.draft);
     afterPubIds=[];
     resultPublished=false;resultHasDraft=true;snapshotForHistory={unpublishedRevision:old.publishedRevision};
+   }else{
+    N(false,'COMMAND_PAYLOAD_INVALID');
    }
    const historyMediaIds=collectMediaIdsFromTimelineItem(snapshotForHistory);
    reconcileTargetMedia(get,tx,o,'timeline:'+q.targetId,beforeDraftIds,afterDraftIds,beforePubIds,afterPubIds,historyMediaIds,now,actorPersonId,sourceWrites,projectionWrites,deletes);
@@ -572,11 +576,15 @@ function f4EditorialCommands_(){
 
   const result={state:'COMPLETED',operationId:r.operationId,action:q.action,targetId:q.targetId,revision:q.afterRevision,published:resultPublished,hasDraft:resultHasDraft,publicUpdate:q.publicUpdate,...extraResult};
   const receipt={schemaVersion:'editorial-receipt-v1',projectId:o.config.projectId,operationId:r.operationId,ownerUid:o.identity.uid,actorPersonId,executor:c.executor,epoch:c.epoch,commandType:TYPE,action:q.action,resourcePath:q.resourcePath,targetId:q.targetId,digest:r.digest,revisionBefore:q.beforeRevision,revisionAfter:q.afterRevision,published:resultPublished,hasDraft:resultHasDraft,publicUpdate:q.publicUpdate,result,state:'COMPLETED',at:now};
+  const grantRef=auth.delegatedEditorialGrant?{id:auth.delegatedEditorialGrant.grant.id,revision:auth.delegatedEditorialGrant.grant.revision,grantKind:auth.delegatedEditorialGrant.grant.grantKind,grantorPersonId:auth.delegatedEditorialGrant.grant.grantorPersonId,grantorFunctionId:auth.delegatedEditorialGrant.grant.grantorFunctionId}:null;
+  const grantConsumeWrite=auth.delegatedEditorialGrant?.grant.singleUse===true?{path:'memberExplicitGrants/'+auth.delegatedEditorialGrant.grant.id,kind:'set',data:{...F.decode(F.encode(auth.delegatedEditorialGrant.grant)),revision:auth.delegatedEditorialGrant.grant.revision+1,singleUseConsumedAt:now,singleUseOperationId:r.operationId}}:null;
+  if(grantConsumeWrite&&typeof o.sealGrantConsumeWrite==='function')o.sealGrantConsumeWrite(grantConsumeWrite);
   const technicalWrites=[
    {path:bucket,kind:'set',data:{windowStart:start,count:count+1}},
    {path:'commandExecutorOwners/'+r.operationId,kind:'set',data:{schemaVersion:'institutional-command-owner-v1',routeId:'PUBLIC_CONTENT_MANAGE',operationId:r.operationId,commandType:TYPE,activityId:q.resourcePath,ownerUid:o.identity.uid,digest:r.digest,executor:c.executor,epoch:c.epoch,createdAt:stamp}},
    {path:'editorialReceipts/'+r.operationId,kind:'set',data:receipt},
-   {path:'editorialAudit/'+r.operationId,kind:'set',data:{...receipt,summary:q.summary,policyRefs:auth.policies.map(p=>({id:p.id,revision:p.revision}))}}
+   {path:'editorialAudit/'+r.operationId,kind:'set',data:{...receipt,summary:q.summary,policyRefs:auth.policies.map(p=>({id:p.id,revision:p.revision})),...(grantRef?{grantRef}:{})}},
+   ...(grantConsumeWrite?[grantConsumeWrite]:[])
   ];
   const plan={kind:'PUBLIC_EDITORIAL',aggregateId:q.targetId,sourceWrites,headWrites:[],claimWrites:[],projectionWrites,technicalWrites,deletes};
   return T.applyMutationPlan(tx,T.finalize(tx,plan,result,now,Math.min(auth.validUntil,r.validUntil)),o.clock());
