@@ -67,7 +67,9 @@ class MemberStore extends Store{
     const enrollmentId=this.prepared.target?.enrollmentId;
     const hasLinkWrite=s.writes.some(xw=>xw.mode!=='delete'&&xw.path==='memberLinks/V_'+enrollmentId&&(()=>{const ld=decode(xw.data);return ld?.idPessoa===person&&ld.endDate===null;})());
     const textSafe=t=>typeof t==='string'&&t.length>0&&t.length<=300&&!/[^\s@]+@[^\s@]+\.[^\s@]+/.test(t)&&!/\b\d{11,14}\b/.test(t)&&!/\d{3}\.\d{3}\.\d{3}-\d{2}/.test(t);
-    if(/^[a-f0-9]{32}$/.test(id)&&hasLinkWrite&&d.schemaVersion==='institutional-enrollment-notice-v1'&&d.id===id&&d.enrollmentId===enrollmentId&&d.linkId==='V_'+enrollmentId&&d.personId===person&&d.sourceOperationId===op&&d.event==='ENROLLMENT_ACTIVATED_PRESIDENCY'&&d.targetRoute==='admin-membros'&&d.active===true&&Number.isSafeInteger(d.createdAt)&&textSafe(d.title)&&textSafe(d.body))continue;
+    const genericTitle='Novo membro integrado ao GEAPA';
+    const genericBody='Um novo membro concluiu o ingresso no grupo. Consulte o Diretório de Pessoas para mais informações.';
+    if(/^[a-f0-9]{32}$/.test(id)&&hasLinkWrite&&d.schemaVersion==='institutional-enrollment-notice-v1'&&d.id===id&&d.enrollmentId===enrollmentId&&d.linkId==='V_'+enrollmentId&&d.personId===person&&d.sourceOperationId===op&&d.event==='ENROLLMENT_ACTIVATED_PRESIDENCY'&&d.targetRoute==='admin-membros'&&d.active===true&&Number.isSafeInteger(d.createdAt)&&textSafe(d.title)&&textSafe(d.body)&&d.title===genericTitle&&d.body===genericBody)continue;
     fail('PILOT_WRITE_DENIED');
    }
    if(w.path==='institutionalEnrollmentNoticeIndex/active'&&!this.preparation&&this.prepared?.commandType==='members.onboarding.complete'&&this.prepared?.payload?.action==='COMPLETE'){

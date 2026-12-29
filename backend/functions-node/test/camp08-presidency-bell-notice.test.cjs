@@ -357,14 +357,12 @@ test('Presidency bell notice: absent before COMPLETE, minimal non-PII text, sing
   a.equal(planned.writes.length, 2);
   a.equal(planned.notice.event, 'ENROLLMENT_ACTIVATED_PRESIDENCY');
   a.equal(planned.notice.targetRoute, 'admin-membros');
-  a.match(planned.notice.body, /GEAPA-000099/);
-  a.match(planned.notice.body, /Membro Ingressante/);
-  a.match(planned.notice.body, /29\/12\/2026/);
-  a.match(planned.notice.body, /Aviso informativo/);
-  // Must NOT leak CPF, RGA, email, or phone
-  a.equal(planned.notice.body.includes('12345678901'), false);
-  a.equal(planned.notice.body.includes('202611801999'), false);
-  a.equal(planned.notice.body.includes('@'), false);
+  a.equal(planned.notice.title, 'Novo membro integrado ao GEAPA');
+  a.equal(planned.notice.body, 'Um novo membro concluiu o ingresso no grupo. Consulte o Diretório de Pessoas para mais informações.');
+  // Must NOT leak name, GEAPA code, category, date, CPF, RGA, email, or phone
+  for (const forbidden of ['Maria', 'GEAPA-000099', 'Membro Ingressante', '29/12/2026', '12345678901', '202611801999', '@']) {
+    a.equal(planned.notice.body.includes(forbidden), false, `notice body must not contain ${forbidden}`);
+  }
 
   // Apply planned writes to simulate commit
   for (const w of planned.writes) env.docs[w.path] = w.data;
@@ -457,7 +455,7 @@ test('Presidency bell notice: formal Vice-President substitution resolves recipi
     sourceOperationId: 'd'.repeat(32),
     event: 'ENROLLMENT_ACTIVATED_PRESIDENCY',
     title: 'Novo membro integrado ao GEAPA',
-    body: 'Sintético (GEAPA-000101) · Membro Efetivo · vínculo ativo desde 29/12/2026. Aviso informativo.',
+    body: 'Um novo membro concluiu o ingresso no grupo. Consulte o Diretório de Pessoas para mais informações.',
     targetRoute: 'admin-membros',
     createdAt: now - 1000,
     active: true
@@ -700,7 +698,7 @@ test('Candidate write-isolation: MemberStore allows ONLY server-derived minimal 
             sourceOperationId: opId,
             event: 'ENROLLMENT_ACTIVATED_PRESIDENCY',
             title: 'Novo membro integrado ao GEAPA',
-            body: 'Sintético (GEAPA-000105) · Membro Ingressante · vínculo ativo desde 29/12/2026. Aviso informativo.',
+            body: 'Um novo membro concluiu o ingresso no grupo. Consulte o Diretório de Pessoas para mais informações.',
             targetRoute: 'admin-membros',
             createdAt: now,
             active: true
@@ -721,37 +719,42 @@ test('Candidate write-isolation: MemberStore allows ONLY server-derived minimal 
     });
   });
 
-  // 4. Notice leaking CPF/RGA/email MUST be denied by MemberStore
-  a.throws(() => {
-    store.validateWrites({
-      missing: new Set(),
-      writes: [
-        {
-          path: 'memberLinks/V_' + enrollmentId,
-          mode: 'set',
-          data: encode({ schemaVersion: 'm1-memberLinks-v1', id: 'V_' + enrollmentId, idPessoa: personId, type: 'MEMBRO_INGRESSANTE', startDate: '2026-12-29', endDate: null })
-        },
-        {
-          path: 'institutionalEnrollmentNotices/' + noticeId,
-          mode: 'set',
-          data: encode({
-            schemaVersion: 'institutional-enrollment-notice-v1',
-            id: noticeId,
-            enrollmentId,
-            linkId: 'V_' + enrollmentId,
-            personId,
-            sourceOperationId: opId,
-            event: 'ENROLLMENT_ACTIVATED_PRESIDENCY',
-            title: 'Novo membro integrado ao GEAPA',
-            body: 'Vazamento CPF 12345678901',
-            targetRoute: 'admin-membros',
-            createdAt: now,
-            active: true
-          })
-        }
-      ]
-    });
-  }, /PILOT_WRITE_DENIED/);
+  // 4. Notice leaking CPF/RGA/email or diverging from exact generic text MUST be denied by MemberStore
+  for (const badBody of [
+    'Vazamento CPF 12345678901',
+    'Sintético (GEAPA-000105) · Membro Ingressante · vínculo ativo desde 29/12/2026. Aviso informativo.'
+  ]) {
+    a.throws(() => {
+      store.validateWrites({
+        missing: new Set(),
+        writes: [
+          {
+            path: 'memberLinks/V_' + enrollmentId,
+            mode: 'set',
+            data: encode({ schemaVersion: 'm1-memberLinks-v1', id: 'V_' + enrollmentId, idPessoa: personId, type: 'MEMBRO_INGRESSANTE', startDate: '2026-12-29', endDate: null })
+          },
+          {
+            path: 'institutionalEnrollmentNotices/' + noticeId,
+            mode: 'set',
+            data: encode({
+              schemaVersion: 'institutional-enrollment-notice-v1',
+              id: noticeId,
+              enrollmentId,
+              linkId: 'V_' + enrollmentId,
+              personId,
+              sourceOperationId: opId,
+              event: 'ENROLLMENT_ACTIVATED_PRESIDENCY',
+              title: 'Novo membro integrado ao GEAPA',
+              body: badBody,
+              targetRoute: 'admin-membros',
+              createdAt: now,
+              active: true
+            })
+          }
+        ]
+      });
+    }, /PILOT_WRITE_DENIED/);
+  }
 });
 
 test('Presidency bell notice: fails safe on missing President/presidencyEmail/disabled notifications; corrupted index throws inside isolated planner', () => {
