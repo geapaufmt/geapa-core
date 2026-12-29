@@ -3,9 +3,10 @@ const {Store}=require('./firestore.cjs');
 const {createDomain}=require('./domain.cjs');
 const {authenticate,appCheckGate}=require('./auth.cjs');
 const {fence,fail,PROJECT,EXECUTOR,ROOT}=require('./environment.cjs');
-const {windowLive}=require('./execution-window.cjs');
 const CONTROL='memberPermissionsControl/current';
 const ACTIONS=Object.freeze(['permissionsPreview','permissionsExecute','permissionsStatus','permissionsRead']);
+const availabilityDomain=createDomain(()=>{throw Error('AVAILABILITY_UNEXPECTED_IO');});
+const serviceLive=(value,now)=>JSON.parse(availabilityDomain.run('(x)=>f4ServiceAvailability_().live(x.value,x.now)',{value,now}));
 
 function validPilotScope(ps){
  if(!ps||typeof ps!=='object'||Array.isArray(ps))return false;
@@ -20,7 +21,7 @@ class PermissionsStore extends Store{
  guard(){
   const c=this.hostRead(CONTROL);
   if(c?.projectId!==PROJECT||c.schemaVersion!=='member-permissions-control-v1'||c.executor!==EXECUTOR||c.appCheck?.mode!=='REQUIRED')fail('PILOT_DISABLED');
-  if(this.action!=='permissionsStatus'&&(c.enabled!==true||!windowLive(c,Date.now())))fail('PILOT_DISABLED');
+  if(this.action!=='permissionsStatus'&&(c.enabled!==true||!serviceLive(c,Date.now())))fail('PILOT_DISABLED');
   if(c.pilotScope!==undefined&&c.pilotScope!==null){
    if(!validPilotScope(c.pilotScope)||!c.pilotScope.actorUids.includes(this.identity?.uid))fail('PILOT_DISABLED');
   }

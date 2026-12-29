@@ -69,7 +69,14 @@ function f4MemberPermissionsCommands_(){
    }
   }else if(['GRANT_SUSPEND','GRANT_RESTORE','GRANT_REVOKE'].includes(input.action)){
    const ex=get(GRANT_PREFIX+input.grantId);
-   if(ex)N(ps.targetPersonIds.includes(ex.granteePersonId)&&(!ex.pilotFence||ex.pilotFence.pilotId===ps.pilotId),'PILOT_RESOURCE_DENIED');
+   if(ex){
+    N(ps.targetPersonIds.includes(ex.granteePersonId)&&(!ex.pilotFence||ex.pilotFence.pilotId===ps.pilotId),'PILOT_RESOURCE_DENIED');
+    N(ps.allowedBoardIds.length===0||ps.allowedBoardIds.includes(ex.boardId),'PILOT_RESOURCE_DENIED');
+    N(Array.isArray(ex.capabilities)&&ex.capabilities.every(cap=>ps.allowedCapabilities.includes(cap)),'PILOT_RESOURCE_DENIED');
+    if(ps.allowedResources.length>0){
+     N(Array.isArray(ex.targets?.allowedResources)&&ex.targets.allowedResources.length>0&&ex.targets.allowedResources.every(res=>ps.allowedResources.includes(res)),'PILOT_RESOURCE_DENIED');
+    }
+   }
   }else if(input.action==='REQUEST_CREATE'){
    if(ps.allowedBoardIds.length>0)N(ps.allowedBoardIds.includes(input.boardId),'PILOT_RESOURCE_DENIED');
    N(Array.isArray(input.capabilities)&&input.capabilities.every(cap=>ps.allowedCapabilities.includes(cap)),'PILOT_RESOURCE_DENIED');
@@ -1934,6 +1941,24 @@ function f4MemberPermissionsCommands_(){
     };
     if(!useSingleActionFilter&&filterActionInMemory&&ev.action!==filterActionInMemory)continue;
     if(targetQuery&&!String(ev.targetId||'').toLowerCase().includes(targetQuery))continue;
+    if(ps){
+     if(!ps.allowedActions.includes(ev.action))continue;
+     const targetPerson=r.data.granteePersonId||null;
+     if(targetPerson&&!ps.targetPersonIds.includes(targetPerson))continue;
+     if(['GRANT_ISSUE','GRANT_SUSPEND','GRANT_RESTORE','GRANT_REVOKE'].includes(ev.action)){
+      const gd=ev.targetId?get(GRANT_PREFIX+ev.targetId):null;
+      if(!gd||!ps.targetPersonIds.includes(gd.granteePersonId))continue;
+      if(ps.allowedBoardIds.length>0&&!ps.allowedBoardIds.includes(gd.boardId))continue;
+      if(!Array.isArray(gd.capabilities)||!gd.capabilities.every(cap=>ps.allowedCapabilities.includes(cap)))continue;
+      if(ps.allowedResources.length>0&&(!Array.isArray(gd.targets?.allowedResources)||!gd.targets.allowedResources.length||!gd.targets.allowedResources.every(res=>ps.allowedResources.includes(res))))continue;
+     }else if(['REQUEST_CREATE','REQUEST_CANCEL','REQUEST_DECIDE'].includes(ev.action)){
+      const rd=ev.targetId?get(REQUEST_PREFIX+ev.targetId):null;
+      if(!rd||!ps.targetPersonIds.includes(rd.requesterPersonId))continue;
+      if(ps.allowedBoardIds.length>0&&!ps.allowedBoardIds.includes(rd.boardId))continue;
+     }else if(!targetPerson){
+      continue;
+     }
+    }
     if(seenOps.has(ev.operationId))continue;
     seenOps.add(ev.operationId);
     events.push(ev);

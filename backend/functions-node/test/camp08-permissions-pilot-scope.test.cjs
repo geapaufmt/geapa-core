@@ -360,6 +360,51 @@ test('CAMP-08 Block 3: restricted pilotScope enforces actors, targets, capabilit
   const postRevEval = evalGrant('GR_PILOT_OK', { capability: 'PUBLIC_CONTENT_DRAFT_EDIT', resource: 'canonicalEditorial/about', action: 'SAVE_DRAFT', requireServerIdentity: true });
   a.equal(postRevEval.authorized, false);
   a.equal(postRevEval.reason, 'GRANT_REVOKED');
+
+  // 10. Codex P2: pre-existing grant on out-of-scope resource (canonicalEditorial/home) CANNOT be revoked inside pilot!
+  docs['memberExplicitGrants/GR_HOME_PRE'] = {
+    ...savedGrant,
+    id: 'GR_HOME_PRE',
+    revision: 1,
+    active: true,
+    revokedAt: null,
+    targets: { allowedResources: ['canonicalEditorial/home'], allowedPersons: [], allowedBoards: [], targetScopeKeys: ['COMUNICACAO'] }
+  };
+  delete docs['memberExplicitGrants/GR_HOME_PRE'].pilotFence;
+  a.throws(() => execOp('UID_DIR_COM', {
+    action: 'GRANT_REVOKE', grantId: 'GR_HOME_PRE', expectedRevision: 1, reason: 'Tentativa fora do escopo do piloto'
+  }), /PILOT_RESOURCE_DENIED/);
+
+  // 11. Codex P2: HISTORY filters out events targeting out-of-pilot people/resources even if the action is allowed!
+  docs['memberPermissionHistoryEvents/1000000000001_' + 'a'.repeat(32)] = {
+    schemaVersion: 'member-permission-history-event-v1',
+    eventId: '1000000000001_' + 'a'.repeat(32),
+    operationId: 'a'.repeat(32),
+    action: 'GRANT_ISSUE',
+    targetId: 'GR_PILOT_OK',
+    areaScopeKey: 'COMUNICACAO',
+    actorPersonId: 'PES_DIR_COM',
+    granteePersonId: 'PES_ADV_COM',
+    summary: 'GRANT_ISSUE',
+    reason: 'Pilot allowed event',
+    at: now
+  };
+  docs['memberPermissionHistoryEvents/1000000000002_' + 'b'.repeat(32)] = {
+    schemaVersion: 'member-permission-history-event-v1',
+    eventId: '1000000000002_' + 'b'.repeat(32),
+    operationId: 'b'.repeat(32),
+    action: 'GRANT_REVOKE',
+    targetId: 'GR_HOME_PRE',
+    areaScopeKey: 'COMUNICACAO',
+    actorPersonId: 'PES_DIR_COM',
+    granteePersonId: 'PES_OUT_TARGET',
+    summary: 'GRANT_REVOKE',
+    reason: 'Should never leak in pilot history',
+    at: now - 1000
+  };
+  const histView = readView('UID_DIR_COM', { view: 'HISTORY', areaScopeKey: 'COMUNICACAO' });
+  a.equal(histView.events.length, 1);
+  a.equal(histView.events[0].targetId, 'GR_PILOT_OK');
 });
 
 test('CAMP-08 Block 3: PermissionsStore.guard enforces pilotScope actorUids and live window on read/preview/execute', () => {
@@ -374,6 +419,11 @@ test('CAMP-08 Block 3: PermissionsStore.guard enforces pilotScope actorUids and 
   a.doesNotThrow(() => makeStore('UID_DIR_COM', 'permissionsRead').guard());
   a.doesNotThrow(() => makeStore('UID_ADV_COM', 'permissionsExecute').guard());
   a.throws(() => makeStore('UID_OUTSIDER', 'permissionsRead').guard(), /PILOT_DISABLED/);
+
+  // Codex P2: valid TIMEBOXED window longer than 24h (e.g. 2 days) matches f4ServiceAvailability_().live()
+  docs['memberPermissionsControl/current'] = { ...docs['memberPermissionsControl/current'], enabled: true, availabilityMode: 'TIMEBOXED', startsAt: now - 60000, expiresAt: now + 2 * DAY };
+  a.doesNotThrow(() => makeStore('UID_DIR_COM', 'permissionsRead').guard());
+  a.doesNotThrow(() => makeStore('UID_DIR_COM', 'permissionsExecute').guard());
 
   // Disabled control blocks read/preview/execute but allows permissionsStatus on existing receipts
   docs['memberPermissionsControl/current'] = { ...docs['memberPermissionsControl/current'], enabled: false };
