@@ -1097,7 +1097,7 @@ function f4MemberPermissionsCommands_(){
    impact:{effect:'REQUEST_CANCEL',requestId:old.requestId,status:'CANCELLED',selfAccessPreserved:true}
   };
  }
- function prepareRequestDecide(get,caller,input,now,opId){
+ function prepareRequestDecide(get,caller,input,now,opId,o=null,pilotCtrl=null){
   const allowedKeys=['action','requestId','expectedRevision','decision','decisionReason','approvalRef','grantId','grantorFunctionId','narrowedTargets','narrowedScopeKeys','narrowedAllowedActions','narrowedFieldMasks','narrowedExpiresAt','subdelegable','presidentialIntervention'];
   for(const k of Object.keys(input))N(allowedKeys.includes(k),'COMMAND_PAYLOAD_INVALID');
   for(const k of ['action','requestId','expectedRevision','decision','decisionReason'])N(Object.hasOwn(input,k),'COMMAND_PAYLOAD_INVALID');
