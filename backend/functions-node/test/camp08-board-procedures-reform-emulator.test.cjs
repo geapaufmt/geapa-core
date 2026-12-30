@@ -518,6 +518,7 @@ test('CAMP-08 board procedures reform transactional emulator suite', { skip: !EN
     a.equal(okAfterExit.result.preview.precheck.outgoingAlreadyEnacted, true);
 
     // 5. ADVISOR_REPLACE allows same-day handover (outEndDate === inStartDate === today) for distinct advisors
+    await ref('memberFunctions/VIG-002').update({ endDatePlanned: '2027-05-31' });
     st = await readGovState();
     const advCreate = await exec('CF_ADM', {
       action: 'BP_CREATE', id: '', expectedRevision: st.revision, expectedRecordRevision: 0, reason: '',
