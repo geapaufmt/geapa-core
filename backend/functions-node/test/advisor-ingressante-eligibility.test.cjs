@@ -491,7 +491,7 @@ test('dynamic candidate discovery includes P_ ingressante/efetivo outside static
   assert.ok(ingDyn, 'dynamic MEMBRO_INGRESSANTE must be discovered');
   assert.equal(ingDyn.state, 'MEMBRO_INGRESSANTE');
   assert.equal(ingDyn.eligible, false);
-  assert.deepEqual(ingDyn.links, [{ id: ctx.ingDynLink, type: 'MEMBRO_INGRESSANTE' }]);
+  assert.deepEqual(ingDyn.links, [{ id: ctx.ingDynLink, type: 'MEMBRO_INGRESSANTE', endDate: null }]);
   assert.ok(ingDyn.eligibleTypes.includes('ADVISOR_APPOINTMENT'));
   assert.ok(!ingDyn.eligibleTypes.includes('DIRECTOR_APPOINTMENT'));
   assert.ok(!ingDyn.eligibleTypes.includes('TEMPORARY_OFFICE'));

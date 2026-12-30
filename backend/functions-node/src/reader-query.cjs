@@ -13,6 +13,7 @@ const shapes={
  activityAttendance:[['ownerPersonRef'],['activityRef.id']],activityJustifications:[['state']],presentationArtifacts:[['activityRef']],
  activityRectificationProposals:[['activityRef.id']],
  memberCourseCatalog:[[]],
+ memberRoleCatalog:[['boardId']],
  memberEvidenceAttestations:[['holderId'],['effect']],
  memberPermissionHistoryEvents:[[],['areaScopeKey'],['action']]
 };
@@ -32,6 +33,7 @@ function readerQuery(db,p,decode){
   const v=decode(f.value),kind={cycleRef:'cycle',personRef:'person',unitRef:'unit',presentationRef:'presentation'}[f.field];
   if(kind){if(v?.kind!==kind||Object.keys(v).length!==2||!/^[A-Za-z0-9_-]{1,48}$/.test(v.id))fail('QUERY_NOT_IN_PILOT');}
   else if(['idDiretoria','cycleId','academicSemesterId'].includes(f.field)){if(typeof v!=='string'||!/^[A-Za-z0-9_-]{1,48}$/.test(v))fail('QUERY_NOT_IN_PILOT');}
+  else if(f.field==='boardId'){if(p.collection!=='memberRoleCatalog'||typeof v!=='string'||!/^[A-Za-z0-9_-]{1,48}$/.test(v))fail('QUERY_NOT_IN_PILOT');}
   else if(f.field==='personRef.ref.id'){if(typeof v!=='string'||!/^[A-Za-z0-9_-]{1,48}$/.test(v))fail('QUERY_NOT_IN_PILOT');}
   else if(f.field==='ownerPersonRef'){if(typeof v!=='string'||!/^[A-Za-z0-9_-]{1,48}$/.test(v))fail('QUERY_NOT_IN_PILOT');}
   else if(f.field==='activityRef.id'){if(typeof v!=='string'||!/^[A-Za-z0-9_-]{1,128}$/.test(v))fail('QUERY_NOT_IN_PILOT');}

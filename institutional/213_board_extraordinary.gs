@@ -3,13 +3,18 @@
 function f4BoardExtraordinary_(){
  const C=f4Core_(),N=C.need,F=f4Firestore_(),hash=v=>C.hash(F.encode(v));
  const articles=['ART_33_PAR_5','ART_47'];
- function declaration(value){
+ const currentArticles=['ART_25'];
+ function isArticleSet(arr,expected){return Array.isArray(arr)&&arr.length===expected.length&&expected.every(a=>arr.includes(a));}
+ function declaration(value,opts={}){
   N(value&&typeof value==='object','ART33_SPECIFIC_EXCEPTION_REQUIRED');
   C.exact(value,['kind','articles','individualGrounds']);
-  N(value.kind==='INDIVIDUAL_TENURE_EXCEPTION'&&Array.isArray(value.articles)&&value.articles.length===2&&articles.every(a=>value.articles.includes(a)),'ART33_SPECIFIC_EXCEPTION_REQUIRED');
+  const current=isArticleSet(value.articles,currentArticles),legacy=isArticleSet(value.articles,articles);
+  const ok=opts.regime==='REGIMENTO_2026_11_26'?current:(current||legacy);
+  N(value.kind==='INDIVIDUAL_TENURE_EXCEPTION'&&ok,'ART33_SPECIFIC_EXCEPTION_REQUIRED');
   N(typeof value.individualGrounds==='string'&&value.individualGrounds===value.individualGrounds.trim()&&value.individualGrounds.length>=30&&value.individualGrounds.length<=4000&&!/[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(value.individualGrounds),'ART33_SPECIFIC_EXCEPTION_REQUIRED');
   return value;
  }
+ function isLegacyArticles(p){return isArticleSet(p?.exception?.articles,articles);}
  // Documentary recognition is independent of the immutable voted content.
  // A control pin authorizes exactly one existing procedure, not all old votes.
  function candidate(c,r){return !!r.procedure?.exception||!!c?.legacyRecognitions?.some(x=>x.recordId===r.id&&x.contentHash===r.procedure?.contentHash);}
@@ -46,7 +51,7 @@ function f4BoardExtraordinary_(){
   const legacy=p.exception?null:recognition(get,p,now);if(p.exception)declaration(p.exception);
   N(f4BoardProcedures_().hash(f4BoardProcedures_().content(p))===p.contentHash,'CONTENT_VERSION_CONFLICT');
   N(p.consent?.accepted===true&&p.consent.personId===p.target.personId&&p.consent.contentHash===p.contentHash,'DEFENSE_OR_CONSENT_PENDING');
-  return {contentHash:p.contentHash,articles:[...articles],individualGroundsHash:legacy?legacy.document.originalGroundsHash:hash(p.exception.individualGrounds),...(legacy?{recognitionId:legacy.id,recognitionHash:legacy.sha256,interpretationSourceHash:legacy.sourceHash}:{})};
+  return {contentHash:p.contentHash,articles:p.exception?[...p.exception.articles]:[...articles],individualGroundsHash:legacy?legacy.document.originalGroundsHash:hash(p.exception.individualGrounds),...(legacy?{recognitionId:legacy.id,recognitionHash:legacy.sha256,interpretationSourceHash:legacy.sourceHash}:{})};
  }
  function decision(p,now,get){
   sealed(p,get,now);
@@ -71,7 +76,7 @@ function f4BoardExtraordinary_(){
  function evidence(get,b,p,now){
   const q=b.individualException;
   C.exact(q,['mode','articles','approvalRule','automaticEffect','interpretationSourceHash']);
-  N(q.mode==='EXPRESS_SEALED_DELIBERATION'&&q.approvalRule==='ABSOLUTE_MAJORITY'&&q.automaticEffect===true&&Array.isArray(q.articles)&&q.articles.length===2&&articles.every(a=>q.articles.includes(a))&&/^[a-f0-9]{64}$/.test(q.interpretationSourceHash),'M13_ACT_INVALID');
+  N(q.mode==='EXPRESS_SEALED_DELIBERATION'&&q.approvalRule==='ABSOLUTE_MAJORITY'&&q.automaticEffect===true&&(isArticleSet(q.articles,currentArticles)||isArticleSet(q.articles,articles))&&/^[a-f0-9]{64}$/.test(q.interpretationSourceHash),'M13_ACT_INVALID');
   N(b.procedureRequirements?.EXTRAORDINARY_EXTENSION?.conventionalMinuteHash===q.interpretationSourceHash,'M13_ACT_INVALID');
   const proof=sealed(p,get,now),d=decision(p,now,get);N(!proof.recognitionId||proof.interpretationSourceHash===q.interpretationSourceHash,'M13_ACT_INVALID');N(p.state==='APPROVED'&&d.state==='APPROVED','PROCEDURE_NOT_APPROVED');
   return {...proof,interpretationSourceHash:q.interpretationSourceHash,required:d.required,eligible:d.eligible,yes:d.yes};
@@ -82,7 +87,8 @@ function f4BoardExtraordinary_(){
   const blocks=[];let tally=null;
   try{tally=decision(p,now,get);}catch(e){blocks.push(e.code||'ART33_SPECIFIC_EXCEPTION_REQUIRED');}
   if(fn){const end=fn.endDateReal||fn.endDatePlanned;if(Number.isSafeInteger(p.deadline)&&p.deadline>=C.civilStart(C.nextDay(end))&&!p.allowEarlyClose)blocks.push('DECISION_AFTER_FUNCTION_END');if(now>=C.civilStart(C.nextDay(end)))blocks.push('TARGET_FUNCTION_EXPIRED');}
-  return {state:p.state,contentHash:p.contentHash,deadline:p.deadline,allowEarlyClose:p.allowEarlyClose,tally,blocks:[...new Set(blocks)],mayEnact:blocks.length===0&&p.state==='APPROVED'&&tally?.state==='APPROVED'};
+  const legacyRegimeNotice=isLegacyArticles(p)?'Procedimento anterior ao Regimento de 26/11/2026 (arts. 33, §5º, e 47). Conteúdo selado preservado; se ainda aberto, avalie eventual reapresentação sob o art. 25 antes de alterar conteúdo material.':null;
+  return {state:p.state,contentHash:p.contentHash,deadline:p.deadline,allowEarlyClose:p.allowEarlyClose,tally,blocks:[...new Set(blocks)],mayEnact:blocks.length===0&&p.state==='APPROVED'&&tally?.state==='APPROVED',...(legacyRegimeNotice?{legacyRegimeNotice}:{})};
  }
- return {articles,declaration,candidate,recognition,deadlineCorrection,sealed,decision,evidence,inspect};
+ return {articles,currentArticles,isLegacyArticles,declaration,candidate,recognition,deadlineCorrection,sealed,decision,evidence,inspect};
 }

@@ -7,7 +7,8 @@ const states={APPROVED:'aprovada',REJECTED:'rejeitada',INSUFFICIENT_MANIFESTATIO
 const stamp=n=>Number.isSafeInteger(n)?new Intl.DateTimeFormat('pt-BR',{timeZone:'America/Cuiaba',dateStyle:'long',timeStyle:'short',hour12:false}).format(new Date(n))+' (Cuiabá)':'não registrado';
 function source(record){const p=record?.procedure;if(record?.kind!=='BOARD_PROCEDURE'||!states[p?.state]||!Number.isSafeInteger(record.revision)||!Number.isSafeInteger(record.updatedAt))throw Error('PROCEDURE_DOCUMENT_NOT_FINAL');const {document,documentHistory,...content}=p;return {id:record.id,revision:record.revision,title:record.title,updatedAt:record.updatedAt,procedure:content};}
 function renderBoardProcedurePdf(record,version=VERSION){
- if(version==='GEAPA_BOARD_PROCEDURE_PDF_1')return require('./board-procedure-pdf-v1.cjs').renderBoardProcedurePdf(record);
+   if (version === 'GEAPA_BOARD_PROCEDURE_PDF_4') return require('./board-procedure-pdf-v4.cjs').renderBoardProcedurePdf(record);
+  if (version === 'GEAPA_BOARD_PROCEDURE_PDF_1') return require('./board-procedure-pdf-v1.cjs').renderBoardProcedurePdf(record);
  if(version==='GEAPA_BOARD_PROCEDURE_PDF_2')return require('./board-procedure-pdf-v2.cjs').renderBoardProcedurePdf(record);
  if(version!==VERSION)throw Error('DOCUMENT_RENDERER_UNSUPPORTED');
  const s=source(record),p=s.procedure,collective=['UNANIMITY','ABSOLUTE_MAJORITY'].includes(p.rule),sourceHash=sha(Buffer.from(JSON.stringify(s))),at=record.updatedAt;

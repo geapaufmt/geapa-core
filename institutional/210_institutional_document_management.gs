@@ -39,7 +39,17 @@ function f4InstitutionalDocumentManagement_(){
  function readable(get,o,r,auth){
   if(r.minutes&&!f4InstitutionalMinutes_().accessible(auth,r))return false;
   if(!r.kind)return true;
-  if(r.kind==='BOARD_PROCEDURE')return auth.actor.derived.currentDirectors.some(f=>f.idDiretoria===r.procedure.boardId);
+  if(r.kind==='BOARD_PROCEDURE'){
+   if(!auth.actor.derived.currentDirectors.some(f=>f.idDiretoria===r.procedure.boardId))return false;
+   if(f4BoardProcedures_().isDisciplinary(r.procedure.type)&&r.procedure.state==='DEFENSE_PENDING'){
+    const pid=auth.actor.actor.h.id;
+    const isProposer=r.procedure.proposer===pid;
+    const isTarget=r.procedure.target?.personId===pid;
+    const isPres=auth.actor.derived.currentDirectors.some(f=>f.idDiretoria===r.procedure.boardId&&f.roleKey==='PRESIDENTE');
+    return isProposer||isTarget||isPres;
+   }
+   return true;
+  }
   const ref=r.normativeFiles?.norm||r.review?.norm;if(!ref)return false;
   try{const a=f4InstitutionalPolicies_(get,o.identity,o.clock(),get('institutionalDirectoryControl/current').policyIds,'INSTITUTIONAL_DIRECTORY_READ','institutionalDirectory/norms');if(!a.mask.includes('fields')||!a.mask.includes('canonical'))return false;
    if(!get('institutionalDirectory/norms')?.records.some(n=>n.visibility==='BOARD'&&n.canonical?.path==='institutionalNormVersions/'+ref.id))return false;

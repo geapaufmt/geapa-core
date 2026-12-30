@@ -330,7 +330,8 @@ function f4MemberBoardEffects_(){
  function resolve(get,o,r,auth,c){
   const p=r.procedure,now=o.clock(),automatic=o.automatic===true?f4BoardAutomation_().authority(get,o,r):null,actor=automatic?automatic.actor:auth.actor.actor.h.id,B=f4BoardProcedures_();
   N(r.kind==='BOARD_PROCEDURE'&&['RECORDED','APPROVED'].includes(p.state)&&p.enactment?.state!=='ENACTED','PROCEDURE_NOT_APPROVED');
-  N(c.boardProcedures?.enabled&&c.boardProcedures.actions.includes('BP_ENACT')&&c.boardProcedures.types.includes(p.type)&&c.boardProcedures.boardIds.includes(p.boardId)&&(automatic?c.boardProcedures.targetPersonIds.includes(p.target.personId):B.targetAllowed(get,o,c,p.type,p.boardId,p.target.personId,auth)),'SCOPE_INVALID');
+  const vacantTemporaryOffice=p.type==='TEMPORARY_OFFICE'&&!p.target?.personId;
+  N(c.boardProcedures?.enabled&&c.boardProcedures.actions.includes('BP_ENACT')&&c.boardProcedures.types.includes(p.type)&&c.boardProcedures.boardIds.includes(p.boardId)&&(vacantTemporaryOffice||(automatic?c.boardProcedures.targetPersonIds.includes(p.target.personId):B.targetAllowed(get,o,c,p.type,p.boardId,p.target.personId,auth))),'SCOPE_INVALID');
   const own=automatic?[]:auth.actor.derived.currentDirectors.filter(f=>f.idDiretoria===p.boardId),pres=own.length>0&&(own.some(f=>f.roleKey==='PRESIDENTE')||(typeof f4PresidentialAuthority_==='function'&&f4PresidentialAuthority_().resolve(get,actor,p.boardId,now,{config:o.config,allowQuery:!!o.config,requireBoard:true,requireReason:true}).authorized));N(automatic||own.length,'AUTHORIZATION_DENIED');
   if(automatic)N(p.type==='EXTRAORDINARY_EXTENSION','AUTHORIZATION_DENIED');
   else if(p.type==='VOLUNTARY_EXIT')N(actor===p.target.personId||pres,'SELF_REQUIRED');
@@ -341,9 +342,21 @@ function f4MemberBoardEffects_(){
   if(collective(p)){N(p.state==='APPROVED'&&B.hash(B.composition(get,o,p.boardId))===B.hash(B.electorateBase?B.electorateBase(p.electorate):p.electorate),'COMPOSITION_CHANGED');N(B.outcome({...p,state:'OPEN'},now)==='APPROVED','PROCEDURE_NOT_APPROVED');}
   if(p.type.includes('EXTENSION'))N(p.consent?.accepted===true&&p.consent.personId===p.target.personId&&p.consent.contentHash===p.contentHash,'DEFENSE_OR_CONSENT_PENDING');
   if(['DIRECTOR_DISMISSAL','DIRECTOR_WARNING','DIRECTOR_SUSPENSION'].includes(p.type)){N(B.noticeReady(p,now),'DEFENSE_OR_CONSENT_PENDING');if(!p.defense)defenseBasis(get,c,p,now);}
-  const {basis,ref,contentHash}=evidence(get,c,p,now),authority=f4MemberAuthority_().validate(get('memberAuthorityControl/MEMBERS')),loaded=f4MemberAuthz_().load(get,p.target.personId,authority),M=loaded.M,d=loaded.d,t=p.target,board=get('memberGovernanceBoards/'+p.boardId),today=new Date(now-4*3600000).toISOString().slice(0,10);
+  const {basis,ref,contentHash}=evidence(get,c,p,now),t=p.target,board=get('memberGovernanceBoards/'+p.boardId),today=new Date(now-4*3600000).toISOString().slice(0,10);
+  N(board&&board.startDate<=today&&today<=board.endDate,'BOARD_NOT_CURRENT');N(board.revision===p.targetSnapshot.boardRevision,'REVISION_CONFLICT');
+  // Autonomous vacant TEMPORARY_OFFICE (Regimento 26/11/2026, art. 21): creates ONLY the role catalog record,
+  // with zero fictional person, zero memberFunctions and zero permissions granted.
+  if(vacantTemporaryOffice){
+   N(C.id(basis.advisorRoleByScope.TEMPORARY_SCOPE)&&f4MemberContracts_().scopes.includes(basis.advisorRoleByScope.TEMPORARY_SCOPE),'M13_ACT_INVALID');
+   N(t.startDate>=today&&t.endDate<=board.endDate,'TERM_OUTSIDE_BOARD');
+   const scope=basis.advisorRoleByScope.TEMPORARY_SCOPE,roleId='CARGO_'+r.id.slice(4);
+   N(!get('memberRoleCatalog/'+roleId),'REVISION_CONFLICT');
+   const role={schemaVersion:'m1-memberRoleCatalog-v2',id:roleId,revision:1,origin:'BOARD_PROCEDURE',roleKey:'DIRETOR_TEMPORARIO',group:'DIRETORIA',active:true,boardId:p.boardId,scopeKey:scope,procedureId:r.id,name:t.roleName,startDate:t.startDate,endDate:t.endDate,advisoryAllowed:t.advisoryAllowed,...(typeof t.freeDismissalAllowed==='boolean'?{freeDismissalAllowed:t.freeDismissalAllowed}:{})};
+   return {documentaryAuthorization:copy(basis.procedureRequirements[p.type]||null),id:roleId,expected:0,changes:[{path:'memberRoleCatalog/'+roleId,expectedRevision:0,data:role}],now,boardExpected:{},mode:'M13',deadline:auth.validUntil,evidence:{ref,contentHash},summary:null,functionId:null,roleId,responsibleFunctionId:null,vacantRoleOnly:true};
+  }
+  const authority=f4MemberAuthority_().validate(get('memberAuthorityControl/MEMBERS')),loaded=f4MemberAuthz_().load(get,p.target.personId,authority),M=loaded.M,d=loaded.d;
   if(p.type==='ADMINISTRATIVE_DISMISSAL')N(basis.schemaVersion==='member-board-effect-basis-v4','ADMINISTRATIVE_DISMISSAL_NOT_ALLOWED');
-  N(board&&board.startDate<=today&&today<=board.endDate,'BOARD_NOT_CURRENT');N(loaded.h.revision===p.targetSnapshot.personRevision&&board.revision===p.targetSnapshot.boardRevision,'REVISION_CONFLICT');
+  N(loaded.h.revision===p.targetSnapshot.personRevision,'REVISION_CONFLICT');
   const state=M.derive(d,t.personId,loaded.h.revision,now);if(p.type==='ADVISOR_END')N(!d['memberIdentities/'+t.personId]?.technicalAccount,'MEMBER_NOT_ELIGIBLE');else N(!state.state.blocked&&B.eligibleState(p.type,state.state.state),'MEMBER_NOT_ELIGIBLE');
   const O=f4MemberOccupations_(),originals=M.rows(d,'memberFunctions'),old=t.functionId?d['memberFunctions/'+t.functionId]:null;let fn,role,roleChange=null,segments=null,resolvedEnrollmentRef=null;
   if(p.type==='DIRECTOR_APPOINTMENT'||p.type==='TEMPORARY_OFFICE'){
@@ -364,9 +377,9 @@ function f4MemberBoardEffects_(){
     N(tempAllowed||permAllowed,'ADMINISTRATIVE_DISMISSAL_NOT_ALLOWED');
    }
    if(p.type==='ADVISOR_END')N(role.group==='ASSESSORIA','TARGET_FUNCTION_INVALID');else N(role.group==='DIRETORIA','TARGET_FUNCTION_INVALID');
-   const end=['DIRECTOR_DISMISSAL','ADMINISTRATIVE_DISMISSAL'].includes(p.type)?(p.type==='ADMINISTRATIVE_DISMISSAL'?(t.endDate||today):today):t.endDate;
+   const end=['DIRECTOR_DISMISSAL','ADMINISTRATIVE_DISMISSAL'].includes(p.type)?(p.type==='ADMINISTRATIVE_DISMISSAL'?(t.endDate||today):today):(t.endDate||today);
    if(['DIRECTOR_WARNING','DIRECTOR_SUSPENSION'].includes(p.type)){
-    // Warning and temporary suspension record the disciplinary measure without closing the canonical seat.
+    // Warning preserves the seat without event; suspension records canonical SUSPENSAO interval while preserving titularity.
     fn=copy(old);segments=null;
    }else{
     N((p.type==='VOLUNTARY_EXIT'?C.civilStart(C.nextDay(end))>p.createdAt:end>=today)&&end>=old.startDate&&end<=board.endDate,'TERM_OUTSIDE_BOARD');
@@ -378,7 +391,15 @@ function f4MemberBoardEffects_(){
    let roleId=t.roleId,scope;
    if(p.type==='ADVISOR_APPOINTMENT'){const responsible=get('memberFunctions/'+t.responsibleFunctionId);const respRole=responsible&&get('memberRoleCatalog/'+responsible.idCargo);N(responsible&&respRole&&respRole.roleKey!=='VICE_PRESIDENTE'&&(respRole.schemaVersion!=='m1-memberRoleCatalog-v2'||respRole.advisoryAllowed===true)&&B.composition(get,o,p.boardId).people.some(x=>x.functions.some(f=>f.id===responsible.id))&&t.endDate<=(responsible.endDateReal||responsible.endDatePlanned),'RESPONSIBLE_DIRECTOR_INVALID');scope=responsible.scopeKey;roleId=basis.advisorRoleByScope[scope];}
    if(p.type==='TEMPORARY_OFFICE'){N(C.id(basis.advisorRoleByScope.TEMPORARY_SCOPE)&&f4MemberContracts_().scopes.includes(basis.advisorRoleByScope.TEMPORARY_SCOPE),'M13_ACT_INVALID');scope=basis.advisorRoleByScope.TEMPORARY_SCOPE;roleId='CARGO_'+r.id.slice(4);role={schemaVersion:'m1-memberRoleCatalog-v2',id:roleId,revision:1,origin:'BOARD_PROCEDURE',roleKey:'DIRETOR_TEMPORARIO',group:'DIRETORIA',active:true,boardId:p.boardId,scopeKey:scope,procedureId:r.id,name:t.roleName,startDate:t.startDate,endDate:t.endDate,advisoryAllowed:t.advisoryAllowed,...(typeof t.freeDismissalAllowed==='boolean'?{freeDismissalAllowed:t.freeDismissalAllowed}:{})};N(!get('memberRoleCatalog/'+roleId),'REVISION_CONFLICT');roleChange={path:'memberRoleCatalog/'+roleId,expectedRevision:0,data:role};}
-   else{N(basis.allowedRoleIds.includes(roleId),'SCOPE_INVALID');role=get('memberRoleCatalog/'+roleId);N(role?.active&&!['PRESIDENTE','VICE_PRESIDENTE'].includes(role.roleKey),'ELECTIVE_ROLE_PROTECTED');scope=f4MemberContracts_().roles[role.roleKey]?.[1];N(role.group===(p.type==='ADVISOR_APPOINTMENT'?'ASSESSORIA':'DIRETORIA'),'TARGET_FUNCTION_INVALID');}
+   else{
+    const candidateRole=get('memberRoleCatalog/'+roleId);
+    const isAutonomousTemp=p.type==='DIRECTOR_APPOINTMENT'&&candidateRole?.schemaVersion==='m1-memberRoleCatalog-v2'&&candidateRole.active===true&&candidateRole.roleKey==='DIRETOR_TEMPORARIO'&&candidateRole.boardId===p.boardId;
+    N(isAutonomousTemp||basis.allowedRoleIds.includes(roleId),'SCOPE_INVALID');
+    role=candidateRole;N(role?.active&&!['PRESIDENTE','VICE_PRESIDENTE'].includes(role.roleKey),'ELECTIVE_ROLE_PROTECTED');
+    if(isAutonomousTemp){N(t.startDate>=role.startDate&&t.endDate<=role.endDate,'TERM_OUTSIDE_BOARD');scope=role.scopeKey;}
+    else scope=f4MemberContracts_().roles[role.roleKey]?.[1];
+    N(role.group===(p.type==='ADVISOR_APPOINTMENT'?'ASSESSORIA':'DIRETORIA'),'TARGET_FUNCTION_INVALID');
+   }
    const id='VIG_'+r.id.slice(4);N(!get('memberFunctions/'+id),'REVISION_CONFLICT');
    if(decoupled){
     fn={schemaVersion:'m1-memberFunctions-v4',id,revision:1,origin:'BOARD_PROCEDURE',occupationId:id,cancelled:false,idPessoa:t.personId,idVinculo:t.linkId,idCargo:roleId,scopeKey:scope,idDiretoria:p.boardId,idTermo:null,startDate:t.startDate,endDatePlanned:t.endDate,endDateReal:null};
@@ -412,7 +433,7 @@ function f4MemberBoardEffects_(){
    }
   }
   if(!['DIRECTOR_WARNING','DIRECTOR_SUSPENSION'].includes(p.type))for(const segment of segments)if(!O.modern(segment))segment.schemaVersion='m1-memberFunctions-v2';
-  const changes=['DIRECTOR_WARNING','DIRECTOR_SUSPENSION'].includes(p.type)?[]:[...(roleChange?[roleChange]:[]),...segments.map(f=>({path:'memberFunctions/'+f.id,expectedRevision:originals.find(x=>x.id===f.id)?.revision||0,data:f}))];
+  const changes=p.type==='DIRECTOR_WARNING'?[]:p.type==='DIRECTOR_SUSPENSION'?(()=>{const sid='EVT_'+o.operationId;N(!get('memberEvents/'+sid),'OPERATION_CONFLICT');return [{path:'memberEvents/'+sid,expectedRevision:0,data:{schemaVersion:'m1-memberEvents-v1',id:sid,revision:1,origin:'BOARD_PROCEDURE',idPessoa:t.personId,idVinculo:old.idVinculo,type:'SUSPENSAO',effect:'SUSPENSAO',effectiveDate:t.suspensionStartDate,endDate:t.suspensionEndDate,supersedes:null,correctionPath:null,prior:null}}];})():[...(roleChange?[roleChange]:[]),...segments.map(f=>({path:'memberFunctions/'+f.id,expectedRevision:originals.find(x=>x.id===f.id)?.revision||0,data:f}))];
   if(!['DIRECTOR_WARNING','DIRECTOR_SUSPENSION'].includes(p.type))for(const changed of segments){const old=originals.find(f=>f.id===changed.id);if(!old)continue;const fn=changed,id='EVT_'+(old.id===t.functionId?o.operationId:C.hash({operationId:o.operationId,functionId:old.id}).slice(0,32));N(!get('memberEvents/'+id),'OPERATION_CONFLICT');changes.push({path:'memberEvents/'+id,expectedRevision:0,data:{schemaVersion:'m1-memberEvents-v1',id,revision:1,origin:'BOARD_PROCEDURE',idPessoa:t.personId,idVinculo:fn.idVinculo,type:'RETIFICACAO',effect:null,effectiveDate:today,endDate:null,supersedes:null,correctionPath:'memberFunctions/'+fn.id,prior:copy(old)}});}
   if(automatic)N(['member-board-effect-basis-v3','member-board-effect-basis-v4'].includes(basis.schemaVersion),'M13_ACT_INVALID');
   return {documentaryAuthorization:collective(p)&&['member-board-effect-basis-v2','member-board-effect-basis-v3','member-board-effect-basis-v4'].includes(basis.schemaVersion)?copy(basis.procedureRequirements[p.type]):null,id:t.personId,expected:loaded.h.revision,changes,now,boardExpected:{},mode:'M13',deadline:automatic?automatic.validUntil:auth.validUntil,evidence:{ref,contentHash},summary,functionId:fn.id,responsibleFunctionId:t.responsibleFunctionId||null,...(resolvedEnrollmentRef?{enrollmentEvidenceRef:resolvedEnrollmentRef}:{})};

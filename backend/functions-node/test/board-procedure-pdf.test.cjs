@@ -29,5 +29,6 @@ test('frozen v3 module matches current default byte-for-byte without changing de
  const v2=pdfMod.renderBoardProcedurePdf(plain,'GEAPA_BOARD_PROCEDURE_PDF_2');
  a.ok(v1.bytes.equals(require('../src/board-procedure-pdf-v1.cjs').renderBoardProcedurePdf(plain).bytes));
  a.ok(v2.bytes.equals(require('../src/board-procedure-pdf-v2.cjs').renderBoardProcedurePdf(plain).bytes));
- a.throws(()=>pdfMod.renderBoardProcedurePdf(plain,'GEAPA_BOARD_PROCEDURE_PDF_4'),/DOCUMENT_RENDERER_UNSUPPORTED/);
+ a.ok(pdfMod.renderBoardProcedurePdf(plain,'GEAPA_BOARD_PROCEDURE_PDF_4').renderer==='GEAPA_BOARD_PROCEDURE_PDF_4');
+ a.throws(()=>pdfMod.renderBoardProcedurePdf(plain,'GEAPA_BOARD_PROCEDURE_PDF_99'),/DOCUMENT_RENDERER_UNSUPPORTED/);
 });
