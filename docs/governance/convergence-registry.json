@@ -5701,6 +5701,15 @@
       "descricao": "Melhoria futura independente para monitorar e alertar preventivamente sobre vencimento próximo de políticas institucionais em memberAuthzPolicies (reaproveitando os mecanismos administrativos e de notificações existentes). Referência operacional imediata: PROD_MINUTES_V1_DIRETOR_ADMINISTRATIVO e PROD_BOARD_DIRETOR_ADMINISTRATIVO têm expiração alinhada à função vigente em 2027-03-02T04:00:00Z.",
       "bloqueador": "Priorização e especificação em campanha própria de governança de acesso",
       "lastVerifiedAt": "2026-12-25"
+    },
+    {
+      "id": "PEND-14",
+      "frente": "Executor operacional da transição regimental da 3ª Diretoria (art. 43 — corte em 18/05/2027)",
+      "prioridade": "P1_ALTA",
+      "status": "OPEN",
+      "descricao": "A consolidação visual de leitura (Opção A) em Histórico de Diretorias, Vigências, Meu Perfil e Pessoas NÃO executa a transição regimental de 18/05/2027 para 31/05/2027. Falta provisionar e ensaiar o acionamento administrativo autenticado com: (1) executor/comando controlado para f4BoardTransition2026_ fora do emulador; (2) manifesto completo com revisões esperadas, sourceFileSha256 do Regimento vigente, policyContinuity e controlContinuity; (3) prévia obrigatória e revalidação estrita no corte 2027-05-18 (America/Cuiaba) sem reativar ocupantes que encerraram antes; (4) recibo idempotente em boardTransitionReceipts; (5) verificação posterior e procedimento de tratamento de falha antes de 19/05/2027. Responsável institucional a designar: Presidência + Diretoria Administrativa / operador técnico autorizado, com ensaio obrigatório em DEV/emulador antes de 18/05/2027. Distinção obrigatória de acessos: políticas ROLE renováveis via manifesto (policyContinuity: PROD_MINUTES_V1_*, PROD_BOARD_* e institutionalMinuteAutomationControl/current) vs. delegações individuais (memberExplicitGrants v14) vinculadas ao functionId do segmento encerrado em 18/05/2027, que expiram automaticamente nessa data e exigem nova concessão explícita caso necessárias para 19–31/05/2027.",
+      "bloqueador": "Definição do responsável institucional, construção/ensaio do executor administrativo autenticado e conferência de políticas/delegações antes de 2027-05-18.",
+      "lastVerifiedAt": "2026-12-30"
     }
   ],
   "priorizacao": [
