@@ -16,7 +16,7 @@ function f4BoardProcedures_(){
   ADVISOR_END:{label:'Encerramento não disciplinar de assessoria',rule:'ADMINISTRATIVE',basis:'Art. 22',president:false}
  };
  const recordTypes={...types,ADVISOR_UPDATE:{label:'Atualização de assessoria',rule:'ADMINISTRATIVE',basis:'Art. 22, §2º',president:false}};
- const caps={BP_ACCESS:'INSTITUTIONAL_BOARD_MANIFEST',BP_ACK:'INSTITUTIONAL_BOARD_MANIFEST',BP_NOTICE:'INSTITUTIONAL_BOARD_PROPOSE',BP_ENACT:'INSTITUTIONAL_BOARD_ENACT',BP_CREATE:'INSTITUTIONAL_BOARD_PROPOSE',BP_OPEN:'INSTITUTIONAL_BOARD_PROPOSE',BP_CANCEL:'INSTITUTIONAL_BOARD_PROPOSE',BP_VOTE:'INSTITUTIONAL_BOARD_MANIFEST',BP_CONSENT:'INSTITUTIONAL_BOARD_MANIFEST',BP_DEFEND:'INSTITUTIONAL_BOARD_MANIFEST',BP_CLOSE:'INSTITUTIONAL_BOARD_PROPOSE',BP_CLEARANCE:'INSTITUTIONAL_BOARD_PROPOSE',BP_ADVISOR_UPDATE:'INSTITUTIONAL_BOARD_ENACT'};
+ const caps={BP_ACCESS:'INSTITUTIONAL_BOARD_MANIFEST',BP_ACK:'INSTITUTIONAL_BOARD_MANIFEST',BP_NOTICE:'INSTITUTIONAL_BOARD_PROPOSE',BP_ENACT:'INSTITUTIONAL_BOARD_ENACT',BP_CREATE:'INSTITUTIONAL_BOARD_PROPOSE',BP_OPEN:'INSTITUTIONAL_BOARD_PROPOSE',BP_CANCEL:'INSTITUTIONAL_BOARD_PROPOSE',BP_VOTE:'INSTITUTIONAL_BOARD_MANIFEST',BP_CONSENT:'INSTITUTIONAL_BOARD_MANIFEST',BP_DEFEND:'INSTITUTIONAL_BOARD_MANIFEST',BP_CLOSE:'INSTITUTIONAL_BOARD_PROPOSE',BP_CLEARANCE:'INSTITUTIONAL_BOARD_PROPOSE',BP_ADVISOR_UPDATE:'INSTITUTIONAL_BOARD_ENACT',BP_REPLACE_PRECHECK:'INSTITUTIONAL_BOARD_ENACT'};
  const ADVISOR_END_REASONS=['VOLUNTARY_REQUEST','ASSIGNMENT_COMPLETED','TEAM_REORGANIZATION','RESPONSIBLE_DECISION','OTHER','RESPONSIBILITY_ENDED'];
  const DISMISSAL_REASON_LABELS={REORGANIZATION:'Reorganização da Diretoria',REPLACEMENT:'Substituição na condução da área',END_OF_NEED:'Encerramento da necessidade institucional',OTHER:'Outro motivo especificado'};
  const ADVISOR_ATTRIBUTIONS_BY_AREA={
@@ -829,7 +829,52 @@ function f4BoardProcedures_(){
   }
   return out;
  }
- return {officeSummary,noticeReady,contextual,options,advisorsView,collectAdvisorDependentGrants,classifyExtension,types,caps,isNonVotingType,ADVISOR_ATTRIBUTIONS_BY_AREA,ADVISOR_END_REASONS,DISMISSAL_REASON_LABELS,AREA_LABELS,composition,target,targetAllowed,eligibleState,isDisciplinary,excludesTargetFromVoting,electorateBase,transition,view,outcome,effective,readiness,content,hash,candidates,votingDeadline,simplified,originalProposal,reason};
+ function precheckReplacement(get,o,input,v,auth,c){
+  const now=o.clock(),E=f4MemberBoardEffects_();
+  C.exact(input,['action','boardId','mode','outgoing','incoming','reason']);
+  N(input.action==='BP_REPLACE_PRECHECK'&&['DIRECTOR_REPLACE','ADVISOR_REPLACE'].includes(input.mode)&&C.id(input.boardId),'COMMAND_PAYLOAD_INVALID');
+  N(input.reason===''||text(input.reason,10,1500),'COMMAND_PAYLOAD_INVALID');
+  scope(auth,input.boardId);
+  N(c.boardProcedures?.enabled===true&&c.boardProcedures.boardIds?.includes(input.boardId)&&c.boardProcedures.actions?.includes('BP_CREATE')&&c.boardProcedures.actions?.includes('BP_ENACT'),'PILOT_DISABLED');
+  const isDir=input.mode==='DIRECTOR_REPLACE';
+  const outObj=input.outgoing,inObj=input.incoming;
+  N(outObj&&typeof outObj==='object'&&inObj&&typeof inObj==='object','COMMAND_PAYLOAD_INVALID');
+  const existingExitId=isDir&&typeof outObj.existingExitId==='string'&&outObj.existingExitId?outObj.existingExitId:null;
+  const simOverlay=new Map();
+  let effectiveOutEndDate=null;
+  if(existingExitId){
+   C.exact(outObj,['existingExitId','personId','functionId']);
+   N(C.id(existingExitId)&&C.id(outObj.personId)&&C.id(outObj.functionId),'COMMAND_PAYLOAD_INVALID');
+   const exitRec=v.records.find(r=>r.id===existingExitId);
+   N(exitRec&&exitRec.kind==='BOARD_PROCEDURE'&&exitRec.procedure?.type==='VOLUNTARY_EXIT'&&exitRec.procedure.boardId===input.boardId&&exitRec.procedure.target?.personId===outObj.personId&&exitRec.procedure.target?.functionId===outObj.functionId&&exitRec.procedure.state!=='CANCELLED'&&exitRec.procedure.enactment?.state==='ENACTED','RESOURCE_NOT_FOUND');
+   const fn=get('memberFunctions/'+outObj.functionId);
+   effectiveOutEndDate=fn?.endDateReal||exitRec.procedure.target?.endDate||null;
+   N(typeof effectiveOutEndDate==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(effectiveOutEndDate),'TARGET_FUNCTION_INVALID');
+  }else{
+   const outType=isDir?'ADMINISTRATIVE_DISMISSAL':'ADVISOR_END';
+   const outTarget=isDir
+    ?{personId:outObj.personId,functionId:outObj.functionId,endDate:outObj.endDate,reasonCode:outObj.reasonCode||'REPLACEMENT',reason:outObj.reason||'Substituição coordenada do ocupante.'}
+    :{personId:outObj.personId,functionId:outObj.functionId,endDate:outObj.endDate,reason:outObj.reason||'TEAM_REORGANIZATION',...(outObj.reasonNote?{reasonNote:outObj.reasonNote}:{})};
+   const outCreate=transition(get,o,{action:'BP_CREATE',id:'',expectedRevision:v.revision,expectedRecordRevision:0,reason:input.reason,proposal:{type:outType,boardId:input.boardId,documents:[],target:outTarget}},v,auth,c);
+   const syntheticOut={...outCreate.next,id:'GOV_'+'0'.repeat(31)+'1',revision:1,updatedAt:now,actorPersonId:person(auth),operationId:'0'.repeat(31)+'1'};
+   const outEffect=E.resolve(get,o,syntheticOut,auth,c);
+   for(const ch of outEffect.changes||[])if(ch&&ch.path&&ch.data)simOverlay.set(ch.path,ch.data);
+   effectiveOutEndDate=outTarget.endDate;
+  }
+  const simGet=p=>simOverlay.has(p)?simOverlay.get(p):get(p);
+  const inType=isDir?'DIRECTOR_APPOINTMENT':'ADVISOR_APPOINTMENT';
+  N(typeof inObj.startDate==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(inObj.startDate)&&typeof inObj.endDate==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(inObj.endDate),'COMMAND_PAYLOAD_INVALID');
+  // Regimento exclusivity applies strictly to DIRETORIA seats (not multi-occupant ASSESSORIA).
+  if(isDir)N(inObj.startDate>effectiveOutEndDate,'FUNCTION_EXCLUSIVITY_CONFLICT');
+  const inTarget=isDir
+   ?{personId:inObj.personId,linkId:inObj.linkId,roleId:inObj.roleId,startDate:inObj.startDate,endDate:inObj.endDate}
+   :{personId:inObj.personId,linkId:inObj.linkId,responsibleFunctionId:inObj.responsibleFunctionId,startDate:inObj.startDate,endDate:inObj.endDate,...(Array.isArray(inObj.attributions)&&inObj.attributions.length?{attributions:inObj.attributions}:{})};
+  const inCreate=transition(simGet,o,{action:'BP_CREATE',id:'',expectedRevision:v.revision,expectedRecordRevision:0,reason:input.reason,proposal:{type:inType,boardId:input.boardId,documents:[],target:inTarget}},v,auth,c);
+  const syntheticIn={...inCreate.next,id:'GOV_'+'0'.repeat(31)+'2',revision:1,updatedAt:now,actorPersonId:person(auth),operationId:'0'.repeat(31)+'2'};
+  const inEffect=E.resolve(simGet,o,syntheticIn,auth,c);
+  return {effectiveOutEndDate,outgoingAlreadyEnacted:Boolean(existingExitId),incomingSummary:inEffect.summary||null,incomingFunctionPreviewId:inEffect.functionId||null,exclusivityEnforced:isDir};
+ }
+ return {officeSummary,noticeReady,contextual,options,advisorsView,collectAdvisorDependentGrants,classifyExtension,precheckReplacement,types,caps,isNonVotingType,ADVISOR_ATTRIBUTIONS_BY_AREA,ADVISOR_END_REASONS,DISMISSAL_REASON_LABELS,AREA_LABELS,composition,target,targetAllowed,eligibleState,isDisciplinary,excludesTargetFromVoting,electorateBase,transition,view,outcome,effective,readiness,content,hash,candidates,votingDeadline,simplified,originalProposal,reason};
 }
 
 // Bounded discovery of the SAME aggregates consumed below by the canonical
