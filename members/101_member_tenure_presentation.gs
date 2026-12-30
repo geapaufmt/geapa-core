@@ -95,8 +95,8 @@ function f4MemberTenureConsolidation_(){
    const role=getRole(first.idCargo),board=getBoard(first.idDiretoria);
    const endDatePlanned=last.endDatePlanned||null,endDateReal=last.endDateReal||null;
    const endDate=endDateReal||endDatePlanned||null;
-   const endKind=endDateReal?'REALIZED':'PLANNED';
    const periodPhase=phase(first.startDate,endDate,now);
+   const endKind=periodPhase==='ENDED'?'REALIZED':(endDateReal?'SCHEDULED':'PLANNED');
    const isCurrent=currentIds?group.some(f=>currentIds.has(f.id)):false;
    const status=currentIds?(isCurrent?'CURRENT':periodPhase==='CURRENT'?'INACTIVE':periodPhase):periodPhase;
    const hasModern=group.some(f=>O.modern(f));

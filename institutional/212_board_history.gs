@@ -80,6 +80,10 @@ function f4BoardHistory_(get,o){
    };
   });
   // Authorized, strictly non-disciplinary composition changes (filtered in Core; zero free-text reasons).
+  // Clearly distinguishes enacted act date (from enactment.at in Cuiabá) from effective date and resulting period.
+  const civilDateOf=ms=>Number.isFinite(ms)&&ms>0?Utilities.formatDate(new Date(ms),'America/Cuiaba','yyyy-MM-dd'):null;
+  const occByFnId=new Map();
+  for(const ex of occupations){for(const sid of ex.segmentIds)occByFnId.set(sid,ex);}
   const changes=[];
   const coveredKeys=new Set();
   const canCheckReadable=typeof f4InstitutionalDocumentManagement_==='function';
@@ -94,34 +98,51 @@ function f4BoardHistory_(get,o){
    const isExit=p.type==='VOLUNTARY_EXIT'||p.type==='ADMINISTRATIVE_DISMISSAL'||p.type==='ADVISOR_END';
    const fnId=t.functionId||p.enactment?.functionId||null;
    const fnObj=fnId?fnDtoById.get(fnId):null;
+   const occ=fnId?occByFnId.get(fnId):null;
    const roleObj=t.roleId?getRole(t.roleId):(p.enactment?.roleId?getRole(p.enactment.roleId):(fnObj?getRole(fnObj.roleId):null));
    const personObj=t.personId?getPerson(t.personId):null;
-   const changeDate=p.type==='TEMPORARY_OFFICE'?(t.startDate||board.startDate):(isExt||isExit?(t.endDate||fnObj?.endDate||board.endDate):(t.startDate||fnObj?.startDate||board.startDate));
+   const enactedDate=civilDateOf(p.enactment?.at);
+   const effectiveStartDate=(isExt||isExit)?(occ?.startDate||fnObj?.startDate||null):(t.startDate||fnObj?.startDate||null);
+   const effectiveEndDate=t.endDate||fnObj?.endDate||null;
+   const effectiveDate=(isExt||isExit)?effectiveEndDate:effectiveStartDate;
+   const resultingPeriod=(effectiveStartDate||effectiveEndDate)?{startDate:effectiveStartDate,endDate:effectiveEndDate}:null;
+   const changeDate=enactedDate||effectiveDate;
+   if(!changeDate)continue;
    const personName=personObj?.displayName||null;
    const roleName=roleObj?.name||t.roleName||fnObj?.roleName||roleObj?.roleKey||'Cargo';
    const roleKey=roleObj?.roleKey||fnObj?.roleKey||'DIRETOR_TEMPORARIO';
    const group=roleObj?.group||fnObj?.group||'DIRETORIA';
    const scopeKey=roleObj?.scopeKey||fnObj?.scopeKey||null;
-   changes.push({date:changeDate,kind:p.type,label:changeLabels[p.type]||p.type,roleName,roleKey,group,scopeKey,personName,source:'PROCEDURE'});
-   if(t.personId&&roleKey&&changeDate){
-    coveredKeys.add((isExit?'EXIT':'ENTRY')+'|'+t.personId+'|'+roleKey+'|'+changeDate);
+   changes.push({date:changeDate,enactedDate,effectiveDate,resultingPeriod,kind:p.type,label:changeLabels[p.type]||p.type,roleName,roleKey,group,scopeKey,personName,source:'PROCEDURE'});
+   if(t.personId&&roleKey&&effectiveDate){
+    if(isExit){
+     coveredKeys.add('EXIT|'+t.personId+'|'+roleKey+'|'+effectiveDate);
+     coveredKeys.add('SCHEDULED_EXIT|'+t.personId+'|'+roleKey+'|'+effectiveDate);
+    }else if(!isExt){
+     coveredKeys.add('ENTRY|'+t.personId+'|'+roleKey+'|'+effectiveDate);
+    }
    }
   }
   for(const ex of occupations){
    if(ex.startDate>board.startDate){
     const k='ENTRY|'+ex.personId+'|'+ex.roleKey+'|'+ex.startDate;
     if(!coveredKeys.has(k)){
-     changes.push({date:ex.startDate,kind:'ENTRY',label:'Entrada no exercício',roleName:ex.roleName,roleKey:ex.roleKey,group:ex.group,scopeKey:ex.scopeKey,personName:ex.name,source:'RECORD_DATE'});
+     changes.push({date:ex.startDate,enactedDate:null,effectiveDate:ex.startDate,resultingPeriod:{startDate:ex.startDate,endDate:ex.endDate},kind:'ENTRY',label:'Entrada no exercício',roleName:ex.roleName,roleKey:ex.roleKey,group:ex.group,scopeKey:ex.scopeKey,personName:ex.name,source:'RECORD_DATE'});
     }
    }
    if(ex.endKind==='REALIZED'&&ex.endDate&&ex.endDate<board.endDate){
     const k='EXIT|'+ex.personId+'|'+ex.roleKey+'|'+ex.endDate;
     if(!coveredKeys.has(k)){
-     changes.push({date:ex.endDate,kind:'EXIT',label:'Encerramento do exercício',roleName:ex.roleName,roleKey:ex.roleKey,group:ex.group,scopeKey:ex.scopeKey,personName:ex.name,source:'RECORD_DATE'});
+     changes.push({date:ex.endDate,enactedDate:null,effectiveDate:ex.endDate,resultingPeriod:{startDate:ex.startDate,endDate:ex.endDate},kind:'EXIT',label:'Encerramento do exercício',roleName:ex.roleName,roleKey:ex.roleKey,group:ex.group,scopeKey:ex.scopeKey,personName:ex.name,source:'RECORD_DATE'});
+    }
+   }else if(ex.endKind==='SCHEDULED'&&ex.endDate&&ex.endDate<board.endDate){
+    const k='SCHEDULED_EXIT|'+ex.personId+'|'+ex.roleKey+'|'+ex.endDate;
+    if(!coveredKeys.has(k)){
+     changes.push({date:ex.endDate,enactedDate:null,effectiveDate:ex.endDate,resultingPeriod:{startDate:ex.startDate,endDate:ex.endDate},kind:'SCHEDULED_EXIT',label:'Encerramento definido do exercício',roleName:ex.roleName,roleKey:ex.roleKey,group:ex.group,scopeKey:ex.scopeKey,personName:ex.name,source:'RECORD_DATE'});
     }
    }
   }
-  changes.sort((a,b)=>String(a.date||'').localeCompare(String(b.date||''))||String(a.kind).localeCompare(String(b.kind))||String(a.roleName||'').localeCompare(String(b.roleName||'')));
+  changes.sort((a,b)=>String(a.date||'').localeCompare(String(b.date||''))||String(a.effectiveDate||'').localeCompare(String(b.effectiveDate||''))||String(a.kind).localeCompare(String(b.kind))||String(a.roleName||'').localeCompare(String(b.roleName||'')));
   const metadata=get('memberBoardDocumentaryMetadata/'+board.id);
   // Optional enrichment is accepted only as an explicitly verified source-bound
   // record. It cannot create boards, appointments, dates, votes or permissions.
@@ -152,5 +173,5 @@ function f4BoardHistory_(get,o){
    issues:verified?[]:['Enriquecimento documental ainda não vinculado à gestão canônica.']
   };
  }).sort((a,b)=>a.startDate.localeCompare(b.startDate)||a.id.localeCompare(b.id));
- return {schemaVersion:'board-history-v1',validUntil:auth.validUntil,records,notice:'Somente gestões canônicas cadastradas. Ausência documental não equivale a inexistência histórica.'};
+ return {schemaVersion:'board-history-v1',asOf:new Date(now).toISOString(),validUntil:auth.validUntil,records,notice:'Somente gestões canônicas cadastradas. Ausência documental não equivale a inexistência histórica.'};
 }

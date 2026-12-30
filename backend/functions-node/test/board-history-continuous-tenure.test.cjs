@@ -315,4 +315,122 @@ test('189_board_competencies prefetch skips null idTermo on v4 functions without
   a.ok(src.includes("...(f.idTermo?['memberGovernanceTerms/'+f.idTermo]:[])"));
   a.ok(src.includes('currentFunctionId:fn.idVigencia'));
   a.ok(src.includes('boardTransitions'));
+  a.ok(src.includes("'SCHEDULED'"));
+});
+
+test('temporal closure states honor Cuiaba inclusive civil dates (future exit, last day, next day, future appointment)', () => {
+  const { h, d } = makeGovernanceFixture();
+  const baseBoard = d['memberGovernanceBoards/2026-2027'];
+  const fnExit = {
+    schemaVersion: 'm1-memberFunctions-v4', id: 'VIG_' + '1'.repeat(32), revision: 2, origin: 'BOARD_PROCEDURE',
+    occupationId: 'VIG_' + '1'.repeat(32), cancelled: false, idPessoa: 'P09', idVinculo: 'L09',
+    idCargo: 'DIRETOR_COMUNICACAO', scopeKey: 'COMUNICACAO', idDiretoria: '2026-2027', idTermo: null,
+    startDate: '2026-06-01', endDatePlanned: '2027-05-18', endDateReal: '2027-01-15'
+  };
+  const fnFuture = {
+    schemaVersion: 'm1-memberFunctions-v4', id: 'VIG_' + '2'.repeat(32), revision: 1, origin: 'BOARD_PROCEDURE',
+    occupationId: 'VIG_' + '2'.repeat(32), cancelled: false, idPessoa: 'P10', idVinculo: 'L10',
+    idCargo: 'DIRETOR_EXTENSAO', scopeKey: 'EXTENSAO', idDiretoria: '2026-2027', idTermo: null,
+    startDate: '2027-02-01', endDatePlanned: '2027-05-18', endDateReal: null
+  };
+  const runAt = (iso) => JSON.parse(h.domain.run(`({board, fns, roles, links, now}) => {
+    const Cons = f4MemberTenureConsolidation_();
+    return Cons.consolidate({ functions: fns, getLink: id => links[id], getBoard: () => board, getTerm: () => null, getRole: id => roles[id], boardTerms: [], now });
+  }`, {
+    board: baseBoard,
+    fns: [fnExit, fnFuture],
+    roles: { DIRETOR_COMUNICACAO: d['memberRoleCatalog/DIRETOR_COMUNICACAO'], DIRETOR_EXTENSAO: d['memberRoleCatalog/DIRETOR_EXTENSAO'] },
+    links: { L09: d['memberLinks/L09'], L10: d['memberLinks/L10'] },
+    now: Date.parse(iso)
+  }));
+
+  // 2026-12-30 (before scheduled exit 2027-01-15 and before future appointment 2027-02-01)
+  const rBefore = runAt('2026-12-30T12:00:00-04:00');
+  const exitBefore = rBefore.find((x) => x.personId === 'P09');
+  a.equal(exitBefore.status, 'CURRENT');
+  a.equal(exitBefore.endKind, 'SCHEDULED');
+  a.equal(exitBefore.transition, null);
+  const futBefore = rBefore.find((x) => x.personId === 'P10');
+  a.equal(futBefore.status, 'FUTURE');
+  a.equal(futBefore.endKind, 'PLANNED');
+
+  // 2027-01-15 23:59 Cuiaba (last inclusive day) -> still CURRENT + SCHEDULED
+  const rLast = runAt('2027-01-15T23:59:00-04:00');
+  const exitLast = rLast.find((x) => x.personId === 'P09');
+  a.equal(exitLast.status, 'CURRENT');
+  a.equal(exitLast.endKind, 'SCHEDULED');
+
+  // 2027-01-16 00:00 Cuiaba (next day) -> ENDED + REALIZED
+  const rAfter = runAt('2027-01-16T00:00:00-04:00');
+  const exitAfter = rAfter.find((x) => x.personId === 'P09');
+  a.equal(exitAfter.status, 'ENDED');
+  a.equal(exitAfter.endKind, 'REALIZED');
+});
+
+test('compositionChanges distinguishes enactedDate from effectiveDate/resultingPeriod without inventing dates', () => {
+  const { h, d, now } = makeGovernanceFixture();
+  const { createDomain } = require('../src/domain.cjs');
+  const { encode, decode } = require('../src/firestore.cjs');
+
+  // Add a future scheduled exit enacted on 2026-12-30 effective 2027-01-15 on P09,
+  // and update extension record to have explicit enactment.at = 2026-11-18T14:00:00-04:00
+  // plus add an extension without enactment.at (must NOT invent enactedDate).
+  d['memberFunctions/VIG-LEG-DIRETORIA-12_SD_2026_2'].endDateReal = '2027-01-15';
+  d['institutionalGovernanceDrafts/current'].records = [
+    { id: 'GOV_' + '1'.repeat(32), kind: 'BOARD_PROCEDURE', revision: 2, title: 'Prorrogação extraordinária', procedure: { type: 'EXTRAORDINARY_EXTENSION', boardId: '2026-2027', state: 'APPROVED', proposer: 'P07', reason: 'SECRETO', target: { personId: 'P05', functionId: 'VIG-LEG-DIRETORIA-16', endDate: '2027-03-01' }, enactment: { state: 'ENACTED', functionId: 'VIG_' + 'a'.repeat(32), at: Date.parse('2026-11-18T14:00:00-04:00') } } },
+    { id: 'GOV_' + '4'.repeat(32), kind: 'BOARD_PROCEDURE', revision: 2, title: 'Prorrogação ordinária sem carimbo', procedure: { type: 'ORDINARY_EXTENSION', boardId: '2026-2027', state: 'APPROVED', proposer: 'P07', target: { personId: 'P10', functionId: 'VIG-LEG-DIRETORIA-13_SD_2026_2', endDate: '2027-05-18' }, enactment: { state: 'ENACTED' } } },
+    { id: 'GOV_' + '5'.repeat(32), kind: 'BOARD_PROCEDURE', revision: 2, title: 'Saída voluntária futura', procedure: { type: 'VOLUNTARY_EXIT', boardId: '2026-2027', state: 'RECORDED', proposer: 'P09', target: { personId: 'P09', functionId: 'VIG-LEG-DIRETORIA-12_SD_2026_2', endDate: '2027-01-15' }, enactment: { state: 'ENACTED', at: Date.parse('2026-12-30T10:00:00-04:00') } } }
+  ];
+
+  const domain = createDomain((raw) => {
+    const x = JSON.parse(raw);
+    if (x.kind === 'get') return JSON.stringify(d[x.path] ? encode(d[x.path]) : null);
+    if (x.kind === 'query') {
+      const plan = x.plan || {};
+      const prefix = plan.collection + '/';
+      let rows = Object.keys(d).filter((k) => k.startsWith(prefix) && !k.slice(prefix.length).includes('/')).sort()
+        .filter((k) => (plan.filters || []).every((f) => f.op === 'EQUAL' && d[k][f.field] === decode(f.value)));
+      if (plan.cursor && plan.cursor[0]) {
+        const curName = String(plan.cursor[0].referenceValue || plan.cursor[0].path || plan.cursor[0].name || '');
+        const curRel = curName.includes('/documents/') ? curName.split('/documents/')[1] : curName;
+        rows = rows.filter((k) => k > curRel);
+      }
+      return JSON.stringify(rows.slice(0, plan.limit || 20).map((k) => ({ path: k, data: encode(d[k]) })));
+    }
+    if (['inspect', 'getAll', 'guard'].includes(x.kind)) return 'null';
+    if (x.kind === 'pilotConfig') return JSON.stringify({ root: '', executor: 'CANONICAL_READ_ONLY', settings: { commands: [], policyIds: ['SYN_HIST_POL'] } });
+    throw new Error('UNEXPECTED_IO_' + x.kind);
+  });
+
+  const res = JSON.parse(domain.run(`(now) => f4BoardHistory_(p => nodeTx.get(p).data(), { config: nodeConfig, identity: { uid: 'CF_ADMIN', expiresAt: now + 60000 }, clock: () => now })`, now));
+  a.ok(res.asOf);
+  const b3 = res.records.find((x) => x.id === '2026-2027');
+
+  const ext = b3.compositionChanges.find((c) => c.kind === 'EXTRAORDINARY_EXTENSION');
+  a.equal(ext.date, '2026-11-18');
+  a.equal(ext.enactedDate, '2026-11-18');
+  a.equal(ext.effectiveDate, '2027-03-01');
+  a.deepEqual(ext.resultingPeriod, { startDate: '2026-09-10', endDate: '2027-03-01' });
+
+  const extNoAt = b3.compositionChanges.find((c) => c.kind === 'ORDINARY_EXTENSION');
+  a.equal(extNoAt.enactedDate, null);
+  a.equal(extNoAt.effectiveDate, '2027-05-18');
+  a.equal(extNoAt.date, '2027-05-18');
+
+  // Future exit deduplicates against RECORD_DATE SCHEDULED_EXIT
+  const exitMatches = b3.compositionChanges.filter((c) => c.personName === 'Pessoa Sintética 9' && (c.kind === 'VOLUNTARY_EXIT' || c.kind === 'SCHEDULED_EXIT' || c.kind === 'EXIT'));
+  a.equal(exitMatches.length, 1);
+  a.equal(exitMatches[0].enactedDate, '2026-12-30');
+  a.equal(exitMatches[0].effectiveDate, '2027-01-15');
+  a.equal(exitMatches[0].date, '2026-12-30');
+
+  // P09 must remain CURRENT + SCHEDULED in b3.occupations at 2026-12-30
+  const p09 = b3.occupations.find((o) => o.personId === 'P09');
+  a.equal(p09.status, 'CURRENT');
+  a.equal(p09.endKind, 'SCHEDULED');
+
+  // RECORD_DATE entries must never invent enactedDate
+  const recEntries = b3.compositionChanges.filter((c) => c.source === 'RECORD_DATE');
+  a.ok(recEntries.length > 0);
+  a.ok(recEntries.every((c) => c.enactedDate === null));
 });
