@@ -461,4 +461,80 @@ test('CAMP-08 board procedures reform transactional emulator suite', { skip: !EN
     st = await readGovState();
     a.equal(st.records.filter((r) => r.procedure?.type === 'VOLUNTARY_EXIT').length, 1);
   });
+
+  await t.test('BP_REPLACE_PRECHECK enforces director temporal exclusivity, validates successor before exit, and allows advisor same-day handover', async () => {
+    await seedV4();
+    const previewPrecheck = (uid, input) => callGov(uid, 'Preview', { operationId: crypto.randomBytes(16).toString('hex'), input });
+
+    // 1. DIRECTOR_REPLACE same-day overlap (outEndDate === inStartDate === today) -> FUNCTION_EXCLUSIVITY_CONFLICT
+    await a.rejects(previewPrecheck('CF_ADMIN', {
+      action: 'BP_REPLACE_PRECHECK', boardId: 'DIR-001', mode: 'DIRECTOR_REPLACE', reason: '',
+      outgoing: { personId: 'PES-000003', functionId: 'VIG-003', endDate: today, reasonCode: 'REPLACEMENT', reason: 'Substituição de teste com sobreposição inválida.' },
+      incoming: { personId: 'PES-EFF', linkId: 'LNK_EFF', roleId: 'CARGO-003', startDate: today, endDate: '2027-05-31' }
+    }), /FUNCTION_EXCLUSIVITY_CONFLICT/);
+
+    // 2. DIRECTOR_REPLACE invalid successor (ingressante) -> rejects BEFORE Step 1, incumbent untouched
+    await a.rejects(previewPrecheck('CF_ADMIN', {
+      action: 'BP_REPLACE_PRECHECK', boardId: 'DIR-001', mode: 'DIRECTOR_REPLACE', reason: '',
+      outgoing: { personId: 'PES-000003', functionId: 'VIG-003', endDate: today, reasonCode: 'REPLACEMENT', reason: 'Substituição com sucessor ingressante inválido.' },
+      incoming: { personId: 'PES-ING', linkId: 'LNK_ING', roleId: 'CARGO-003', startDate: '2026-12-30', endDate: '2027-04-30' }
+    }), /MEMBER_NOT_ELIGIBLE/);
+    a.equal((await ref('memberFunctions/VIG-003').get()).data().endDateReal, null);
+
+    // 3. DIRECTOR_REPLACE next-day continuity with eligible effective member -> PASS
+    const okDir = await previewPrecheck('CF_ADMIN', {
+      action: 'BP_REPLACE_PRECHECK', boardId: 'DIR-001', mode: 'DIRECTOR_REPLACE', reason: '',
+      outgoing: { personId: 'PES-000003', functionId: 'VIG-003', endDate: today, reasonCode: 'REPLACEMENT', reason: 'Substituição coordenada com continuidade válida.' },
+      incoming: { personId: 'PES-EFF', linkId: 'LNK_EFF', roleId: 'CARGO-003', startDate: '2026-12-30', endDate: '2027-05-31' }
+    });
+    a.equal(okDir.result.preview.precheck.effectiveOutEndDate, today);
+    a.equal(okDir.result.preview.precheck.exclusivityEnforced, true);
+    // Execute on BP_REPLACE_PRECHECK must fail closed
+    await a.rejects(callGov('CF_ADMIN', 'Execute', okDir.result.request), /COMMAND_TYPE_INVALID/);
+    // Zero writes performed by precheck
+    a.equal((await ref('memberFunctions/VIG-003').get()).data().endDateReal, null);
+
+    // 4. DIRECTOR_REPLACE preserving enacted VOLUNTARY_EXIT rejects same-day overlap and accepts nextDay
+    let st = await readGovState();
+    const exit = await exec('CF_COM', {
+      action: 'BP_CREATE', id: '', expectedRevision: st.revision, expectedRecordRevision: 0, reason: '',
+      proposal: { type: 'VOLUNTARY_EXIT', boardId: 'DIR-001', documents: [], target: { personId: 'PES-000003', functionId: 'VIG-003', endDate: '' } }
+    });
+    st = await readGovState();
+    const exitRec = st.records.find((r) => r.id === exit.result.recordId);
+    await exec('CF_COM', { action: 'BP_ENACT', id: exitRec.id, expectedRevision: st.revision, expectedRecordRevision: exitRec.revision, reason: '' });
+
+    await a.rejects(previewPrecheck('CF_ADMIN', {
+      action: 'BP_REPLACE_PRECHECK', boardId: 'DIR-001', mode: 'DIRECTOR_REPLACE', reason: '',
+      outgoing: { existingExitId: exitRec.id, personId: 'PES-000003', functionId: 'VIG-003' },
+      incoming: { personId: 'PES-EFF', linkId: 'LNK_EFF', roleId: 'CARGO-003', startDate: today, endDate: '2027-05-31' }
+    }), /FUNCTION_EXCLUSIVITY_CONFLICT/);
+
+    const okAfterExit = await previewPrecheck('CF_ADMIN', {
+      action: 'BP_REPLACE_PRECHECK', boardId: 'DIR-001', mode: 'DIRECTOR_REPLACE', reason: '',
+      outgoing: { existingExitId: exitRec.id, personId: 'PES-000003', functionId: 'VIG-003' },
+      incoming: { personId: 'PES-EFF', linkId: 'LNK_EFF', roleId: 'CARGO-003', startDate: '2026-12-30', endDate: '2027-05-31' }
+    });
+    a.equal(okAfterExit.result.preview.precheck.outgoingAlreadyEnacted, true);
+
+    // 5. ADVISOR_REPLACE allows same-day handover (outEndDate === inStartDate === today) for distinct advisors
+    st = await readGovState();
+    const advCreate = await exec('CF_ADM', {
+      action: 'BP_CREATE', id: '', expectedRevision: st.revision, expectedRecordRevision: 0, reason: '',
+      proposal: { type: 'ADVISOR_APPOINTMENT', boardId: 'DIR-001', documents: [], target: { personId: 'PES-ING', linkId: 'LNK_ING', responsibleFunctionId: 'VIG-002', startDate: today, endDate: '2027-04-30', attributions: ['ADM_DOCUMENTS'] } }
+    });
+    st = await readGovState();
+    const advRec = st.records.find((r) => r.id === advCreate.result.recordId);
+    const advEnact = await exec('CF_ADM', { action: 'BP_ENACT', id: advRec.id, expectedRevision: st.revision, expectedRecordRevision: advRec.revision, reason: '' });
+    const advFn = advEnact.result.enactment.functionId;
+
+    const okAdvSameDay = await previewPrecheck('CF_ADM', {
+      action: 'BP_REPLACE_PRECHECK', boardId: 'DIR-001', mode: 'ADVISOR_REPLACE', reason: '',
+      outgoing: { personId: 'PES-ING', functionId: advFn, endDate: today, reason: 'TEAM_REORGANIZATION' },
+      incoming: { personId: 'PES-EFF', linkId: 'LNK_EFF', responsibleFunctionId: 'VIG-002', startDate: today, endDate: '2027-05-31', attributions: ['ADM_DOCUMENTS'] }
+    });
+    a.equal(okAdvSameDay.result.preview.precheck.exclusivityEnforced, false);
+    // Outgoing advisor still active (zero writes from precheck)
+    a.equal((await ref('memberFunctions/' + advFn).get()).data().endDateReal, null);
+  });
 });
