@@ -15,6 +15,7 @@ function f4BoardProcedures_(){
   DIRECTOR_DISMISSAL:{label:'Destituição de diretor não eletivo',rule:'ABSOLUTE_MAJORITY',basis:'Art. 27, §§3º e 4º',president:true},
   ADVISOR_END:{label:'Encerramento não disciplinar de assessoria',rule:'ADMINISTRATIVE',basis:'Art. 22',president:false}
  };
+ const recordTypes={...types,ADVISOR_UPDATE:{label:'Atualização de assessoria',rule:'ADMINISTRATIVE',basis:'Art. 22, §2º',president:false}};
  const caps={BP_ACCESS:'INSTITUTIONAL_BOARD_MANIFEST',BP_ACK:'INSTITUTIONAL_BOARD_MANIFEST',BP_NOTICE:'INSTITUTIONAL_BOARD_PROPOSE',BP_ENACT:'INSTITUTIONAL_BOARD_ENACT',BP_CREATE:'INSTITUTIONAL_BOARD_PROPOSE',BP_OPEN:'INSTITUTIONAL_BOARD_PROPOSE',BP_CANCEL:'INSTITUTIONAL_BOARD_PROPOSE',BP_VOTE:'INSTITUTIONAL_BOARD_MANIFEST',BP_CONSENT:'INSTITUTIONAL_BOARD_MANIFEST',BP_DEFEND:'INSTITUTIONAL_BOARD_MANIFEST',BP_CLOSE:'INSTITUTIONAL_BOARD_PROPOSE',BP_CLEARANCE:'INSTITUTIONAL_BOARD_PROPOSE',BP_ADVISOR_UPDATE:'INSTITUTIONAL_BOARD_ENACT'};
  const ADVISOR_END_REASONS=['VOLUNTARY_REQUEST','ASSIGNMENT_COMPLETED','TEAM_REORGANIZATION','RESPONSIBLE_DECISION','OTHER','RESPONSIBILITY_ENDED'];
  const DISMISSAL_REASON_LABELS={REORGANIZATION:'Reorganização da Diretoria',REPLACEMENT:'Substituição na condução da área',END_OF_NEED:'Encerramento da necessidade institucional',OTHER:'Outro motivo especificado'};
@@ -129,7 +130,7 @@ function f4BoardProcedures_(){
  const isDisciplinary=type=>['DIRECTOR_WARNING','DIRECTOR_SUSPENSION','DIRECTOR_DISMISSAL'].includes(type);
  const excludesTargetFromVoting=type=>['EXTRAORDINARY_EXTENSION','DIRECTOR_WARNING','DIRECTOR_SUSPENSION','DIRECTOR_DISMISSAL'].includes(type);
  const president=(auth,board,get=null,now=null,config=null)=>directors(auth).some(f=>f.idDiretoria===board&&f.roleKey==='PRESIDENTE')||(!!get&&Number.isSafeInteger(now)&&typeof f4PresidentialAuthority_==='function'&&f4PresidentialAuthority_().resolve(get,person(auth),board,now,{config,allowQuery:!!config,requireBoard:true,requireReason:true}).authorized);
- const collective=p=>['UNANIMITY','ABSOLUTE_MAJORITY'].includes(types[p.type].rule);
+ const collective=p=>['UNANIMITY','ABSOLUTE_MAJORITY'].includes((recordTypes[p.type]?.rule)||p.rule);
  const isAdvisorType=type=>['ADVISOR_APPOINTMENT','ADVISOR_END'].includes(type);
  const eligibleState=(type,state)=>isAdvisorType(type)?['MEMBRO_EFETIVO','MEMBRO_INGRESSANTE'].includes(state):state==='MEMBRO_EFETIVO';
  const DYNAMIC_TYPES=['ADVISOR_APPOINTMENT','ADVISOR_END','DIRECTOR_APPOINTMENT','TEMPORARY_OFFICE','ORDINARY_EXTENSION','VOLUNTARY_EXIT','ADMINISTRATIVE_DISMISSAL','DIRECTOR_WARNING','DIRECTOR_SUSPENSION','DIRECTOR_DISMISSAL'];
@@ -370,8 +371,14 @@ function f4BoardProcedures_(){
    N(C.id(u.boardId)&&C.id(u.personId)&&C.id(u.functionId),'COMMAND_PAYLOAD_INVALID');
    scope(auth,u.boardId);enabled(c,'BP_CREATE',u.boardId,'ADVISOR_APPOINTMENT');
    const fn=get('memberFunctions/'+u.functionId),role=fn&&get('memberRoleCatalog/'+fn.idCargo);
-   N(fn&&fn.idPessoa===u.personId&&fn.idDiretoria===u.boardId&&role?.group==='ASSESSORIA'&&fn.endDateReal===null,'TARGET_FUNCTION_INVALID');
+   const authority=f4MemberAuthority_().validate(get('memberAuthorityControl/MEMBERS'));
+   const loaded=f4MemberAuthz_().load(get,u.personId,authority);
+   const derived=loaded.M.derive(loaded.d,u.personId,loaded.h.revision,now);
+   const isCurrentAdvisor=derived.currentFunctions.some(f=>f.idVigencia===u.functionId&&f.idDiretoria===u.boardId&&f.group==='ASSESSORIA');
+   N(fn&&fn.idPessoa===u.personId&&fn.idDiretoria===u.boardId&&role?.group==='ASSESSORIA'&&fn.endDateReal===null&&isCurrentAdvisor,'TARGET_FUNCTION_INVALID');
    const source=v.records.find(x=>x.procedure?.type==='ADVISOR_APPOINTMENT'&&x.procedure.enactment?.state==='ENACTED'&&x.procedure.enactment.functionId===u.functionId);
+   const prevUpdates=v.records.filter(x=>x.procedure?.type==='ADVISOR_UPDATE'&&x.procedure.target?.functionId===u.functionId&&x.procedure.enactment?.state==='ENACTED').sort((a,b)=>(b.procedure.enactment?.at||b.procedure.createdAt||0)-(a.procedure.enactment?.at||a.procedure.createdAt||0)||(b.revision||0)-(a.revision||0)||String(b.id||'').localeCompare(String(a.id||'')));
+   const latestAfter=prevUpdates[0]?.procedure?.after;
    const respFn=source&&get('memberFunctions/'+source.procedure.target.responsibleFunctionId);
    const isPres=president(auth,u.boardId,get,now,o.config);
    const isOwnResponsible=respFn?.idPessoa===actor;
@@ -385,7 +392,7 @@ function f4BoardProcedures_(){
    if(Object.hasOwn(u,'attributions'))N(Array.isArray(u.attributions)&&u.attributions.length<=20&&new Set(u.attributions).size===u.attributions.length&&u.attributions.every(C.id),'COMMAND_PAYLOAD_INVALID');
    if(Object.hasOwn(u,'purpose'))N(text(u.purpose,10,2000),'COMMAND_PAYLOAD_INVALID');
    if(Object.hasOwn(u,'duties'))N(text(u.duties,10,4000),'COMMAND_PAYLOAD_INVALID');
-   const before={endDate:fn.endDatePlanned,attributions:source?.procedure?.target?.attributions||[],purpose:source?.procedure?.target?.purpose||'',duties:source?.procedure?.target?.duties||''};
+   const before={endDate:fn.endDatePlanned,attributions:Array.isArray(latestAfter?.attributions)?latestAfter.attributions:(source?.procedure?.target?.attributions||[]),purpose:typeof latestAfter?.purpose==='string'?latestAfter.purpose:(source?.procedure?.target?.purpose||''),duties:typeof latestAfter?.duties==='string'?latestAfter.duties:(source?.procedure?.target?.duties||'')};
    const after={endDate:newEndDate,attributions:Object.hasOwn(u,'attributions')?u.attributions:before.attributions,purpose:Object.hasOwn(u,'purpose')?u.purpose:before.purpose,duties:Object.hasOwn(u,'duties')?u.duties:before.duties};
    const affectedGrants=collectAdvisorDependentGrants(get,u.personId,u.functionId,after,now,before);
    const procedure={schemaVersion:'board-procedure-v1',type:'ADVISOR_UPDATE',title:'Atualização de assessoria · '+(get('memberIdentities/'+u.personId)?.displayName||u.personId),object:'Atualização de vigência/atribuições da assessoria '+u.functionId+' na gestão '+u.boardId+'.',basis:'Regimento Interno do GEAPA (vigente desde 26/11/2026), art. 22, §2º.',reason:input.reason||'',boardId:u.boardId,target:{personId:u.personId,functionId:u.functionId,endDate:after.endDate,attributions:after.attributions,purpose:after.purpose,duties:after.duties},before,after,documents:[],days:null,proposer:actor,createdAt:now,state:'RECORDED',contentVersion:1,targetSnapshot:{personId:u.personId,functionRevision:fn.revision,boardRevision:board.revision},electorate:null,rule:'ADMINISTRATIVE',openedAt:null,deadline:null,closedAt:null,votes:[],consent:null,defense:null,clearance:null,allowEarlyClose:false,affectedGrants:affectedGrants.map(g=>({id:g.id,capabilities:g.capabilities,action:g.updateAction})),enactment:{state:'ENACTED',at:now,actorPersonId:actor,operationId:o.operationId||null,functionId:u.functionId},...(isPres&&!isOwnResponsible?{presidentialIntervention:{actorPersonId:actor,responsiblePersonId:respFn?.idPessoa||null,reason:input.reason,at:now}}:{})};
@@ -556,7 +563,7 @@ function f4BoardProcedures_(){
    }catch(e){if(!['AUTHORIZATION_DENIED','M13_AUTHZ_DENIED','ACCESS_REVOKED','PILOT_DISABLED','M13_ACT_INVALID','ELECTRONIC_PROCEDURE_NORMATIVE_ENABLEMENT_REQUIRED','ELECTRONIC_FORMALIZATION_REQUIRED','MEETING_REQUIRED'].includes(e.code))throw e;}
   }
   const legacyRegimeNotice=p.type==='EXTRAORDINARY_EXTENSION'&&f4BoardExtraordinary_().isLegacyArticles?.(p)?'Procedimento anterior ao Regimento de 26/11/2026 (arts. 33, §5º, e 47). Conteúdo selado preservado.':null;
-  const presentation={typeLabel:types[p.type]?.label||p.type,personName:p.target?.personId?(get('memberIdentities/'+p.target.personId)?.displayName||p.target.personId):'Cargo vago (sem ocupante)',roleName:role?.name||role?.roleKey||p.target.roleName||null,boardName:get('memberGovernanceBoards/'+p.boardId)?.name||p.boardId,currentEnd:fn?occupationEnd(get,p.target.personId,p.target.functionId):null,currentEndStatus:fn&&get('memberAggregateHeads/'+p.target.personId)?.paths?.includes('memberFunctions/'+p.target.functionId)?'CANONICAL':'HISTORICAL_REFERENCE_ONLY',proposedEnd:p.target.endDate||null,votesRecorded:p.votes.length,requiredVotes:required,remainingVotes:votersCount-p.votes.filter(v=>!excludedIds.includes(v.personId)).length,quorumCount,eligibleVotersCount:votersCount,excludedFromVoting:excludedIds,nextActor:p.state==='CONSENT_PENDING'?'Interessado':p.state==='OPEN'?'Diretoria vigente':p.state==='DEFENSE_PENDING'?'Interessado':enactment.state==='AUTOMATIC_VALIDATION_PENDING'?'Validação automática':null,myAction:actions.some(a=>['BP_CONSENT','BP_VOTE','BP_DEFEND','BP_ACK','BP_CLEARANCE','BP_ENACT','BP_OPEN'].includes(a)),...(regularEnrollment?{regularEnrollment}:{}),...(legacyRegimeNotice?{legacyRegimeNotice}:{}),...(p.type==='TEMPORARY_OFFICE'&&!p.target?.personId?{vacantRoleOnly:true}:{})};
+  const presentation={typeLabel:recordTypes[p.type]?.label||p.type,personName:p.target?.personId?(get('memberIdentities/'+p.target.personId)?.displayName||p.target.personId):'Cargo vago (sem ocupante)',roleName:role?.name||role?.roleKey||p.target.roleName||null,boardName:get('memberGovernanceBoards/'+p.boardId)?.name||p.boardId,currentEnd:fn?occupationEnd(get,p.target.personId,p.target.functionId):null,currentEndStatus:fn&&get('memberAggregateHeads/'+p.target.personId)?.paths?.includes('memberFunctions/'+p.target.functionId)?'CANONICAL':'HISTORICAL_REFERENCE_ONLY',proposedEnd:p.target.endDate||null,votesRecorded:p.votes.length,requiredVotes:required,remainingVotes:votersCount-p.votes.filter(v=>!excludedIds.includes(v.personId)).length,quorumCount,eligibleVotersCount:votersCount,excludedFromVoting:excludedIds,nextActor:p.state==='CONSENT_PENDING'?'Interessado':p.state==='OPEN'?'Diretoria vigente':p.state==='DEFENSE_PENDING'?'Interessado':enactment.state==='AUTOMATIC_VALIDATION_PENDING'?'Validação automática':null,myAction:actions.some(a=>['BP_CONSENT','BP_VOTE','BP_DEFEND','BP_ACK','BP_CLEARANCE','BP_ENACT','BP_OPEN'].includes(a)),...(regularEnrollment?{regularEnrollment}:{}),...(legacyRegimeNotice?{legacyRegimeNotice}:{}),...(p.type==='TEMPORARY_OFFICE'&&!p.target?.personId?{vacantRoleOnly:true}:{})};
   return {...r,procedure:{...p,canonicalState:r.procedure.state,enactment},presentation,documentAvailable:['APPROVED','REJECTED','INSUFFICIENT_MANIFESTATIONS','CANCELLED','SUSPENDED_COMPOSITION','RECORDED'].includes(r.procedure.state),actions};
  }
  function candidates(get,o,auth,c){
@@ -686,7 +693,7 @@ function f4BoardProcedures_(){
    for(const fn of d.currentFunctions.filter(f=>f.group==='ASSESSORIA'&&boards.includes(f.idDiretoria))){
     const rawFn=loaded.d['memberFunctions/'+fn.idVigencia];
     const source=records.find(x=>x.procedure?.type==='ADVISOR_APPOINTMENT'&&x.procedure.enactment?.state==='ENACTED'&&x.procedure.enactment.functionId===fn.idVigencia);
-    const updates=records.filter(x=>x.procedure?.type==='ADVISOR_UPDATE'&&x.procedure.target?.functionId===fn.idVigencia).sort((a,b)=>(b.procedure.createdAt||0)-(a.procedure.createdAt||0));
+    const updates=records.filter(x=>x.procedure?.type==='ADVISOR_UPDATE'&&x.procedure.target?.functionId===fn.idVigencia&&x.procedure.enactment?.state==='ENACTED').sort((a,b)=>(b.procedure.enactment?.at||b.procedure.createdAt||0)-(a.procedure.enactment?.at||a.procedure.createdAt||0)||(b.revision||0)-(a.revision||0)||String(b.id||'').localeCompare(String(a.id||'')));
     const latest=updates[0]?.procedure?.after;
     const gIdx=get('memberExplicitGrantIndexes/'+id);
     const activeGrants=(Array.isArray(gIdx?.grantIds)?gIdx.grantIds:[]).map(gid=>get('memberExplicitGrants/'+gid)).filter(g=>g&&g.active!==false&&g.granteeFunctionId===fn.idVigencia);
@@ -698,7 +705,7 @@ function f4BoardProcedures_(){
     const isPres=caller.derived.currentDirectors.some(f=>f.idDiretoria===fn.idDiretoria&&f.roleKey==='PRESIDENTE');
     const isResp=respFn?.idPessoa===caller.actor.h.id;
     const grantSummaries=activeGrants.map(g=>({id:g.id,capabilities:g.capabilities||[],expiresAt:typeof g.expiresAt?.toMillis==='function'?g.expiresAt.toMillis():g.expiresAt,targets:g.targets||null}));
-    out.push({functionId:fn.idVigencia,personId:id,name:personDoc.displayName,boardId:fn.idDiretoria,scopeKey:fn.scopeKey,responsibleFunctionId:respFnId,responsiblePersonId:respFn?.idPessoa||null,startDate:rawFn.startDate,endDate:rawFn.endDateReal||rawFn.endDatePlanned,maxEndDate,purpose:latest?.purpose||source?.procedure?.target?.purpose||'',duties:latest?.duties||source?.procedure?.target?.duties||'',attributions:latest?.attributions||source?.procedure?.target?.attributions||[],activeGrantsCount:activeGrants.length,activeGrants:grantSummaries,contextualActions:(isPres||isResp)?['ADVISOR_UPDATE','ADVISOR_END','ADVISOR_REPLACE','MANAGE_PERMISSIONS']:[]});
+    out.push({functionId:fn.idVigencia,personId:id,name:personDoc.displayName,boardId:fn.idDiretoria,scopeKey:fn.scopeKey,responsibleFunctionId:respFnId,responsiblePersonId:respFn?.idPessoa||null,startDate:rawFn.startDate,endDate:rawFn.endDateReal||rawFn.endDatePlanned,maxEndDate,purpose:typeof latest?.purpose==='string'?latest.purpose:(source?.procedure?.target?.purpose||''),duties:typeof latest?.duties==='string'?latest.duties:(source?.procedure?.target?.duties||''),attributions:Array.isArray(latest?.attributions)?latest.attributions:(source?.procedure?.target?.attributions||[]),activeGrantsCount:activeGrants.length,activeGrants:grantSummaries,contextualActions:(isPres||isResp)?['ADVISOR_UPDATE','ADVISOR_END','ADVISOR_REPLACE','MANAGE_PERMISSIONS']:[]});
    }
   }
   return out;

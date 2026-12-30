@@ -373,3 +373,74 @@ test('classifyExtension distinguishes ORDINARY_EXTENSION, EXTRAORDINARY_EXTENSIO
   a.equal(classify('2026-12-30').code, 'EXTENSION_INVALID');
   a.equal(classify('2028-01-01').code, 'TERM_OUTSIDE_BOARD');
 });
+
+test('ADVISOR_UPDATE renders cleanly in view() without throwing on missing types entry', () => {
+  const { h, auth, c, transition, run } = makeHarness('PRESIDENTE');
+  const sourceRec = {
+    id: 'GOV_' + '1'.repeat(32), revision: 1, kind: 'BOARD_PROCEDURE',
+    procedure: {
+      type: 'ADVISOR_APPOINTMENT', boardId: 'DIR-001',
+      target: { responsibleFunctionId: 'VIG-001', attributions: ['ADM_DOCUMENTS'], purpose: 'Apoiar a área administrativa', duties: 'Documentos gerais' },
+      enactment: { state: 'ENACTED', functionId: 'VIG_ADV_1' }
+    }
+  };
+  const upd = transition({
+    action: 'BP_ADVISOR_UPDATE', id: '', expectedRevision: 1, expectedRecordRevision: 0, reason: '',
+    update: { boardId: 'DIR-001', personId: 'PES-000002', functionId: 'VIG_ADV_1', attributions: ['ADM_DOCUMENTS', 'ADM_MINUTES_DRAFT'] }
+  }, { revision: 1, records: [sourceRec] });
+  const rec = { ...upd.next, id: 'GOV_' + '9'.repeat(32), revision: 2 };
+  const viewed = run('(x)=>f4BoardProcedures_().view(p=>nodeTx.get(p).data(),{config:nodeConfig,identity:{uid:"CF_ADMIN",expiresAt:x.now+60000},clock:()=>x.now},x.rec,x.auth,x.c)', { rec, auth, c, now: h.now });
+  a.equal(viewed.presentation.typeLabel, 'Atualização de assessoria');
+  a.equal(viewed.procedure.enactment.state, 'ENACTED');
+  a.deepEqual(viewed.actions, []);
+});
+
+test('subsequent BP_ADVISOR_UPDATE uses latest enacted ADVISOR_UPDATE as before and revokes newly-removed grants', () => {
+  const { h, transition } = makeHarness('PRESIDENTE');
+  const Ts = h.docs['memberAuthzPolicies/PEOPLE_POLICY'].issuedAt.constructor;
+  const sourceRec = {
+    id: 'GOV_' + '1'.repeat(32), revision: 1, kind: 'BOARD_PROCEDURE',
+    procedure: {
+      type: 'ADVISOR_APPOINTMENT', boardId: 'DIR-001',
+      target: { responsibleFunctionId: 'VIG-001', attributions: ['ADM_DOCUMENTS'], purpose: 'Finalidade inicial válida', duties: 'Deveres iniciais válidos' },
+      enactment: { state: 'ENACTED', functionId: 'VIG_ADV_1' }
+    }
+  };
+  const firstUpd = transition({
+    action: 'BP_ADVISOR_UPDATE', id: '', expectedRevision: 1, expectedRecordRevision: 0, reason: '',
+    update: { boardId: 'DIR-001', personId: 'PES-000002', functionId: 'VIG_ADV_1', attributions: ['ADM_DOCUMENTS', 'ADM_MINUTES_DRAFT'], purpose: 'Finalidade atualizada válida' }
+  }, { revision: 1, records: [sourceRec] });
+  const firstRec = { ...firstUpd.next, id: 'GOV_' + '2'.repeat(32), revision: 2 };
+  h.docs['memberExplicitGrantIndexes/PES-000002'] = { grantIds: ['GR_MIN_2'] };
+  h.docs['memberExplicitGrants/GR_MIN_2'] = {
+    id: 'GR_MIN_2', revision: 1, active: true, granteePersonId: 'PES-000002', granteeFunctionId: 'VIG_ADV_1',
+    capabilities: ['INSTITUTIONAL_MINUTES_DRAFT_ASSIGNED'], expiresAt: Ts.fromMillis(Date.parse('2027-05-31T23:59:59Z'))
+  };
+  // Second update removes ADM_MINUTES_DRAFT and omits purpose -> must keep updated purpose AND revoke GR_MIN_2
+  const secondUpd = transition({
+    action: 'BP_ADVISOR_UPDATE', id: '', expectedRevision: 2, expectedRecordRevision: 0, reason: '',
+    update: { boardId: 'DIR-001', personId: 'PES-000002', functionId: 'VIG_ADV_1', attributions: ['ADM_DOCUMENTS'] }
+  }, { revision: 2, records: [sourceRec, firstRec] });
+  a.deepEqual(secondUpd.next.procedure.before.attributions, ['ADM_DOCUMENTS', 'ADM_MINUTES_DRAFT']);
+  a.equal(secondUpd.next.procedure.after.purpose, 'Finalidade atualizada válida');
+  a.equal(secondUpd.advisorUpdate.affectedGrants.length, 1);
+  a.equal(secondUpd.advisorUpdate.affectedGrants[0].id, 'GR_MIN_2');
+  a.equal(secondUpd.advisorUpdate.affectedGrants[0].updateAction, 'REVOKE_ATTR_REMOVED');
+});
+
+test('BP_ADVISOR_UPDATE rejects reactivating a naturally expired advisor function', () => {
+  const { h, transition } = makeHarness('PRESIDENTE');
+  h.docs['memberFunctions/VIG_ADV_1'].endDatePlanned = '2026-12-15';
+  const sourceRec = {
+    id: 'GOV_' + '1'.repeat(32), revision: 1, kind: 'BOARD_PROCEDURE',
+    procedure: {
+      type: 'ADVISOR_APPOINTMENT', boardId: 'DIR-001',
+      target: { responsibleFunctionId: 'VIG-001', attributions: ['ADM_DOCUMENTS'], purpose: 'Apoiar a área administrativa', duties: 'Documentos gerais' },
+      enactment: { state: 'ENACTED', functionId: 'VIG_ADV_1' }
+    }
+  };
+  a.throws(() => transition({
+    action: 'BP_ADVISOR_UPDATE', id: '', expectedRevision: 1, expectedRecordRevision: 0, reason: '',
+    update: { boardId: 'DIR-001', personId: 'PES-000002', functionId: 'VIG_ADV_1', endDate: '2027-05-31' }
+  }, { revision: 1, records: [sourceRec] }), /TARGET_FUNCTION_INVALID/);
+});
