@@ -1,6 +1,7 @@
 name: Canonical Core verification
 on:
   pull_request:
+    types: [opened, synchronize, reopened, edited]
   push:
     branches: [main]
   workflow_dispatch:
@@ -24,6 +25,7 @@ jobs:
           PR_BODY: ${{ github.event.pull_request.body }}
         run: node scripts/governance/check-editorial-impact.cjs
   verify:
+    if: github.event_name != 'pull_request' || github.event.action != 'edited'
     runs-on: ubuntu-latest
     defaults:
       run:

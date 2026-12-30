@@ -29,4 +29,7 @@ test('Core editorial impact gate rejects functional PRs without editorial declar
 
   const short = evaluateCorePrEditorialImpact({ changedFiles: files, prBody: 'Editorial-Impact: none — ok' });
   assert.equal(short.ok, false);
+
+  const multilineEmpty = evaluateCorePrEditorialImpact({ changedFiles: files, prBody: 'Editorial-Impact: none —\n\n## Verificações\n- ok' });
+  assert.equal(multilineEmpty.ok, false);
 });

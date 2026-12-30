@@ -26,17 +26,17 @@ function evaluateCorePrEditorialImpact({ changedFiles, prBody = '' }) {
   }
 
   const body = String(prBody || '');
-  const syncMatch = body.match(/^(?:Editorial-Portal-Sync|Sincronizacao-Editorial):\s*(.+)$/im);
+  const syncMatch = body.match(/^(?:Editorial-Portal-Sync|Sincronizacao-Editorial):[ \t]*([^\r\n]+)$/im);
   if (syncMatch && syncMatch[1].trim().length >= 5) {
     return { ok: true, mode: 'PORTAL_SYNC_DECLARED', reason: syncMatch[1].trim() };
   }
 
-  const pendingMatch = body.match(/^(?:Editorial-Pending|Pendencia-Editorial):\s*([a-z0-9][a-z0-9-]{2,80})\s*$/im);
+  const pendingMatch = body.match(/^(?:Editorial-Pending|Pendencia-Editorial):[ \t]*([a-z0-9][a-z0-9-]{2,80})[ \t]*$/im);
   if (pendingMatch) {
     return { ok: true, mode: 'PENDING_NOTE_DECLARED', reason: pendingMatch[1].trim() };
   }
 
-  const noImpactMatch = body.match(/^(?:Editorial-Impact:\s*none|Impacto-Editorial:\s*nenhum)\s*(?:—|--|-|:)\s*(.+)$/im);
+  const noImpactMatch = body.match(/^(?:Editorial-Impact:[ \t]*none|Impacto-Editorial:[ \t]*nenhum)[ \t]*(?:—|--|-|:)[ \t]*([^\r\n]+)$/im);
   if (noImpactMatch && noImpactMatch[1].trim().length >= 15) {
     return { ok: true, mode: 'NO_IMPACT_JUSTIFIED', reason: noImpactMatch[1].trim() };
   }
