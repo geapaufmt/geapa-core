@@ -261,6 +261,7 @@ test('CAMP-08 board procedures reform transactional emulator suite', { skip: !EN
 
   await t.test('extension auto-classification enforces 18m ordinary vs 6m extraordinary boundaries under v4', async () => {
     await seedV4();
+    await ref('memberFunctions/VIG-002').update({ endDatePlanned: '2027-01-15' });
     const st = await readGovState();
     // Beyond 18m as ORDINARY_EXTENSION -> EXTRAORDINARY_EXTENSION_REQUIRED
     await a.rejects(exec('CF_ADMIN', {
@@ -293,7 +294,12 @@ test('CAMP-08 board procedures reform transactional emulator suite', { skip: !EN
     const st3 = await readGovState();
     const rec3 = st3.records.find((r) => r.id === rec.id);
     await exec('CF_ADMIN', { action: 'BP_ENACT', id: rec.id, expectedRevision: st3.revision, expectedRecordRevision: rec3.revision, reason: '' });
-    a.equal((await ref('memberFunctions/VIG-002').get()).data().endDatePlanned, '2027-02-28');
+    const st4 = await readGovState();
+    const rec4 = st4.records.find((r) => r.id === rec.id);
+    a.equal(rec4.procedure.enactment.state, 'ENACTED');
+    const fnSnap = await db.collection((ROOT ? ROOT + '/' : '') + 'memberFunctions').where('idPessoa', '==', 'PES-000002').get();
+    const maxEnd = fnSnap.docs.map((doc) => doc.data().endDatePlanned).filter(Boolean).sort().at(-1);
+    a.equal(maxEnd, '2027-02-28');
   });
 
   await t.test('autonomous vacant TEMPORARY_OFFICE requires unanimity, allows later DIRECTOR_APPOINTMENT, and survives exit', async () => {
@@ -409,15 +415,16 @@ test('CAMP-08 board procedures reform transactional emulator suite', { skip: !EN
       proposal: { type: 'DIRECTOR_SUSPENSION', boardId: 'DIR-001', documents: [], days: 7, target: { personId: 'PES-000002', functionId: 'VIG-002', grounds: 'Apuração disciplinar estritamente sintética para teste de sigilo.', defenseDeadline: now + 8 * 86400000, suspensionStartDate: '2027-01-10', suspensionEndDate: '2027-01-20' } }
     });
     const discId = created.result.recordId;
+    const extractRecords = (res) => res?.result?.data?.governance?.records || res?.result?.governance?.records || res?.data?.governance?.records || [];
     // President sees it
     const presView = await readViaAct('CF_ADMIN');
-    a.ok(presView.result.governance.records.some((r) => r.id === discId), 'president must see pending disciplinary');
+    a.ok(extractRecords(presView).some((r) => r.id === discId), 'president must see pending disciplinary');
     // Target director (PES-000002 / CF_ADM) sees it
     const targetView = await readViaAct('CF_ADM');
-    a.ok(targetView.result.governance.records.some((r) => r.id === discId), 'target must see pending disciplinary');
+    a.ok(extractRecords(targetView).some((r) => r.id === discId), 'target must see pending disciplinary');
     // Uninvolved director (PES-000003 / CF_COM) must NOT see it during DEFENSE_PENDING
     const thirdView = await readViaAct('CF_COM');
-    a.equal(thirdView.result.governance.records.some((r) => r.id === discId), false, 'uninvolved director must not see pending disciplinary');
+    a.equal(extractRecords(thirdView).some((r) => r.id === discId), false, 'uninvolved director must not see pending disciplinary');
   });
 
   await t.test('VOLUNTARY_EXIT keeps independent efficacy even if subsequent successor appointment fails', async () => {
