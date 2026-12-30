@@ -29,6 +29,7 @@ function createHarness(customize = () => {}) {
 
   const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Cuiaba', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(now));
   const futureDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Cuiaba', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(now + 2 * 86400000));
+  const cycleEnd = Math.max(2026, Number(futureDay.slice(0, 4))) + '-12-31';
   const pastDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Cuiaba', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(now - 86400000));
 
   const put = (col, id, data) => { docs[col + '/' + id] = { id, revision: 1, schemaVersion: 'act-v2-candidate', recordMode: 'NEW_V2', ...data }; };
@@ -80,7 +81,7 @@ function createHarness(customize = () => {}) {
 
   // Cycle, Semesters, Models, Policy, Periods, Registry
   put('presentationCycles', 'SYN_CYC', {
-    status: 'OPEN', cycleLabel: 'Ciclo 2026', civilStart: '2026-01-01', civilEnd: '2026-12-31',
+    status: 'OPEN', cycleLabel: 'Ciclo 2026', civilStart: '2026-01-01', civilEnd: cycleEnd,
     academicSemesterRefs: [ref('academicSemester', 'SEM_2026_1'), ref('academicSemester', 'SEM_2026_2')],
     currentConfigRef: ref('config', 'CFG_SYN', 'SYN_CYC'),
     administrativeReviewRequired: true
@@ -95,13 +96,13 @@ function createHarness(customize = () => {}) {
       ordinaryMaterialRequirementRef: ref('policy', 'SYN_MAT_REQ')
     }
   };
-  put('academicSemesters', 'SEM_2026_1', { label: '2026/1', semesterLabel: '2026/1', cycleId: 'SYN_CYC', cycleRef: ref('cycle', 'SYN_CYC'), civilStart: '2026-01-01', civilEnd: '2026-12-31', status: 'ACTIVE' });
-  put('academicSemesters', 'SEM_2026_2', { label: '2026/2', semesterLabel: '2026/2', cycleId: 'SYN_CYC', cycleRef: ref('cycle', 'SYN_CYC'), civilStart: '2026-01-01', civilEnd: '2026-12-31', status: 'ACTIVE' });
+  put('academicSemesters', 'SEM_2026_1', { label: '2026/1', semesterLabel: '2026/1', cycleId: 'SYN_CYC', cycleRef: ref('cycle', 'SYN_CYC'), civilStart: '2026-01-01', civilEnd: cycleEnd, status: 'ACTIVE' });
+  put('academicSemesters', 'SEM_2026_2', { label: '2026/2', semesterLabel: '2026/2', cycleId: 'SYN_CYC', cycleRef: ref('cycle', 'SYN_CYC'), civilStart: '2026-01-01', civilEnd: cycleEnd, status: 'ACTIVE' });
   put('presentationCapacityHeads', 'registry', { kind: 'DOMAIN_FENCE', membersEpoch: 1, cycleRegistryEpoch: 1 });
   put('presentationCapacityHeads', 'SYN_CYC', { kind: 'CYCLE', cycleRef: ref('cycle', 'SYN_CYC'), state: 'SEALED', capacityEpoch: 1, synchronizedMembersEpoch: 1, synchronizedCycleRegistryEpoch: 1, validUntil: decode({ timestampValue: new Date(now + 3600000).toISOString() }) });
   put('activityAttendanceRegistry', 'current', { epoch: 1 });
 
-  put('activityFrequencyPeriods', 'PER_1', { approved: true, label: 'Periodo 1', civilStart: '2026-01-01', civilEnd: '2026-12-31', unit: 'ACTIVITY', justifiedMode: 'EXCLUDE', excusedMode: 'EXCLUDE' });
+  put('activityFrequencyPeriods', 'PER_1', { approved: true, label: 'Periodo 1', civilStart: '2026-01-01', civilEnd: cycleEnd, unit: 'ACTIVITY', justifiedMode: 'EXCLUDE', excusedMode: 'EXCLUDE' });
   put('activityPolicies', 'POL_ATT', {
     approved: true, active: true, cycleRef: ref('cycle', 'SYN_CYC'), label: 'Padrão',
     frequencyBasis: { periodRef: ref('frequencyPeriod', 'PER_1'), unit: 'ACTIVITY', justifiedMode: 'EXCLUDE', excusedMode: 'EXCLUDE' },
@@ -175,7 +176,7 @@ function createHarness(customize = () => {}) {
     policyRef: ref('attendancePolicy', 'POL_ATT'), policyRevision: 1
   });
 
-  customize(docs, { now, today, futureDay, pastDay, startMs, endMs, futureStartMs, futureEndMs, put, cloneSeedMember });
+  customize(docs, { now, today, futureDay, cycleEnd, pastDay, startMs, endMs, futureStartMs, futureEndMs, put, cloneSeedMember });
 
   const resolveField = (obj, path) => path.split('.').reduce((acc, k) => (acc == null ? undefined : acc[k]), obj);
   const domain = createDomain(raw => {
@@ -709,9 +710,9 @@ test('[3A] Presidential direct Level-3 rectification works for President & subst
 });
 
 test('[3B] Pre-realization allows cycleId change when dependency-free (updating collection), blocks when dependencies exist, and same-civilDate time edits preserve presentation session without overwriting finalized call windows', () => {
-  const h = createHarness((docs, { now, put, futureDay, futureStartMs, futureEndMs }) => {
+  const h = createHarness((docs, { now, put, futureDay, cycleEnd, futureStartMs, futureEndMs }) => {
     put('presentationCycles', 'SYN_CYC_2', {
-      status: 'OPEN', cycleLabel: 'Ciclo B', civilStart: '2026-01-01', civilEnd: '2026-12-31',
+      status: 'OPEN', cycleLabel: 'Ciclo B', civilStart: '2026-01-01', civilEnd: cycleEnd,
       academicSemesterRefs: [], currentConfigRef: ref('config', 'CFG_SYN_B', 'SYN_CYC_2'), administrativeReviewRequired: false
     });
     docs['presentationCycles/SYN_CYC_2/configRevisions/CFG_SYN_B'] = { id: 'CFG_SYN_B', revision: 1, approved: true, parameters: clone(docs['presentationCycles/SYN_CYC/configRevisions/CFG_SYN'].parameters) };
