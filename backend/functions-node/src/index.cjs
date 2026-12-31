@@ -74,11 +74,29 @@ if(boardAutomationEnabled){
    }
   }
  });
-}else if(minuteAutomationEnabled){
+}if(minuteAutomationEnabled){
  const {onSchedule}=require('firebase-functions/v2/scheduler');
- exports[require('./runtime-profile.cjs').profile.functionName+'MinuteAutoArchive']=onSchedule({schedule:'every 15 minutes',region:'southamerica-east1',memory:'512MiB',cpu:1,maxInstances:1,concurrency:1,timeoutSeconds:120,serviceAccount:SERVICE_ACCOUNT,retryCount:0},async()=>{
-  const results=await require('./minute-automation.cjs').runDue(await runtime());
-  console.info(JSON.stringify({event:'MINUTE_AUTOMATIC_ARCHIVE_CYCLE',checked:results.length,blocked:results.filter(r=>r.state==='BLOCKED').map(r=>r.code)}));
+ if(!boardAutomationEnabled&&!normAutomationEnabled){
+  exports[require('./runtime-profile.cjs').profile.functionName+'MinuteAutoArchive']=onSchedule({schedule:'every 15 minutes',region:'southamerica-east1',memory:'512MiB',cpu:1,maxInstances:1,concurrency:1,timeoutSeconds:120,serviceAccount:SERVICE_ACCOUNT,retryCount:0},async()=>{
+   const results=await require('./minute-automation.cjs').runDue(await runtime());
+   console.info(JSON.stringify({event:'MINUTE_AUTOMATIC_ARCHIVE_CYCLE',checked:results.length,blocked:results.filter(r=>r.state==='BLOCKED').map(r=>r.code)}));
+  });
+ }
+}
+// Separate communications scheduler, inert unless GEAPA_COMMUNICATIONS_SCHEDULER_ENABLED === 'true'.
+// Runs due scheduled announcements (when control is enabled) AND essential jobOutbox reconciliation
+// (even when Central control is disabled) with strict concurrency, single-instance, zero-retry bounds.
+const communicationsSchedulerEnabled=process.env.GEAPA_COMMUNICATIONS_SCHEDULER_ENABLED==='true';
+if(communicationsSchedulerEnabled){
+ const {onSchedule}=require('firebase-functions/v2/scheduler');
+ exports[require('./runtime-profile.cjs').profile.functionName+'CommunicationsRunDue']=onSchedule({schedule:'every 5 minutes',region:'southamerica-east1',memory:'512MiB',cpu:1,maxInstances:1,concurrency:1,timeoutSeconds:120,serviceAccount:SERVICE_ACCOUNT,retryCount:0},async()=>{
+  const deps=await runtime();
+  try{
+   const results=await require('./communications.cjs').runDue(deps.db,{maxItemsPerTick:25,maxBatchesPerJob:10,maxFailures:3});
+   console.info(JSON.stringify({event:'COMMUNICATIONS_RUN_DUE_CYCLE',checked:results.length,blocked:results.filter(r=>r.state==='BLOCKED'||r.state==='PARTIALLY_COMPLETED_BLOCKED').map(r=>r.code||r.state)}));
+  }catch(e){
+   console.error(JSON.stringify({event:'COMMUNICATIONS_RUN_DUE_ERROR',code:/^[A-Z0-9_]{3,80}$/.test(e.code||'')?e.code:'INTERNAL_ERROR'}));
+  }
  });
 }
 

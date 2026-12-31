@@ -26,7 +26,7 @@ test('CAMP-10 Case 1: delegated field-day invite, overlap dedup, Cuiaba schedule
  a.equal(edited.revision,3);
  // Advisor CANNOT send, schedule, cancel, edit rules, or pick audiences
  await a.rejects(f.cmdAs('UID_ASS_COM',{action:'SEND',id:aid,expectedRevision:3,operationId:op(),input:initialInput,digest:'a'.repeat(64)}),/AUTHORIZATION_DENIED/);
- await a.rejects(f.cmdAs('UID_ASS_COM',{action:'SAVE_RULE',id:'ENROLLMENT_COMPLETED',expectedRevision:0,operationId:op(),input:{greeting:'x',complementaryGuidance:'y',template:'GEAPA_CLASSICO'}}),/AUTHORIZATION_DENIED/);
+ await a.rejects(f.cmdAs('UID_ASS_COM',{action:'SAVE_RULE',id:'ENROLLMENT_COMPLETED',expectedRevision:0,operationId:op(),input:{greeting:'x',complementaryGuidance:'y'}}),/AUTHORIZATION_DENIED/);
  const returned=await f.cmdAs('UID_ASS_COM',{action:'RETURN_ASSIGNED_DRAFT',id:aid,expectedRevision:3,operationId:op()});
  a.equal(returned.state,'RETURNED_FOR_REVIEW');
 
@@ -138,14 +138,23 @@ test('CAMP-10 truthful 36-key catalog, ENROLLMENT_COMPLETED welcome edit, anti-h
  a.equal(open.rulesCatalog.find(x=>x.id==='BOARD_CONFIDENTIAL_NOTICE').confidential,true);
 
  // Block hardcoded WhatsApp invite URL in welcome edit
- await a.rejects(f.cmdAs('UID_DIR_COM',{action:'SAVE_RULE',id:'ENROLLMENT_COMPLETED',expectedRevision:0,operationId:op(),input:{greeting:'Entre em https://chat.whatsapp.com/ABC123',complementaryGuidance:'Guia',template:'GEAPA_COMEMORATIVO'}}),/COMMAND_PAYLOAD_INVALID/);
+ await a.rejects(f.cmdAs('UID_DIR_COM',{action:'SAVE_RULE',id:'ENROLLMENT_COMPLETED',expectedRevision:0,operationId:op(),input:{greeting:'Entre em https://chat.whatsapp.com/ABC123',complementaryGuidance:'Guia'}}),/COMMAND_PAYLOAD_INVALID/);
 
- // Valid welcome edit + preview
- const okEdit=await f.cmdAs('UID_DIR_COM',{action:'SAVE_RULE',id:'ENROLLMENT_COMPLETED',expectedRevision:0,operationId:op(),input:{greeting:'Bem-vindo(a), {{destinatario.nome}}!',complementaryGuidance:'Participe das reuniões quinzenais.',template:'GEAPA_COMEMORATIVO'}});
+ // Reject changing locked template on ENROLLMENT_COMPLETED (both preview and save)
+ await a.rejects(f.cmdAs('UID_DIR_COM',{action:'SAVE_RULE',id:'ENROLLMENT_COMPLETED',expectedRevision:0,operationId:op(),input:{greeting:'Bem-vindo(a)!',complementaryGuidance:'Guia',template:'GEAPA_CLASSICO'}}),/COMMAND_PAYLOAD_INVALID/);
+ await a.rejects(f.queryAs('UID_DIR_COM',{action:'RULE_PREVIEW',id:'ENROLLMENT_COMPLETED',input:{greeting:'Bem-vindo(a)!',complementaryGuidance:'Guia',template:'GEAPA_CLASSICO'}}),/COMMAND_PAYLOAD_INVALID/);
+
+ // Valid welcome preview does NOT save; valid welcome edit persists GEAPA_COMEMORATIVO locked
+ const prevBeforeSave=await f.queryAs('UID_DIR_COM',{action:'RULE_PREVIEW',id:'ENROLLMENT_COMPLETED',input:{greeting:'Prévia apenas, {{destinatario.nome}}!',complementaryGuidance:'Sem salvar ainda.'}});
+ a.equal(prevBeforeSave.template,'GEAPA_COMEMORATIVO');
+ a.equal(prevBeforeSave.templateLocked,true);
+ a.ok(prevBeforeSave.portal.body.includes('Novo Membro'));
+ a.ok(prevBeforeSave.email.html.includes('DRY_RUN')||prevBeforeSave.email.html.includes('SIMULAÇÃO'));
+ a.equal(f.docs['communicationRules/ENROLLMENT_COMPLETED'],undefined,'RULE_PREVIEW must not persist rule');
+
+ const okEdit=await f.cmdAs('UID_DIR_COM',{action:'SAVE_RULE',id:'ENROLLMENT_COMPLETED',expectedRevision:0,operationId:op(),input:{greeting:'Bem-vindo(a), {{destinatario.nome}}!',complementaryGuidance:'Participe das reuniões quinzenais.'}});
  a.equal(okEdit.revision,1);
- const prev=await f.queryAs('UID_DIR_COM',{action:'RULE_PREVIEW',id:'ENROLLMENT_COMPLETED',input:{greeting:'Bem-vindo(a), {{destinatario.nome}}!',complementaryGuidance:'Participe das reuniões quinzenais.',template:'GEAPA_COMEMORATIVO'}});
- a.ok(prev.portal.body.includes('Novo Membro'));
- a.ok(prev.email.html.includes('DRY_RUN')||prev.email.html.includes('SIMULAÇÃO'));
+ a.equal(okEdit.template,'GEAPA_COMEMORATIVO');
 
  // Disable Central control AFTER capture: reconciler MUST still deliver captured essential outbox!
  const capOpId=op();
@@ -244,4 +253,76 @@ test('CAMP-10 VOLUNTARY_RECEIVED protected compatibility prevents duplicate V1/V
  a.equal(second.length,0);
  const notifs=Object.values(f.docs).filter(d=>d.schemaVersion==='member-notification-v1'&&d.operationId===capOpId);
  a.equal(notifs.length,1);
+});
+
+test('CAMP-10 newly eligible member after confirm excluded from frozen snapshot; overdue schedule after re-enable blocked with SCHEDULE_MISSED_NO_RETROACTIVE_SEND',async()=>{
+ const f=createCamp10Fixture();
+ const input={category:'ACADEMIC_EVENTS',audiences:['ALL_ACTIVE_MEMBERS'],content:{title:'Snapshot Congelado',body:'Teste snapshot.',template:'GEAPA_OPERACIONAL',channels:['PORTAL']}};
+ const prev=await f.queryAs('UID_DIR_COM',{action:'PREVIEW',input});
+ const aid=op();
+ const sched=await f.cmdAs('UID_DIR_COM',{action:'SCHEDULE',id:aid,expectedRevision:0,operationId:op(),input,digest:prev.digest,scheduledFor:Date.now()+60000});
+ a.equal(sched.state,'SCHEDULED');
+ // Add a newly eligible member AFTER confirmation -> must NOT receive message!
+ f.makePerson({personId:'P_LATE_JOIN',name:'Tardio Sintético',state:'MEMBRO_EFETIVO',email:'tardio@geapa.org'});
+ f.docs['communicationAudienceRoster/current'].personIds.push('P_LATE_JOIN');
+ f.docs['communicationAnnouncements/'+aid].communicationDue=Date.now()-1000;
+ const ran=await f.runDue();
+ a.equal(ran.find(x=>x.id===aid)?.state,'COMPLETED');
+ a.equal(Object.values(f.docs).some(d=>d.schemaVersion==='member-notification-v1'&&d.metadata?.announcementId===aid&&d.personId==='P_LATE_JOIN'),false,'Late joiner must be excluded from frozen snapshot');
+
+ // Control disabled while scheduled -> overdue -> control re-enabled WITH valid author -> BLOCKED (NO retroactive send!)
+ const aid2=op();
+ const prev2=await f.queryAs('UID_DIR_COM',{action:'PREVIEW',input});
+ await f.cmdAs('UID_DIR_COM',{action:'SCHEDULE',id:aid2,expectedRevision:0,operationId:op(),input,digest:prev2.digest,scheduledFor:Date.now()+60000});
+ f.docs['communicationAnnouncements/'+aid2].communicationDue=Date.now()-1000;
+ f.docs['communicationsControl/current'].enabled=false;
+ const paused=await f.runDue();
+ a.equal(paused.find(x=>x.id===aid2)?.state,'PAUSED_CONTROL_DISABLED');
+ a.equal(f.docs['communicationAnnouncements/'+aid2].pausedControlDisabled,true);
+ f.docs['communicationsControl/current'].enabled=true;
+ const reenabled=await f.runDue();
+ a.equal(reenabled.find(x=>x.id===aid2)?.state,'BLOCKED');
+ a.equal(reenabled.find(x=>x.id===aid2)?.code,'SCHEDULE_MISSED_NO_RETROACTIVE_SEND');
+ a.equal(f.docs['communicationAnnouncements/'+aid2].blockReason,'SCHEDULE_MISSED_NO_RETROACTIVE_SEND');
+ a.equal(Object.values(f.docs).some(d=>d.schemaVersion==='member-notification-v1'&&d.metadata?.announcementId===aid2),false,'Must NOT send retroactively after re-enable');
+});
+
+test('CAMP-10 author losing competence mid-batch produces PARTIALLY_COMPLETED_BLOCKED keeping partial receipts',async()=>{
+ const f=createCamp10Fixture();
+ const ids=[];
+ for(let i=0;i<40;i++){
+  const pid='P_MID_'+i;ids.push(pid);
+  f.makePerson({personId:pid,name:'Mid '+i,state:'MEMBRO_EFETIVO',email:'mid'+i+'@geapa.org'});
+ }
+ f.docs['communicationAudienceRoster/current'].personIds=ids;
+ const input={category:'INSTITUTIONAL_NEWS',audiences:['ALL_ACTIVE_MEMBERS'],content:{title:'Mid Batch Block',body:'Teste.',template:'GEAPA_OPERACIONAL',channels:['PORTAL','EMAIL']}};
+ const prev=await f.queryAs('UID_DIR_COM',{action:'PREVIEW',input});
+ const aid=op();
+ // Schedule, prepare batches, deliver batch 0, then revoke author before batch 1
+ await f.cmdAs('UID_DIR_COM',{action:'SCHEDULE',id:aid,expectedRevision:0,operationId:op(),input,digest:prev.digest,scheduledFor:Date.now()+60000});
+ f.docs['communicationAnnouncements/'+aid].communicationDue=Date.now()-1000;
+ const prep=await f.transact('prepareExecution',{id:aid});
+ a.equal(prep.result.ready,true);
+ a.ok(prep.result.totalBatches>=2);
+ const b0=await f.transact('deliverBatch',{id:aid,batchIndex:0});
+ a.equal(b0.result.state,'IN_PROGRESS');
+ const deliveredAfterB0=Object.values(f.docs).filter(d=>d.schemaVersion==='communication-receipt-v2'&&d.announcementId===aid).length;
+ a.ok(deliveredAfterB0>0);
+ f.docs['memberFunctions/FN_P_DIR_COM'].endDateReal='2026-06-01';
+ const b1=await f.transact('deliverBatch',{id:aid,batchIndex:1});
+ a.equal(b1.result.state,'PARTIALLY_COMPLETED_BLOCKED');
+ const receiptsAfterB1=Object.values(f.docs).filter(d=>d.schemaVersion==='communication-receipt-v2'&&d.announcementId===aid).length;
+ a.equal(receiptsAfterB1,deliveredAfterB0,'Partial receipts from batch 0 must be preserved');
+});
+
+test('CAMP-10 COM_NEWS_PREP maps to COMMUNICATIONS_ANNOUNCEMENT_DRAFT_ASSIGNED keeping COM_PUBLIC_DRAFT separate',()=>{
+ const fs=require('node:fs'),path=require('node:path');
+ const src=fs.readFileSync(path.resolve(__dirname,'../../../institutional/211_board_procedures.gs'),'utf8');
+ a.match(src,/\{id:'COM_NEWS_PREP',label:'Preparação de comunicados e notícias',capability:'COMMUNICATIONS_ANNOUNCEMENT_DRAFT_ASSIGNED'\}/);
+ a.match(src,/\{id:'COM_PUBLIC_DRAFT',label:'Elaboração de rascunhos da área pública',capability:'PUBLIC_CONTENT_DRAFT_EDIT'\}/);
+ const idxSrc=fs.readFileSync(path.resolve(__dirname,'../src/index.cjs'),'utf8');
+ a.match(idxSrc,/GEAPA_COMMUNICATIONS_SCHEDULER_ENABLED==='true'/);
+ a.match(idxSrc,/every 5 minutes/);
+ a.match(idxSrc,/maxInstances:1,concurrency:1/);
+ a.match(idxSrc,/retryCount:0/);
 });

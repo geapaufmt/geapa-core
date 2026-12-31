@@ -455,11 +455,11 @@ function f4Communications_(){
    enabled:true,
    delayMinutes:0,
    requiredChannels:['EMAIL','PORTAL'],
-   lockedFields:['enabled','delayMinutes','channels','officialGuidance','portalLinks','authorizedWhatsAppChannels'],
+   lockedFields:['enabled','delayMinutes','channels','template','officialGuidance','portalLinks','authorizedWhatsAppChannels'],
    content:{
     greeting:content.greeting,
     complementaryGuidance:content.complementaryGuidance,
-    template:TEMPLATES.includes(content.template)?content.template:'GEAPA_COMEMORATIVO'
+    template:'GEAPA_COMEMORATIVO'
    },
    updatedAt:saved?.updatedAt||null,
    updatedBy:saved?.updatedBy||null
@@ -558,8 +558,8 @@ function f4Communications_(){
  }
 
  function welcomePreview(get,input,now){
-  C.exact(input,['greeting','complementaryGuidance','template']);
-  N(safeString(input.greeting,240)&&safeString(input.complementaryGuidance,800)&&TEMPLATES.includes(input.template),'COMMAND_PAYLOAD_INVALID');
+  C.exact(input,['greeting','complementaryGuidance']);
+  N(safeString(input.greeting,240)&&safeString(input.complementaryGuidance,800),'COMMAND_PAYLOAD_INVALID');
   assertSafeTextAndTokens(input.greeting);
   assertSafeTextAndTokens(input.complementaryGuidance);
   const ctx=resolveIdentity(get,now,'MEMBRO_INGRESSANTE');
@@ -576,8 +576,8 @@ function f4Communications_(){
   if(wc.whatsappChannels.length)blocks.push({title:'Grupos para membros (visibilidade MEMBERS)',items:wc.whatsappChannels.map(c=>({label:c.label,value:c.value}))});
   if(wc.publicChannels.length)blocks.push({title:'Canais oficiais públicos',items:wc.publicChannels.map(c=>({label:c.label,value:c.value}))});
   const env=f4ExecutionEnvironment_();
-  const email=coreMailRenderEmailTemplate_(input.template,(env.production?'[SIMULAÇÃO — DRY_RUN] ':'[DEV — SIMULAÇÃO] ')+title,{eyebrow:'Boas-vindas institucionais',title:'Ingresso confirmado no '+wc.shortName,subtitle:wc.orgName,introText:greeting,blocks,cta:{label:env.production?'Acessar o Portal':'Acessar o Portal DEV',url:wc.portalUrl},footerNote:'Simulação local (DRY_RUN). Nenhum e-mail foi enviado.'},ctx.brandValues);
-  return {portal:{title,body:portalBody},email:{subject:email.subject,html:email.htmlBody},identitySource:ctx.source,identityRevision:ctx.revision,identityFingerprint:ctx.fingerprint,resolvedChannels:Object.entries(ctx.channels).map(([ref,c])=>({ref,...c}))};
+  const email=coreMailRenderEmailTemplate_('GEAPA_COMEMORATIVO',(env.production?'[SIMULAÇÃO — DRY_RUN] ':'[DEV — SIMULAÇÃO] ')+title,{eyebrow:'Boas-vindas institucionais',title:'Ingresso confirmado no '+wc.shortName,subtitle:wc.orgName,introText:greeting,blocks,cta:{label:env.production?'Acessar o Portal':'Acessar o Portal DEV',url:wc.portalUrl},footerNote:'Simulação local (DRY_RUN). Nenhum e-mail foi enviado.'},ctx.brandValues);
+  return {template:'GEAPA_COMEMORATIVO',templateLocked:true,portal:{title,body:portalBody},email:{subject:email.subject,html:email.htmlBody},identitySource:ctx.source,identityRevision:ctx.revision,identityFingerprint:ctx.fingerprint,resolvedChannels:Object.entries(ctx.channels).map(([ref,c])=>({ref,...c}))};
  }
 
  function validateAnnouncementInput(input){
@@ -836,13 +836,13 @@ function f4Communications_(){
    N(q.id==='ENROLLMENT_COMPLETED','COMMAND_PAYLOAD_INVALID');
    const current=welcomeRule(get,a.ctrl);
    C.expectedRevision(q.expectedRevision,current.revision);
-   C.exact(q.input,['greeting','complementaryGuidance','template']);
-   N(safeString(q.input.greeting,240)&&safeString(q.input.complementaryGuidance,800)&&TEMPLATES.includes(q.input.template),'COMMAND_PAYLOAD_INVALID');
+   C.exact(q.input,['greeting','complementaryGuidance']);
+   N(safeString(q.input.greeting,240)&&safeString(q.input.complementaryGuidance,800),'COMMAND_PAYLOAD_INVALID');
    assertSafeTextAndTokens(q.input.greeting);
    assertSafeTextAndTokens(q.input.complementaryGuidance);
-   const nextDoc={...current,content:{greeting:q.input.greeting.trim(),complementaryGuidance:q.input.complementaryGuidance.trim(),template:q.input.template}};
+   const nextDoc={...current,content:{greeting:q.input.greeting.trim(),complementaryGuidance:q.input.complementaryGuidance.trim(),template:'GEAPA_COMEMORATIVO'}};
    writes.push(...versionWrites(rulePath(q.id),nextDoc,a.uid,now));
-   const result={id:q.id,revision:current.revision+1,state:'SAVED'};
+   const result={id:q.id,revision:current.revision+1,state:'SAVED',template:'GEAPA_COMEMORATIVO'};
    writes.push(row(logPath,{digest:reqDigest,result}));
    return {result,writes};
   }
@@ -1067,10 +1067,23 @@ function f4Communications_(){
    N(ctx.fingerprint===doc.identityFingerprint,'REVISION_CONFLICT');
   }catch(e){
    const code=['PILOT_DISABLED','ACCESS_REVOKED','AUTHORIZATION_DENIED','M13_AUTHZ_DENIED','REVISION_CONFLICT'].includes(e.code)?e.code:'ACCESS_REVOKED';
-   if(code==='PILOT_DISABLED')return {result:{state:'PAUSED_CONTROL_DISABLED',ready:false,code},writes:[]};
+   if(code==='PILOT_DISABLED'){
+    if(doc.state==='SCHEDULED'&&doc.pausedControlDisabled!==true){
+     return {result:{state:'PAUSED_CONTROL_DISABLED',ready:false,code},writes:versionWrites(aPath,{...doc,pausedControlDisabled:true},'SCHEDULER',now)};
+    }
+    return {result:{state:'PAUSED_CONTROL_DISABLED',ready:false,code},writes:[]};
+   }
    const nextDoc={...doc,state:'BLOCKED',blockReason:code};
    delete nextDoc.communicationDue;
    return {result:{state:'BLOCKED',ready:false,code},writes:versionWrites(aPath,nextDoc,'SCHEDULER',now)};
+  }
+
+  // Prevent silent retroactive firing of scheduled announcements that were missed while control was disabled or overdue (>15 min).
+  const MISSED_SCHEDULE_GRACE_MS=15*60*1000;
+  if(doc.state==='SCHEDULED'&&(doc.pausedControlDisabled===true||(typeof doc.communicationDue==='number'&&now-doc.communicationDue>MISSED_SCHEDULE_GRACE_MS))){
+   const nextDoc={...doc,state:'BLOCKED',blockReason:'SCHEDULE_MISSED_NO_RETROACTIVE_SEND'};
+   delete nextDoc.communicationDue;
+   return {result:{state:'BLOCKED',ready:false,code:'SCHEDULE_MISSED_NO_RETROACTIVE_SEND'},writes:versionWrites(aPath,nextDoc,'SCHEDULER',now)};
   }
 
   const snapshotIds=Array.isArray(doc.snapshotCandidatePersonIds)?doc.snapshotCandidatePersonIds:[];

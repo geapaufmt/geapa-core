@@ -31,7 +31,7 @@ function f4BoardProcedures_(){
   COMUNICACAO:[
    {id:'COM_PUBLIC_DRAFT',label:'Elaboração de rascunhos da área pública',capability:'PUBLIC_CONTENT_DRAFT_EDIT'},
    {id:'COM_SOCIAL_MEDIA',label:'Apoio à divulgação e identidade visual',capability:null},
-   {id:'COM_NEWS_PREP',label:'Preparação de comunicados e notícias',capability:null}
+   {id:'COM_NEWS_PREP',label:'Preparação de comunicados e notícias',capability:'COMMUNICATIONS_ANNOUNCEMENT_DRAFT_ASSIGNED'}
   ],
   RECURSOS_HUMANOS:[
    {id:'RH_PREREG',label:'Apoio ao pré-cadastro e integração',capability:'MEMBERS_RH_PREREGISTRATION_PREP'},
