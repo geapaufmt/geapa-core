@@ -66,9 +66,11 @@ async function executeAnnouncementBatches(db,announcementId,opts={}){
  for(let i=0;i<totalBatches&&processed<maxBatches;i++){
   const res=await transact(db,null,'deliverBatch',{id:announcementId,batchIndex:i});
   batchResults.push({batchIndex:i,...res.result,metrics:res.metrics});
-  lastState=res.result?.state||lastState;
-  if(!res.result?.replay&&!res.result?.skipped)processed++;
-  if(['PAUSED_CONTROL_DISABLED','BLOCKED','PARTIALLY_COMPLETED_BLOCKED','CANCELLED','PARTIALLY_COMPLETED_CANCELLED','COMPLETED','COMPLETED_NO_RECIPIENTS'].includes(lastState))break;
+  if(!res.result?.replay&&!res.result?.skipped){
+   processed++;
+   lastState=res.result?.state||lastState;
+   if(['PAUSED_CONTROL_DISABLED','BLOCKED','PARTIALLY_COMPLETED_BLOCKED','CANCELLED','PARTIALLY_COMPLETED_CANCELLED','COMPLETED','COMPLETED_NO_RECIPIENTS'].includes(lastState))break;
+  }
  }
  return {id:announcementId,state:lastState,executionMode:prep.result.executionMode,totalBatches,legacyV1Count:prep.result.legacyV1Count||0,batches:batchResults};
 }
