@@ -385,6 +385,7 @@ function f4Communications_(){
   let overlapCount=0;
   const exclusions={ineligibleState:0,optOutOrCategory:0,channelDisabled:0,missingEmail:0};
   const candidates=[];
+  const recipientStates={};
   const portalTargets=[],emailTargets=[];
   let bothChannels=0,portalOnly=0,emailOnly=0;
   for(let i=0;i<roster.length;i++){
@@ -402,6 +403,7 @@ function f4Communications_(){
    }
    if(matchedSelectors.length>1)overlapCount++;
    candidates.push(pid);
+   recipientStates[pid]=s.state;
    const wantPortal=requestedChannels.includes('PORTAL');
    const wantEmail=requestedChannels.includes('EMAIL');
    const okPortal=wantPortal&&Priv.canSendOptionalCommunication(priv,cp,category,'portal');
@@ -424,6 +426,7 @@ function f4Communications_(){
   const eligibleAnyChannel=selectedMap.size-([...selectedMap.values()].filter(x=>!x.okPortal&&!x.okEmail).length);
   return {
    snapshotCandidatePersonIds:candidates.sort(),
+   recipientStates,
    portalTargets:portalTargets.sort(),
    emailTargets:emailTargets.sort((a,b)=>a.personId.localeCompare(b.personId)),
    totals:{
@@ -517,6 +520,7 @@ function f4Communications_(){
   const path='jobOutbox/'+id,o=get(path);
   N(o?.communication&&['ENROLLMENT_COMPLETED','VOLUNTARY_RECEIVED'].includes(o.event),'RESOURCE_NOT_FOUND');
   if(o.state==='COMPLETED')return {result:{state:'COMPLETED',replay:true},writes:[]};
+  if(o.state==='FAILED_ISOLATED')return {result:{state:'FAILED_ISOLATED',skipped:true},writes:[]};
   N(o.state==='PENDING','RECONCILIATION_REQUIRED');
   // Reconciler intentionally delivers already-captured essential events even if Central control is disabled.
   const source=V1.source(get,id);
@@ -921,7 +925,7 @@ function f4Communications_(){
    writes.push(idxPush.write);
   }
   doc={...doc,input:validated,state:'DRAFT',ownerPersonId:a.personId,ownerRoleKey:a.primaryRoleKey};
-  delete doc.blockReason;delete doc.previewDigest;delete doc.communicationDue;
+  delete doc.blockReason;delete doc.previewDigest;delete doc.communicationDue;delete doc.totalBatches;delete doc.pausedControlDisabled;
 
   if(action==='SAVE'){
    writes.push(...versionWrites(path,doc,a.uid,now));
@@ -998,7 +1002,15 @@ function f4Communications_(){
   }
 
   const evalRes=resolveAudienceEvaluation(get,ctrl,doc.input.audiences,doc.input.category,doc.input.content.channels,now,b.personIds);
-  const rendered=renderMessage(get,doc.input.content,now,{identityCtx:ctx});
+  const renderedByType={};
+  const renderedFor=pid=>{
+   const mType=evalRes.recipientStates?.[pid]||'MEMBRO_INGRESSANTE';
+   if(!renderedByType[mType]){
+    const typedCtx=resolveIdentity(get,now,mType);
+    renderedByType[mType]=renderMessage(get,doc.input.content,now,{identityCtx:typedCtx});
+   }
+   return renderedByType[mType];
+  };
   const opId=doc.executionOperationId;
   // Prefetch notification docs and indexes for all portal targets in 1 round.
   for(const pid of evalRes.portalTargets){
@@ -1008,14 +1020,16 @@ function f4Communications_(){
   const writes=[];
   let portalCount=0,emailCount=0;
   for(const pid of evalRes.portalTargets){
-   const del=V1.delivery(get,{personId:pid,operationId:opId,event:'SYSTEM_ANNOUNCEMENT',title:rendered.portal.title,body:rendered.portal.body,targetRoute:'/app/minha-situacao',category:doc.input.category,metadata:{announcementId:doc.id}},now);
+   const rMsg=renderedFor(pid);
+   const del=V1.delivery(get,{personId:pid,operationId:opId,event:'SYSTEM_ANNOUNCEMENT',title:rMsg.portal.title,body:rMsg.portal.body,targetRoute:'/app/minha-situacao',category:doc.input.category,metadata:{announcementId:doc.id}},now);
    writes.push(...del.writes);
    if(!del.replay)portalCount++;
   }
   for(const et of evalRes.emailTargets){
    const rPath=receiptPath(opId,et.personId,'SIMULATED_EMAIL');
    if(!get(rPath)){
-    writes.push(row(rPath,{schemaVersion:SCHEMA_RECEIPT,announcementId:doc.id,executionOperationId:opId,personId:et.personId,channel:'SIMULATED_EMAIL',mode:'DRY_RUN',sent:false,recipientDigest:C.hash(et.email),contentDigest:C.hash(rendered.email),identityRevision:ctx.revision,completedAt:now}));
+    const rMsg=renderedFor(et.personId);
+    writes.push(row(rPath,{schemaVersion:SCHEMA_RECEIPT,announcementId:doc.id,executionOperationId:opId,personId:et.personId,channel:'SIMULATED_EMAIL',mode:'DRY_RUN',sent:false,recipientDigest:C.hash(et.email),contentDigest:C.hash(rMsg.email),identityRevision:ctx.revision,completedAt:now}));
     emailCount++;
    }
   }

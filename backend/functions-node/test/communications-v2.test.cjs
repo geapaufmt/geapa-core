@@ -341,3 +341,54 @@ test('CAMP-10 COM_NEWS_PREP maps to COMMUNICATIONS_ANNOUNCEMENT_DRAFT_ASSIGNED k
  a.match(idxSrc,/maxInstances:1,concurrency:1/);
  a.match(idxSrc,/retryCount:0/);
 });
+
+test('CAMP-10 Codex fixes: restricted MEMBERS channel per category, SEND-from-BLOCKED resets batches, independent jobOutbox budget, and FAILED_ISOLATED drops communicationDue',async()=>{
+ // 1. Restricted MEMBERS channel (MEMBRO_EFETIVO only) must NOT leak to MEMBRO_INGRESSANTE in mixed batch
+ const f=createCamp10Fixture();
+ f.makePerson({personId:'P_ING_LINK',name:'Ingressante Teste',state:'MEMBRO_INGRESSANTE',email:'ing.link@geapa.org'});
+ f.docs['communicationAudienceRoster/current'].personIds.push('P_ING_LINK');
+ f.docs['institutionalIdentity/current']={
+  schemaVersion:'institutional-identity-v1',id:'current',revision:1,
+  identity:{orgName:'GEAPA',shortName:'GEAPA',quote:'Lema',officialEmail:'contato@geapa.org'},
+  affiliation:{},
+  channels:[
+   {id:'ch-efet',label:'Grupo Efetivos',purpose:'WHATSAPP_MEMBERS_GROUP',value:'https://example.invalid/efetivos-only',visibility:'MEMBERS',audienceTypes:['MEMBRO_EFETIVO'],forCommunications:true,active:true}
+  ],
+  customFields:[]
+ };
+ const inputLink={category:'INSTITUTIONAL_NEWS',audiences:['ALL_ACTIVE_MEMBERS'],content:{title:'Aviso Canais',body:'Texto base.',template:'GEAPA_OPERACIONAL',channels:['PORTAL'],channelRefs:['canal.whatsapp_membros']}};
+ const prevLink=await f.queryAs('UID_DIR_COM',{action:'PREVIEW',input:inputLink});
+ const aidLink=op();
+ const sentLink=await f.cmdAs('UID_DIR_COM',{action:'SEND',id:aidLink,expectedRevision:0,operationId:op(),input:inputLink,digest:prevLink.digest});
+ a.equal(sentLink.state,'COMPLETED');
+ const ingNotif=Object.values(f.docs).find(d=>d.schemaVersion==='member-notification-v1'&&d.metadata?.announcementId===aidLink&&d.personId==='P_ING_LINK');
+ const efNotif=Object.values(f.docs).find(d=>d.schemaVersion==='member-notification-v1'&&d.metadata?.announcementId===aidLink&&d.personId==='P_MEM_1');
+ a.ok(ingNotif&&efNotif,'Both recipients receive the announcement');
+ a.equal(ingNotif.body.includes('efetivos-only'),false,'Incoming member must NOT receive effective-only channel link');
+
+ // 2. SEND-from-BLOCKED resets stale totalBatches & pausedControlDisabled so fresh batch delivers
+ const f2=createCamp10Fixture();
+ const inputBlk={category:'INSTITUTIONAL_NEWS',audiences:['ACTIVE_BOARD'],content:{title:'Reenviopos Bloqueio',body:'Corpo inicial.',template:'GEAPA_OPERACIONAL',channels:['PORTAL']}};
+ const prevBlk=await f2.queryAs('UID_DIR_COM',{action:'PREVIEW',input:inputBlk});
+ const aidBlk=op();
+ await f2.cmdAs('UID_DIR_COM',{action:'SCHEDULE',id:aidBlk,expectedRevision:0,operationId:op(),input:inputBlk,digest:prevBlk.digest,scheduledFor:Date.now()+60000});
+ // Simulate paused + missed -> BLOCKED with stale batch doc left behind
+ f2.docs['communicationAnnouncements/'+aidBlk].state='BLOCKED';
+ f2.docs['communicationAnnouncements/'+aidBlk].totalBatches=1;
+ f2.docs['communicationAnnouncements/'+aidBlk].pausedControlDisabled=true;
+ f2.docs['communicationBatches/'+aidBlk+'_0']={schemaVersion:'communication-batch-v2',announcementId:aidBlk,batchIndex:0,personIds:['P_DIR_COM'],state:'BLOCKED',createdAt:Date.now()-1000,updatedAt:Date.now()-1000};
+ const blkRev=f2.docs['communicationAnnouncements/'+aidBlk].revision;
+ const resent=await f2.cmdAs('UID_DIR_COM',{action:'SEND',id:aidBlk,expectedRevision:blkRev,operationId:op(),input:inputBlk,digest:prevBlk.digest});
+ a.equal(resent.state,'COMPLETED','SEND-from-BLOCKED must reset old batch metadata and deliver');
+ a.equal(f2.docs['communicationAnnouncements/'+aidBlk].pausedControlDisabled,undefined);
+
+ // 3. Static assertions for independent jobOutbox budget + FieldValue.delete() on FAILED_ISOLATED
+ const fs=require('node:fs'),path=require('node:path');
+ const cjsSrc=fs.readFileSync(path.resolve(__dirname,'../src/communications.cjs'),'utf8');
+ a.match(cjsSrc,/processedAnn=0,paused=false/);
+ a.match(cjsSrc,/processedOutbox=0/);
+ a.match(cjsSrc,/res\?\.state==='PAUSED_CONTROL_DISABLED'\)\{paused=true;break;\}/);
+ a.equal((cjsSrc.match(/communicationDue:FieldValue\.delete\(\)/g)||[]).length,2,'Both catch blocks must remove communicationDue when FAILED_ISOLATED');
+ const gsSrc=fs.readFileSync(path.resolve(__dirname,'../../../institutional/217_communications.gs'),'utf8');
+ a.match(gsSrc,/o\.state==='FAILED_ISOLATED'\)return \{result:\{state:'FAILED_ISOLATED',skipped:true\},writes:\[\]\}/);
+});

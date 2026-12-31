@@ -4,6 +4,7 @@ const {createDomain}=require('./domain.cjs');
 const {authenticate,appCheckGate}=require('./auth.cjs');
 const {fence,fail,ROOT,EXECUTOR}=require('./environment.cjs');
 const {isDeepStrictEqual}=require('node:util');
+const {FieldValue}=require('@google-cloud/firestore');
 
 const actions=['communicationQuery','communicationCommand'];
 const CONTROL='communicationsControl/current';
@@ -104,49 +105,50 @@ async function runDue(db,opts={}){
  const maxItems=Number.isInteger(opts.maxItemsPerTick)&&opts.maxItemsPerTick>0?opts.maxItemsPerTick:25;
  const maxFailures=Number.isInteger(opts.maxFailures)&&opts.maxFailures>0?opts.maxFailures:3;
  const results=[];
- let processed=0;
  const cutoff=Date.now();
- // 1. Announcements (scheduled or in-progress batched sends)
+ // 1. Announcements (independent budget so paused announcements under a disabled
+ // Central control never starve essential jobOutbox reconciliation).
  {
-  let cursor;
-  for(;processed<maxItems;){
-   let q=db.collection('communicationAnnouncements').where('communicationDue','<=',cutoff).orderBy('communicationDue').limit(Math.min(25,maxItems-processed));
+  let cursor,processedAnn=0,paused=false;
+  for(;processedAnn<maxItems&&!paused;){
+   let q=db.collection('communicationAnnouncements').where('communicationDue','<=',cutoff).orderBy('communicationDue').limit(Math.min(25,maxItems-processedAnn));
    if(cursor)q=q.startAfter(cursor);
    const page=await q.get();
    if(!page.size)break;
    for(const d of page.docs){
-    if(processed>=maxItems)break;
+    if(processedAnn>=maxItems)break;
     const data=d.data()||{};
     if(data.nextRetryAt&&data.nextRetryAt>cutoff)continue;
-    processed++;
+    processedAnn++;
     try{
      const res=await executeAnnouncementBatches(db,d.id,{maxBatches:opts.maxBatchesPerJob||20});
      results.push(res);
+     if(res?.state==='PAUSED_CONTROL_DISABLED'){paused=true;break;}
     }catch(e){
      const attempts=(data.failureCount||0)+1;
      const isolated=attempts>=maxFailures;
      const backoffMs=Math.min(3600000,60000*Math.pow(2,attempts-1));
-     await d.ref.update({failureCount:attempts,lastFailureCode:e.code||'RECONCILIATION_REQUIRED',...(isolated?{state:'FAILED_ISOLATED',nextRetryAt:null}:{nextRetryAt:Date.now()+backoffMs})}).catch(()=>{});
+     await d.ref.update({failureCount:attempts,lastFailureCode:e.code||'RECONCILIATION_REQUIRED',...(isolated?{state:'FAILED_ISOLATED',nextRetryAt:null,communicationDue:FieldValue.delete()}:{nextRetryAt:Date.now()+backoffMs})}).catch(()=>{});
      results.push({id:d.id,state:isolated?'FAILED_ISOLATED':'PENDING',code:e.code||'RECONCILIATION_REQUIRED',attempts});
     }
    }
-   if(page.size<25)break;
+   if(page.size<25||paused)break;
    cursor=page.docs.at(-1);
   }
  }
- // 2. Automatic captured outbox reconciliation (essential notices delivered even if Central control is disabled!)
+ // 2. Automatic captured outbox reconciliation (independent budget; delivered even if Central control is disabled!)
  {
-  let cursor;
-  for(;processed<maxItems;){
-   let q=db.collection('jobOutbox').where('communicationDue','<=',cutoff).orderBy('communicationDue').limit(Math.min(25,maxItems-processed));
+  let cursor,processedOutbox=0;
+  for(;processedOutbox<maxItems;){
+   let q=db.collection('jobOutbox').where('communicationDue','<=',cutoff).orderBy('communicationDue').limit(Math.min(25,maxItems-processedOutbox));
    if(cursor)q=q.startAfter(cursor);
    const page=await q.get();
    if(!page.size)break;
    for(const d of page.docs){
-    if(processed>=maxItems)break;
+    if(processedOutbox>=maxItems)break;
     const data=d.data()||{};
     if(data.nextRetryAt&&data.nextRetryAt>cutoff)continue;
-    processed++;
+    processedOutbox++;
     try{
      const res=await transact(db,null,'automatic',{id:d.id});
      results.push({id:d.id,...res.result});
@@ -154,7 +156,7 @@ async function runDue(db,opts={}){
      const attempts=(data.failureCount||0)+1;
      const isolated=attempts>=maxFailures;
      const backoffMs=Math.min(3600000,60000*Math.pow(2,attempts-1));
-     await d.ref.update({failureCount:attempts,lastFailureCode:e.code||'RECONCILIATION_REQUIRED',...(isolated?{nextRetryAt:null}:{nextRetryAt:Date.now()+backoffMs})}).catch(()=>{});
+     await d.ref.update({failureCount:attempts,lastFailureCode:e.code||'RECONCILIATION_REQUIRED',...(isolated?{state:'FAILED_ISOLATED',nextRetryAt:null,communicationDue:FieldValue.delete()}:{nextRetryAt:Date.now()+backoffMs})}).catch(()=>{});
      results.push({id:d.id,state:isolated?'FAILED_ISOLATED':'PENDING',code:e.code||'RECONCILIATION_REQUIRED',attempts});
     }
    }
