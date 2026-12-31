@@ -32,6 +32,7 @@ function f4MemberPermissionsCommands_(){
  const OPERATIONAL_CAPABILITY_AVAILABILITY={
   INSTITUTIONAL_MINUTES_DRAFT_ASSIGNED:{operationalTargetAvailable:true,label:'Redigir minuta de ata comum atribuída',areaScopeKey:'ADMINISTRACAO'},
   PUBLIC_CONTENT_DRAFT_EDIT:{operationalTargetAvailable:true,label:'Editar rascunho de conteúdo público atribuído',areaScopeKey:'COMUNICACAO'},
+  COMMUNICATIONS_ANNOUNCEMENT_DRAFT_ASSIGNED:{operationalTargetAvailable:true,label:'Redigir e devolver rascunho de comunicado atribuído',areaScopeKey:'COMUNICACAO'},
   ACTIVITY_EXTENSAO_LOGISTICS:{operationalTargetAvailable:true,label:'Apoiar agenda e logística de atividade de Extensão',areaScopeKey:'EXTENSAO'},
   ACTIVITY_ATTENDANCE_ORDINARY_CALL:{operationalTargetAvailable:true,label:'Registrar chamada ordinária em atividade atribuída',areaScopeKey:'RECURSOS_HUMANOS'},
   MEMBERS_RH_PREREGISTRATION_PREP:{operationalTargetAvailable:true,label:'Preparar rascunho de pré-cadastro para conferência do RH',areaScopeKey:'RECURSOS_HUMANOS'},
