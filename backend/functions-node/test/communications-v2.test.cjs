@@ -1,0 +1,247 @@
+'use strict';
+Object.assign(process.env,{GEAPA_RUNTIME:'EMULATOR',GEAPA_PILOT_MODE:'SHARED_DEV',GCLOUD_PROJECT:'demo-geapa-functions-local',FUNCTIONS_EMULATOR:'true',FIRESTORE_EMULATOR_HOST:'127.0.0.1:8187',FIREBASE_AUTH_EMULATOR_HOST:'127.0.0.1:9197'});
+const {test}=require('node:test'),a=require('node:assert/strict');
+const {createCamp10Fixture,op}=require('./fixtures/communications-camp10.cjs');
+const {createDomain}=require('../src/domain.cjs');
+const {encode}=require('../src/firestore.cjs');
+
+test('CAMP-10 Case 1: delegated field-day invite, overlap dedup, Cuiaba schedule, opt-out & link loss before tick, replay safe',async()=>{
+ const f=createCamp10Fixture();
+ const aid=op();
+ const initialInput={category:'ACADEMIC_EVENTS',audiences:['ALL_ACTIVE_MEMBERS','INCOMING_ONLY'],content:{title:'Convite Dia de Campo',body:'Rascunho inicial para revisão.',template:'GEAPA_COMEMORATIVO',channels:['PORTAL','EMAIL'],channelRefs:['contato.email_oficial','canal.whatsapp_membros']}};
+
+ // 1. Director saves draft
+ const saved=await f.cmdAs('UID_DIR_COM',{action:'SAVE',id:aid,expectedRevision:0,operationId:op(),input:initialInput});
+ a.equal(saved.state,'DRAFT');a.equal(saved.revision,1);
+
+ // 2. Create CAMP-08 v14 delegated grant scoped strictly to this draft & assign
+ f.makeAdvisorGrant('GRANT_ASS_1',aid);
+ const assigned=await f.cmdAs('UID_DIR_COM',{action:'ASSIGN_DRAFT',id:aid,expectedRevision:1,operationId:op(),advisorPersonId:f.actors.advisor.personId,grantId:'GRANT_ASS_1'});
+ a.equal(assigned.state,'ASSIGNED_TO_ADVISOR');
+
+ // 3. Advisor lists assigned, edits text only, and returns version to Director
+ const advList=await f.queryAs('UID_ASS_COM',{action:'LIST_ASSIGNED',cursor:null});
+ a.equal(advList.items.length,1);a.equal(advList.items[0].id,aid);
+ const edited=await f.cmdAs('UID_ASS_COM',{action:'EDIT_ASSIGNED_DRAFT',id:aid,expectedRevision:2,operationId:op(),input:{title:'Dia de Campo — Fazenda Experimental',body:'Saída às 08h de Cuiabá. Traga proteção solar.',template:'GEAPA_COMEMORATIVO'}});
+ a.equal(edited.revision,3);
+ // Advisor CANNOT send, schedule, cancel, edit rules, or pick audiences
+ await a.rejects(f.cmdAs('UID_ASS_COM',{action:'SEND',id:aid,expectedRevision:3,operationId:op(),input:initialInput,digest:'a'.repeat(64)}),/AUTHORIZATION_DENIED/);
+ await a.rejects(f.cmdAs('UID_ASS_COM',{action:'SAVE_RULE',id:'ENROLLMENT_COMPLETED',expectedRevision:0,operationId:op(),input:{greeting:'x',complementaryGuidance:'y',template:'GEAPA_CLASSICO'}}),/AUTHORIZATION_DENIED/);
+ const returned=await f.cmdAs('UID_ASS_COM',{action:'RETURN_ASSIGNED_DRAFT',id:aid,expectedRevision:3,operationId:op()});
+ a.equal(returned.state,'RETURNED_FOR_REVIEW');
+
+ // 4. Revoke advisor grant: Director still owns returned text, advisor loses access!
+ f.docs['memberExplicitGrants/GRANT_ASS_1'].revokedAt=f.now;
+ await a.rejects(f.queryAs('UID_ASS_COM',{action:'GET_ANNOUNCEMENT',id:aid}),/AUTHORIZATION_DENIED/);
+ const dirView=await f.queryAs('UID_DIR_COM',{action:'GET_ANNOUNCEMENT',id:aid});
+ a.equal(dirView.input.content.title,'Dia de Campo — Fazenda Experimental');
+ a.equal(dirView.state,'RETURNED_FOR_REVIEW');
+
+ // 5. Director previews with overlapping selectors & checks redundancy + channel breakdown (no individual leaks)
+ const finalInput={...dirView.input,category:'ACADEMIC_EVENTS',audiences:['ALL_ACTIVE_MEMBERS','INCOMING_ONLY']};
+ const prev=await f.queryAs('UID_DIR_COM',{action:'PREVIEW',input:finalInput});
+ a.equal(prev.canConfirm,true);
+ a.ok(prev.redundantSelectors.some(s=>s.includes('INCOMING_ONLY')));
+ a.ok(prev.totals.overlapCount>=1);
+ a.ok(prev.totals.bothChannels>=1&&prev.totals.portalOnly>=1&&prev.totals.emailOnly>=1);
+ a.equal(JSON.stringify(prev).includes('P_MEM_NONE'),false,'Preview must NEVER leak individual opt-out identity');
+
+ // 6. Schedule for 08:00 Cuiaba (UTC-04:00)
+ const future8am=Date.parse('2027-01-15T08:00:00-04:00');
+ const sched=await f.cmdAs('UID_DIR_COM',{action:'SCHEDULE',id:aid,expectedRevision:4,operationId:op(),input:finalInput,digest:prev.digest,scheduledFor:future8am});
+ a.equal(sched.state,'SCHEDULED');
+
+ // 7. Before dispatch: memBoth opts out of ACADEMIC_EVENTS; ingOverlap loses active link!
+ f.docs['memberCommunicationPreferences/P_MEM_BOTH']={schemaVersion:'member-communication-preferences-v1',id:'P_MEM_BOTH',personId:'P_MEM_BOTH',revision:2,optionalEnabled:true,categories:{ACADEMIC_EVENTS:false,OPPORTUNITIES_AND_PARTNERSHIPS:true,INSTITUTIONAL_NEWS:true,ALUMNI_AND_RECOGNITION:true},channels:{email:true,portal:true,phoneWhatsapp:false},updatedAt:f.now};
+ f.docs['memberCurrentStates/P_ING_1'].state='DESLIGADO';
+
+ // Advance due time and execute tick
+ f.docs['communicationAnnouncements/'+aid].communicationDue=Date.now()-1000;
+ const run1=await f.runDue();
+ const execRes=run1.find(x=>x.id===aid);
+ a.equal(execRes.state,'COMPLETED');
+
+ // Verify excluded people got NOTHING, and eligible people got EXACTLY 1
+ const notifs=Object.values(f.docs).filter(d=>d.schemaVersion==='member-notification-v1'&&d.metadata?.announcementId===aid);
+ a.equal(notifs.some(n=>n.personId==='P_MEM_BOTH'),false);
+ a.equal(notifs.some(n=>n.personId==='P_ING_1'),false);
+ a.equal(notifs.some(n=>n.personId==='P_MEM_NONE'),false);
+ a.equal(notifs.some(n=>n.personId==='P_EGR_1'),false);
+ a.equal(notifs.some(n=>n.personId==='P_DESL_1'),false);
+ a.equal(notifs.some(n=>n.personId==='P_SUSP_1'),false);
+ a.equal(notifs.some(n=>n.personId==='P_TECH_1'),false);
+ a.equal(notifs.filter(n=>n.personId==='P_MEM_PORTAL').length,1);
+ a.equal(notifs.some(n=>n.personId==='P_MEM_EMAIL'),false,'Email-only must not get Portal bell');
+ const receipts=Object.values(f.docs).filter(d=>d.schemaVersion==='communication-receipt-v2'&&d.announcementId===aid);
+ a.equal(receipts.some(r=>r.personId==='P_MEM_EMAIL'&&r.sent===false&&r.mode==='DRY_RUN'&&r.channel==='SIMULATED_EMAIL'),true);
+ a.equal(receipts.some(r=>r.personId==='P_MEM_PORTAL'),false,'Portal-only must not get email receipt');
+
+ // 8. Replay tick produces zero duplicates!
+ const replay=await f.runDue();
+ a.equal(replay.length,0);
+ const receiptsAfter=Object.values(f.docs).filter(d=>d.schemaVersion==='communication-receipt-v2'&&d.announcementId===aid);
+ a.equal(receiptsAfter.length,receipts.length);
+});
+
+test('CAMP-10 Case 2: direct send without advisor or extra approval, and zero-eligible disables confirmation',async()=>{
+ const f=createCamp10Fixture();
+ const aid=op();
+ const input={category:'INSTITUTIONAL_NEWS',audiences:['ACTIVE_BOARD'],content:{title:'Boletim Diretoria',body:'Aviso direto sem assessor.',template:'GEAPA_OPERACIONAL',channels:['PORTAL','EMAIL']}};
+ const prev=await f.queryAs('UID_DIR_COM',{action:'PREVIEW',input});
+ a.equal(prev.canConfirm,true);
+ a.equal(prev.totals.eligibleAnyChannel,3,'Only DIR_COM, DIR_ADM, PRES have active DIRETORIA role');
+ const sent=await f.cmdAs('UID_DIR_COM',{action:'SEND',id:aid,expectedRevision:0,operationId:op(),input,digest:prev.digest});
+ a.equal(sent.state,'COMPLETED');
+
+ // Zero-eligible case: everyone in ACTIVE_BOARD opts out
+ for(const pid of ['P_DIR_COM','P_DIR_ADM','P_PRES']){
+  f.docs['memberCommunicationPreferences/'+pid].optionalEnabled=false;
+ }
+ const zeroPrev=await f.queryAs('UID_DIR_COM',{action:'PREVIEW',input});
+ a.equal(zeroPrev.canConfirm,false);
+ a.ok(zeroPrev.emptyReason.includes('Nenhum destinatário elegível'));
+ await a.rejects(f.cmdAs('UID_DIR_COM',{action:'SEND',id:op(),expectedRevision:0,operationId:op(),input,digest:zeroPrev.digest}),/DOMAIN_STATE_INVALID/);
+});
+
+test('CAMP-10 permissions matrix, control fences and PUBLIC_CONTENT isolation',async()=>{
+ const f=createCamp10Fixture();
+ // Editor de páginas públicas is DENIED everywhere
+ await a.rejects(f.queryAs('UID_PUB_ED',{action:'OPEN'}),/AUTHORIZATION_DENIED/);
+ // Diretor Administrativo: tech read & aggregate audit ONLY
+ const admOpen=await f.queryAs('UID_DIR_ADM',{action:'OPEN'});
+ a.equal(admOpen.capabilities.canTechRead,true);a.equal(admOpen.capabilities.canManage,false);
+ const diag=await f.queryAs('UID_DIR_ADM',{action:'TECH_DIAGNOSTICS'});
+ a.equal(diag.deliveryMode,'DRY_RUN');a.equal(diag.externalEmailSent,false);
+ await a.rejects(f.queryAs('UID_DIR_ADM',{action:'LIST',cursor:null}),/AUTHORIZATION_DENIED/);
+ await a.rejects(f.cmdAs('UID_DIR_ADM',{action:'SAVE',id:op(),expectedRevision:0,operationId:op(),input:{category:'ACADEMIC_EVENTS',audiences:['ALL_ACTIVE_MEMBERS'],content:{title:'T',body:'B',template:'GEAPA_CLASSICO',channels:['PORTAL']}}}),/AUTHORIZATION_DENIED/);
+ // Presidência: institutional read ONLY, no approval queue, no manual send
+ const presOpen=await f.queryAs('UID_PRES',{action:'OPEN'});
+ a.equal(presOpen.capabilities.canInstRead,true);a.equal(presOpen.capabilities.canManage,false);
+ const presSent=await f.queryAs('UID_PRES',{action:'SENT',audience:'ALL_ACTIVE_MEMBERS',cursor:null});
+ a.ok(Array.isArray(presSent.items));
+ await a.rejects(f.cmdAs('UID_PRES',{action:'SEND',id:op(),expectedRevision:0,operationId:op(),input:{category:'ACADEMIC_EVENTS',audiences:['ALL_ACTIVE_MEMBERS'],content:{title:'T',body:'B',template:'GEAPA_CLASSICO',channels:['PORTAL']}},digest:'a'.repeat(64)}),/AUTHORIZATION_DENIED/);
+ // Control disabled / expired / missing
+ f.docs['communicationsControl/current'].enabled=false;
+ await a.rejects(f.queryAs('UID_DIR_COM',{action:'OPEN'}),/PILOT_DISABLED/);
+ delete f.docs['communicationsControl/current'];
+ await a.rejects(f.queryAs('UID_DIR_COM',{action:'OPEN'}),/PILOT_DISABLED/);
+});
+
+test('CAMP-10 truthful 36-key catalog, ENROLLMENT_COMPLETED welcome edit, anti-hardcoding & reconciler after disable',async()=>{
+ const f=createCamp10Fixture();
+ const open=await f.queryAs('UID_DIR_COM',{action:'OPEN'});
+ a.equal(open.rulesCatalog.length,36);
+ a.equal(open.rulesCatalog.filter(x=>x.classification==='GOVERNABLE_EDITABLE').length,1);
+ a.equal(open.rulesCatalog.filter(x=>x.classification==='GOVERNABLE_PROTECTED').length,1);
+ a.equal(open.rulesCatalog.find(x=>x.id==='ENROLLMENT_REGISTERED').classification,'LEGACY_INACTIVE');
+ a.equal(open.rulesCatalog.find(x=>x.id==='ENROLLMENT_ACTIVATED_PRESIDENCY').postActivationOnly,true);
+ a.equal(open.rulesCatalog.find(x=>x.id==='BOARD_CONFIDENTIAL_NOTICE').confidential,true);
+
+ // Block hardcoded WhatsApp invite URL in welcome edit
+ await a.rejects(f.cmdAs('UID_DIR_COM',{action:'SAVE_RULE',id:'ENROLLMENT_COMPLETED',expectedRevision:0,operationId:op(),input:{greeting:'Entre em https://chat.whatsapp.com/ABC123',complementaryGuidance:'Guia',template:'GEAPA_COMEMORATIVO'}}),/COMMAND_PAYLOAD_INVALID/);
+
+ // Valid welcome edit + preview
+ const okEdit=await f.cmdAs('UID_DIR_COM',{action:'SAVE_RULE',id:'ENROLLMENT_COMPLETED',expectedRevision:0,operationId:op(),input:{greeting:'Bem-vindo(a), {{destinatario.nome}}!',complementaryGuidance:'Participe das reuniões quinzenais.',template:'GEAPA_COMEMORATIVO'}});
+ a.equal(okEdit.revision,1);
+ const prev=await f.queryAs('UID_DIR_COM',{action:'RULE_PREVIEW',id:'ENROLLMENT_COMPLETED',input:{greeting:'Bem-vindo(a), {{destinatario.nome}}!',complementaryGuidance:'Participe das reuniões quinzenais.',template:'GEAPA_COMEMORATIVO'}});
+ a.ok(prev.portal.body.includes('Novo Membro'));
+ a.ok(prev.email.html.includes('DRY_RUN')||prev.email.html.includes('SIMULAÇÃO'));
+
+ // Disable Central control AFTER capture: reconciler MUST still deliver captured essential outbox!
+ const capOpId=op();
+ const req={operationId:capOpId,digest:'b'.repeat(64),commandType:'members.voluntary.submit',target:{personId:'P_MEM_BOTH'}};
+ const domain=createDomain(raw=>{const q=JSON.parse(raw);return JSON.stringify(f.docs[q.path]?encode(f.docs[q.path]):null);});
+ const outbox=JSON.parse(domain.run('x=>f4Communications_().capture(nodeRead,f4MemberNotifications_().plan(nodeRead,x,[]),x.now)',{...req,now:f.now}));
+ a.ok(outbox.communication);
+ Object.assign(f.docs,{['jobOutbox/'+capOpId]:outbox,['commandRequests/'+capOpId]:req,['commandLedger/'+capOpId]:{state:'COMPLETED',digest:req.digest},['memberAudit/'+capOpId]:{digest:req.digest}});
+ f.docs['communicationsControl/current'].enabled=false;
+ const rec=await f.runDue();
+ a.equal(rec.find(x=>x.id===capOpId)?.state,'COMPLETED');
+ const recReplay=await f.runDue();
+ a.equal(recReplay.length,0);
+});
+
+test('CAMP-10 director change blocks scheduled announcement without automatic transfer',async()=>{
+ const f=createCamp10Fixture();
+ const aid=op();
+ const input={category:'INSTITUTIONAL_NEWS',audiences:['ALL_ACTIVE_MEMBERS'],content:{title:'Aviso Agendado',body:'Teste troca de diretoria.',template:'GEAPA_CLASSICO',channels:['PORTAL']}};
+ const prev=await f.queryAs('UID_DIR_COM',{action:'PREVIEW',input});
+ await f.cmdAs('UID_DIR_COM',{action:'SCHEDULE',id:aid,expectedRevision:0,operationId:op(),input,digest:prev.digest,scheduledFor:f.now+60000});
+ // Cancel original director function before due time
+ f.docs['memberFunctions/FN_P_DIR_COM'].endDateReal='2026-06-01';
+ f.docs['communicationAnnouncements/'+aid].communicationDue=Date.now()-1000;
+ const res=await f.runDue();
+ a.equal(res.find(x=>x.id===aid)?.state,'BLOCKED');
+});
+
+test('CAMP-10 ALUMNI_AND_RECOGNITION never auto-includes EGRESSO',async()=>{
+ const f=createCamp10Fixture();
+ const input={category:'ALUMNI_AND_RECOGNITION',audiences:['ALL_ACTIVE_MEMBERS'],content:{title:'Reconhecimento',body:'Homenagem.',template:'GEAPA_COMEMORATIVO',channels:['PORTAL']}};
+ const prev=await f.queryAs('UID_DIR_COM',{action:'PREVIEW',input});
+ a.ok(prev.canConfirm);
+ const aid=op();
+ await f.cmdAs('UID_DIR_COM',{action:'SEND',id:aid,expectedRevision:0,operationId:op(),input,digest:prev.digest});
+ const deliveredToEgresso=Object.values(f.docs).some(d=>d.schemaVersion==='member-notification-v1'&&d.metadata?.announcementId===aid&&d.personId==='P_EGR_1');
+ a.equal(deliveredToEgresso,false);
+});
+
+test('CAMP-10 concurrent advisor edit conflict, advisor function loss, and binding swap denial',async()=>{
+ const f=createCamp10Fixture();
+ const aid=op();
+ const input={category:'ACADEMIC_EVENTS',audiences:['ALL_ACTIVE_MEMBERS'],content:{title:'Minuta',body:'Texto 1',template:'GEAPA_CLASSICO',channels:['PORTAL']}};
+ await f.cmdAs('UID_DIR_COM',{action:'SAVE',id:aid,expectedRevision:0,operationId:op(),input});
+ f.makeAdvisorGrant('GRANT_CONC_1',aid);
+ await f.cmdAs('UID_DIR_COM',{action:'ASSIGN_DRAFT',id:aid,expectedRevision:1,operationId:op(),advisorPersonId:f.actors.advisor.personId,grantId:'GRANT_CONC_1'});
+ // Concurrent edit conflict: stale revision 1 rejected, valid revision 2 succeeds
+ await a.rejects(f.cmdAs('UID_ASS_COM',{action:'EDIT_ASSIGNED_DRAFT',id:aid,expectedRevision:1,operationId:op(),input:{title:'Stale',body:'Stale',template:'GEAPA_CLASSICO'}}),/REVISION_CONFLICT/);
+ const ok1=await f.cmdAs('UID_ASS_COM',{action:'EDIT_ASSIGNED_DRAFT',id:aid,expectedRevision:2,operationId:op(),input:{title:'Rev 3',body:'Atualizado',template:'GEAPA_CLASSICO'}});
+ a.equal(ok1.revision,3);
+ // Advisor loses function -> immediately denied!
+ f.docs['memberFunctions/FN_P_ASS_COM'].endDateReal='2026-06-01';
+ await a.rejects(f.cmdAs('UID_ASS_COM',{action:'RETURN_ASSIGNED_DRAFT',id:aid,expectedRevision:3,operationId:op()}),/AUTHORIZATION_DENIED|M13_AUTHZ_DENIED/);
+ // Director still reads the saved text cleanly!
+ const dirRead=await f.queryAs('UID_DIR_COM',{action:'GET_ANNOUNCEMENT',id:aid});
+ a.equal(dirRead.input.content.title,'Rev 3');
+ // Binding version swap denies director access immediately (keep memberAuthBindings schema invariant: bindingVersion===revision<=sourceRevision)
+ Object.assign(f.docs['memberAuthBindings/UID_DIR_COM'],{bindingVersion:2,revision:2,sourceRevision:2});
+ f.docs['communicationsControl/current'].delegatedGrantsEnabled=false;
+ await a.rejects(f.queryAs('UID_DIR_COM',{action:'OPEN'}),/AUTHORIZATION_DENIED|M13_AUTHZ_DENIED|BINDING_STALE/);
+});
+
+test('CAMP-10 offline PROD vs DEV URL isolation check (zero DEV URL leakage in PROD)',()=>{
+ const {execFileSync}=require('node:child_process');
+ const path=require('node:path');
+ const out=execFileSync(process.execPath,['-e',`
+  const runtime=require('./src/runtime-profile.cjs');
+  const dev=runtime.select({GEAPA_TARGET_ENVIRONMENT:'DEV'});
+  const prod=runtime.select({GEAPA_TARGET_ENVIRONMENT:'PROD'});
+  console.log(JSON.stringify({devOrigin:dev.origin,prodOrigin:prod.origin}));
+ `],{cwd:path.resolve(__dirname,'..'),encoding:'utf8'});
+ const profiles=JSON.parse(out);
+ a.equal(profiles.devOrigin,'https://geapa-convergencia-dev.web.app');
+ a.equal(profiles.prodOrigin,'https://portal-geapa.web.app');
+ const notifSrc=require('node:fs').readFileSync(path.resolve(__dirname,'../../../members/109_member_notifications.gs'),'utf8');
+ a.ok(notifSrc.includes('function portalBaseUrl()'));
+ a.ok(notifSrc.includes("f4ExecutionEnvironment_().production?'https://portal-geapa.web.app':'https://geapa-convergencia-dev.web.app'"));
+ a.ok(!notifSrc.includes("const url='https://geapa-convergencia-dev.web.app"));
+});
+
+test('CAMP-10 VOLUNTARY_RECEIVED protected compatibility prevents duplicate V1/V2 delivery',async()=>{
+ const f=createCamp10Fixture();
+ const capOpId=op();
+ const req={operationId:capOpId,digest:'c'.repeat(64),commandType:'members.voluntary.submit',target:{personId:'P_MEM_BOTH'}};
+ const domain=createDomain(raw=>{const q=JSON.parse(raw);return JSON.stringify(f.docs[q.path]?encode(f.docs[q.path]):null);});
+ const outbox=JSON.parse(domain.run('x=>f4Communications_().capture(nodeRead,f4MemberNotifications_().plan(nodeRead,x,[]),x.now)',{...req,now:f.now}));
+ a.ok(outbox.communication);
+ a.equal(outbox.communication.ruleId,'VOLUNTARY_RECEIVED');
+ Object.assign(f.docs,{['jobOutbox/'+capOpId]:outbox,['commandRequests/'+capOpId]:req,['commandLedger/'+capOpId]:{state:'COMPLETED',digest:req.digest},['memberAudit/'+capOpId]:{digest:req.digest}});
+ // Cannot pause or edit protected VOLUNTARY_RECEIVED rule
+ await a.rejects(f.cmdAs('UID_DIR_COM',{action:'SAVE_RULE',id:'VOLUNTARY_RECEIVED',expectedRevision:0,operationId:op(),input:{greeting:'x',complementaryGuidance:'y',template:'GEAPA_OPERACIONAL'}}),/COMMAND_PAYLOAD_INVALID/);
+ // Run V2 automatic delivery twice -> single bell notification
+ const first=await f.runDue();
+ a.equal(first.find(x=>x.id===capOpId)?.state,'COMPLETED');
+ const second=await f.runDue();
+ a.equal(second.length,0);
+ const notifs=Object.values(f.docs).filter(d=>d.schemaVersion==='member-notification-v1'&&d.operationId===capOpId);
+ a.equal(notifs.length,1);
+});
