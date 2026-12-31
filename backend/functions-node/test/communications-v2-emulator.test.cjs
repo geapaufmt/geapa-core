@@ -283,3 +283,32 @@ nativeTest('Native emulator: mixed v1+v2 boxes and concurrent MARK_READ / MARK_A
  a.equal(v2Stayed.schemaVersion,'member-notification-index-v2');
  a.equal(v2Stayed.unreadCount,3);
 });
+
+nativeTest('Native emulator: valid CANCEL on SCHEDULED announcement (advisor denied, director cancels, zero delivery) + normal 3min tick delay delivers once',async t=>{
+ const {f,db,read}=await setupNative(t);
+ const input={category:'INSTITUTIONAL_NEWS',audiences:['ACTIVE_BOARD'],content:{title:'Cancelamento Nativo',body:'Sem disparo apos cancelar.',template:'GEAPA_OPERACIONAL',channels:['PORTAL','EMAIL']}};
+ const prev=await f.queryAs('UID_DIR_COM',{action:'PREVIEW',input},db);
+ const aid=op();
+ const sched=await f.cmdAs('UID_DIR_COM',{action:'SCHEDULE',id:aid,expectedRevision:0,operationId:op(),input,digest:prev.digest,scheduledFor:Date.now()+60000},db);
+ const beforeDoc=await read('communicationAnnouncements/'+aid);
+ a.equal(beforeDoc.state,'SCHEDULED');
+ await a.rejects(f.cmdAs('UID_ASS_COM',{action:'CANCEL',id:aid,expectedRevision:sched.revision,operationId:op()},db),/AUTHORIZATION_DENIED/);
+ await a.rejects(f.cmdAs('UID_DIR_COM',{action:'CANCEL',id:aid,expectedRevision:sched.revision,operationId:op(),reason:'Campo extra'},db),/SCHEMA_INVALID|COMMAND_PAYLOAD_INVALID/);
+ const cancelled=await f.cmdAs('UID_DIR_COM',{action:'CANCEL',id:aid,expectedRevision:sched.revision,operationId:op()},db);
+ a.equal(cancelled.state,'CANCELLED');
+ const afterCancel=await read('communicationAnnouncements/'+aid);
+ a.equal(afterCancel.communicationDue,undefined);
+ await runDue(db);
+ a.equal((await db.collection('memberNotifications').where('metadata.announcementId','==',aid).get()).size,0);
+
+ // Normal 3-minute delay between 5-minute ticks delivers once
+ const aidDelay=op();
+ const prevDelay=await f.queryAs('UID_DIR_COM',{action:'PREVIEW',input},db);
+ await f.cmdAs('UID_DIR_COM',{action:'SCHEDULE',id:aidDelay,expectedRevision:0,operationId:op(),input,digest:prevDelay.digest,scheduledFor:Date.now()+60000},db);
+ await db.doc('communicationAnnouncements/'+aidDelay).update({communicationDue:Date.now()-3*60*1000});
+ const run1=await runDue(db);
+ a.equal(run1.find(x=>x.id===aidDelay)?.state,'COMPLETED');
+ const run2=await runDue(db);
+ a.equal(run2.filter(x=>x.id===aidDelay).length,0);
+ a.equal((await db.collection('memberNotifications').where('metadata.announcementId','==',aidDelay).get()).size,3);
+});

@@ -287,6 +287,49 @@ test('CAMP-10 newly eligible member after confirm excluded from frozen snapshot;
  a.equal(Object.values(f.docs).some(d=>d.schemaVersion==='member-notification-v1'&&d.metadata?.announcementId===aid2),false,'Must NOT send retroactively after re-enable');
 });
 
+test('CAMP-10 valid CANCEL on SCHEDULED announcement (advisor denied, director cancels, zero delivery) vs malformed CANCEL (SCHEMA_INVALID)',async()=>{
+ const f=createCamp10Fixture();
+ const input={category:'INSTITUTIONAL_NEWS',audiences:['ACTIVE_BOARD'],content:{title:'Cancelamento Valido',body:'Teste cancelamento.',template:'GEAPA_OPERACIONAL',channels:['PORTAL','EMAIL']}};
+ const prev=await f.queryAs('UID_DIR_COM',{action:'PREVIEW',input});
+ const aid=op();
+ const sched=await f.cmdAs('UID_DIR_COM',{action:'SCHEDULE',id:aid,expectedRevision:0,operationId:op(),input,digest:prev.digest,scheduledFor:Date.now()+60000});
+ a.equal(sched.state,'SCHEDULED');
+ const dueBefore=f.docs['communicationAnnouncements/'+aid].communicationDue;
+
+ // Valid CANCEL shape by advisor -> AUTHORIZATION_DENIED, schedule untouched
+ await a.rejects(f.cmdAs('UID_ASS_COM',{action:'CANCEL',id:aid,expectedRevision:sched.revision,operationId:op()}),/AUTHORIZATION_DENIED/);
+ a.equal(f.docs['communicationAnnouncements/'+aid].state,'SCHEDULED');
+ a.equal(f.docs['communicationAnnouncements/'+aid].communicationDue,dueBefore);
+
+ // Malformed CANCEL shape (extra reason field) -> SCHEMA_INVALID (separate contract test)
+ await a.rejects(f.cmdAs('UID_DIR_COM',{action:'CANCEL',id:aid,expectedRevision:sched.revision,operationId:op(),reason:'Extra proibido'}),/SCHEMA_INVALID|COMMAND_PAYLOAD_INVALID/);
+ a.equal(f.docs['communicationAnnouncements/'+aid].state,'SCHEDULED');
+
+ // Valid CANCEL shape by director -> CANCELLED, communicationDue removed, zero delivery later
+ const cancelled=await f.cmdAs('UID_DIR_COM',{action:'CANCEL',id:aid,expectedRevision:sched.revision,operationId:op()});
+ a.equal(cancelled.state,'CANCELLED');
+ a.equal(f.docs['communicationAnnouncements/'+aid].communicationDue,undefined);
+ const dueRan=await f.runDue();
+ a.equal(dueRan.length,0);
+ a.equal(Object.values(f.docs).some(d=>d.schemaVersion==='member-notification-v1'&&d.metadata?.announcementId===aid),false);
+});
+
+test('CAMP-10 normal 3-minute delay between 5-minute scheduler cycles delivers once (not blocked as missed)',async()=>{
+ const f=createCamp10Fixture();
+ const input={category:'INSTITUTIONAL_NEWS',audiences:['ACTIVE_BOARD'],content:{title:'Atraso Normal 3min',body:'Deve entregar uma vez no ciclo valido.',template:'GEAPA_OPERACIONAL',channels:['PORTAL']}};
+ const prev=await f.queryAs('UID_DIR_COM',{action:'PREVIEW',input});
+ const aid=op();
+ await f.cmdAs('UID_DIR_COM',{action:'SCHEDULE',id:aid,expectedRevision:0,operationId:op(),input,digest:prev.digest,scheduledFor:Date.now()+60000});
+ // Simulate normal scheduler tick lag of 3 minutes (< 15 min grace, control never disabled)
+ f.docs['communicationAnnouncements/'+aid].communicationDue=Date.now()-3*60*1000;
+ const first=await f.runDue();
+ a.equal(first.find(x=>x.id===aid)?.state,'COMPLETED');
+ const replay=await f.runDue();
+ a.equal(replay.length,0);
+ const delivered=Object.values(f.docs).filter(d=>d.schemaVersion==='member-notification-v1'&&d.metadata?.announcementId===aid);
+ a.equal(delivered.length,3,'ACTIVE_BOARD has 3 active directors');
+});
+
 test('CAMP-10 COM_NEWS_PREP maps to COMMUNICATIONS_ANNOUNCEMENT_DRAFT_ASSIGNED keeping COM_PUBLIC_DRAFT separate',()=>{
  const fs=require('node:fs'),path=require('node:path');
  const src=fs.readFileSync(path.resolve(__dirname,'../../../institutional/211_board_procedures.gs'),'utf8');
