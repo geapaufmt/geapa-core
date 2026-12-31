@@ -49,6 +49,8 @@ function makeFixture(opts={}){
  const baseDocs=Object.fromEntries(Object.entries(seeded.docs).map(([k,v])=>[k,decode({mapValue:v})]));
  for(const k of Object.keys(baseDocs))if(k.startsWith('coreDevAdmins/'))delete baseDocs[k];
  const now=opts.now??Date.parse('2026-11-30T14:00:00-04:00'); // Monday 14:00 Cuiaba
+ const realNow=Math.max(now,Date.now());
+ const fixtureUntil=realNow+30*86400000;
  const ts=ms=>Timestamp.fromMillis(ms);
  const boardId='DIR-001';
  const termId=baseDocs['memberFunctions/VIG-001'].idTermo;
@@ -62,7 +64,7 @@ function makeFixture(opts={}){
  docs['memberGovernanceTerms/'+termId]={...docs['memberGovernanceTerms/'+termId],startDate:'2026-01-01',endDate:'2027-12-31'};
  for(const k of Object.keys(docs))if(k.startsWith('memberGovernanceBoardTerms/'))docs[k]={...docs[k],startDate:'2026-01-01',endDate:'2027-12-31'};
  const selfPolicy=docs['memberAuthorityControl/MEMBERS'].selfReadPolicy;
- selfPolicy.issuedAt=ts(now-86400000);selfPolicy.expiresAt=ts(now+30*86400000);
+ selfPolicy.issuedAt=ts(now-86400000);selfPolicy.expiresAt=ts(fixtureUntil);
  docs['memberAuthorityControl/MEMBERS'].updatedAt=ts(now-10000);
  docs['memberAuthzPolicies/'+selfPolicy.policyId]={schemaVersion:'member-authz-policy-v13',id:selfPolicy.policyId,revision:selfPolicy.policyRevision,active:true,origin:'F4_M621_INSTITUTIONAL',approvalRef:'SYN_SELF',issuedAt:selfPolicy.issuedAt,expiresAt:selfPolicy.expiresAt,proofKind:'SELF',capabilities:['MEMBERS_SELF_READ'],actorSelector:{kind:'SELF'},targets:{ownPerson:true,allowedTargetScopes:[],allowedBoards:[],allowedRoles:[],allowedPersons:[],allowedResources:['memberCurrentStates/PES_MEM'],commandScopes:['OWN_MEMBER_RESOURCES']},fieldMasks:selfPolicy.fieldMasks};
 
@@ -111,7 +113,7 @@ function makeFixture(opts={}){
   docs['memberAuthBindings/'+p.uid]={...bindTpl,id:p.uid,uid:p.uid,idPessoa:p.pid,active:true,createdAt:now-20000,updatedAt:now-10000};
   docs['portalUsers/'+p.uid]={schemaVersion:'portal-binding-v11',uid:p.uid,idPessoa:p.pid,active:true,bindingVersion:1,sourceRevision:1,policyVersion:1,technicalAccount:false};
   docs['memberAuthzSubjects/'+p.pid]={...subjTpl,idPessoa:p.pid,active:true,updatedAt:ts(now-10000)};
-  docs['memberCurrentStates/'+p.pid]={...stateTpl,idPessoa:p.pid,state:'MEMBRO_EFETIVO',blocked:false,asOf:ts(now-1000),startsAt:ts(now-86400000),validUntil:ts(now+30*86400000)};
+  docs['memberCurrentStates/'+p.pid]={...stateTpl,idPessoa:p.pid,state:'MEMBRO_EFETIVO',blocked:false,asOf:ts(now-1000),startsAt:ts(now-86400000),validUntil:ts(fixtureUntil)};
 
   if(p.group==='DIRETORIA'){
    const caps=['INSTITUTIONAL_NORM_CONTEST'];
@@ -122,11 +124,11 @@ function makeFixture(opts={}){
    }
    const polId='POL_NORM_'+p.pid;
    policyIds.push(polId);
-   docs['memberAuthzPolicies/'+polId]={schemaVersion:'member-authz-policy-v13',id:polId,revision:1,active:true,origin:'F4_M621_INSTITUTIONAL',approvalRef:'APR_SYN',issuedAt:ts(now-86400000),expiresAt:ts(now+30*86400000),proofKind:'ROLE',capabilities:caps,actorSelector:{kind:'ROLE',roleKey:p.roleKey,group:p.group,actorScope:p.scope},targets:{ownPerson:false,allowedTargetScopes:[p.scope],allowedBoards:[boardId],allowedRoles:[p.roleId],allowedPersons:[p.pid],allowedResources:['institutionalNormUpdates/current']},fieldMasks};
+   docs['memberAuthzPolicies/'+polId]={schemaVersion:'member-authz-policy-v13',id:polId,revision:1,active:true,origin:'F4_M621_INSTITUTIONAL',approvalRef:'APR_SYN',issuedAt:ts(now-86400000),expiresAt:ts(fixtureUntil),proofKind:'ROLE',capabilities:caps,actorSelector:{kind:'ROLE',roleKey:p.roleKey,group:p.group,actorScope:p.scope},targets:{ownPerson:false,allowedTargetScopes:[p.scope],allowedBoards:[boardId],allowedRoles:[p.roleId],allowedPersons:[p.pid],allowedResources:['institutionalNormUpdates/current']},fieldMasks};
 
    const dPolId='POL_DIR_'+p.pid;
    dirPolicyIds.push(dPolId);
-   docs['memberAuthzPolicies/'+dPolId]={schemaVersion:'member-authz-policy-v13',id:dPolId,revision:1,active:true,origin:'F4_M621_INSTITUTIONAL',approvalRef:'APR_SYN',issuedAt:ts(now-86400000),expiresAt:ts(now+30*86400000),proofKind:'ROLE',capabilities:['INSTITUTIONAL_DIRECTORY_READ'],actorSelector:{kind:'ROLE',roleKey:p.roleKey,group:p.group,actorScope:p.scope},targets:{ownPerson:false,allowedTargetScopes:[p.scope],allowedBoards:[boardId],allowedRoles:[p.roleId],allowedPersons:[p.pid],allowedResources:['institutionalDirectory/norms','institutionalDirectory/governance']},fieldMasks:{INSTITUTIONAL_DIRECTORY_READ:['summary','fields','canonical']}};
+   docs['memberAuthzPolicies/'+dPolId]={schemaVersion:'member-authz-policy-v13',id:dPolId,revision:1,active:true,origin:'F4_M621_INSTITUTIONAL',approvalRef:'APR_SYN',issuedAt:ts(now-86400000),expiresAt:ts(fixtureUntil),proofKind:'ROLE',capabilities:['INSTITUTIONAL_DIRECTORY_READ'],actorSelector:{kind:'ROLE',roleKey:p.roleKey,group:p.group,actorScope:p.scope},targets:{ownPerson:false,allowedTargetScopes:[p.scope],allowedBoards:[boardId],allowedRoles:[p.roleId],allowedPersons:[p.pid],allowedResources:['institutionalDirectory/norms','institutionalDirectory/governance']},fieldMasks:{INSTITUTIONAL_DIRECTORY_READ:['summary','fields','canonical']}};
   }
  }
  const selfPolicyId=selfPolicy.policyId;
@@ -167,7 +169,7 @@ function makeFixture(opts={}){
  docs['institutionalNormUpdateControl/current']={
   schemaVersion:'institutional-norm-update-control-v1',
   projectId:PROJECT,executor:EXECUTOR,commandType:'institutional.norm.manage',
-  enabled:true,browserEnabled:true,revision:1,epoch:1,startsAt:now-86400000,expiresAt:now+30*86400000,
+  enabled:true,browserEnabled:true,revision:1,epoch:1,startsAt:now-86400000,expiresAt:fixtureUntil,
   appCheck:{mode:'REQUIRED',appIds:['SYN_APP']},
   actorUids:people.map(p=>p.uid),
   policyIds,boardIds:[boardId],
@@ -182,7 +184,6 @@ function makeFixture(opts={}){
   presidentialSubstitution:opts.presidentialSubstitution||null
  };
 
- const realNow=Math.max(now,Date.now());
  docs['projectionRecoveryControl/current']={
   schemaVersion:'activity-projection-recovery-v1',projectId:PROJECT,namespace:'',mode:'DEV_READERS_OPERATIONAL',
   enabled:true,revision:1,startsAt:realNow-1000,expiresAt:realNow+3600000,
