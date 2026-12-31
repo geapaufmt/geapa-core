@@ -306,3 +306,88 @@ test('collectAdvisorDependentGrants handles attribution removal, tenure shorteni
   a.equal(roleLabel, 'Assessor Administrativo');
   a.equal(attrLabel, 'Apoio à redação de minutas de atas');
 });
+
+test('attaching valid responsibleFunctionId resolves historical advisor consistently without altering dates or fabricating appointment', () => {
+  const h = harness();
+  const v = h.docs['institutionalGovernanceDrafts/current'];
+  const admAuth = h.makeAuth('PES-000002', [{ idDiretoria: 'DIR-001', idVigencia: 'VIG-ADM', roleKey: 'DIRETOR_ADMINISTRATIVO', scopeKey: 'ADMINISTRACAO' }]);
+  const comAuth = h.makeAuth('PES-000003', [{ idDiretoria: 'DIR-001', idVigencia: 'VIG-COM', roleKey: 'DIRETOR_COMUNICACAO', scopeKey: 'COMUNICACAO' }]);
+  const admCaller = h.makeCaller('PES-000002', [{ idDiretoria: 'DIR-001', idVigencia: 'VIG-ADM', roleKey: 'DIRETOR_ADMINISTRATIVO', scopeKey: 'ADMINISTRACAO' }]);
+  const comCaller = h.makeCaller('PES-000003', [{ idDiretoria: 'DIR-001', idVigencia: 'VIG-COM', roleKey: 'DIRETOR_COMUNICACAO', scopeKey: 'COMUNICACAO' }]);
+
+  const resolveHist = () => h.run('(x)=>f4BoardProcedures_().resolveAdvisorResponsibility(p=>nodeTx.get(p).data(),x.records,x.fn,"DIR-001",x.now)', {
+    fn: h.docs['memberFunctions/VIG-ADV-HIST'], records: v.records
+  });
+  const callTrans = (input, auth) =>
+    h.run('(x)=>f4BoardProcedures_().transition(p=>nodeTx.get(p).data(),{config:nodeConfig,identity:{uid:"U",expiresAt:x.now+60000},clock:()=>x.now,operationId:"c".repeat(32)},x.input,x.v,x.auth,x.c)', { input, v, auth });
+  const viewHist = (caller) => h.run('(x)=>f4BoardProcedures_().advisorsView(p=>nodeTx.get(p).data(),{config:nodeConfig,identity:{uid:"U",expiresAt:x.now+60000},clock:()=>x.now},["DIR-001"],["PES-000005"],x.caller)', { caller })[0];
+
+  // Before remediation evidence: UNLINKED_HISTORICAL and blocked on update/end
+  a.equal(resolveHist().status, 'UNLINKED_HISTORICAL');
+  a.throws(() => callTrans({
+    action: 'BP_ADVISOR_UPDATE', id: '', expectedRevision: v.revision, expectedRecordRevision: 0, reason: '',
+    update: { boardId: 'DIR-001', personId: 'PES-000005', functionId: 'VIG-ADV-HIST', attributions: ['ADM_DOCUMENTS'] }
+  }, admAuth), /ADVISOR_RESPONSIBILITY_UNRESOLVED/);
+  a.throws(() => callTrans({
+    action: 'BP_CREATE', id: '', expectedRevision: v.revision, expectedRecordRevision: 0, reason: '',
+    proposal: { type: 'ADVISOR_END', boardId: 'DIR-001', documents: [], target: { personId: 'PES-000005', functionId: 'VIG-ADV-HIST', endDate: '2026-11-18', reason: 'TEAM_REORGANIZATION' } }
+  }, admAuth), /ADVISOR_RESPONSIBILITY_UNRESOLVED/);
+
+  // Attach valid evidence via an ENACTED ADVISOR_APPOINTMENT record OR verify schema rejection on raw memberFunctions-v4
+  const origStart = h.docs['memberFunctions/VIG-ADV-HIST'].startDate;
+  const origEnd = h.docs['memberFunctions/VIG-ADV-HIST'].endDatePlanned;
+  // First prove raw field responsibleFunctionId on m1-memberFunctions-v4 violates exact member contracts (so offline remediation MUST NOT write that field!)
+  h.docs['memberFunctions/VIG-ADV-HIST'].responsibleFunctionId = 'VIG-ADM';
+  a.throws(() => viewHist(admCaller), /SCHEMA_INVALID/, 'Raw responsibleFunctionId on m1-memberFunctions-v4 must fail strict schema');
+  delete h.docs['memberFunctions/VIG-ADV-HIST'].responsibleFunctionId;
+
+  // Now attach valid canonical evidence record in institutionalGovernanceDrafts/current preserving exact original dates
+  v.records.push({
+    id: 'GOV_' + '9'.repeat(32),
+    kind: 'BOARD_PROCEDURE',
+    revision: 1,
+    title: 'Vínculo documental sintético de assessoria histórica',
+    procedure: {
+      type: 'ADVISOR_APPOINTMENT',
+      boardId: 'DIR-001',
+      state: 'RECORDED',
+      target: {
+        personId: 'PES-000005',
+        responsibleFunctionId: 'VIG-ADM',
+        attributions: ['ADM_DOCUMENTS'],
+        purpose: 'Evidência documental sintética para regularização de responsabilidade.',
+        duties: 'Organização de documentos institucionais'
+      },
+      enactment: { state: 'ENACTED', functionId: 'VIG-ADV-HIST', at: h.now - 5000 }
+    }
+  });
+  a.equal(h.docs['memberFunctions/VIG-ADV-HIST'].startDate, origStart);
+  a.equal(h.docs['memberFunctions/VIG-ADV-HIST'].endDatePlanned, origEnd);
+
+  // Resolver, advisorsView, BP_ADVISOR_UPDATE and BP_CREATE(ADVISOR_END) all consistently allow PES-000002 and deny PES-000003
+  const after = resolveHist();
+  a.equal(after.status, 'LINKED_ACTIVE');
+  a.equal(after.responsibleFunctionId, 'VIG-ADM');
+  a.equal(after.responsiblePersonId, 'PES-000002');
+  a.equal(viewHist(admCaller).responsibilityStatus, 'LINKED_ACTIVE');
+  a.ok(viewHist(admCaller).contextualActions.includes('ADVISOR_UPDATE'));
+  a.equal(viewHist(comCaller).grantSummary.status, 'RESTRICTED');
+  a.deepEqual(viewHist(comCaller).contextualActions, []);
+
+  a.equal(callTrans({
+    action: 'BP_ADVISOR_UPDATE', id: '', expectedRevision: v.revision, expectedRecordRevision: 0, reason: '',
+    update: { boardId: 'DIR-001', personId: 'PES-000005', functionId: 'VIG-ADV-HIST', attributions: ['ADM_DOCUMENTS'] }
+  }, admAuth).next.procedure.type, 'ADVISOR_UPDATE');
+  a.throws(() => callTrans({
+    action: 'BP_ADVISOR_UPDATE', id: '', expectedRevision: v.revision, expectedRecordRevision: 0, reason: '',
+    update: { boardId: 'DIR-001', personId: 'PES-000005', functionId: 'VIG-ADV-HIST', attributions: ['ADM_DOCUMENTS'] }
+  }, comAuth), /AUTHORIZATION_DENIED/);
+  a.equal(callTrans({
+    action: 'BP_CREATE', id: '', expectedRevision: v.revision, expectedRecordRevision: 0, reason: '',
+    proposal: { type: 'ADVISOR_END', boardId: 'DIR-001', documents: [], target: { personId: 'PES-000005', functionId: 'VIG-ADV-HIST', endDate: '2026-11-18', reason: 'TEAM_REORGANIZATION' } }
+  }, admAuth).next.procedure.type, 'ADVISOR_END');
+  a.throws(() => callTrans({
+    action: 'BP_CREATE', id: '', expectedRevision: v.revision, expectedRecordRevision: 0, reason: '',
+    proposal: { type: 'ADVISOR_END', boardId: 'DIR-001', documents: [], target: { personId: 'PES-000005', functionId: 'VIG-ADV-HIST', endDate: '2026-11-18', reason: 'TEAM_REORGANIZATION' } }
+  }, comAuth), /AUTHORIZATION_DENIED/);
+});
