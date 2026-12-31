@@ -174,7 +174,7 @@ test('ADVISOR_END expands reason enum and requires reasonNote when OTHER', () =>
   }), /COMMAND_PAYLOAD_INVALID/);
 
   const ok = transition({
-    action: 'BP_CREATE', id: '', expectedRevision: 0, expectedRecordRevision: 0, reason: '',
+    action: 'BP_CREATE', id: '', expectedRevision: 0, expectedRecordRevision: 0, reason: 'Intervenção presidencial justificada para reorganizar assessoria.',
     proposal: { type: 'ADVISOR_END', boardId: 'DIR-001', documents: [], target: { personId: 'PES-000002', functionId: 'VIG_ADV_1', endDate: '2026-12-29', reason: 'TEAM_REORGANIZATION' } }
   });
   a.equal(ok.next.procedure.state, 'RECORDED');
@@ -291,9 +291,21 @@ test('advisorsView() returns maxEndDate and activeGrants summaries for dependent
   const expMs = Date.parse('2027-05-31T23:59:59Z');
   h.docs['memberExplicitGrantIndexes/PES-000002'] = { grantIds: ['GR_ADV_1'] };
   h.docs['memberExplicitGrants/GR_ADV_1'] = {
-    id: 'GR_ADV_1', revision: 1, active: true, granteePersonId: 'PES-000002', granteeFunctionId: 'VIG_ADV_1',
-    capabilities: ['INSTITUTIONAL_MINUTES_DRAFT_ASSIGNED'], expiresAt: Ts.fromMillis(expMs), targets: { allowedResources: ['GOV_MIN_1'] }
+    schemaVersion: 'member-explicit-grant-v14', id: 'GR_ADV_1', revision: 1, active: true,
+    grantKind: 'ADVISOR_DELEGATION', origin: 'PORTAL_DELEGATION', approvalRef: 'APR_SYN_1',
+    grantorPersonId: 'PES-000001', grantorFunctionId: 'VIG-001', grantorRoleKey: 'PRESIDENTE', boardId: 'DIR-001',
+    granteeUid: 'UID_ADV_1', granteePersonId: 'PES-000002', granteeFunctionId: 'VIG_ADV_1', granteeBindingVersion: 1, granteeSubjectEpoch: 1,
+    eligibleMemberStates: ['MEMBRO_EFETIVO'], scopeKeys: ['ADMINISTRACAO'], capabilities: ['INSTITUTIONAL_MINUTES_DRAFT_ASSIGNED'],
+    grantScopeMode: 'DOCUMENT', targetAreaScopeKey: 'ADMINISTRACAO',
+    targets: { allowedResources: ['institutionalGovernanceMinutes/GOV_' + 'a'.repeat(32)], allowedPersons: [], allowedBoards: ['DIR-001'], targetScopeKeys: ['ADMINISTRACAO'] },
+    subdelegable: false, sourceGrantId: null, issuedAt: Ts.fromMillis(Date.parse('2026-12-28T00:00:00Z')), expiresAt: Ts.fromMillis(expMs),
+    revokedAt: null, revokedReason: null, advisorConfirmationState: null,
+    presidentialIntervention: { justification: 'Intervenção presidencial sintética de teste.', areaScopeKey: 'ADMINISTRACAO', basis: 'Art. 22' }
   };
+  h.docs['memberCurrentStates/PES-000001'] = { id: 'PES-000001', state: 'MEMBRO_EFETIVO', blocked: false };
+  h.docs['memberCurrentStates/PES-000002'] = { id: 'PES-000002', state: 'MEMBRO_EFETIVO', blocked: false };
+  h.docs['memberAuthBindings/UID_ADV_1'] = { uid: 'UID_ADV_1', idPessoa: 'PES-000002', active: true, bindingVersion: 1, revision: 1, sourceRevision: 1 };
+  h.docs['memberAuthzSubjects/PES-000002'] = { id: 'PES-000002', revision: 1, active: true, authzEpoch: 1 };
   h.docs['institutionalGovernanceDrafts/current'] = {
     schemaVersion: 'institutional-governance-drafts-v1', revision: 1,
     records: [{
