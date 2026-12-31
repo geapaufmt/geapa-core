@@ -2,7 +2,7 @@
 const {Store,encode}=require('./firestore.cjs');
 const {createDomain}=require('./domain.cjs');
 const {authenticate,appCheckGate}=require('./auth.cjs');
-const {fence,fail,ROOT}=require('./environment.cjs');
+const {fence,fail,ROOT,EXECUTOR}=require('./environment.cjs');
 const {isDeepStrictEqual}=require('node:util');
 
 const actions=['communicationQuery','communicationCommand'];
@@ -12,6 +12,11 @@ const WRITE_ALLOW_RE=/^(communication(Rules|Announcements|Batches|Receipts|Autho
 class CommunicationStore extends Store{
  guard(){
   if(ROOT)fail('DESTINATION_INVALID');
+ }
+ io(raw){
+  const parsed=JSON.parse(raw);
+  if(parsed.kind==='pilotConfig')return JSON.stringify({root:ROOT,shared:true,executor:EXECUTOR,settings:{commands:[],policyIds:[],jobs:[]}});
+  return super.io(raw);
  }
  validateWrites(state){
   const expected=this.plan||[];
