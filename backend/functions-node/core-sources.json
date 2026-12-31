@@ -287,6 +287,7 @@
     "members/122_member_grant_delegation_interface.gs",
     "members/123_member_permissions_commands.gs",
     "members/124_member_permissions_catalog_audit.gs",
+    "institutional/217_communications.gs",
     "activities/v2/216_act_member_exit.gs"
   ]
 }
