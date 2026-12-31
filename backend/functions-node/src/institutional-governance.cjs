@@ -27,7 +27,7 @@ class GovernanceStore extends Store{
   return super.io(raw);}
  validateWrites(s){
   if(!s.writes.length)return;
-  const readerGate=this.memberPlan&&this.hostRead('portalReaderControl/current'),gateCount=readerGate?.enabled?1:0;
+  const readerGate=(this.memberPlan||this.grantRevocationWrites?.some(w=>w.path.startsWith('memberAuthzSubjects/')))&&this.hostRead('portalReaderControl/current'),gateCount=readerGate?.enabled?1:0;
   const notifCount=this.notificationWrites?this.notificationWrites.length:0;
   const grantConsumeCount=this.grantConsumeWrite?1:0;
   const grantRevCount=this.grantRevocationWrites?this.grantRevocationWrites.length:0;
