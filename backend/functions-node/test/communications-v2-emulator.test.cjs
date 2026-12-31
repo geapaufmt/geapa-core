@@ -219,3 +219,67 @@ nativeTest('Native emulator: reconciler delivers captured essential outbox after
  const goodNotifs=(await db.collection('memberNotifications').where('operationId','==',goodOpId).get()).size;
  a.equal(goodNotifs,1);
 });
+
+nativeTest('Native emulator: overdue schedule on control re-enable with valid author is BLOCKED (SCHEDULE_MISSED_NO_RETROACTIVE_SEND)',async t=>{
+ const {f,db,read}=await setupNative(t);
+ const input={category:'INSTITUTIONAL_NEWS',audiences:['ALL_ACTIVE_MEMBERS'],content:{title:'Atrasado Reativacao',body:'Nao disparar retroativamente.',template:'GEAPA_OPERACIONAL',channels:['PORTAL','EMAIL']}};
+ const prev=await f.queryAs('UID_DIR_COM',{action:'PREVIEW',input},db);
+ const aid=op();
+ await f.cmdAs('UID_DIR_COM',{action:'SCHEDULE',id:aid,expectedRevision:0,operationId:op(),input,digest:prev.digest,scheduledFor:Date.now()+60000},db);
+ await db.doc('communicationAnnouncements/'+aid).update({communicationDue:Date.now()-1000});
+ await db.doc('communicationsControl/current').update({enabled:false});
+ const paused=await runDue(db);
+ a.equal(paused.find(x=>x.id===aid)?.state,'PAUSED_CONTROL_DISABLED');
+ // Control re-enabled while author IS STILL VALID
+ await db.doc('communicationsControl/current').update({enabled:true});
+ const afterOn=await runDue(db);
+ a.equal(afterOn.find(x=>x.id===aid)?.state,'BLOCKED');
+ a.equal(afterOn.find(x=>x.id===aid)?.code,'SCHEDULE_MISSED_NO_RETROACTIVE_SEND');
+ const docAfter=await read('communicationAnnouncements/'+aid);
+ a.equal(docAfter.blockReason,'SCHEDULE_MISSED_NO_RETROACTIVE_SEND');
+ a.equal((await db.collection('memberNotifications').where('metadata.announcementId','==',aid).get()).size,0);
+});
+
+nativeTest('Native emulator: author losing competence mid-batch produces PARTIALLY_COMPLETED_BLOCKED keeping partial receipts',async t=>{
+ const {f,db,read}=await setupNative(t,fx=>{seedExtraNative(fx,45,{indexSchema:'member-notification-index-v2',indexCount:0});});
+ const input={category:'INSTITUTIONAL_NEWS',audiences:['ALL_ACTIVE_MEMBERS'],content:{title:'Lote Parcial Bloqueado',body:'Teste perda competencia.',template:'GEAPA_OPERACIONAL',channels:['PORTAL','EMAIL']}};
+ const prev=await f.queryAs('UID_DIR_COM',{action:'PREVIEW',input},db);
+ const aid=op();
+ await f.cmdAs('UID_DIR_COM',{action:'SCHEDULE',id:aid,expectedRevision:0,operationId:op(),input,digest:prev.digest,scheduledFor:Date.now()+60000},db);
+ await db.doc('communicationAnnouncements/'+aid).update({communicationDue:Date.now()-1000});
+ const oneBatch=await executeAnnouncementBatches(db,aid,{maxBatches:1});
+ a.equal(oneBatch.state,'IN_PROGRESS');
+ const receiptsB0=(await db.collection('communicationReceipts').where('announcementId','==',aid).get()).size;
+ a.ok(receiptsB0>0);
+ // Author loses competence between batch 0 and batch 1
+ await db.doc('memberFunctions/FN_P_DIR_COM').update({endDateReal:'2026-06-01'});
+ const afterLoss=await executeAnnouncementBatches(db,aid,{maxBatches:5});
+ a.equal(afterLoss.state,'PARTIALLY_COMPLETED_BLOCKED');
+ const receiptsAfter=(await db.collection('communicationReceipts').where('announcementId','==',aid).get()).size;
+ a.equal(receiptsAfter,receiptsB0,'Partial receipts from batch 0 must be preserved');
+});
+
+nativeTest('Native emulator: mixed v1+v2 boxes and concurrent MARK_READ / MARK_ALL_READ remain consistent',async t=>{
+ const {f,db,read}=await setupNative(t,fx=>{
+  const ids=[];
+  for(let i=0;i<6;i++){
+   const pid='P_MIX_'+i;ids.push(pid);
+   fx.makePerson({personId:pid,name:'Mix '+i,state:'MEMBRO_EFETIVO',email:'mix'+i+'@geapa.org',indexSchema:i<3?'member-notification-index-v1':'member-notification-index-v2',indexCount:i<3?20:2,unreadCount:i<3?20:2});
+  }
+  fx.docs['communicationAudienceRoster/current'].personIds=ids;
+ });
+ const input={category:'ACADEMIC_EVENTS',audiences:['ALL_ACTIVE_MEMBERS'],content:{title:'Misto V1 e V2',body:'Teste caixas misturadas.',template:'GEAPA_COMEMORATIVO',channels:['PORTAL','EMAIL']}};
+ const prev=await f.queryAs('UID_DIR_COM',{action:'PREVIEW',input},db);
+ const aid=op();
+ const [sendRes]=await Promise.all([
+  f.cmdAs('UID_DIR_COM',{action:'SEND',id:aid,expectedRevision:0,operationId:op(),input,digest:prev.digest},db),
+  db.doc('memberNotificationIndexes/P_MIX_0').get()
+ ]);
+ a.equal(sendRes.state,'COMPLETED');
+ const v1Converted=await read('memberNotificationIndexes/P_MIX_0');
+ a.equal(v1Converted.schemaVersion,'member-notification-index-v2');
+ a.equal(v1Converted.unreadCount,21);
+ const v2Stayed=await read('memberNotificationIndexes/P_MIX_5');
+ a.equal(v2Stayed.schemaVersion,'member-notification-index-v2');
+ a.equal(v2Stayed.unreadCount,3);
+});
