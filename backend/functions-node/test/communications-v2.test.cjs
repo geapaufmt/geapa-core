@@ -349,12 +349,12 @@ test('CAMP-10 Codex fixes: restricted MEMBERS channel per category, SEND-from-BL
  f.docs['communicationAudienceRoster/current'].personIds.push('P_ING_LINK');
  f.docs['institutionalIdentity/current']={
   schemaVersion:'institutional-identity-v1',id:'current',revision:1,
-  identity:{orgName:'GEAPA',shortName:'GEAPA',quote:'Lema',officialEmail:'contato@geapa.org'},
-  affiliation:{},
+  identity:{officialName:'GEAPA',officialAcronym:'GEAPA',foundedAt:'',institutionalNature:'',purposes:'',mission:'',vision:'',values:'',slogan:'Lema',shortDescription:'',institutionalDescription:'',logoUrl:'',logoAlt:'',brandIdentity:{primaryColor:'#167d0a',secondaryColor:'#5c371a',accentColor:'#183f32',darkColor:'#163226',signatureText:''}},
+  affiliation:{university:'',universityAcronym:'',campus:'',institute:'',instituteAcronym:'',primaryCourseId:null,otherAffiliations:[],municipality:'',stateCode:'',address:'',meetingPlace:'',institutionalLinks:[],publicVisibility:{showAddress:true,showUniversity:true,showInstitute:true,showPrimaryCourse:true}},
   channels:[
-   {id:'ch-efet',label:'Grupo Efetivos',purpose:'WHATSAPP_MEMBERS_GROUP',value:'https://example.invalid/efetivos-only',visibility:'MEMBERS',audienceTypes:['MEMBRO_EFETIVO'],forCommunications:true,active:true}
+   {id:'ch-efet',purpose:'WHATSAPP_MEMBERS_GROUP',type:'WHATSAPP_GROUP',label:'Grupo Efetivos',value:'https://example.invalid/efetivos-only',description:'',visibility:'MEMBERS',active:true,essential:false,order:1,showInPublic:false,showInMemberArea:true,showInCommunications:true,audienceTypes:['MEMBRO_EFETIVO'],updatedAt:null,updatedByPersonId:null}
   ],
-  customFields:[]
+  customFields:[],updatedAt:null,updatedByPersonId:null,lastOperationId:null
  };
  const inputLink={category:'INSTITUTIONAL_NEWS',audiences:['ALL_ACTIVE_MEMBERS'],content:{title:'Aviso Canais',body:'Texto base.',template:'GEAPA_OPERACIONAL',channels:['PORTAL'],channelRefs:['canal.whatsapp_membros']}};
  const prevLink=await f.queryAs('UID_DIR_COM',{action:'PREVIEW',input:inputLink});
@@ -362,9 +362,10 @@ test('CAMP-10 Codex fixes: restricted MEMBERS channel per category, SEND-from-BL
  const sentLink=await f.cmdAs('UID_DIR_COM',{action:'SEND',id:aidLink,expectedRevision:0,operationId:op(),input:inputLink,digest:prevLink.digest});
  a.equal(sentLink.state,'COMPLETED');
  const ingNotif=Object.values(f.docs).find(d=>d.schemaVersion==='member-notification-v1'&&d.metadata?.announcementId===aidLink&&d.personId==='P_ING_LINK');
- const efNotif=Object.values(f.docs).find(d=>d.schemaVersion==='member-notification-v1'&&d.metadata?.announcementId===aidLink&&d.personId==='P_MEM_1');
+ const efNotif=Object.values(f.docs).find(d=>d.schemaVersion==='member-notification-v1'&&d.metadata?.announcementId===aidLink&&d.personId==='P_MEM_BOTH');
  a.ok(ingNotif&&efNotif,'Both recipients receive the announcement');
  a.equal(ingNotif.body.includes('efetivos-only'),false,'Incoming member must NOT receive effective-only channel link');
+ a.equal(efNotif.body.includes('efetivos-only'),true,'Effective member MUST receive effective-only channel link');
 
  // 2. SEND-from-BLOCKED resets stale totalBatches & pausedControlDisabled so fresh batch delivers
  const f2=createCamp10Fixture();
