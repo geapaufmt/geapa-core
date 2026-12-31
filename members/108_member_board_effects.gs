@@ -336,7 +336,7 @@ function f4MemberBoardEffects_(){
   if(automatic)N(p.type==='EXTRAORDINARY_EXTENSION','AUTHORIZATION_DENIED');
   else if(p.type==='VOLUNTARY_EXIT')N(actor===p.target.personId||pres,'SELF_REQUIRED');
   else if(p.type==='ADVISOR_APPOINTMENT'){const responsible=get('memberFunctions/'+p.target.responsibleFunctionId);N(pres||responsible?.idPessoa===actor&&own.some(f=>f.idVigencia===responsible.id),'AUTHORIZATION_DENIED');}
-  else if(p.type==='ADVISOR_END'){const source=get('institutionalGovernanceDrafts/current')?.records.find(x=>x.procedure?.type==='ADVISOR_APPOINTMENT'&&x.procedure.enactment?.state==='ENACTED'&&x.procedure.enactment.functionId===p.target.functionId),responsible=source&&get('memberFunctions/'+source.procedure.target.responsibleFunctionId);N(pres||responsible?.idPessoa===actor&&own.some(f=>f.idVigencia===responsible.id),'AUTHORIZATION_DENIED');}
+  else if(p.type==='ADVISOR_END'){const records=get('institutionalGovernanceDrafts/current')?.records||[],advFn=get('memberFunctions/'+p.target.functionId),resp=B.resolveAdvisorResponsibility(get,records,advFn||{id:p.target.functionId},p.boardId,now),isOwnResp=resp.status==='LINKED_ACTIVE'&&resp.responsiblePersonId===actor&&own.some(f=>f.idVigencia===resp.responsibleFunctionId);N(pres||isOwnResp,resp.status==='LINKED_ACTIVE'?'AUTHORIZATION_DENIED':'ADVISOR_RESPONSIBILITY_UNRESOLVED');}
   else N(pres,'PRESIDENT_REQUIRED');
   N(B.hash(B.content(p))===p.contentHash,'CONTENT_VERSION_CONFLICT');
   if(collective(p)){N(p.state==='APPROVED'&&B.hash(B.composition(get,o,p.boardId))===B.hash(B.electorateBase?B.electorateBase(p.electorate):p.electorate),'COMPOSITION_CHANGED');N(B.outcome({...p,state:'OPEN'},now)==='APPROVED','PROCEDURE_NOT_APPROVED');}
