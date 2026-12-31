@@ -288,7 +288,7 @@ function f4MemberNotifications_(){
     introText:'Este é um aviso exclusivamente informativo. Nenhuma aprovação, despacho, ciência formal ou resposta da Presidência é exigida.',
     blocks:[{title:'Resumo mínimo do vínculo',items}],
     cta:{label:ctaMembersLabel,url},
-    footerNote:'Mensagem informativa de simulação. Nenhum e-mail foi enviado. Sem dados privados, documentos, CPF ou código acadêmico.'
+    footerNote:'Mensagem informativa de teste. Nenhum e-mail foi enviado. Sem dados privados, documentos, CPF ou código acadêmico.'
    },b);
   }else if(o.event==='ENROLLMENT_COMPLETED'&&o.enrollmentId){
    const enrollment=f4MemberEnrollmentContract_().validate(get('memberEnrollments/'+o.enrollmentId));
@@ -315,10 +315,10 @@ function f4MemberNotifications_(){
     introText:text,
     blocks,
     cta:{label:ctaPortalLabel,url:wc.portalUrl},
-    footerNote:'Mensagem de simulação. Nenhum e-mail foi enviado.'
+    footerNote:'Mensagem de teste. Nenhum e-mail foi enviado.'
    },b);
   }else{
-   rendered=coreMailRenderEmailTemplate_(o.event==='ENROLLMENT_INVITATION'?'GEAPA_CONVITE':'GEAPA_OPERACIONAL',subjectPrefix+subject,{introText:text,cta:{label:ctaPortalLabel,url},footerNote:'Mensagem de simulação. Nenhum e-mail foi enviado.'},b);
+   rendered=coreMailRenderEmailTemplate_(o.event==='ENROLLMENT_INVITATION'?'GEAPA_CONVITE':'GEAPA_OPERACIONAL',subjectPrefix+subject,{introText:text,cta:{label:ctaPortalLabel,url},footerNote:'Mensagem de teste. Nenhum e-mail foi enviado.'},b);
   }
   N(typeof recipient==='string'&&/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipient),'SCHEMA_INVALID');
   return {recipient,rendered,policyRevision:p.revision,brandRevision:mailBrand.revision};
