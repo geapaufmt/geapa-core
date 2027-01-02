@@ -51,7 +51,15 @@ function f4MemberGrantDelegationInterface_() {
    'FINANCE_BANK_CHANGE',
    'ENROLLMENT_VERIFICATION_ISSUE',
    'MEMBERS_CADASTRAL_CPF_READ',
-   'MEMBERS_CADASTRAL_RGA_READ'
+   'MEMBERS_CADASTRAL_RGA_READ',
+   'COMMUNICATIONS_ANNOUNCE_MANAGE',
+   'COMMUNICATIONS_ANNOUNCE_SEND',
+   'COMMUNICATIONS_ANNOUNCE_SCHEDULE',
+   'COMMUNICATIONS_ANNOUNCE_CANCEL',
+   'COMMUNICATIONS_RULES_MANAGE',
+   'COMMUNICATIONS_AUDIENCE_SELECT',
+   'COMMUNICATIONS_TECH_READ',
+   'COMMUNICATIONS_INSTITUTIONAL_READ'
   ])
  ]);
 
@@ -59,6 +67,7 @@ function f4MemberGrantDelegationInterface_() {
  const DELEGABLE_CAPABILITIES_ACTIVE=Object.freeze([
   'INSTITUTIONAL_MINUTES_DRAFT_ASSIGNED',
   'PUBLIC_CONTENT_DRAFT_EDIT',
+  'COMMUNICATIONS_ANNOUNCEMENT_DRAFT_ASSIGNED',
   'ACTIVITY_EXTENSAO_LOGISTICS',
   'ACTIVITY_ATTENDANCE_ORDINARY_CALL',
   'MEMBERS_RH_PREREGISTRATION_PREP',
@@ -83,6 +92,14 @@ function f4MemberGrantDelegationInterface_() {
    allowedFields:['pages','timeline'],
    requiresExplicitResource:true,
    resourcePattern:/^canonicalEditorial\/(home|about|timeline_[A-Za-z0-9_-]{1,40})$/,
+   permId:'PERM-01'
+  },
+  COMMUNICATIONS_ANNOUNCEMENT_DRAFT_ASSIGNED:{
+   areaScopeKey:'COMUNICACAO',
+   allowedActions:['EDIT_DRAFT','RETURN_DRAFT'],
+   allowedFields:['announcementDraft'],
+   requiresExplicitResource:true,
+   resourcePattern:/^communicationAnnouncements\/[a-f0-9]{32}$/,
    permId:'PERM-01'
   },
   ACTIVITY_EXTENSAO_LOGISTICS:{

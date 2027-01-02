@@ -32,6 +32,7 @@ function f4MemberPermissionsCommands_(){
  const OPERATIONAL_CAPABILITY_AVAILABILITY={
   INSTITUTIONAL_MINUTES_DRAFT_ASSIGNED:{operationalTargetAvailable:true,label:'Redigir minuta de ata comum atribuída',areaScopeKey:'ADMINISTRACAO'},
   PUBLIC_CONTENT_DRAFT_EDIT:{operationalTargetAvailable:true,label:'Editar rascunho de conteúdo público atribuído',areaScopeKey:'COMUNICACAO'},
+  COMMUNICATIONS_ANNOUNCEMENT_DRAFT_ASSIGNED:{operationalTargetAvailable:true,label:'Redigir e devolver rascunho de comunicado atribuído',areaScopeKey:'COMUNICACAO'},
   ACTIVITY_EXTENSAO_LOGISTICS:{operationalTargetAvailable:true,label:'Apoiar agenda e logística de atividade de Extensão',areaScopeKey:'EXTENSAO'},
   ACTIVITY_ATTENDANCE_ORDINARY_CALL:{operationalTargetAvailable:true,label:'Registrar chamada ordinária em atividade atribuída',areaScopeKey:'RECURSOS_HUMANOS'},
   MEMBERS_RH_PREREGISTRATION_PREP:{operationalTargetAvailable:true,label:'Preparar rascunho de pré-cadastro para conferência do RH',areaScopeKey:'RECURSOS_HUMANOS'},
@@ -1772,6 +1773,29 @@ function f4MemberPermissionsCommands_(){
    if(areas.includes('COMUNICACAO')){
     resources.push({resource:'canonicalEditorial/home',title:'Página Inicial (Área Pública)',kind:'EDITORIAL',date:null,areaScopeKey:'COMUNICACAO',capability:'PUBLIC_CONTENT_DRAFT_EDIT'});
     resources.push({resource:'canonicalEditorial/about',title:'Página Sobre Nós (Área Pública)',kind:'EDITORIAL',date:null,areaScopeKey:'COMUNICACAO',capability:'PUBLIC_CONTENT_DRAFT_EDIT'});
+    const commCtrl=get('communicationsControl/current');
+    if(commCtrl?.enabled===true){
+     let commCursor=null;
+     for(let page=0;page<4;page++){
+      const commRows=db.query({
+       collection:'communicationAnnouncements',
+       filters:[],
+       order:[{field:'__name__',direction:'ASCENDING'}],
+       limit:25,
+       ...(commCursor?{cursor:[new F.DocumentReference(docPrefix+'communicationAnnouncements/'+commCursor)]}:{})
+      });
+      if(!commRows.length)break;
+      for(const row of commRows){
+       const docId=row.path.split('/')[1];
+       const rec=row.data;
+       if(!rec||!['DRAFT','RETURNED_FOR_REVIEW'].includes(rec.state))continue;
+       const title=rec.input?.content?.title||docId;
+       resources.push({resource:'communicationAnnouncements/'+docId,title:String(title).slice(0,120),kind:'COMMUNICATION_ANNOUNCEMENT',date:null,areaScopeKey:'COMUNICACAO',capability:'COMMUNICATIONS_ANNOUNCEMENT_DRAFT_ASSIGNED'});
+      }
+      if(commRows.length<25)break;
+      commCursor=commRows.at(-1).path.split('/')[1];
+     }
+    }
    }
    if(areas.includes('ADMINISTRACAO')){
     const gov=get('institutionalGovernanceDrafts/current');

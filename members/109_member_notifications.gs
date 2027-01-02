@@ -236,13 +236,17 @@ function f4MemberNotifications_(){
   return resolved;
  }
  function message(id){return Object.hasOwn(messages,id)?messages[id]:null;}
+ function portalBaseUrl(){
+  return f4ExecutionEnvironment_().production?'https://portal-geapa.web.app':'https://geapa-convergencia-dev.web.app';
+ }
  function welcomeContext(get,personId,membershipType,now){
   const rawDoc=get('institutionalIdentity/current');
   const R=typeof f4InstitutionalRegistry_==='function'?f4InstitutionalRegistry_():null;
   const doc=rawDoc&&R?R.validate(JSON.parse(JSON.stringify(rawDoc))):null;
   const pub=(doc&&R)?R.projectPublic(get,doc,now):get('publicInstitutional/current');
-  const portalUrl='https://geapa-convergencia-dev.web.app/#/app/minha-situacao';
-  const normsUrl='https://geapa-convergencia-dev.web.app/#/documentos';
+  const base=portalBaseUrl();
+  const portalUrl=base+'/#/app/minha-situacao';
+  const normsUrl=base+'/#/documentos';
   const guidance=membershipType==='MEMBRO_EFETIVO'
    ?'Você integra o GEAPA como Membro Efetivo, com direitos plenos de participação, apresentação de temas e exercício de funções nos termos do Regimento Interno vigente.'
    :'Você ingressa como Membro Ingressante. Acompanhe suas atividades, prazos e orientações de integração no Portal para futura efetivação conforme o Regimento Interno vigente.';
@@ -260,7 +264,11 @@ function f4MemberNotifications_(){
   const {outbox:o,recipient,superseded}=source(get,id),p=policy(get);N(p.revision===o.policyRevision,'REVISION_CONFLICT');
   if(superseded)return {recipient,policyRevision:p.revision,suppressed:true,reason:'ENROLLMENT_STATE_CHANGED'};
   const mailBrand=brand(get),b=mailBrand.values;
-  const [subject,text,route]=messages[o.event],url='https://geapa-convergencia-dev.web.app/#'+route;
+  const env=f4ExecutionEnvironment_();
+  const subjectPrefix=env.production?'[SIMULAÇÃO — DRY_RUN] ':'[DEV — SIMULAÇÃO] ';
+  const ctaPortalLabel=env.production?'Acessar o Portal':'Acessar o Portal DEV';
+  const ctaMembersLabel=env.production?'Consultar membros no Portal':'Consultar membros no Portal DEV';
+  const [subject,text,route]=messages[o.event],url=portalBaseUrl()+'/#'+route;
   let rendered;
   if(o.event==='ENROLLMENT_ACTIVATED_PRESIDENCY'&&o.enrollmentId){
    const link=get('memberLinks/'+o.linkId);
@@ -273,13 +281,13 @@ function f4MemberNotifications_(){
     {label:'Categoria',value:categoryLabel},
     {label:'Início do vínculo ativo',value:link?.startDate||''}
    ];
-   rendered=coreMailRenderEmailTemplate_('GEAPA_OPERACIONAL','[DEV — SIMULAÇÃO] '+subject,{
+   rendered=coreMailRenderEmailTemplate_('GEAPA_OPERACIONAL',subjectPrefix+subject,{
     eyebrow:'Aviso informativo — sem pendência de ação',
     title:'Novo membro integrado ao GEAPA',
     subtitle:'Ingresso ordinário concluído com vínculo ativo',
     introText:'Este é um aviso exclusivamente informativo. Nenhuma aprovação, despacho, ciência formal ou resposta da Presidência é exigida.',
     blocks:[{title:'Resumo mínimo do vínculo',items}],
-    cta:{label:'Consultar membros no Portal DEV',url},
+    cta:{label:ctaMembersLabel,url},
     footerNote:'Mensagem informativa de teste. Nenhum e-mail foi enviado. Sem dados privados, documentos, CPF ou código acadêmico.'
    },b);
   }else if(o.event==='ENROLLMENT_COMPLETED'&&o.enrollmentId){
@@ -300,17 +308,17 @@ function f4MemberNotifications_(){
    if(wc.publicChannels.length){
     blocks.push({title:'Canais oficiais institucionais',items:wc.publicChannels.map(c=>({label:c.label,value:c.value}))});
    }
-   rendered=coreMailRenderEmailTemplate_('GEAPA_OPERACIONAL','[DEV — SIMULAÇÃO] Boas-vindas ao '+wc.shortName,{
+   rendered=coreMailRenderEmailTemplate_('GEAPA_OPERACIONAL',subjectPrefix+'Boas-vindas ao '+wc.shortName,{
     eyebrow:'Boas-vindas institucionais',
     title:'Ingresso confirmado no '+wc.shortName,
     subtitle:wc.orgName,
     introText:text,
     blocks,
-    cta:{label:'Acessar o Portal DEV',url:wc.portalUrl},
+    cta:{label:ctaPortalLabel,url:wc.portalUrl},
     footerNote:'Mensagem de teste. Nenhum e-mail foi enviado.'
    },b);
   }else{
-   rendered=coreMailRenderEmailTemplate_(o.event==='ENROLLMENT_INVITATION'?'GEAPA_CONVITE':'GEAPA_OPERACIONAL','[DEV — SIMULAÇÃO] '+subject,{introText:text,cta:{label:'Acessar o Portal DEV',url},footerNote:'Mensagem de teste. Nenhum e-mail foi enviado.'},b);
+   rendered=coreMailRenderEmailTemplate_(o.event==='ENROLLMENT_INVITATION'?'GEAPA_CONVITE':'GEAPA_OPERACIONAL',subjectPrefix+subject,{introText:text,cta:{label:ctaPortalLabel,url},footerNote:'Mensagem de teste. Nenhum e-mail foi enviado.'},b);
   }
   N(typeof recipient==='string'&&/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipient),'SCHEMA_INVALID');
   return {recipient,rendered,policyRevision:p.revision,brandRevision:mailBrand.revision};
@@ -331,7 +339,7 @@ function f4MemberNotifications_(){
     N(C.op(id),'COMMAND_PAYLOAD_INVALID');
     return db.transaction(tx=>{
      const get=p=>tx.get(p).data(),now=clock();N(identity&&now<identity.expiresAt&&f4DevAdmin_().profile(get,identity.uid,now),'ACCESS_REVOKED');
-     const {outbox:o}=source(get,id);policy(get);
+     const {outbox:o}=source(get,id);policy(get);N(!o.communication,'COMMAND_TYPE_INVALID');
      if(o.state==='COMPLETED'&&o.resolution==='LOCAL_SIMULATION_CONFIRMED_NO_RESEND'&&o.lastError?.mode==='DRY_RUN'&&o.lastError.sent===false){return {...o.lastError,state:'COMPLETED',resolution:o.resolution,replay:true};}
      if(o.state==='COMPLETED'){N(o.notificationReceipt?.mode==='DRY_RUN'&&o.notificationReceipt.sent===false,'RECONCILIATION_REQUIRED');return {...o.notificationReceipt,replay:true};}
      N(o.state==='PENDING'||(o.state==='RECONCILIATION_REQUIRED'&&options&&options.retry===true),'RECONCILIATION_REQUIRED');
@@ -626,5 +634,5 @@ function f4MemberNotifications_(){
   }
   return view(mergeNotificationItems(updated,updatedPres),person,now,ix.revision+(changed?1:0),notices,minuteNotices);
  }
- return {plan,planPresidencyNotice,planInstitutionalPresidencyNotice,presidencyNoticeId,presidencyNoticeReadId,reconcileInstitutionalPresidencyNotice,isCurrentPresidencyHolder,source,render,consumer,delivery,emit,emitWithOverlay,notificationIdFor,resolveByIds,resolveMatching,readAuthorized,mark,normAckId,brand,message,welcomeContext,pendingMinuteNotices};
+ return {plan,policy,portalBaseUrl,planPresidencyNotice,planInstitutionalPresidencyNotice,presidencyNoticeId,presidencyNoticeReadId,reconcileInstitutionalPresidencyNotice,isCurrentPresidencyHolder,source,render,consumer,delivery,emit,emitWithOverlay,notificationIdFor,resolveByIds,resolveMatching,readAuthorized,mark,normAckId,brand,message,welcomeContext,pendingMinuteNotices};
 }

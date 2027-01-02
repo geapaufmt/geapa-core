@@ -463,6 +463,13 @@ function f4AdministrativeNavigationHints_({get,identity,now,board,probe}){
  if(typeof f4PrivacyGovernance_==='function'){
   routes['institutional-privacy']=f4PrivacyGovernance_().canAccessAdmin(get,identity,now,null).allowed;
  }
+ routes['admin-comunicacoes']=false;
+ if(typeof f4Communications_==='function'){
+  try{
+   const commAccess=f4Communications_().routeAccess(get,identity,now);
+   if(commAccess?.allowed===true){routes['admin-comunicacoes']=true;validUntil=Math.min(validUntil,commAccess.validUntil);}
+  }catch{}
+ }
  return {schemaVersion:'admin-navigation-hints-v1',director,validUntil,routes};
 }
 

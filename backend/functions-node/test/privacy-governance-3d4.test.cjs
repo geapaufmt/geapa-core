@@ -163,7 +163,7 @@ function setupGovFixture() {
         idDiretoria: 'DIR-001',
         idTermo: 'TERM-001',
         startDate: '2026-01-01',
-        endDatePlanned: '2026-12-31',
+        endDatePlanned: `${Math.max(2026, new Date(now - 4 * 3600000).getUTCFullYear())}-12-31`,
         endDateReal: null
       };
       paths.push('memberFunctions/' + fid);
