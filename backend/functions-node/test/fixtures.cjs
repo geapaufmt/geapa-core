@@ -1,7 +1,7 @@
 'use strict';
 const {ACTIVITY,ROOT,PROJECT,EXECUTOR}=require('../src/environment.cjs');
-function seed(){const base=require('./fixtures/core-edit.json'),now=Date.now(),delta=now-base.now;
- const replace=v=>typeof v==='string'?v.replaceAll('dev_meeting',ACTIVITY).replaceAll('ACT_POLICY','CF_DEV_ACT_POLICY'):v&&typeof v==='object'?v.timestampValue?{timestampValue:v.timestampValue.startsWith('9999-')?v.timestampValue:new Date(Date.parse(v.timestampValue)+delta).toISOString()}:Array.isArray(v)?v.map(replace):Object.fromEntries(Object.entries(v).map(([k,x])=>[replace(k),replace(x)])):v;
+function seed(){const base=require('./fixtures/core-edit.json'),now=Date.now(),delta=now-base.now,activeEnd=`${Math.max(2026,new Date(now-4*3600000).getUTCFullYear())}-12-31`;
+ const replace=v=>typeof v==='string'?(v==='2026-12-31'?activeEnd:v.replaceAll('dev_meeting',ACTIVITY).replaceAll('ACT_POLICY','CF_DEV_ACT_POLICY')):v&&typeof v==='object'?v.timestampValue?{timestampValue:v.timestampValue.startsWith('9999-')?v.timestampValue:new Date(Date.parse(v.timestampValue)+delta).toISOString()}:Array.isArray(v)?v.map(replace):Object.fromEntries(Object.entries(v).map(([k,x])=>[replace(k),replace(x)])):v;
  const docs=replace(base.docs);
  // Advancing synthetic timestamps must also advance their civil date. Without
  // this, a title-only edit repairs a stale fixture date and the pilot correctly
