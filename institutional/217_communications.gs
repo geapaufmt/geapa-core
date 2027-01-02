@@ -1159,7 +1159,7 @@ function f4Communications_(){
   const missedDuringPause=doc.state==='SCHEDULED'&&(
    doc.pausedControlDisabled===true||
    (dueMs!==null&&now-dueMs>MISSED_SCHEDULE_GRACE_MS)||
-   (dueMs!==null&&Number.isSafeInteger(ctrl.startsAt)&&dueMs<ctrl.startsAt)||
+   (dueMs!==null&&Number.isSafeInteger(ctrl.startsAt)&&ctrl.startsAt!==doc.scheduledControlStartsAt&&dueMs<ctrl.startsAt)||
    (dueMs!==null&&Number.isSafeInteger(ctrl.resumedAt)&&dueMs<=ctrl.resumedAt)||
    (Number.isSafeInteger(doc.scheduledControlEpoch)&&ctrl.epoch>doc.scheduledControlEpoch)
   );
