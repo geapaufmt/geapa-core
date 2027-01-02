@@ -109,8 +109,8 @@ async function runDue(db,opts={}){
  // 1. Announcements (independent budget so paused announcements under a disabled
  // Central control never starve essential jobOutbox reconciliation).
  {
-  let cursor,processedAnn=0,paused=false;
-  for(;processedAnn<maxItems&&!paused;){
+  let cursor,processedAnn=0;
+  for(;processedAnn<maxItems;){
    let q=db.collection('communicationAnnouncements').where('communicationDue','<=',cutoff).orderBy('communicationDue').limit(Math.min(25,maxItems-processedAnn));
    if(cursor)q=q.startAfter(cursor);
    const page=await q.get();
@@ -123,7 +123,6 @@ async function runDue(db,opts={}){
     try{
      const res=await executeAnnouncementBatches(db,d.id,{maxBatches:opts.maxBatchesPerJob||20});
      results.push(res);
-     if(res?.state==='PAUSED_CONTROL_DISABLED'){paused=true;break;}
     }catch(e){
      const attempts=(data.failureCount||0)+1;
      const isolated=attempts>=maxFailures;
@@ -132,7 +131,7 @@ async function runDue(db,opts={}){
      results.push({id:d.id,state:isolated?'FAILED_ISOLATED':'PENDING',code:e.code||'RECONCILIATION_REQUIRED',attempts});
     }
    }
-   if(page.size<25||paused)break;
+   if(page.size<25)break;
    cursor=page.docs.at(-1);
   }
  }

@@ -132,6 +132,9 @@ function f4Communications_(){
   if(ctrl.governedEvents!==undefined){
    N(Array.isArray(ctrl.governedEvents)&&unique(ctrl.governedEvents)&&ctrl.governedEvents.every(e=>['ENROLLMENT_COMPLETED','VOLUNTARY_RECEIVED'].includes(e)),'SCHEMA_INVALID');
   }
+  if(ctrl.resumedAt!==undefined&&ctrl.resumedAt!==null){
+   N(Number.isSafeInteger(ctrl.resumedAt)&&ctrl.resumedAt>0,'SCHEMA_INVALID');
+  }
   if(requireLive){
    N(ctrl.enabled===true&&Number.isSafeInteger(ctrl.startsAt)&&Number.isSafeInteger(ctrl.expiresAt)&&ctrl.startsAt<=now&&now<ctrl.expiresAt,'PILOT_DISABLED');
   }
@@ -204,6 +207,7 @@ function f4Communications_(){
   const personId=identifiedActor?.binding?.idPessoa||manageAuth?.actor?.actor?.h?.id||techAuth?.actor?.actor?.h?.id||instAuth?.actor?.actor?.h?.id||identity.uid;
   const bindingVersion=identifiedActor?.binding?.bindingVersion??0;
   const roleFns=(identifiedActor?.derived?.currentDirectors||[]).filter(f=>f.group==='DIRETORIA').map(f=>f.roleKey);
+  const grantorFunctionIds=[...new Set((identifiedActor?.derived?.currentDirectors||[]).filter(f=>f.group==='DIRETORIA').map(f=>f.id||f.functionId).filter(C.id))];
   const primaryRoleKey=roleFns.includes('DIRETOR_COMUNICACAO')?'DIRETOR_COMUNICACAO':roleFns[0]||roles[0];
   return {
    ctrl,
@@ -217,6 +221,7 @@ function f4Communications_(){
    canInstRead:Boolean(instAuth),
    canDelegatedDraft:delegated.length>0,
    delegated,
+   grantorFunctionIds,
    primaryRoleKey,
    validUntil
   };
@@ -628,11 +633,17 @@ function f4Communications_(){
   return safe;
  }
 
- function sanitizeAnnouncementForRole(doc,a){
+ function sanitizeAnnouncementForRole(doc,a,get=null){
   if(!doc)return null;
   const isOwner=doc.ownerScope===a.scope||a.canManage;
   const isAssignedAdvisor=a.canDelegatedDraft&&a.delegated.some(d=>d.announcementId===doc.id);
-  if(a.canManage&&isOwner)return doc;
+  if(a.canManage&&isOwner){
+   if(get&&doc.assignedAdvisorPersonId){
+    const name=get('memberIdentities/'+doc.assignedAdvisorPersonId)?.displayName||null;
+    return {...doc,assignedAdvisorName:name};
+   }
+   return doc;
+  }
   if(isAssignedAdvisor){
    return {
     id:doc.id,revision:doc.revision,state:doc.state,
@@ -689,6 +700,7 @@ function f4Communications_(){
     identityProvider:{source:identityCtx.source,revision:identityCtx.revision,contract:'institutional-identity-v1'},
     rulesCatalog:catalog,
     mode:'DRY_RUN',
+    delegatedGrantsEnabled:a.ctrl.delegatedGrantsEnabled===true,
     controlRevision:a.ctrl.revision,
     validUntil:a.validUntil
    };
@@ -732,7 +744,54 @@ function f4Communications_(){
    N(a.canManage,'AUTHORIZATION_DENIED');
    N(q.cursor===null||C.op(q.cursor),'COMMAND_PAYLOAD_INVALID');
    const res=listByIndex(get,'communicationAuthorIndexes/'+a.scope,'previous',q.cursor,15);
-   return {items:res.items.filter(d=>d.ownerScope===a.scope),next:res.next};
+   return {items:res.items.filter(d=>d.ownerScope===a.scope).map(d=>sanitizeAnnouncementForRole(d,a,get)),next:res.next};
+  }
+  if(action==='DRAFT_DELEGATES'){
+   C.exact(q,['action','id']);
+   N(a.canManage,'AUTHORIZATION_DENIED');
+   N(C.op(q.id),'COMMAND_PAYLOAD_INVALID');
+   const path=messagePath(q.id),doc=get(path);
+   N(doc&&doc.ownerScope===a.scope,'RESOURCE_NOT_FOUND');
+   const assignedAdvisorName=doc.assignedAdvisorPersonId?(get('memberIdentities/'+doc.assignedAdvisorPersonId)?.displayName||null):null;
+   const eligibleGrants=[];
+   if(a.ctrl.delegatedGrantsEnabled===true){
+    const G=f4MemberGrantDelegationInterface_();
+    const fnIds=new Set(a.grantorFunctionIds||[]);
+    const head=get('memberAggregateHeads/'+a.personId);
+    if(head&&Array.isArray(head.paths)){
+     for(const fp of head.paths){if(fp.startsWith('memberFunctions/'))fnIds.add(fp.slice('memberFunctions/'.length));}
+    }
+    const seen=new Set();
+    for(const fnId of fnIds){
+     if(!C.id(fnId))continue;
+     const idx=get('memberExplicitGrantGrantorIndexes/'+fnId);
+     if(!idx||!Array.isArray(idx.grantIds))continue;
+     for(const gid of idx.grantIds){
+      if(seen.has(gid)||!C.id(gid))continue;
+      seen.add(gid);
+      const g=get('memberExplicitGrants/'+gid);
+      if(!g||g.schemaVersion!==G.SCHEMA_V14)continue;
+      if(!Array.isArray(g.capabilities)||!g.capabilities.includes(CAP_DRAFT_DELEGATED))continue;
+      if(!Array.isArray(g.targets?.allowedResources)||!g.targets.allowedResources.includes(path))continue;
+      try{
+       const ev=G.evaluateEffectiveDelegation(get,g,now,{capability:CAP_DRAFT_DELEGATED,resource:path,action:'EDIT_DRAFT',requireServerIdentity:true});
+       if(ev.authorized===true){
+        const advName=get('memberIdentities/'+g.granteePersonId)?.displayName||g.granteePersonId;
+        eligibleGrants.push({grantId:g.id,advisorPersonId:g.granteePersonId,advisorName:advName,expiresAt:ev.expiresAt});
+       }
+      }catch(_e){}
+     }
+    }
+    eligibleGrants.sort((x,y)=>x.advisorName.localeCompare(y.advisorName));
+   }
+   return {
+    id:doc.id,
+    delegatedGrantsEnabled:a.ctrl.delegatedGrantsEnabled===true,
+    assignedAdvisorPersonId:doc.assignedAdvisorPersonId||null,
+    assignedAdvisorName,
+    assignedGrantId:doc.assignedGrantId||null,
+    eligibleGrants
+   };
   }
   if(action==='LIST_ASSIGNED'){
    C.exact(q,['action','cursor']);
@@ -752,7 +811,7 @@ function f4Communications_(){
    const isOwner=a.canManage&&doc.ownerScope===a.scope;
    const isAdvisor=a.canDelegatedDraft&&a.delegated.some(d=>d.announcementId===q.id)&&doc.assignedAdvisorPersonId===a.personId;
    N(isOwner||isAdvisor,'RESOURCE_NOT_FOUND');
-   return sanitizeAnnouncementForRole(doc,a);
+   return sanitizeAnnouncementForRole(doc,a,get);
   }
   if(action==='SENT'){
    C.exact(q,['action','audience','cursor']);
@@ -925,7 +984,7 @@ function f4Communications_(){
    writes.push(idxPush.write);
   }
   doc={...doc,input:validated,state:'DRAFT',ownerPersonId:a.personId,ownerRoleKey:a.primaryRoleKey};
-  delete doc.blockReason;delete doc.previewDigest;delete doc.communicationDue;delete doc.totalBatches;delete doc.pausedControlDisabled;
+  delete doc.blockReason;delete doc.previewDigest;delete doc.communicationDue;delete doc.totalBatches;delete doc.pausedControlDisabled;delete doc.scheduledControlEpoch;delete doc.scheduledControlStartsAt;
 
   if(action==='SAVE'){
    writes.push(...versionWrites(path,doc,a.uid,now));
@@ -948,6 +1007,8 @@ function f4Communications_(){
    N(Number.isSafeInteger(q.scheduledFor)&&q.scheduledFor>now,'COMMAND_PAYLOAD_INVALID');
    doc.state='SCHEDULED';
    doc.communicationDue=q.scheduledFor;
+   doc.scheduledControlEpoch=a.ctrl.epoch;
+   doc.scheduledControlStartsAt=a.ctrl.startsAt;
    writes.push(...versionWrites(path,doc,a.uid,now));
    const result={id:doc.id,revision:doc.revision+1,state:'SCHEDULED',scheduledFor:q.scheduledFor,totals:p.totals,exclusions:p.exclusions};
    writes.push(row(logPath,{digest:reqDigest,result}));
@@ -1085,7 +1146,7 @@ function f4Communications_(){
     if(doc.state==='SCHEDULED'&&doc.pausedControlDisabled!==true){
      return {result:{state:'PAUSED_CONTROL_DISABLED',ready:false,code},writes:versionWrites(aPath,{...doc,pausedControlDisabled:true},'SCHEDULER',now)};
     }
-    return {result:{state:'PAUSED_CONTROL_DISABLED',ready:false,code},writes:[]};
+    return {result:{state:'PAUSED_CONTROL_DISABLED',ready:false,alreadyMarked:doc.pausedControlDisabled===true,code},writes:[]};
    }
    const nextDoc={...doc,state:'BLOCKED',blockReason:code};
    delete nextDoc.communicationDue;
@@ -1094,7 +1155,15 @@ function f4Communications_(){
 
   // Prevent silent retroactive firing of scheduled announcements that were missed while control was disabled or overdue (>15 min).
   const MISSED_SCHEDULE_GRACE_MS=15*60*1000;
-  if(doc.state==='SCHEDULED'&&(doc.pausedControlDisabled===true||(typeof doc.communicationDue==='number'&&now-doc.communicationDue>MISSED_SCHEDULE_GRACE_MS))){
+  const dueMs=typeof doc.communicationDue==='number'?doc.communicationDue:null;
+  const missedDuringPause=doc.state==='SCHEDULED'&&(
+   doc.pausedControlDisabled===true||
+   (dueMs!==null&&now-dueMs>MISSED_SCHEDULE_GRACE_MS)||
+   (dueMs!==null&&Number.isSafeInteger(ctrl.startsAt)&&dueMs<ctrl.startsAt)||
+   (dueMs!==null&&Number.isSafeInteger(ctrl.resumedAt)&&dueMs<=ctrl.resumedAt)||
+   (Number.isSafeInteger(doc.scheduledControlEpoch)&&ctrl.epoch>doc.scheduledControlEpoch)
+  );
+  if(missedDuringPause){
    const nextDoc={...doc,state:'BLOCKED',blockReason:'SCHEDULE_MISSED_NO_RETROACTIVE_SEND'};
    delete nextDoc.communicationDue;
    return {result:{state:'BLOCKED',ready:false,code:'SCHEDULE_MISSED_NO_RETROACTIVE_SEND'},writes:versionWrites(aPath,nextDoc,'SCHEDULER',now)};

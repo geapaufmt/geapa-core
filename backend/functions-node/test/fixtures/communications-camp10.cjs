@@ -106,6 +106,9 @@ function makeAdvisorGrant(docs,grantId,director,advisor,announcementId,now,opts=
  };
  docs['memberExplicitGrants/'+grantId]=grant;
  docs['memberExplicitGrantIndexes/'+advisor.personId]={schemaVersion:'member-explicit-grant-index-v14',id:advisor.personId,revision:1,grantIds:[grantId]};
+ const prevGrantorIdx=docs['memberExplicitGrantGrantorIndexes/'+director.functionId];
+ const nextGrantorIds=[...new Set([...(prevGrantorIdx?.grantIds||[]),grantId])];
+ docs['memberExplicitGrantGrantorIndexes/'+director.functionId]={schemaVersion:'member-explicit-grant-index-v14',id:director.functionId,revision:(prevGrantorIdx?.revision||0)+1,grantIds:nextGrantorIds};
  return grant;
 }
 

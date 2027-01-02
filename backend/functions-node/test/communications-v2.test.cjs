@@ -386,10 +386,98 @@ test('CAMP-10 Codex fixes: restricted MEMBERS channel per category, SEND-from-BL
  // 3. Static assertions for independent jobOutbox budget + FieldValue.delete() on FAILED_ISOLATED
  const fs=require('node:fs'),path=require('node:path');
  const cjsSrc=fs.readFileSync(path.resolve(__dirname,'../src/communications.cjs'),'utf8');
- a.match(cjsSrc,/processedAnn=0,paused=false/);
+ a.match(cjsSrc,/processedAnn=0;/);
  a.match(cjsSrc,/processedOutbox=0/);
- a.match(cjsSrc,/res\?\.state==='PAUSED_CONTROL_DISABLED'\)\{paused=true;break;\}/);
+ a.doesNotMatch(cjsSrc,/if\(res\?\.state==='PAUSED_CONTROL_DISABLED'\)\{paused=true;break;\}/);
  a.equal((cjsSrc.match(/communicationDue:FieldValue\.delete\(\)/g)||[]).length,2,'Both catch blocks must remove communicationDue when FAILED_ISOLATED');
  const gsSrc=fs.readFileSync(path.resolve(__dirname,'../../../institutional/217_communications.gs'),'utf8');
  a.match(gsSrc,/o\.state==='FAILED_ISOLATED'\)return \{result:\{state:'FAILED_ISOLATED',skipped:true\},writes:\[\]\}/);
+});
+
+test('CAMP-10 multi-item pause (with and without tick during pause), normal 14:03->14:05 tick, director replacement during pause, and DRAFT_DELEGATES query',async()=>{
+ const input={category:'INSTITUTIONAL_NEWS',audiences:['ACTIVE_BOARD'],content:{title:'Multi Pausa',body:'Teste de multiplos agendados.',template:'GEAPA_OPERACIONAL',channels:['PORTAL']}};
+
+ // 1. Multi-item pause WITH tick during pause: ALL 3 marked pausedControlDisabled AND ALL 3 blocked after re-enable within 15 min
+ {
+  const f=createCamp10Fixture();
+  const baseNow=Date.now();
+  const ids=[op(),op(),op()];
+  for(let i=0;i<3;i++){
+   const prev=await f.queryAs('UID_DIR_COM',{action:'PREVIEW',input});
+   await f.cmdAs('UID_DIR_COM',{action:'SCHEDULE',id:ids[i],expectedRevision:0,operationId:op(),input,digest:prev.digest,scheduledFor:baseNow+60000*(i+1)});
+  }
+  for(let i=0;i<3;i++)f.docs['communicationAnnouncements/'+ids[i]].communicationDue=baseNow-60000*(3-i);
+  f.docs['communicationsControl/current'].enabled=false;
+  const pausedRun=await f.runDue();
+  for(const id of ids){
+   a.equal(pausedRun.find(x=>x.id===id)?.state,'PAUSED_CONTROL_DISABLED','Every paused announcement must be marked, not just the first');
+   a.equal(f.docs['communicationAnnouncements/'+id].pausedControlDisabled,true);
+  }
+  // Re-enable within 5 minutes even keeping same startsAt/epoch
+  f.docs['communicationsControl/current'].enabled=true;
+  const resumedRun=await f.runDue();
+  for(const id of ids){
+   a.equal(resumedRun.find(x=>x.id===id)?.state,'BLOCKED');
+   a.equal(resumedRun.find(x=>x.id===id)?.code,'SCHEDULE_MISSED_NO_RETROACTIVE_SEND');
+   a.equal(Object.values(f.docs).some(d=>d.schemaVersion==='member-notification-v1'&&d.metadata?.announcementId===id),false);
+  }
+ }
+
+ // 2. Multi-item pause WITHOUT tick during pause: re-enable with resumedAt/epoch bump blocks ALL 3 within 15 min
+ {
+  const f=createCamp10Fixture();
+  const baseNow=Date.now();
+  const ids=[op(),op(),op()];
+  for(let i=0;i<3;i++){
+   const prev=await f.queryAs('UID_DIR_COM',{action:'PREVIEW',input});
+   await f.cmdAs('UID_DIR_COM',{action:'SCHEDULE',id:ids[i],expectedRevision:0,operationId:op(),input,digest:prev.digest,scheduledFor:baseNow+60000*(i+1)});
+  }
+  for(let i=0;i<3;i++)f.docs['communicationAnnouncements/'+ids[i]].communicationDue=baseNow-60000*(3-i);
+  // Zero ticks during pause! Re-enable bumps epoch and sets resumedAt=baseNow
+  f.docs['communicationsControl/current'].epoch=(f.docs['communicationsControl/current'].epoch||1)+1;
+  f.docs['communicationsControl/current'].resumedAt=baseNow;
+  const resumedRun=await f.runDue();
+  for(const id of ids){
+   a.equal(resumedRun.find(x=>x.id===id)?.state,'BLOCKED');
+   a.equal(resumedRun.find(x=>x.id===id)?.code,'SCHEDULE_MISSED_NO_RETROACTIVE_SEND');
+   a.equal(Object.values(f.docs).some(d=>d.schemaVersion==='member-notification-v1'&&d.metadata?.announcementId===id),false);
+  }
+ }
+
+ // 3. Normal active tick (14:03 scheduled -> 14:05 processed, Central continuously active) delivers ONCE
+ {
+  const f=createCamp10Fixture();
+  const prev=await f.queryAs('UID_DIR_COM',{action:'PREVIEW',input});
+  const aid=op();
+  await f.cmdAs('UID_DIR_COM',{action:'SCHEDULE',id:aid,expectedRevision:0,operationId:op(),input,digest:prev.digest,scheduledFor:Date.now()+60000});
+  f.docs['communicationAnnouncements/'+aid].communicationDue=Date.now()-2*60*1000;
+  const first=await f.runDue();
+  a.equal(first.find(x=>x.id===aid)?.state,'COMPLETED');
+  const second=await f.runDue();
+  a.equal(second.length,0);
+  a.equal(Object.values(f.docs).filter(d=>d.schemaVersion==='member-notification-v1'&&d.metadata?.announcementId===aid).length,3);
+ }
+
+ // 4. DRAFT_DELEGATES returns eligible advisor name, rejects non-manager, omits revoked grants
+ {
+  const f=createCamp10Fixture();
+  const aid=op();
+  await f.cmdAs('UID_DIR_COM',{action:'SAVE',id:aid,expectedRevision:0,operationId:op(),input});
+  const emptyDel=await f.queryAs('UID_DIR_COM',{action:'DRAFT_DELEGATES',id:aid});
+  a.equal(emptyDel.delegatedGrantsEnabled,true);
+  a.deepEqual(emptyDel.eligibleGrants,[]);
+  const gid='GR_CAMP10_TEST_DELEGATES';
+  f.makeAdvisorGrant(gid,aid);
+  const populated=await f.queryAs('UID_DIR_COM',{action:'DRAFT_DELEGATES',id:aid});
+  a.equal(populated.eligibleGrants.length,1);
+  a.equal(populated.eligibleGrants[0].grantId,gid);
+  a.equal(populated.eligibleGrants[0].advisorPersonId,'P_ASS_COM');
+  a.ok(typeof populated.eligibleGrants[0].advisorName==='string'&&populated.eligibleGrants[0].advisorName.length>0);
+  await a.rejects(f.queryAs('UID_ASS_COM',{action:'DRAFT_DELEGATES',id:aid}),/AUTHORIZATION_DENIED/);
+  // Revoke grant -> omitted from eligibleGrants
+  f.docs['memberExplicitGrants/'+gid].active=false;
+  f.docs['memberExplicitGrants/'+gid].revokedAt=Date.now();
+  const afterRev=await f.queryAs('UID_DIR_COM',{action:'DRAFT_DELEGATES',id:aid});
+  a.deepEqual(afterRev.eligibleGrants,[]);
+ }
 });
